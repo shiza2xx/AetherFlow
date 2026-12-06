@@ -22,7 +22,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 
 - Monochrome dashboard, persistent ANSI wordmark and Gothic cathedral header.
   Both are drawn by GPUI as snapped glyph strokes. The cathedral is an editable
-  grid of character IDs and a quantized light/shadow level, fitted offline to
+  grid of two-tone glyph cells in four physical sizes, fitted offline to
   the approved UI mockup by `tools/fit_ansi_scene.py`. The wordmark is fitted
   from shaded Obel Mono outlines at runtime. No source pixels or raster
   texture are loaded at runtime for either graphic.

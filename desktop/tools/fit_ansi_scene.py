@@ -13,7 +13,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 CELL_W, CELL_H = 5, 7
-COLS, ROWS = 170, 26
+SOURCE_COLS, SOURCE_ROWS = 170, 26
+GRIDS = [(111, 17), (138, 21), (170, 26), (201, 31)]
+STEP = 8
 SOURCE_X, SOURCE_Y = 760, 0
 CHARACTERS = ".:;!+*xXoO0Iil1|/=TtHh#%nNwmW[]{}$@()8YABCDGJKLMPRSUZabcdefgjkpqruvyz2345679░▒▓█"
 
@@ -70,6 +72,14 @@ def candidates(font_path):
         "left block": ("11000",) * 7,
         "right block": ("00011",) * 7,
         "broken column": ("00100", "00100", "00100", "00000", "00100", "00100", "00100"),
+        "lancet": ("00100","01010","01010","10001","10001","10001","10001"),
+        "capital": ("11111","01110","00100","00100","00100","00100","00100"),
+        "left tracery": ("00010","00101","01000","01000","10000","10000","10000"),
+        "right tracery": ("01000","10100","00010","00010","00001","00001","00001"),
+        "pillar light": ("00010","00010","00010","00110","00100","00100","00100"),
+        "stone course": ("11111","10000","10000","10000","10000","10000","11111"),
+        "fine bracket": ("01110","01000","01000","01000","01000","01000","01110"),
+        "branch": ("10100","10100","01000","01000","00100","00100","00100"),
     }.items():
         m = bitmap(*template)
         add(name, m)
@@ -90,13 +100,21 @@ def candidates(font_path):
 
 def target_luminance(path):
     img = np.asarray(Image.open(path).convert("L"), dtype=np.float32)
-    y1, x1 = SOURCE_Y + ROWS * CELL_H, SOURCE_X + COLS * CELL_W
+    y1, x1 = SOURCE_Y + SOURCE_ROWS * CELL_H, SOURCE_X + SOURCE_COLS * CELL_W
     if img.shape[0] < y1 or img.shape[1] < x1:
         raise ValueError("use the approved 1672×941 desktop mockup")
     crop = img[SOURCE_Y:y1, SOURCE_X:x1].copy()
     # Ignore the mock's button; the runtime toolbar supplies its own controls.
     crop[45:105, 1455-SOURCE_X:] = 8.0
     return np.maximum(crop-11.0,0.0)
+
+
+def reduce_reference(luminance, cols, rows):
+    # Fit the symbols at their final size. Resizing strokes downstream would
+    # randomly drop one-pixel tracery at 100%, 125%, or 150% display scaling.
+    ratio = (cols * CELL_W, rows * CELL_H)
+    src = Image.fromarray(luminance.astype(np.uint8))
+    return np.asarray(src.resize(ratio, Image.Resampling.LANCZOS), dtype=np.float32)
 
 
 def fit(target, atlas):
@@ -106,17 +124,33 @@ def fit(target, atlas):
     templates = atlas.reshape(len(atlas),-1).astype(np.float32)
     counts = templates.sum(axis=1)
     dot = samples @ templates.T
-    # Solve gray ink under a positive least-squares objective. Quantization
-    # preserves readable light and dark planes, while suppressing near-black noise.
-    inks = np.clip(np.round((dot / counts)/12.0),0,20)
-    amp = inks * 12.0
-    gain = 2*amp*dot - amp**2*counts
-    # Don't fill a noisy shadow with a faint block just to shave off a few errors.
-    gain -= (5.0**2)*counts
-    idx = gain.argmax(axis=1)
-    hit = inks[np.arange(len(samples)),idx].astype(np.uint8)
-    hit[(samples.max(axis=1)<29) | (gain[np.arange(len(samples)),idx]<=0)] = 0
-    return idx.reshape(rows,cols),hit.reshape(rows,cols)
+    inks = np.clip(np.round((dot / counts)/STEP),0,29)
+    amp = inks * STEP
+    gain = 2*amp*dot - amp**2*counts - 22.0*counts
+    batch=np.arange(len(samples))
+    primary = gain.argmax(axis=1)
+    base_ink = inks[batch,primary].astype(np.uint8)
+    base_ink[(samples.max(axis=1)<24) | (gain[batch,primary]<=0)] = 0
+
+    # A separately fitted high or low stroke deepens the stone without feathering.
+    # An accent replaces the underlying ink on its own strokes. It can brighten
+    # a ridge or carve a dark seam; the rest of the base character stays intact.
+    fitted = templates[primary] * (base_ink[:,None]*STEP)
+    err = (samples-fitted)**2
+    ideal = np.clip(np.round((samples@templates.T/counts)/STEP),0,29)
+    target_power=(samples**2)@templates.T
+    target_dot=samples@templates.T
+    raw=((ideal*STEP)**2)*counts-2*ideal*STEP*target_dot+target_power
+    improvement = err@templates.T - raw -18.0*counts
+    secondary=improvement.argmax(axis=1)
+    accent_ink=ideal[batch,secondary].astype(np.uint8)
+    active=(improvement[batch,secondary]>210.) & (base_ink>0)
+    # Choose the very best variant. A grade-zero accent is a deliberate cutout.
+    result=np.where((templates[secondary]>0)&active[:,None],accent_ink[:,None]*STEP,fitted)
+    return (primary.reshape(rows,cols),base_ink.reshape(rows,cols),
+            secondary.reshape(rows,cols),accent_ink.reshape(rows,cols),
+            active.reshape(rows,cols),result.reshape(rows,cols,CELL_H,CELL_W)
+            .transpose(0,2,1,3).reshape(target.shape))
 
 
 def main():
@@ -126,27 +160,34 @@ def main():
     parser.add_argument("--preview")
     args = parser.parse_args()
     atlas, labels = candidates(args.font)
-    target=target_luminance(args.reference)
-    shape, ink=fit(target,atlas)
-    used=sorted(set(shape[ink>0].tolist()))
+    source=target_luminance(args.reference)
+    results={}
+    used=set()
+    for cols,rows in GRIDS:
+        target=reduce_reference(source,cols,rows)
+        a,b,c,d,active,recon=fit(target,atlas)
+        used.update(a[b>0].tolist())
+        used.update(c[active].tolist())
+        results[(cols,rows)]=(a,b,c,d,active,target,recon)
+    used=sorted(used)
+    assert len(used)<4096
     remap={g:i+1 for i,g in enumerate(used)}
     assets=Path("assets")
-    tiles=["# Glyph stroke atlas, 5×7: seven five-bit hex rows and mnemonic."]
+    tiles=["# Reusable 5×7 glyph stroke atlas; seven five-bit hex rows and mnemonic."]
     for i in used:
         bit_rows=["%02X" % sum(int(v)<<(CELL_W-1-x) for x,v in enumerate(r)) for r in atlas[i]]
         tiles.append("".join(bit_rows)+" "+labels[i])
     (assets/"cathedral.glyphs").write_text("\n".join(tiles)+"\n",encoding="utf-8")
-    grid=["# Character cells: glyph ID and brightness level (hex), 0000 = blank."]
-    for sy, si in zip(shape,ink):
-        grid.append("".join(f"{remap[id]:02X}{a:02X}" if a else "0000" for id,a in zip(sy,si)))
+    grid=["# Character cells: base ID/ink then accent ID/ink, hex; accent can cut out."]
+    for (cols,rows),(a,b,c,d,active,target,recon) in results.items():
+        grid.append(f"@{cols}x{rows}")
+        for ca,cb,cc,cd,enabled in zip(a,b,c,d,active):
+            grid.append("".join((f"{remap[i]:03X}{j:02X}" if j else "00000")+
+                                (f"{remap[k]:03X}{m:02X}" if yes else "00000")
+                                for i,j,k,m,yes in zip(ca,cb,cc,cd,enabled)))
+        if args.preview and cols==138:
+            Image.fromarray(np.uint8(np.clip(recon+17,0,255))).save(args.preview)
+        print(f"{cols*CELL_W}×{rows*CELL_H}: {len(used)} glyphs, {active.sum()} two-tone cells, fit RMSE {np.mean((recon-target)**2)**.5:.2f}")
     (assets/"cathedral.ansi-grid").write_text("\n".join(grid)+"\n",encoding="utf-8")
-    if args.preview:
-        composed=atlas[shape].astype(np.float32)*ink[:,:,None,None]*12.0
-        result=composed.transpose(0,2,1,3).reshape(target.shape)
-        Image.fromarray(np.uint8(np.clip(result+9,0,255))).save(args.preview)
-        # Compare downsampled composition rather than raw antialias pixels.
-        blur=lambda arr: Image.fromarray(np.uint8(np.clip(arr,0,255))).resize((85,18),Image.Resampling.BOX)
-        u,v=np.asarray(blur(target),float),np.asarray(blur(result),float)
-        print(f"glyphs: {len(used)}, visible cells: {(ink>0).sum()}, composition correlation: {np.corrcoef(u.ravel(),v.ravel())[0,1]:.3f}")
 if __name__=="__main__":
     main()

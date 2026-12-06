@@ -70,37 +70,71 @@ fn glyph_atlas() -> Vec<[u8; CELL_H]> {
     atlas
 }
 
-fn cathedral_field() -> Field {
+fn cathedral_fields() -> Vec<Field> {
     let atlas = glyph_atlas();
-    let rows: Vec<_> = lines(include_str!("../../assets/cathedral.ansi-grid")).collect();
-    let cols = rows[0].len() / 4;
-    assert!(cols > 0 && rows.iter().all(|row| row.len() == cols * 4));
-    let width = cols * CELL_W;
-    let height = rows.len() * CELL_H;
-    let mut ink = vec![0; width * height];
-    for (row, data) in rows.iter().enumerate() {
-        for col in 0..cols {
-            let i = 4 * col;
-            let glyph = hex(&data[i..i + 2]) as usize;
-            let grade = hex(&data[i + 2..i + 4]);
-            assert!(glyph < atlas.len() && grade <= 20 && ((glyph == 0) == (grade == 0)));
-            if grade == 0 {
-                continue;
-            }
-            let tone = (16 + 13 * grade as u16).min(248) as u8;
-            for (gy, &mask) in atlas[glyph].iter().enumerate() {
-                for gx in 0..CELL_W {
-                    if mask & (1 << (CELL_W - gx - 1)) != 0 {
-                        ink[(row * CELL_H + gy) * width + col * CELL_W + gx] = tone;
+    let mut scene = lines(include_str!("../../assets/cathedral.ansi-grid"));
+    let mut fields = Vec::new();
+    while let Some(header) = scene.next() {
+        let (cols, rows) = header
+            .strip_prefix('@')
+            .and_then(|s| s.split_once('x'))
+            .expect("grid size header");
+        let (cols, rows) = (
+            cols.parse::<usize>().unwrap(),
+            rows.parse::<usize>().unwrap(),
+        );
+        assert!((1..=250).contains(&cols) && (1..=50).contains(&rows));
+        let width = cols * CELL_W;
+        let height = rows * CELL_H;
+        let mut ink = vec![0; width * height];
+        for row in 0..rows {
+            let data = scene.next().expect("glyph row");
+            assert_eq!(data.len(), cols * 10);
+            for col in 0..cols {
+                for pass in 0..2 {
+                    let i = col * 10 + pass * 5;
+                    let glyph = usize::from_str_radix(&data[i..i + 3], 16).expect("glyph index");
+                    let grade = hex(&data[i + 3..i + 5]);
+                    assert!(glyph < atlas.len() && grade <= 29);
+                    if glyph == 0 {
+                        assert_eq!(grade, 0);
+                        continue;
+                    }
+                    assert!(pass == 1 || grade > 0);
+                    let shade = if grade == 0 {
+                        0
+                    } else {
+                        (17 + 8 * grade as u16).min(248) as u8
+                    };
+                    for (gy, &mask) in atlas[glyph].iter().enumerate() {
+                        for gx in 0..CELL_W {
+                            if mask & (1 << (CELL_W - gx - 1)) != 0 {
+                                ink[(row * CELL_H + gy) * width + col * CELL_W + gx] = shade;
+                            }
+                        }
                     }
                 }
             }
         }
+        fields.push(Field::from_ink(width, height, &ink));
     }
-    Field::from_ink(width, height, &ink)
+    assert!(
+        fields
+            .windows(2)
+            .all(|p| p[0].width < p[1].width && p[0].height < p[1].height)
+    );
+    fields
 }
 
-fn pixel_canvas(field: &'static Field, right: bool) -> impl IntoElement {
+fn scene_field(fields: &[Field], width: f32, height: f32) -> &Field {
+    fields
+        .iter()
+        .rev()
+        .find(|f| f.width as f32 <= width && f.height as f32 <= height)
+        .unwrap_or(&fields[0])
+}
+
+fn pixel_canvas(fields: &'static [Field], right: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -112,7 +146,11 @@ fn pixel_canvas(field: &'static Field, right: bool) -> impl IntoElement {
             if width < 1. || height < 1. {
                 return;
             }
-            let ratio = (width / field.width as f32).min(height / field.height as f32);
+            let field = scene_field(fields, width, height);
+            let fit = (width / field.width as f32).min(height / field.height as f32);
+            // Prefer a layout natively authored in physical pixels. No
+            // interpolating, dropped columns, or lost vertical strokes.
+            let ratio = if right && fit >= 1. { 1. } else { fit };
             let x_offset = if right {
                 (width - ratio * field.width as f32).round()
             } else {
@@ -137,7 +175,7 @@ fn pixel_canvas(field: &'static Field, right: bool) -> impl IntoElement {
     .size_full()
 }
 
-static ARCH: OnceLock<Field> = OnceLock::new();
+static ARCH: OnceLock<Vec<Field>> = OnceLock::new();
 pub fn cathedral() -> Div {
     div()
         .absolute()
@@ -146,7 +184,7 @@ pub fn cathedral() -> Div {
         .h_full()
         .w(relative(0.72))
         .overflow_hidden()
-        .child(pixel_canvas(ARCH.get_or_init(cathedral_field), true))
+        .child(pixel_canvas(ARCH.get_or_init(cathedral_fields), true))
 }
 
 #[derive(Default)]
@@ -255,7 +293,7 @@ fn wordmark_field() -> Field {
             let edge = !original(fx - 1., fy - 1.);
             let right_edge = !original(fx + 1.1, fy + 1.4);
             let luminance = if original(fx, fy) {
-                191. - (fy / SIGN_H as f32) * 50. + if edge { 41. } else { 0. }
+                203. - (fy / SIGN_H as f32) * 62. + if edge { 41. } else { 0. }
                     - if right_edge { 22. } else { 0. }
             } else if original(fx - 1.6, fy - 1.6) {
                 66.
@@ -322,7 +360,10 @@ pub fn wordmark() -> Div {
         .h(px(SIGN_H as f32))
         .flex_shrink_0()
         .mb_1()
-        .child(pixel_canvas(SIGN.get_or_init(wordmark_field), false))
+        .child(pixel_canvas(
+            std::slice::from_ref(SIGN.get_or_init(wordmark_field)),
+            false,
+        ))
 }
 
 #[cfg(test)]
@@ -330,18 +371,26 @@ mod tests {
     use super::*;
     #[test]
     fn cathedral_is_a_valid_dense_character_scene() {
-        let f = cathedral_field();
-        assert_eq!((f.width, f.height), (850, 182));
-        assert!(f.strokes.len() > 4500);
-        let mut tones: Vec<_> = f.strokes.iter().map(|r| r.ink).collect();
-        tones.sort_unstable();
-        tones.dedup();
-        assert!(tones.len() >= 15);
-        assert!(
-            f.strokes.iter().all(|s| s.x1 < s.x2
-                && usize::from(s.x2) <= f.width
-                && usize::from(s.y) < f.height)
+        let fields = cathedral_fields();
+        assert_eq!(
+            fields
+                .iter()
+                .map(|f| (f.width, f.height))
+                .collect::<Vec<_>>(),
+            [(555, 119), (690, 147), (850, 182), (1005, 217)]
         );
+        assert_eq!(scene_field(&fields, 800., 153.).width, 690);
+        assert_eq!(scene_field(&fields, 1100., 196.).width, 850);
+        for f in &fields {
+            assert!(f.strokes.len() > 3200);
+            let mut tones: Vec<_> = f.strokes.iter().map(|r| r.ink).collect();
+            tones.sort_unstable();
+            tones.dedup();
+            assert!(tones.len() >= 20);
+            assert!(f.strokes.iter().all(|s| s.x1 < s.x2
+                && usize::from(s.x2) <= f.width
+                && usize::from(s.y) < f.height));
+        }
     }
     #[test]
     fn original_font_wordmark_produces_light_and_shadow() {
