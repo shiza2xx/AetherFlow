@@ -479,18 +479,21 @@ const WAVE_EDGE: [[u8; CELL_H]; 3] = [
 
 fn wave_pixels(width: usize, height: usize, phase: f32) -> Field {
     let width = width.clamp(1, 7680);
-    let height = height.clamp(1, 160);
+    let height = height.clamp(1, 520);
     let mut ink = vec![0u8; width * height];
     for col in 0..width.div_ceil(CELL_W) {
         let x = (col * CELL_W) as f32 / width as f32;
         let t = x * std::f32::consts::TAU;
-        let high = 0.43 + 0.20 * (t * 1.72 - phase).sin() + 0.12 * (t * 0.68 + phase).sin();
-        let low = 0.70 + 0.18 * (t * 2.15 + phase + 0.4).sin();
+        let high = 0.59 + 0.18 * (t * 1.46 - phase).sin() + 0.12 * (t * 0.72 + phase).sin();
+        let low = 0.79 + 0.15 * (t * 1.82 + phase + 0.4).sin();
         for row in 0..height.div_ceil(CELL_H) {
             let mut k =
                 (col as u32).wrapping_mul(0x9E3779B9) ^ (row as u32).wrapping_mul(0x85EBCA6B);
             k = (k ^ (k >> 16)).wrapping_mul(0x7FEB352D);
             k ^= k >> 15;
+            if height > 120 && (k >> 24) % 4 == 0 {
+                continue;
+            }
             let glyph = &WAVE_GLYPHS[(k % 8) as usize];
             let accent = &WAVE_EDGE[((k >> 8) % 3) as usize];
             for gy in 0..CELL_H {
@@ -503,9 +506,9 @@ fn wave_pixels(width: usize, height: usize, phase: f32) -> Field {
                 let lower = ((1. - (y - low).abs() / 0.23).max(0.)).powf(1.6);
                 let crest = ((1. - ((y - high + 0.06).abs() / 0.098)).max(0.)).powf(1.2);
                 let light = (0.62 + 0.38 * (t * 0.9 - phase).cos().abs()).clamp(0., 1.);
-                let haze = (y * 5.).clamp(0., 1.);
-                let body = (upper * 95. + lower * 51.) * light * haze;
-                let edge = (body + crest * 58. * light * haze).min(157.);
+                let haze = ((y - 0.19) / 0.74).clamp(0., 1.).powf(1.05);
+                let body = (upper * 102. + lower * 69.) * light * haze;
+                let edge = (body + crest * 68. * light * haze).min(157.);
                 let shade = |v: f32| -> u8 {
                     if v < 9. {
                         0
@@ -539,14 +542,13 @@ pub fn wave_canvas(phase: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let dpi = window.scale_factor().max(0.5);
-            let w = (f32::from(bounds.size.width) * dpi).floor() as usize;
-            let h = (f32::from(bounds.size.height) * dpi).floor() as usize;
+            let w = f32::from(bounds.size.width).floor().min(2560.) as usize;
+            let h = f32::from(bounds.size.height).floor() as usize;
             if w == 0 || h == 0 {
                 return;
             }
             let field = wave_pixels(w, h, phase);
-            paint_field(&field, bounds, window, false, false);
+            paint_field(&field, bounds, window, false, true);
         },
     )
     .size_full()
@@ -557,8 +559,8 @@ mod gradient_checks {
     use super::*;
     #[test]
     fn wave_moves_and_uses_subtle_two_tone_ink() {
-        let a = wave_pixels(1100, 53, 0.);
-        let b = wave_pixels(1100, 53, 1.3);
+        let a = wave_pixels(1100, 285, 0.);
+        let b = wave_pixels(1100, 285, 1.3);
         assert!(a.strokes.len() > 1000);
         assert_ne!(
             a.strokes
@@ -571,6 +573,7 @@ mod gradient_checks {
                 .collect::<Vec<_>>()
         );
         assert!(a.strokes.iter().all(|r| r.ink <= 171));
-        assert!(a.strokes.iter().any(|r| r.ink >= 130));
+        assert!(a.strokes.iter().any(|r| r.ink >= 100));
+        assert!(a.strokes.iter().all(|r| r.y >= 45));
     }
 }

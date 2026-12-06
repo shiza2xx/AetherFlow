@@ -7,8 +7,8 @@ mod mesh;
 
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, FontWeight, PathBuilder, PathPromptOptions,
-    SharedString, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb,
-    size,
+    SharedString, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px,
+    relative, rgb, rgba, size,
 };
 use mesh::{Camera, Mesh};
 use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
@@ -235,6 +235,7 @@ impl Studio {
                     page: Page,
                     cx: &mut Context<Self>| {
             panel()
+                .bg(rgba(0x111111ac))
                 .id(n)
                 .flex_1()
                 .min_w_0()
@@ -567,38 +568,49 @@ impl Render for Studio {
         };
         div()
             .flex()
-            .flex_col()
             .size_full()
             .font_family("Obel Mono")
             .text_color(rgb(WHITE))
             .bg(rgb(BG))
+            .child(self.side(cx))
             .child(
                 div()
-                    .flex()
+                    .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .overflow_hidden()
-                    .w_full()
-                    .child(self.side(cx))
+                    // Paint the background first. It occupies the lower part
+                    // of the workspace without reserving any layout space.
                     .child(
                         div()
+                            .absolute()
+                            .left_0()
+                            .bottom_0()
+                            .w_full()
+                            .h(relative(0.55))
+                            .max_h(px(345.))
+                            .child(self.waves.clone()),
+                    )
+                    .child(
+                        div()
+                            .relative()
                             .flex()
                             .flex_col()
+                            .size_full()
                             .p_3()
                             .gap_2()
-                            .flex_1()
-                            .min_w_0()
                             .children(self.status.as_ref().map(|s| {
                                 div()
                                     .p_2()
                                     .border_1()
                                     .border_color(rgb(LINE))
+                                    .bg(rgb(PANEL))
                                     .child(small(s.clone()))
                             }))
                             .child(div().flex_1().min_h_0().child(content)),
                     ),
             )
-            .child(self.waves.clone())
     }
 }
 
@@ -653,7 +665,7 @@ fn tile(caption: &'static str, items: &[&str]) -> Div {
         .flex()
         .flex_col()
         .justify_center()
-        .bg(rgb(0x181818))
+        .bg(rgba(0x18181872))
         .child(title(caption))
         .children(items.iter().map(|s| small((*s).to_string())))
 }

@@ -1,4 +1,4 @@
-use gpui::{Context, Render, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Render, Window, div, prelude::*};
 use std::time::Duration;
 
 mod relief;
@@ -43,13 +43,8 @@ impl Waves {
 impl Render for Waves {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w_full()
-            .h(px(54.))
-            .flex_shrink_0()
+            .size_full()
             .overflow_hidden()
-            .bg(rgb(0x090909))
-            .border_t_1()
-            .border_color(rgb(0x242424))
             .child(relief::wave_canvas(self.phase))
     }
 }
