@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod chat;
+mod codex_bridge;
 mod glb;
 mod mesh;
 mod model_surface;
@@ -102,12 +104,14 @@ struct Studio {
     slot: Option<Slot>,
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
+    chat: chat::Chat,
 }
 impl Studio {
     fn new(
         path: Option<PathBuf>,
         direct: Option<(Page, Tab)>,
         workspace: Option<PathBuf>,
+        backend: codex_bridge::Backend,
         cx: &mut Context<Self>,
     ) -> Self {
         let (review_state, status) = match workspace.as_deref().map(Review::open) {
@@ -178,6 +182,7 @@ impl Studio {
             slot: None,
             compare_frame: None,
             cache: Vec::new(),
+            chat: chat::Chat::new(backend, cx),
         };
         if let Some(path) = path {
             this.load_path(path, cx);
@@ -188,7 +193,7 @@ impl Studio {
     }
 
     fn pick(&mut self, cx: &mut Context<Self>) {
-        if self.import_busy {
+        if self.import_busy || self.chat.busy() {
             return;
         }
         let response = cx.prompt_for_paths(PathPromptOptions {
@@ -221,7 +226,7 @@ impl Studio {
     }
 
     fn load_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.import_busy {
+        if self.import_busy || self.chat.busy() {
             return;
         }
         let extension = path
@@ -379,6 +384,7 @@ impl Studio {
 
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
         if self.import_busy
+            || self.chat.busy()
             || match decision {
                 Decision::Accept | Decision::Keep => self.slot != Some(Slot::Candidate),
                 Decision::Restore => {
@@ -1169,7 +1175,7 @@ impl Studio {
             }));
         }
         let dock = panel()
-            .w(px(239.))
+            .w(px(if self.tab == Tab::Codex { 310. } else { 239. }))
             .flex_shrink_0()
             .p_2()
             .gap_3()
@@ -1200,10 +1206,7 @@ impl Studio {
                     .child(title("Tools"))
                     .child(small("Local preview only. MCP is not connected."))
                     .into_any_element(),
-                (Tab::Codex, _) => div()
-                    .p_2()
-                    .child(small("Codex integration is not connected in this build."))
-                    .into_any_element(),
+                (Tab::Codex, _) => self.codex_panel(cx).into_any_element(),
                 _ => div()
                     .flex()
                     .flex_col()
@@ -1531,12 +1534,41 @@ fn ansi_loader(phase: usize) -> String {
         .collect()
 }
 fn main() {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--offline-codex-server") {
+        args.next();
+        let Some(fixture) = args.next() else {
+            std::process::exit(2)
+        };
+        if codex_bridge::offline_server(std::path::Path::new(&fixture)).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    let mut backend = codex_bridge::Backend::Local(PathBuf::from("codex"));
+    let mut probe = false;
     let mut page = None;
     let mut path = None;
     let mut workspace = workspace::default_root();
     while let Some(arg) = args.next() {
-        if arg == "--workspace" {
+        if arg == "--probe-codex" {
+            probe = true;
+        } else if arg == "--codex-bin" || arg == "--mock-codex" {
+            let Some(p) = args.next() else {
+                eprintln!("Missing Codex binary or offline fixture");
+                return;
+            };
+            let p = PathBuf::from(p);
+            if !p.is_absolute() {
+                eprintln!("An absolute Codex binary or fixture path is required");
+                return;
+            }
+            backend = if arg == "--mock-codex" {
+                codex_bridge::Backend::Offline(p)
+            } else {
+                codex_bridge::Backend::Local(p)
+            };
+        } else if arg == "--workspace" {
             let Some(root) = args.next() else {
                 eprintln!("--workspace requires an absolute directory path");
                 return;
@@ -1554,6 +1586,16 @@ fn main() {
         } else if path.is_none() {
             path = Some(PathBuf::from(arg));
         }
+    }
+    if probe {
+        match codex_bridge::probe(&backend) {
+            Ok(m) => println!("{m}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     Application::new().run(move |cx: &mut App| {
         cx.text_system()
@@ -1573,7 +1615,7 @@ fn main() {
                 window_min_size: Some(size(px(1040.), px(650.))),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Studio::new(path, page, workspace, cx)),
+            move |_, cx| cx.new(|cx| Studio::new(path, page, workspace, backend, cx)),
         )
         .expect("open the native AetherFlow window");
         cx.activate(true);

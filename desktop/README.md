@@ -65,8 +65,8 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   `%LOCALAPPDATA%/AetherFlowNative/Review` on Windows. Use another absolute
   directory with `--workspace` for a disposable test or isolated review.
 - Read-only OBJ geometry import is still available (up to 25,000 triangles).
-- The Tools tab demonstrates the ANSI loading transition. Codex/MCP, workspace
-  migration, versions, and non-demo production tabs are not connected.
+- The Tools tab demonstrates the ANSI loading transition. Live MCP tools,
+  workspace migration and other production tabs are not connected.
 
 `cargo test --locked --manifest-path desktop/Cargo.toml` runs parser, sparse
 accessor, rendering and non-overwriting export tests, not the old app or Unity.
@@ -75,3 +75,29 @@ test can use a local copy set in `AETHERFLOW_ATELIER_R16`:
 `cargo test --locked --manifest-path desktop/Cargo.toml workshop_atelier_r16 -- --ignored --nocapture`. The vendored
 xattr compatibility fix maps Linux/Android's missing old ENOATTR alias to
 ENODATA for the GPUI dependency; it leaves other OS behavior unchanged.
+
+## Codex review (first slice)
+
+The **Codex** tab sends one review note per disposable job. Starting a real
+job uses the installed local Codex CLI and its local sign-in; the app never
+asks for credentials. If there is no account, it stops before starting a turn.
+Use `--codex-bin <absolute-path-to-native-binary>` when the CLI is not on
+PATH (on Windows, point to `codex.exe` if PATH only provides an npm wrapper).
+
+**Check connection** (or `--probe-codex`) starts App Server over stdio with
+a clean temporary profile and checks the handshake and local account state.
+It does not sign in, refresh credentials, or send a model turn.
+
+For offline workflow testing, launch with `--mock-codex <absolute-fixture.glb>`
+and an isolated `--workspace <absolute-test-directory>`. The Offline Test
+banner and **Run test** action use a protocol double. It streams canned text
+and returns the provided fixture. It never authenticates, talks to a model,
+or edits the fixture. The test notes `mock:fail`, `mock:no-file` and
+`mock:wait` exercise failure, missing output and cancellation respectively.
+
+A job receives a copy called `input.glb`; the only imported output is a valid
+`candidate.glb` in that job. Approvals and shell network access are disabled
+for this slice. No automatic acceptance: the result is validated and staged
+in **Candidate** while **Current** remains unchanged. One job at a time; no
+long-lived conversation session, automatic project migration, or MCP tools
+are wired here. No genuine model edit was performed during the offline test.
