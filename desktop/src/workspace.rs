@@ -1,0 +1,317 @@
+//! Isolated, single-model review workspace. Does not read the Electron app's data.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufReader, Read, Write},
+    path::{Path, PathBuf},
+};
+
+const INDEX: &str = "review.json";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Current,
+    Candidate,
+    Previous,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub current: Option<Revision>,
+    pub candidate: Option<Revision>,
+    pub previous: Option<Revision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub name: String,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    format: u32,
+    review: Review,
+}
+
+pub fn default_root() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("AetherFlowNative").join("Review"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(".local/share"))
+            })
+            .map(|p| p.join("aetherflow-native/review"))
+    }
+}
+
+impl Review {
+    pub fn get(&self, slot: Slot) -> Option<&Revision> {
+        match slot {
+            Slot::Current => self.current.as_ref(),
+            Slot::Candidate => self.candidate.as_ref(),
+            Slot::Previous => self.previous.as_ref(),
+        }
+    }
+
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let index = root.join(INDEX);
+        let file = match File::open(index) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("Cannot open review workspace: {e}")),
+        };
+        let mut bytes = Vec::new();
+        file.take(32 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Cannot read review workspace: {e}"))?;
+        if bytes.len() > 32 * 1024 {
+            return Err("Review index is too large.".into());
+        }
+        let m: Manifest =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read review index: {e}"))?;
+        if m.format != 1
+            || (m.review.current.is_none()
+                && (m.review.candidate.is_some() || m.review.previous.is_some()))
+        {
+            return Err("Unsupported review index format or missing current revision.".into());
+        }
+        for r in [&m.review.current, &m.review.candidate, &m.review.previous]
+            .into_iter()
+            .flatten()
+        {
+            if r.name.is_empty()
+                || r.name.chars().count() > 160
+                || r.name.chars().any(|c| c.is_control())
+                || r.id.len() != 64
+                || !r
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            {
+                return Err("Invalid revision in the review index.".into());
+            }
+        }
+        Ok(m.review)
+    }
+
+    pub fn stage(&self, root: &Path, name: &str, bytes: &[u8]) -> Result<(Self, Slot), String> {
+        let id = format!("{:x}", Sha256::digest(bytes));
+        if let Some(current) = self.current.as_ref().filter(|r| r.id == id) {
+            let _lock = self.lock(root)?;
+            current.store(root, bytes)?;
+            return Ok((self.clone(), Slot::Current));
+        }
+        if self.candidate.is_some() {
+            return Err("Resolve the pending candidate before importing another.".into());
+        }
+        let mut updated = self.clone();
+        let name: String = name.chars().filter(|c| !c.is_control()).take(160).collect();
+        let revision = Revision {
+            name: if name.is_empty() {
+                "Model.glb".into()
+            } else {
+                name
+            },
+            id,
+        };
+        let slot = if updated.current.is_none() {
+            updated.current = Some(revision.clone());
+            Slot::Current
+        } else {
+            updated.candidate = Some(revision.clone());
+            Slot::Candidate
+        };
+        let lock = self.lock(root)?;
+        revision.store(root, bytes)?;
+        updated.write(root)?;
+        drop(lock);
+        Ok((updated, slot))
+    }
+
+    pub fn accept(&self, root: &Path) -> Result<Self, String> {
+        let mut state = self.clone();
+        let candidate = state.candidate.take().ok_or("No pending candidate.")?;
+        candidate.verify_file(root)?;
+        state.previous = state.current.replace(candidate);
+        state.commit_from(root, self)
+    }
+
+    pub fn keep(&self, root: &Path) -> Result<Self, String> {
+        let mut state = self.clone();
+        state.candidate.take().ok_or("No pending candidate.")?;
+        state.commit_from(root, self)
+    }
+
+    pub fn restore(&self, root: &Path) -> Result<Self, String> {
+        let mut state = self.clone();
+        if state.candidate.is_some() {
+            return Err("Resolve the pending candidate before restoring.".into());
+        }
+        let previous = state.previous.as_ref().ok_or("No previous version.")?;
+        previous.verify_file(root)?;
+        std::mem::swap(&mut state.previous, &mut state.current);
+        state.commit_from(root, self)
+    }
+
+    fn lock(&self, root: &Path) -> Result<File, String> {
+        fs::create_dir_all(root).map_err(|e| format!("Cannot create review workspace: {e}"))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".review.lock"))
+            .map_err(|e| format!("Cannot open workspace lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("Review workspace is busy: {e}"))?;
+        if Self::open(root)? != *self {
+            return Err(
+                "Review workspace changed in another instance. Restart before saving.".into(),
+            );
+        }
+        Ok(lock)
+    }
+
+    fn commit_from(self, root: &Path, previous: &Self) -> Result<Self, String> {
+        let _lock = previous.lock(root)?;
+        self.write(root)?;
+        Ok(self)
+    }
+
+    fn write(&self, root: &Path) -> Result<(), String> {
+        let write = || -> std::io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(root)?;
+            serde_json::to_writer_pretty(
+                file.as_file_mut(),
+                &Manifest {
+                    format: 1,
+                    review: self.clone(),
+                },
+            )?;
+            file.as_file_mut().write_all(b"\n")?;
+            file.as_file().sync_all()?;
+            file.persist(root.join(INDEX)).map_err(|e| e.error)?;
+            #[cfg(unix)]
+            {
+                let _ = File::open(root).and_then(|d| d.sync_all());
+            }
+            Ok(())
+        };
+        write().map_err(|e| format!("Cannot save review index: {e}"))
+    }
+}
+
+impl Revision {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn verify_data(&self, bytes: &[u8]) -> bool {
+        format!("{:x}", Sha256::digest(bytes)) == self.id
+    }
+    pub fn path(&self, root: &Path) -> PathBuf {
+        root.join("objects").join(format!("{}.glb", self.id))
+    }
+
+    fn verify_file(&self, root: &Path) -> Result<(), String> {
+        let file =
+            File::open(self.path(root)).map_err(|e| format!("Cannot open stored GLB: {e}"))?;
+        let mut d = Sha256::new();
+        let mut reader = BufReader::new(file);
+        std::io::copy(&mut reader, &mut d).map_err(|e| format!("Cannot check stored GLB: {e}"))?;
+        if format!("{:x}", d.finalize()) != self.id {
+            return Err("Stored GLB does not match its saved revision.".into());
+        }
+        Ok(())
+    }
+
+    fn store(&self, root: &Path, bytes: &[u8]) -> Result<(), String> {
+        let dir = root.join("objects");
+        fs::create_dir_all(&dir).map_err(|e| format!("Cannot create model storage: {e}"))?;
+        let dest = self.path(root);
+        if dest.exists() {
+            return self.verify_file(root);
+        }
+        let mut file = tempfile::NamedTempFile::new_in(&dir)
+            .map_err(|e| format!("Cannot prepare GLB copy: {e}"))?;
+        file.write_all(bytes)
+            .and_then(|_| file.as_file().sync_all())
+            .map_err(|e| format!("Cannot write GLB copy: {e}"))?;
+        file.persist_noclobber(dest)
+            .map_err(|e| format!("Cannot publish GLB copy: {e}"))?;
+        #[cfg(unix)]
+        {
+            let _ = File::open(dir).and_then(|d| d.sync_all());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stage_accept_reopen_restore_preserves_both_files() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let (one, slot) = Review::default().stage(p, "R16.glb", b"old").unwrap();
+        assert!(slot == Slot::Current);
+        let (two, slot) = one.stage(p, "Candidate.glb", b"new").unwrap();
+        assert!(slot == Slot::Candidate);
+        assert_eq!(two.current, one.current);
+        assert!(two.stage(p, "Another.glb", b"another").is_err());
+        let next = Review::open(p).unwrap().accept(p).unwrap();
+        let saved = Review::open(p).unwrap();
+        assert_eq!(next, saved);
+        assert!(saved.candidate.is_none());
+        assert_eq!(
+            fs::read(saved.previous.as_ref().unwrap().path(p)).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            fs::read(saved.current.as_ref().unwrap().path(p)).unwrap(),
+            b"new"
+        );
+        let restored = saved.restore(p).unwrap();
+        assert_eq!(restored.current, one.current);
+        assert_eq!(restored.previous, next.current);
+    }
+    #[test]
+    fn keeping_current_does_not_replace_or_delete() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let (one, _) = Review::default().stage(p, "R16.glb", b"old").unwrap();
+        let (same, slot) = one.stage(p, "same.glb", b"old").unwrap();
+        assert_eq!(same, one);
+        assert!(slot == Slot::Current);
+        let (two, _) = one.stage(p, "Candidate.glb", b"new").unwrap();
+        let candidate = two.candidate.as_ref().unwrap().path(p);
+        assert_eq!(two.keep(p).unwrap(), one);
+        assert!(candidate.is_file());
+    }
+    #[test]
+    fn stale_editor_and_corrupt_candidate_cannot_overwrite_index() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let stale = Review::open(p).unwrap();
+        let (one, _) = stale.stage(p, "R16.glb", b"old").unwrap();
+        assert!(stale.stage(p, "Other.glb", b"something else").is_err());
+        let (two, _) = one.stage(p, "Candidate.glb", b"new").unwrap();
+        fs::write(two.candidate.as_ref().unwrap().path(p), b"broken").unwrap();
+        assert!(two.accept(p).is_err());
+        assert_eq!(Review::open(p).unwrap(), two);
+    }
+}

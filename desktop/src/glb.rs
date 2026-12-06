@@ -1,6 +1,7 @@
 //! Read-only, self-contained GLB preview. Keeps the exact imported bytes for export.
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use gltf::{mesh::Mode, texture::WrappingMode};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Write},
@@ -102,7 +103,8 @@ pub struct Scene {
     pub name: String,
     pub parts: Vec<Primitive>,
     pub materials: Vec<Material>,
-    pub images: Vec<image::RgbaImage>,
+    pub images: Vec<Arc<image::RgbaImage>>,
+    pub image_keys: Vec<[u8; 32]>,
     pub nodes: Vec<String>,
     pub triangles: usize,
     pub bones: usize,
@@ -112,7 +114,12 @@ pub struct Scene {
     pub source: std::path::PathBuf,
 }
 
+#[cfg(test)]
 pub fn load(path: &Path) -> Result<Scene, String> {
+    load_reusing(path, None)
+}
+
+pub fn load_reusing(path: &Path, reuse: Option<&Scene>) -> Result<Scene, String> {
     let source = fs::canonicalize(path).map_err(|e| format!("Cannot locate GLB: {e}"))?;
     let m = fs::metadata(&source).map_err(|e| format!("Cannot inspect GLB: {e}"))?;
     if !m.is_file() || m.len() > MAX_FILE {
@@ -127,11 +134,20 @@ pub fn load(path: &Path) -> Result<Scene, String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err("GLB exceeded the file size limit.".into());
     }
-    std::panic::catch_unwind(|| parse(source, bytes))
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
+#[cfg(test)]
 fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
+    parse_reusing(source, bytes, None)
+}
+
+fn parse_reusing(
+    source: std::path::PathBuf,
+    bytes: Vec<u8>,
+    reuse: Option<&Scene>,
+) -> Result<Scene, String> {
     let binary =
         gltf::binary::Glb::from_slice(&bytes).map_err(|e| format!("Invalid GLB container: {e}"))?;
     if binary.header.version != 2 || binary.header.length as usize != bytes.len() {
@@ -479,7 +495,8 @@ fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
     if tri_count == 0 || !min.is_finite() || !max.is_finite() || (max - min).max_element() < 1e-7 {
         return Err("GLB has no visible triangle geometry.".into());
     }
-    let mut images = Vec::new();
+    let mut images = Vec::<Arc<image::RgbaImage>>::new();
+    let mut image_keys = Vec::new();
     let mut texels = 0;
     for i in d.images() {
         let gltf::image::Source::View { view, mime_type } = i.source() else {
@@ -491,20 +508,46 @@ fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
             _ => return Err(format!("Unsupported GLB texture: {mime_type}")),
         };
         let range = view.offset()..view.offset() + view.length();
-        let mut reader = image::ImageReader::with_format(Cursor::new(&bin[range]), format);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
-        limits.max_alloc = Some(300 * 1024 * 1024);
-        reader.limits(limits);
-        let im = reader
-            .decode()
-            .map_err(|e| format!("Cannot decode GLB image: {e}"))?;
+        let data = &bin[range];
+        // Include encoding in the key: an invalid texture cannot borrow a previous decode.
+        let mut digest = Sha256::new();
+        digest.update(mime_type.as_bytes());
+        digest.update(data);
+        let key: [u8; 32] = digest.finalize().into();
+        let present = image_keys
+            .iter()
+            .position(|k| *k == key)
+            .map(|i| images[i].clone())
+            .or_else(|| {
+                reuse.and_then(|s| {
+                    s.image_keys
+                        .iter()
+                        .position(|k| *k == key)
+                        .map(|i| s.images[i].clone())
+                })
+            });
+        let im = if let Some(im) = present {
+            im
+        } else {
+            let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(300 * 1024 * 1024);
+            reader.limits(limits);
+            Arc::new(
+                reader
+                    .decode()
+                    .map_err(|e| format!("Cannot decode GLB image: {e}"))?
+                    .into_rgba8(),
+            )
+        };
         texels += u64::from(im.width()) * u64::from(im.height());
         if texels > MAX_TEXELS {
             return Err("GLB texture data exceeds the preview memory limit.".into());
         }
-        images.push(im.into_rgba8());
+        images.push(im);
+        image_keys.push(key);
     }
     let name = source
         .file_name()
@@ -516,6 +559,7 @@ fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
         parts,
         materials,
         images,
+        image_keys,
         nodes: names,
         triangles: tri_count,
         bones: joints.len(),
@@ -654,6 +698,7 @@ fn workshop_atelier_r16() {
                 zoom: 1.,
                 pan: Vec2::ZERO,
                 look: crate::raster::Look::Material,
+                frame: None,
             },
             768,
             640,

@@ -11,6 +11,8 @@ From the repository root:
 cargo run --locked --manifest-path desktop/Cargo.toml
 cargo run --locked --manifest-path desktop/Cargo.toml -- --review
 cargo run --locked --manifest-path desktop/Cargo.toml -- path/to/model.glb
+# Optional, isolated workspace (use an absolute path):
+cargo run --locked --manifest-path desktop/Cargo.toml -- --workspace /path/to/review
 ```
 
 On Linux the preview requires X11 and a Vulkan-capable renderer. Linux and
@@ -47,9 +49,21 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   self-contained triangle GLBs with UV0 and embedded PNG/JPEG, up to 384 MiB
   and 750,000 triangles with a decoded texture limit. No glTF external
   resources, compressed geometry, animation playback or rig editing.
-- **Export GLB copy** writes the exact loaded bytes to a new file without
-  overwriting either the source or an existing file. Orbit and display modes
-  do not change the model. Projects and version history are not connected.
+- The review workspace starts empty. The first valid GLB becomes **Current**.
+  The next is a **Candidate**. Switch between them in Versions to compare at
+  the same camera and scale. **Accept candidate** makes it current and keeps
+  the old current as **Previous**. **Keep current** dismisses the candidate
+  without changing current. **Restore previous** swaps the two accepted slots.
+  Pending candidates cannot be silently replaced by another import.
+- Files are copied into local content-addressed storage. Restarting opens the
+  saved current model and keeps any pending candidate. **Export current GLB**
+  copies the exact accepted bytes without replacing existing files. Originals
+  are never edited. There is no project migration, multi-model catalog,
+  detailed history browser, automatic file cleanup or agent integration yet.
+  Default review data: `$XDG_DATA_HOME/aetherflow-native/review` (or
+  `~/.local/share/aetherflow-native/review`) on Linux and
+  `%LOCALAPPDATA%/AetherFlowNative/Review` on Windows. Use another absolute
+  directory with `--workspace` for a disposable test or isolated review.
 - Read-only OBJ geometry import is still available (up to 25,000 triangles).
 - The Tools tab demonstrates the ANSI loading transition. Codex/MCP, workspace
   migration, versions, and non-demo production tabs are not connected.

@@ -18,6 +18,7 @@ pub struct View {
     pub zoom: f32,
     pub pan: Vec2,
     pub look: Look,
+    pub frame: Option<(Vec3, Vec3)>,
 }
 
 fn index(x: i32, n: i32, mode: WrappingMode) -> u32 {
@@ -286,8 +287,9 @@ pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
     let right = Vec3::new(cy, 0., -sy);
     let up = Vec3::new(-sy * sp, cp, -cy * sp);
     let face = right.cross(up).normalize_or_zero();
-    let center = (scene.min + scene.max) * 0.5;
-    let extent = scene.max - scene.min;
+    let (min, max) = view.frame.unwrap_or((scene.min, scene.max));
+    let center = (min + max) * 0.5;
+    let extent = max - min;
     let scale = (h as f32 * 0.91 / extent.y.max(1e-7))
         .min(w as f32 * 0.92 / Vec2::new(extent.x, extent.z).length().max(1e-7))
         * view.zoom;
@@ -399,6 +401,7 @@ mod tests {
                 material(Vec4::Z, Alpha::Opaque),
             ],
             images: vec![],
+            image_keys: vec![],
             nodes: vec![],
             triangles: 2,
             bones: 0,
@@ -413,6 +416,7 @@ mod tests {
             zoom: 1.,
             pan: Vec2::ZERO,
             look: Look::Material,
+            frame: None,
         };
         let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
         assert!(col[2] > col[0]);

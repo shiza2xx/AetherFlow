@@ -7,6 +7,7 @@ mod glb;
 mod mesh;
 mod model_surface;
 mod raster;
+mod workspace;
 
 use gpui::{
     App, Application, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
@@ -15,6 +16,7 @@ use gpui::{
 };
 use mesh::{Camera, Mesh};
 use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
+use workspace::{Review, Slot};
 
 const BG: u32 = 0x090909;
 const PANEL: u32 = 0x111111;
@@ -55,8 +57,14 @@ enum Tab {
 }
 enum Imported {
     Obj(Mesh),
-    Glb(glb::Scene),
+    Glb(Box<glb::Scene>, Review, Slot),
 }
+enum Decision {
+    Accept,
+    Keep,
+    Restore,
+}
+
 enum PathAction {
     Open,
     Export,
@@ -89,10 +97,25 @@ struct Studio {
     retired: Option<Entity<model_surface::ModelSurface>>,
     entry: Option<PathEntry>,
     entry_focus: FocusHandle,
+    workspace: Option<PathBuf>,
+    review_state: Review,
+    slot: Option<Slot>,
+    compare_frame: Option<(glam::Vec3, glam::Vec3)>,
+    cache: Vec<(String, Arc<glb::Scene>)>,
 }
 impl Studio {
-    fn new(path: Option<PathBuf>, direct: Option<(Page, Tab)>, cx: &mut Context<Self>) -> Self {
-        let is_demo = path.is_none();
+    fn new(
+        path: Option<PathBuf>,
+        direct: Option<(Page, Tab)>,
+        workspace: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (review_state, status) = match workspace.as_deref().map(Review::open) {
+            Some(Ok(state)) => (state, None),
+            Some(Err(e)) => (Review::default(), Some(e)),
+            None => (Review::default(), None),
+        };
+        let is_demo = path.is_none() && review_state.current.is_none();
         let (page, tab) = direct.unwrap_or((
             if is_demo {
                 Page::Dashboard
@@ -138,7 +161,7 @@ impl Studio {
             } else {
                 None
             },
-            status: None,
+            status,
             glb: None,
             surface: None,
             pitch: 0.06,
@@ -150,9 +173,16 @@ impl Studio {
             retired: None,
             entry: None,
             entry_focus: cx.focus_handle(),
+            workspace,
+            review_state,
+            slot: None,
+            compare_frame: None,
+            cache: Vec::new(),
         };
         if let Some(path) = path {
             this.load_path(path, cx);
+        } else if this.review_state.current.is_some() && tab == Tab::Review {
+            this.select(Slot::Current, cx);
         }
         this
     }
@@ -199,18 +229,36 @@ impl Studio {
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        self.entry = None;
         if !matches!(extension.as_str(), "glb" | "obj") {
             self.status = Some("Choose a local .glb or .obj model.".into());
             cx.notify();
             return;
         }
+        if extension == "glb" && self.review_state.candidate.is_some() {
+            self.status =
+                Some("Accept the pending candidate or keep Current before opening another.".into());
+            self.page = Page::Review;
+            cx.notify();
+            return;
+        }
         self.import_busy = true;
         self.status = Some("Reading model and textures…".into());
-        self.entry = None;
         cx.notify();
+        let root = self.workspace.clone();
+        let state = self.review_state.clone();
+        let reuse = self.glb.clone();
         let worker = cx.background_executor().spawn(async move {
             if extension == "glb" {
-                glb::load(&path).map(Imported::Glb)
+                let root = root.ok_or(
+                    "No default review workspace. Start with --workspace and a writable folder.",
+                )?;
+                let mut scene = glb::load_reusing(&path, reuse.as_deref())?;
+                let (state, slot) = state.stage(&root, &scene.name, &scene.bytes)?;
+                if let Some(rev) = state.get(slot) {
+                    scene.name = rev.name.clone();
+                }
+                Ok(Imported::Glb(Box::new(scene), state, slot))
             } else {
                 mesh::load_obj(&path).map(Imported::Obj)
             }
@@ -220,31 +268,159 @@ impl Studio {
             let _ = entity.update(cx, move |s, cx| {
                 s.import_busy = false;
                 match result {
-                    Ok(model) => {
+                    Ok(Imported::Glb(scene, state, slot)) => {
+                        s.review_state = state;
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.show_revision(slot, scene, cx);
+                    }
+                    Ok(Imported::Obj(obj)) => {
                         s.retired = s.surface.take();
+                        s.glb = None;
+                        s.slot = None;
+                        s.model = Arc::new(obj);
                         s.is_demo = false;
                         s.page = Page::Review;
                         s.camera = Camera::Front;
-                        s.tab = Tab::Review;
-                        s.angle = 0.35;
-                        s.pitch = 0.06;
-                        s.zoom = 1.;
-                        s.pan = glam::Vec2::ZERO;
-                        s.wire = false;
-                        s.look = raster::Look::Material;
                         s.status = None;
-                        match model {
-                            Imported::Obj(obj) => {
+                    }
+                    Err(e) => s.status = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_revision(&mut self, slot: Slot, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
+        if self.compare_frame.is_none() {
+            self.camera = Camera::Front;
+            self.compare_frame = Some((model.min, model.max));
+        }
+        if let Some(rev) = self.review_state.get(slot) {
+            self.cache.retain(|(id, _)| id != rev.id());
+            self.cache.push((rev.id().to_owned(), model.clone()));
+            while self.cache.len() > 2
+                || (self.cache.len() > 1 && Self::cache_size(&self.cache) > 2 * 1024 * 1024 * 1024)
+            {
+                self.cache.remove(0);
+            }
+        }
+        self.slot = Some(slot);
+        self.is_demo = false;
+        self.page = Page::Review;
+        self.tab = Tab::Review;
+        self.status = None;
+        self.drag = None;
+        if let Some(old) = self.surface.take() {
+            self.retired = Some(old);
+        }
+        self.glb = Some(model.clone());
+        let view = self.view();
+        self.surface = Some(cx.new(|_| model_surface::ModelSurface::new(model, view)));
+        cx.notify();
+    }
+
+    fn cache_size(cache: &[(String, Arc<glb::Scene>)]) -> usize {
+        let mut unique = std::collections::HashSet::new();
+        cache
+            .iter()
+            .map(|(_, m)| {
+                m.bytes.len()
+                    + m.images
+                        .iter()
+                        .filter(|im| unique.insert(Arc::as_ptr(im)))
+                        .map(|im| im.as_raw().len())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+
+    fn select(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        if self.import_busy || self.slot == Some(slot) {
+            return;
+        }
+        let Some(rev) = self.review_state.get(slot).cloned() else {
+            return;
+        };
+        if let Some((_, cached)) = self.cache.iter().find(|(id, _)| id == rev.id()) {
+            self.show_revision(slot, cached.clone(), cx);
+            return;
+        }
+        let Some(root) = self.workspace.clone() else {
+            return;
+        };
+        self.import_busy = true;
+        self.status = Some("Opening saved revision…".into());
+        cx.notify();
+        let reuse = self.glb.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut scene = glb::load_reusing(&rev.path(&root), reuse.as_deref())?;
+            if !rev.verify_data(&scene.bytes) {
+                return Err("Saved revision does not match the stored GLB.".into());
+            }
+            scene.name = rev.name;
+            Ok(Arc::new(scene))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                match result {
+                    Ok(scene) => s.show_revision(slot, scene, cx),
+                    Err(e) => {
+                        s.status = Some(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        if self.import_busy
+            || match decision {
+                Decision::Accept | Decision::Keep => self.slot != Some(Slot::Candidate),
+                Decision::Restore => {
+                    self.slot != Some(Slot::Previous) || self.review_state.candidate.is_some()
+                }
+            }
+        {
+            return;
+        }
+        let Some(root) = self.workspace.clone() else {
+            return;
+        };
+        let state = self.review_state.clone();
+        self.import_busy = true;
+        self.status = Some("Saving review decision…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let result = match decision {
+                Decision::Accept => state.accept(&root),
+                Decision::Keep => state.keep(&root),
+                Decision::Restore => state.restore(&root),
+            };
+            (decision, result)
+        });
+        cx.spawn(async move |entity, cx| {
+            let (decision, res) = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                match res {
+                    Ok(state) => {
+                        s.review_state = state;
+                        s.status = None;
+                        match decision {
+                            Decision::Accept | Decision::Restore => s.slot = Some(Slot::Current),
+                            Decision::Keep => {
+                                // The rejected GLB is still in storage, but no longer an active preview.
+                                s.slot = None;
+                                if let Some(old) = s.surface.take() {
+                                    s.retired = Some(old);
+                                }
                                 s.glb = None;
-                                s.model = Arc::new(obj);
-                            }
-                            Imported::Glb(scene) => {
-                                let scene = Arc::new(scene);
-                                let view = s.view();
-                                s.surface = Some(cx.new(|_| {
-                                    model_surface::ModelSurface::new(scene.clone(), view)
-                                }));
-                                s.glb = Some(scene);
+                                s.select(Slot::Current, cx);
                             }
                         }
                     }
@@ -257,20 +433,47 @@ impl Studio {
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.slot != Some(Slot::Current) {
+            return;
+        }
         let Some(m) = &self.glb else {
             return;
         };
-        let folder = m.source.parent().unwrap_or(std::path::Path::new("."));
-        let stem = m.source.file_stem().unwrap_or_default().to_string_lossy();
+        let folder = self
+            .workspace
+            .as_deref()
+            .unwrap_or_else(|| m.source.parent().unwrap_or(std::path::Path::new(".")));
+        let stem = std::path::Path::new(&m.name)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
         let response = cx.prompt_for_new_path(folder, Some(&format!("{stem}-copy.glb")));
         let bytes = m.bytes.clone();
+        let id = self
+            .review_state
+            .current
+            .as_ref()
+            .map(|r| r.id().to_owned());
         cx.spawn(async move |this, cx| match response.await {
             Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |s, cx| s.write_copy(bytes, path, cx));
+                let _ = this.update(cx, |s, cx| {
+                    if s.review_state.current.as_ref().map(|r| r.id()) == id.as_deref() {
+                        s.write_copy(bytes, path, cx);
+                    } else {
+                        s.status = Some(
+                            "Current changed. Export again to save the new current model.".into(),
+                        );
+                        cx.notify();
+                    }
+                });
             }
             Ok(Ok(None)) => {}
             _ => {
-                let _ = this.update(cx, |s, cx| s.show_path(PathAction::Export, cx));
+                let _ = this.update(cx, |s, cx| {
+                    if s.slot == Some(Slot::Current) {
+                        s.show_path(PathAction::Export, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -315,6 +518,7 @@ impl Studio {
             zoom: self.zoom,
             pan: self.pan,
             look: self.look,
+            frame: self.compare_frame,
         }
     }
 
@@ -438,7 +642,10 @@ impl Studio {
         match entry.action {
             PathAction::Open => self.load_path(path, cx),
             PathAction::Export => {
-                if let Some(glb) = &self.glb {
+                if !self.import_busy
+                    && self.slot == Some(Slot::Current)
+                    && let Some(glb) = &self.glb
+                {
                     self.write_copy(glb.bytes.clone(), path, cx);
                 }
             }
@@ -694,6 +901,80 @@ impl Studio {
             )),
         }
     }
+    fn versions(&self, cx: &mut Context<Self>) -> Div {
+        let mut p = panel().p_3().gap_2().child(title("Versions"));
+        if self.review_state.current.is_none() {
+            return p.child(small("Open a GLB to start."));
+        }
+        for (slot, label) in [
+            (Slot::Current, "Current"),
+            (Slot::Candidate, "Candidate"),
+            (Slot::Previous, "Previous"),
+        ] {
+            if let Some(rev) = self.review_state.get(slot) {
+                p = p.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(button(
+                            label,
+                            label,
+                            self.slot == Some(slot),
+                            cx,
+                            move |s, cx| s.select(slot, cx),
+                        ))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(rgb(MUTED))
+                                .child(rev.name.clone()),
+                        ),
+                );
+            }
+        }
+        p
+    }
+
+    fn decision_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let card = div().flex().flex_col().gap_2().mt_2();
+        match self.slot {
+            Some(Slot::Candidate) => Some(
+                card.child(title("Review candidate"))
+                    .child(small("Current stays unchanged until you accept."))
+                    .child(button(
+                        "accept-candidate",
+                        "Accept candidate",
+                        true,
+                        cx,
+                        |s, cx| s.decide(Decision::Accept, cx),
+                    ))
+                    .child(button(
+                        "keep-current",
+                        "Keep current",
+                        false,
+                        cx,
+                        |s, cx| s.decide(Decision::Keep, cx),
+                    )),
+            ),
+            Some(Slot::Previous) if self.review_state.candidate.is_none() => Some(
+                card.child(small("Previous version is saved."))
+                    .child(button(
+                        "restore-previous",
+                        "Restore previous",
+                        false,
+                        cx,
+                        |s, cx| s.decide(Decision::Restore, cx),
+                    )),
+            ),
+            Some(Slot::Current) if self.review_state.candidate.is_some() => {
+                Some(card.child(small("A candidate is waiting in Versions.")))
+            }
+            _ => None,
+        }
+    }
+
     fn review(&self, cx: &mut Context<Self>) -> Div {
         let scene = panel()
             .p_3()
@@ -735,13 +1016,7 @@ impl Studio {
             .flex_shrink_0()
             .gap_2()
             .child(scene)
-            .child(
-                panel()
-                    .p_3()
-                    .gap_2()
-                    .child(title("Versions"))
-                    .child(small("Not connected")),
-            );
+            .child(self.versions(cx));
         let mut controls = div().flex().flex_wrap().gap_1();
         for camera in [Camera::Front, Camera::Side, Camera::Back, Camera::Orbit] {
             controls = controls.child(button(
@@ -953,14 +1228,13 @@ impl Studio {
                                 m.images.len()
                             )))
                             .child(small(format!("{} bones / static preview", m.bones)))
-                            .child(button(
-                                "export-copy",
-                                "Export GLB copy",
-                                false,
-                                cx,
-                                |s, cx| s.export(cx),
-                            ))
+                            .children((self.slot == Some(Slot::Current)).then(|| {
+                                button("export-copy", "Export current GLB", false, cx, |s, cx| {
+                                    s.export(cx)
+                                })
+                            }))
                     }))
+                    .children(self.decision_controls(cx))
                     .into_any_element(),
             });
         div()
@@ -996,13 +1270,27 @@ impl Studio {
                             .gap_1()
                             .child(button(
                                 "review-import",
-                                "[+] Import model",
+                                if self.review_state.candidate.is_some() {
+                                    "[>] View candidate"
+                                } else if self.review_state.current.is_some() {
+                                    "[+] Open candidate"
+                                } else {
+                                    "[+] Import model"
+                                },
                                 false,
                                 cx,
-                                |s, cx| s.pick(cx),
+                                |s, cx| {
+                                    if s.review_state.candidate.is_some() {
+                                        s.select(Slot::Candidate, cx);
+                                    } else {
+                                        s.pick(cx);
+                                    }
+                                },
                             ))
-                            .child(button("path-import", "Open path", false, cx, |s, cx| {
-                                s.show_path(PathAction::Open, cx)
+                            .children(self.review_state.candidate.is_none().then(|| {
+                                button("path-import", "Open path", false, cx, |s, cx| {
+                                    s.show_path(PathAction::Open, cx)
+                                })
                             })),
                     ),
             )
@@ -1024,7 +1312,15 @@ impl Studio {
                     .child(small(if self.is_demo {
                         "DEMO GEOMETRY  /  no project loaded"
                     } else if self.glb.is_some() {
-                        "LOCAL GLB  /  read-only  /  source unmodified"
+                        match self.slot {
+                            Some(Slot::Candidate) => {
+                                "LOCAL GLB  /  candidate preview  /  current unchanged"
+                            }
+                            Some(Slot::Previous) => {
+                                "LOCAL GLB  /  previous revision  /  current unchanged"
+                            }
+                            _ => "LOCAL GLB  /  current revision  /  original file unchanged",
+                        }
                     } else {
                         "LOCAL OBJ  /  geometry only, source unmodified"
                     })),
@@ -1238,8 +1534,20 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let mut page = None;
     let mut path = None;
+    let mut workspace = workspace::default_root();
     while let Some(arg) = args.next() {
-        if arg == "--review" {
+        if arg == "--workspace" {
+            let Some(root) = args.next() else {
+                eprintln!("--workspace requires an absolute directory path");
+                return;
+            };
+            let root = PathBuf::from(root);
+            if !root.is_absolute() {
+                eprintln!("--workspace requires an absolute directory path");
+                return;
+            }
+            workspace = Some(root);
+        } else if arg == "--review" {
             page = Some((Page::Review, Tab::Review));
         } else if arg == "--tools" {
             page = Some((Page::Review, Tab::Tools));
@@ -1265,7 +1573,7 @@ fn main() {
                 window_min_size: Some(size(px(1040.), px(650.))),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Studio::new(path, page, cx)),
+            move |_, cx| cx.new(|cx| Studio::new(path, page, workspace, cx)),
         )
         .expect("open the native AetherFlow window");
         cx.activate(true);
