@@ -26,7 +26,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   the approved UI mockup by `tools/fit_ansi_scene.py`. The wordmark is fitted
   from shaded Obel Mono outlines at runtime. No source pixels or raster
   texture are loaded at runtime for either graphic.
-- Animated glyph gradient at the bottom of the window, outside the viewer.
+- Two-tone animated glyph gradient at the bottom of the window, outside the viewer.
   Settings can pause the ambient motion.
 - PNG and multi-resolution ICO in `assets/`, rendered from the ANSI grid
   sampled from the original AetherFlow dark icon. The ICO is configured as a

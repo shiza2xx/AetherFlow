@@ -1,4 +1,6 @@
-use gpui::{Bounds, Div, canvas, div, fill, point, prelude::*, px, relative, rgb, size};
+use gpui::{
+    Bounds, Div, Pixels, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, size,
+};
 use std::sync::OnceLock;
 use ttf_parser::{Face, OutlineBuilder, Tag};
 
@@ -134,42 +136,52 @@ fn scene_field(fields: &[Field], width: f32, height: f32) -> &Field {
         .unwrap_or(&fields[0])
 }
 
+fn paint_field(field: &Field, bounds: Bounds<Pixels>, window: &mut Window, right: bool, fit: bool) {
+    let dpi = window.scale_factor().max(0.5);
+    let origin_x = (f32::from(bounds.origin.x) * dpi).round();
+    let origin_y = (f32::from(bounds.origin.y) * dpi).round();
+    let width = (f32::from(bounds.size.width) * dpi).floor();
+    let height = (f32::from(bounds.size.height) * dpi).floor();
+    if width < 1. || height < 1. {
+        return;
+    }
+    let scale = (width / field.width as f32).min(height / field.height as f32);
+    let ratio = if fit || scale < 1. { scale } else { 1. };
+    let x_offset = if right {
+        (width - ratio * field.width as f32).round()
+    } else {
+        0.
+    };
+    let y_offset = ((height - ratio * field.height as f32) / 2.).floor();
+    let x = |n: u16| (origin_x + x_offset + (n as f32 * ratio).round()) / dpi;
+    let y = |n: u16| (origin_y + y_offset + (n as f32 * ratio).round()) / dpi;
+    for stroke in &field.strokes {
+        let (x1, x2, y1, y2) = (x(stroke.x1), x(stroke.x2), y(stroke.y), y(stroke.y + 1));
+        if x1 >= x2 || y1 >= y2 {
+            continue;
+        }
+        let gray = stroke.ink as u32 * 0x010101;
+        window.paint_quad(fill(
+            Bounds::new(point(px(x1), px(y1)), size(px(x2 - x1), px(y2 - y1))),
+            rgb(gray),
+        ));
+    }
+}
+
 fn pixel_canvas(fields: &'static [Field], right: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let dpi = window.scale_factor().max(0.5);
-            let origin_x = (f32::from(bounds.origin.x) * dpi).round();
-            let origin_y = (f32::from(bounds.origin.y) * dpi).round();
             let width = (f32::from(bounds.size.width) * dpi).floor();
             let height = (f32::from(bounds.size.height) * dpi).floor();
-            if width < 1. || height < 1. {
-                return;
-            }
-            let field = scene_field(fields, width, height);
-            let fit = (width / field.width as f32).min(height / field.height as f32);
-            // Prefer a layout natively authored in physical pixels. No
-            // interpolating, dropped columns, or lost vertical strokes.
-            let ratio = if right && fit >= 1. { 1. } else { fit };
-            let x_offset = if right {
-                (width - ratio * field.width as f32).round()
-            } else {
-                0.
-            };
-            let y_offset = ((height - ratio * field.height as f32) / 2.).floor();
-            let x = |n: u16| (origin_x + x_offset + (n as f32 * ratio).round()) / dpi;
-            let y = |n: u16| (origin_y + y_offset + (n as f32 * ratio).round()) / dpi;
-            for stroke in &field.strokes {
-                let (x1, x2, y1, y2) = (x(stroke.x1), x(stroke.x2), y(stroke.y), y(stroke.y + 1));
-                if x1 >= x2 || y1 >= y2 {
-                    continue;
-                }
-                let gray = stroke.ink as u32 * 0x010101;
-                window.paint_quad(fill(
-                    Bounds::new(point(px(x1), px(y1)), size(px(x2 - x1), px(y2 - y1))),
-                    rgb(gray),
-                ));
-            }
+            paint_field(
+                scene_field(fields, width, height),
+                bounds,
+                window,
+                right,
+                !right,
+            );
         },
     )
     .size_full()
@@ -263,6 +275,58 @@ const SIGN_H: usize = 42;
 const MICRO_W: usize = 3;
 const MICRO_H: usize = 6;
 
+struct MicroGlyph(Vec<usize>);
+fn fit_microglyph(
+    sample: &[f32; MICRO_W * MICRO_H],
+    atlas: &[MicroGlyph],
+) -> [u8; MICRO_W * MICRO_H] {
+    const STEP: f32 = 8.;
+    let mut ink = [0; MICRO_W * MICRO_H];
+    let mut best = None;
+    let mut gain = 0.0;
+    for g in atlas {
+        let n = g.0.len() as f32;
+        let dot = g.0.iter().map(|&i| sample[i]).sum::<f32>();
+        let tone = ((dot / n / STEP).round().clamp(0., 30.)) * STEP;
+        let score = 2. * tone * dot - tone * tone * n - 28. * n;
+        if score > gain {
+            gain = score;
+            best = Some((g, tone as u8));
+        }
+    }
+    let Some((g, a)) = best else {
+        return ink;
+    };
+    for &i in &g.0 {
+        ink[i] = a;
+    }
+    let mut accent = None;
+    let mut delta = 95.;
+    for g in atlas {
+        let n = g.0.len() as f32;
+        let mut sum = 0.;
+        let mut current_error = 0.;
+        let mut squares = 0.;
+        for &i in &g.0 {
+            sum += sample[i];
+            squares += sample[i] * sample[i];
+            current_error += (sample[i] - f32::from(ink[i])).powi(2);
+        }
+        let tone = ((sum / n / STEP).round().clamp(0., 30.)) * STEP;
+        let score = current_error - (squares - 2. * tone * sum + tone * tone * n) - 21. * n;
+        if score > delta {
+            delta = score;
+            accent = Some((g, tone as u8));
+        }
+    }
+    if let Some((g, a)) = accent {
+        for &i in &g.0 {
+            ink[i] = a;
+        }
+    }
+    ink
+}
+
 fn wordmark_field() -> Field {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/ObelMono-VF.ttf"));
     let mut font = Face::parse(bytes, 0).expect("bundled Obel Mono");
@@ -293,26 +357,29 @@ fn wordmark_field() -> Field {
             let edge = !original(fx - 1., fy - 1.);
             let right_edge = !original(fx + 1.1, fy + 1.4);
             let luminance = if original(fx, fy) {
-                203. - (fy / SIGN_H as f32) * 62. + if edge { 41. } else { 0. }
+                203. - (fy / SIGN_H as f32) * 62. + if edge { 48. } else { 0. }
                     - if right_edge { 22. } else { 0. }
             } else if original(fx - 1.6, fy - 1.6) {
                 66.
-            } else if original(fx - 3.1, fy - 3.1) {
-                39.
+            } else if original(fx - 2.8, fy - 2.8) {
+                34.
             } else {
                 0.
             };
             target[y * SIGN_W + x] = luminance;
         }
     }
-    let model: Vec<[bool; MICRO_W * MICRO_H]> = glyph_atlas()
+    let model: Vec<MicroGlyph> = glyph_atlas()
         .into_iter()
-        .map(|mask| {
-            std::array::from_fn(|i| {
-                let x = (i % MICRO_W) * CELL_W / MICRO_W;
-                let y = (i / MICRO_W) * CELL_H / MICRO_H;
-                mask[y] & (1 << (CELL_W - x - 1)) != 0
-            })
+        .filter_map(|mask| {
+            let points: Vec<_> = (0..MICRO_W * MICRO_H)
+                .filter(|i| {
+                    let x = (i % MICRO_W) * CELL_W / MICRO_W;
+                    let y = (i / MICRO_W) * CELL_H / MICRO_H;
+                    mask[y] & (1 << (CELL_W - x - 1)) != 0
+                })
+                .collect();
+            (!points.is_empty()).then_some(MicroGlyph(points))
         })
         .collect();
     let mut ink = vec![0; SIGN_W * SIGN_H];
@@ -320,33 +387,10 @@ fn wordmark_field() -> Field {
         for cx in 0..SIGN_W / MICRO_W {
             let offset =
                 |i: usize| (cy * MICRO_H + i / MICRO_W) * SIGN_W + cx * MICRO_W + i % MICRO_W;
-            let mut gain = 0.;
-            let mut best = None;
-            for m in &model {
-                let n = m.iter().filter(|b| **b).count() as f32;
-                if n == 0. {
-                    continue;
-                }
-                let dot = m
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| **b)
-                    .map(|(i, _)| target[offset(i)])
-                    .sum::<f32>();
-                let grade = (dot / (n * 17.)).round().clamp(0., 14.);
-                let a = grade * 17.;
-                let g = 2. * a * dot - a * a * n - 35. * n;
-                if g > gain {
-                    gain = g;
-                    best = Some((m, a as u8));
-                }
-            }
-            if let Some((m, a)) = best {
-                for (i, p) in m.iter().enumerate() {
-                    if *p {
-                        ink[offset(i)] = a;
-                    }
-                }
+            let sample = std::array::from_fn(|i| target[offset(i)]);
+            let tile = fit_microglyph(&sample, &model);
+            for (i, tone) in tile.into_iter().enumerate() {
+                ink[offset(i)] = tone;
             }
         }
     }
@@ -398,5 +442,135 @@ mod tests {
         assert_eq!((f.width, f.height), (162, 42));
         assert!(f.strokes.iter().any(|r| r.ink > 190));
         assert!(f.strokes.iter().any(|r| r.ink < 90));
+    }
+}
+
+const WAVE_GLYPHS: [[u8; CELL_H]; 8] = [
+    [
+        0b00000, 0b00000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000,
+    ], // dot
+    [
+        0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
+    ], // colon
+    [
+        0b00000, 0b00100, 0b00100, 0b01110, 0b00100, 0b00000, 0b00000,
+    ], // plus
+    [
+        0b00010, 0b00010, 0b00010, 0b00100, 0b00100, 0b01000, 0b00000,
+    ], // slash
+    [
+        0b00000, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110, 0b00000,
+    ], // bracket
+    [
+        0b00000, 0b01010, 0b01010, 0b01010, 0b01010, 0b00100, 0b00000,
+    ], // vee
+    [
+        0b01010, 0b01010, 0b01110, 0b01010, 0b01010, 0b01010, 0b00000,
+    ], // h
+    [
+        0b00100, 0b01010, 0b01010, 0b01010, 0b01010, 0b00100, 0b00000,
+    ], // o
+];
+const WAVE_EDGE: [[u8; CELL_H]; 3] = [
+    [0, 0b00100, 0b00100, 0, 0, 0, 0],
+    [0, 0b01000, 0b01000, 0b01000, 0, 0, 0],
+    [0, 0, 0b00010, 0b00010, 0b00010, 0, 0],
+];
+
+fn wave_pixels(width: usize, height: usize, phase: f32) -> Field {
+    let width = width.clamp(1, 7680);
+    let height = height.clamp(1, 160);
+    let mut ink = vec![0u8; width * height];
+    for col in 0..width.div_ceil(CELL_W) {
+        let x = (col * CELL_W) as f32 / width as f32;
+        let t = x * std::f32::consts::TAU;
+        let high = 0.43 + 0.20 * (t * 1.72 - phase).sin() + 0.12 * (t * 0.68 + phase).sin();
+        let low = 0.70 + 0.18 * (t * 2.15 + phase + 0.4).sin();
+        for row in 0..height.div_ceil(CELL_H) {
+            let mut k =
+                (col as u32).wrapping_mul(0x9E3779B9) ^ (row as u32).wrapping_mul(0x85EBCA6B);
+            k = (k ^ (k >> 16)).wrapping_mul(0x7FEB352D);
+            k ^= k >> 15;
+            let glyph = &WAVE_GLYPHS[(k % 8) as usize];
+            let accent = &WAVE_EDGE[((k >> 8) % 3) as usize];
+            for gy in 0..CELL_H {
+                let py = row * CELL_H + gy;
+                if py >= height {
+                    break;
+                }
+                let y = (py as f32 + 0.5) / height as f32;
+                let upper = ((1. - (y - high).abs() / 0.26).max(0.)).powf(1.7);
+                let lower = ((1. - (y - low).abs() / 0.23).max(0.)).powf(1.6);
+                let crest = ((1. - ((y - high + 0.06).abs() / 0.098)).max(0.)).powf(1.2);
+                let light = (0.62 + 0.38 * (t * 0.9 - phase).cos().abs()).clamp(0., 1.);
+                let haze = (y * 5.).clamp(0., 1.);
+                let body = (upper * 95. + lower * 51.) * light * haze;
+                let edge = (body + crest * 58. * light * haze).min(157.);
+                let shade = |v: f32| -> u8 {
+                    if v < 9. {
+                        0
+                    } else {
+                        (10. + (v / 7.).round() * 7.) as u8
+                    }
+                };
+                let base = shade(body);
+                let edge = shade(edge);
+                for gx in 0..CELL_W {
+                    let px = col * CELL_W + gx;
+                    if px >= width {
+                        break;
+                    }
+                    let b = 1 << (CELL_W - gx - 1);
+                    ink[py * width + px] = if accent[gy] & b != 0 && crest > 0.10 {
+                        edge
+                    } else if glyph[gy] & b != 0 {
+                        base
+                    } else {
+                        0
+                    };
+                }
+            }
+        }
+    }
+    Field::from_ink(width, height, &ink)
+}
+
+pub fn wave_canvas(phase: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let dpi = window.scale_factor().max(0.5);
+            let w = (f32::from(bounds.size.width) * dpi).floor() as usize;
+            let h = (f32::from(bounds.size.height) * dpi).floor() as usize;
+            if w == 0 || h == 0 {
+                return;
+            }
+            let field = wave_pixels(w, h, phase);
+            paint_field(&field, bounds, window, false, false);
+        },
+    )
+    .size_full()
+}
+
+#[cfg(test)]
+mod gradient_checks {
+    use super::*;
+    #[test]
+    fn wave_moves_and_uses_subtle_two_tone_ink() {
+        let a = wave_pixels(1100, 53, 0.);
+        let b = wave_pixels(1100, 53, 1.3);
+        assert!(a.strokes.len() > 1000);
+        assert_ne!(
+            a.strokes
+                .iter()
+                .map(|r| (r.x1, r.y, r.ink))
+                .collect::<Vec<_>>(),
+            b.strokes
+                .iter()
+                .map(|r| (r.x1, r.y, r.ink))
+                .collect::<Vec<_>>()
+        );
+        assert!(a.strokes.iter().all(|r| r.ink <= 171));
+        assert!(a.strokes.iter().any(|r| r.ink >= 130));
     }
 }
