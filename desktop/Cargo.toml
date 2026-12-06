@@ -1,0 +1,26 @@
+[package]
+name = "aetherflow-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
+
+[build-dependencies]
+woff2-patched = "=0.4.0"
+
+# GPUI 0.2.2 pulls xattr 0.2.3 via zed-async-tar. The old crate uses the
+# alias libc removed on Linux. Keep the compatibility patch reproducible.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

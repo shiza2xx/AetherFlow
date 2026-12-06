@@ -1,0 +1,34 @@
+# AetherFlow Desktop preview (native)
+
+A parallel Rust + GPUI prototype. It does not replace the Electron application
+in `app/`, read its settings, write its database, or register integrations.
+
+## Run
+
+From the repository root:
+
+```sh
+cargo run --locked --manifest-path desktop/Cargo.toml
+cargo run --locked --manifest-path desktop/Cargo.toml -- --review
+cargo run --locked --manifest-path desktop/Cargo.toml -- path/to/model.obj
+```
+
+On Linux the preview requires X11 and a Vulkan-capable renderer. Linux and
+Windows are the only configured targets. It uses the original Obel Mono font;
+the build script decodes the existing WOFF2 to OpenType for GPUI. See the font
+license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
+
+## Preview scope
+
+- Monochrome dashboard, persistent sidebar, animated ANSI castle, pause toggle.
+- Model Review with one built-in 3D gate, front/side/back and stepped orbit,
+  clay and wire displays. The native canvas draws projected triangles.
+- Read-only local OBJ import (geometry only, up to 25,000 triangles; polygon
+  faces use fan triangulation). No GLB, materials, rig or production renderer yet.
+- The Tools tab demonstrates the ANSI loading transition. Codex/MCP, workspace
+  migration, versions, and non-demo production tabs are not connected.
+
+`cargo test --locked --manifest-path desktop/Cargo.toml` runs the mesh parser
+and projection checks, not the original application or Unity. The vendored
+xattr compatibility fix maps Linux/Android's missing old ENOATTR alias to
+ENODATA for the GPUI dependency; it leaves other OS behavior unchanged.
