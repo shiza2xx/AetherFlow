@@ -10,7 +10,7 @@ From the repository root:
 ```sh
 cargo run --locked --manifest-path desktop/Cargo.toml
 cargo run --locked --manifest-path desktop/Cargo.toml -- --review
-cargo run --locked --manifest-path desktop/Cargo.toml -- path/to/model.obj
+cargo run --locked --manifest-path desktop/Cargo.toml -- path/to/model.glb
 ```
 
 On Linux the preview requires X11 and a Vulkan-capable renderer. Linux and
@@ -31,14 +31,33 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - PNG and multi-resolution ICO in `assets/`, rendered from the ANSI grid
   sampled from the original AetherFlow dark icon. The ICO is configured as a
   resource for Windows-native builds.
-- Model Review with one built-in 3D gate, front/side/back and stepped orbit,
-  clay and wire displays. The native canvas draws projected triangles.
-- Read-only local OBJ import (geometry only, up to 25,000 triangles; polygon
-  faces use fan triangulation). No GLB, materials, rig or production renderer yet.
+- Model Review opens a self-contained glTF 2.0 binary (`.glb`) using
+  **Import model**, file drop, **Open path** or the startup path argument.
+  The Linux system picker uses the desktop portal; the in-app path field is a
+  fallback on desktops without that portal.
+- GLB preview shows the default scene and initial skin/morph state. Front,
+  Side and Back are orthographic. Drag to orbit, Shift-drag to pan and scroll
+  to zoom. Fit returns to the default framing. Material, Clay and Wire share
+  depth testing. The software renderer works off the UI thread, uses a reduced
+  render size during drag, and refines the image when drag ends.
+- The material preview uses glTF core base color, roughness/metallic,
+  normal/occlusion/emissive textures, and opaque, cutout and sorted blend
+  modes. Lighting is approximate; this is not a match for Blender's lighting,
+  glTF material extensions or complex transparency. This slice supports
+  self-contained triangle GLBs with UV0 and embedded PNG/JPEG, up to 384 MiB
+  and 750,000 triangles with a decoded texture limit. No glTF external
+  resources, compressed geometry, animation playback or rig editing.
+- **Export GLB copy** writes the exact loaded bytes to a new file without
+  overwriting either the source or an existing file. Orbit and display modes
+  do not change the model. Projects and version history are not connected.
+- Read-only OBJ geometry import is still available (up to 25,000 triangles).
 - The Tools tab demonstrates the ANSI loading transition. Codex/MCP, workspace
   migration, versions, and non-demo production tabs are not connected.
 
-`cargo test --locked --manifest-path desktop/Cargo.toml` runs the mesh parser
-and projection checks, not the original application or Unity. The vendored
+`cargo test --locked --manifest-path desktop/Cargo.toml` runs parser, sparse
+accessor, rendering and non-overwriting export tests, not the old app or Unity.
+The private Atelier R16 asset is not in this repository. An optional integration
+test can use a local copy set in `AETHERFLOW_ATELIER_R16`:
+`cargo test --locked --manifest-path desktop/Cargo.toml workshop_atelier_r16 -- --ignored --nocapture`. The vendored
 xattr compatibility fix maps Linux/Android's missing old ENOATTR alias to
 ENODATA for the GPUI dependency; it leaves other OS behavior unchanged.

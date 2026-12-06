@@ -6,6 +6,9 @@ publish = false
 license = "MIT"
 
 [dependencies]
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names"] }
+glam = "=0.30.10"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 ttf-parser = { version = "=0.25.1", features = ["variable-fonts"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -30,3 +33,18 @@ embed-resource = "=3.0.12"
 # alias libc removed on Linux. Keep the compatibility patch reproducible.
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
+
+[profile.dev.package.aetherflow-desktop]
+opt-level = 2
+
+# Keep debug builds responsive on multi-megapixel embedded maps.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2

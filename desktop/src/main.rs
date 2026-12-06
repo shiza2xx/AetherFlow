@@ -3,12 +3,15 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod glb;
 mod mesh;
+mod model_surface;
+mod raster;
 
 use gpui::{
-    App, Application, Bounds, Context, Div, Entity, FontWeight, PathBuilder, PathPromptOptions,
-    SharedString, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px,
-    relative, rgb, rgba, size,
+    App, Application, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
+    MouseButton, PathBuilder, PathPromptOptions, Pixels, Point, ScrollDelta, SharedString, Window,
+    WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use mesh::{Camera, Mesh};
 use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
@@ -50,6 +53,19 @@ enum Tab {
     Codex,
     Tools,
 }
+enum Imported {
+    Obj(Mesh),
+    Glb(glb::Scene),
+}
+enum PathAction {
+    Open,
+    Export,
+}
+struct PathEntry {
+    action: PathAction,
+    value: String,
+}
+
 struct Studio {
     page: Page,
     camera: Camera,
@@ -62,15 +78,21 @@ struct Studio {
     animate: bool,
     loading: Option<usize>,
     status: Option<String>,
+    glb: Option<Arc<glb::Scene>>,
+    surface: Option<Entity<model_surface::ModelSurface>>,
+    pitch: f32,
+    zoom: f32,
+    pan: glam::Vec2,
+    look: raster::Look,
+    drag: Option<Point<Pixels>>,
+    import_busy: bool,
+    retired: Option<Entity<model_surface::ModelSurface>>,
+    entry: Option<PathEntry>,
+    entry_focus: FocusHandle,
 }
 impl Studio {
-    fn new(
-        model: Option<Mesh>,
-        status: Option<String>,
-        direct: Option<(Page, Tab)>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let is_demo = model.is_none();
+    fn new(path: Option<PathBuf>, direct: Option<(Page, Tab)>, cx: &mut Context<Self>) -> Self {
+        let is_demo = path.is_none();
         let (page, tab) = direct.unwrap_or((
             if is_demo {
                 Page::Dashboard
@@ -101,12 +123,12 @@ impl Studio {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             page,
             camera: Camera::Orbit,
             tab,
-            model: Arc::new(model.unwrap_or_else(mesh::demo_arch)),
-            is_demo,
+            model: Arc::new(mesh::demo_arch()),
+            is_demo: true,
             wire: false,
             angle: 0.35,
             waves: cx.new(ansi::Waves::new),
@@ -116,40 +138,313 @@ impl Studio {
             } else {
                 None
             },
-            status,
+            status: None,
+            glb: None,
+            surface: None,
+            pitch: 0.06,
+            zoom: 1.,
+            pan: glam::Vec2::ZERO,
+            look: raster::Look::Material,
+            drag: None,
+            import_busy: false,
+            retired: None,
+            entry: None,
+            entry_focus: cx.focus_handle(),
+        };
+        if let Some(path) = path {
+            this.load_path(path, cx);
         }
+        this
     }
+
     fn pick(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy {
+            return;
+        }
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a local Wavefront OBJ".into()),
+            prompt: Some("Open model (.glb or .obj)".into()),
         });
-        let worker = cx.background_executor().clone();
-        cx.spawn(async move |this,cx|{
-            let path=match response.await {
-                Ok(Ok(Some(paths)))=>paths.into_iter().next(),
-                Ok(Ok(None))=>None,
-                _=>{
-                    let _=this.update(cx,|s,cx|{
-                        s.status=Some("File picker unavailable. You can also pass an OBJ path when starting the app.".into());
-                        cx.notify();
-                    });
-                    return;
+        cx.spawn(async move |entity, cx| match response.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = entity.update(cx, |s, cx| s.load_path(path, cx));
                 }
-            };
-            let Some(path)=path else{return;};
-            let result=worker.spawn(async move{mesh::load_obj(&path)}).await;
-            let _=this.update(cx,|s,cx|{
-                match result{
-                    Ok(model)=>{s.model=Arc::new(model);s.is_demo=false;s.page=Page::Review;s.camera=Camera::Orbit;s.status=None;}
-                    Err(e)=>s.status=Some(e),
+            }
+            Ok(Ok(None)) => {}
+            _ => {
+                let _ = entity.update(cx, |s, cx| s.show_path(PathAction::Open, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn show_path(&mut self, action: PathAction, cx: &mut Context<Self>) {
+        self.entry = Some(PathEntry {
+            action,
+            value: String::new(),
+        });
+        self.status = None;
+        cx.notify();
+    }
+
+    fn load_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.import_busy {
+            return;
+        }
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(extension.as_str(), "glb" | "obj") {
+            self.status = Some("Choose a local .glb or .obj model.".into());
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Reading model and textures…".into());
+        self.entry = None;
+        cx.notify();
+        let worker = cx.background_executor().spawn(async move {
+            if extension == "glb" {
+                glb::load(&path).map(Imported::Glb)
+            } else {
+                mesh::load_obj(&path).map(Imported::Obj)
+            }
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = worker.await;
+            let _ = entity.update(cx, move |s, cx| {
+                s.import_busy = false;
+                match result {
+                    Ok(model) => {
+                        s.retired = s.surface.take();
+                        s.is_demo = false;
+                        s.page = Page::Review;
+                        s.camera = Camera::Front;
+                        s.tab = Tab::Review;
+                        s.angle = 0.35;
+                        s.pitch = 0.06;
+                        s.zoom = 1.;
+                        s.pan = glam::Vec2::ZERO;
+                        s.wire = false;
+                        s.look = raster::Look::Material;
+                        s.status = None;
+                        match model {
+                            Imported::Obj(obj) => {
+                                s.glb = None;
+                                s.model = Arc::new(obj);
+                            }
+                            Imported::Glb(scene) => {
+                                let scene = Arc::new(scene);
+                                let view = s.view();
+                                s.surface = Some(cx.new(|_| {
+                                    model_surface::ModelSurface::new(scene.clone(), view)
+                                }));
+                                s.glb = Some(scene);
+                            }
+                        }
+                    }
+                    Err(e) => s.status = Some(e),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = &self.glb else {
+            return;
+        };
+        let folder = m.source.parent().unwrap_or(std::path::Path::new("."));
+        let stem = m.source.file_stem().unwrap_or_default().to_string_lossy();
+        let response = cx.prompt_for_new_path(folder, Some(&format!("{stem}-copy.glb")));
+        let bytes = m.bytes.clone();
+        cx.spawn(async move |this, cx| match response.await {
+            Ok(Ok(Some(path))) => {
+                let _ = this.update(cx, |s, cx| s.write_copy(bytes, path, cx));
+            }
+            Ok(Ok(None)) => {}
+            _ => {
+                let _ = this.update(cx, |s, cx| s.show_path(PathAction::Export, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn write_copy(&mut self, bytes: Arc<Vec<u8>>, path: PathBuf, cx: &mut Context<Self>) {
+        self.entry = None;
+        self.status = Some("Writing GLB copy…".into());
+        cx.notify();
+        let worker = cx.background_executor().spawn(async move {
+            glb::export_copy(&bytes, &path).map(|_| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, move |s, cx| {
+                s.status = Some(
+                    result
+                        .map(|name| format!("Exported: {name}"))
+                        .unwrap_or_else(|e| e),
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn view(&self) -> raster::View {
+        let (yaw, pitch) = match self.camera {
+            Camera::Front => (0., 0.),
+            Camera::Side => (std::f32::consts::FRAC_PI_2, 0.),
+            Camera::Back => (std::f32::consts::PI, 0.),
+            Camera::Orbit => (self.angle, self.pitch),
+        };
+        raster::View {
+            yaw,
+            pitch,
+            zoom: self.zoom,
+            pan: self.pan,
+            look: self.look,
+        }
+    }
+
+    fn adjust(&self, cx: &mut Context<Self>) {
+        if let Some(surface) = &self.surface {
+            surface.update(cx, |s, cx| s.set_view(self.view(), self.drag.is_some(), cx));
+        }
+        cx.notify();
+    }
+
+    fn path_entry(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let entry = self.entry.as_ref()?;
+        let label = match entry.action {
+            PathAction::Open => "Open local model",
+            PathAction::Export => "Export GLB copy",
+        };
+        Some(
+            panel()
+                .p_3()
+                .gap_2()
+                .child(title(label))
+                .child(small(
+                    "Paste a full file path. Enter confirms; Esc cancels.",
+                ))
+                .child(
+                    div()
+                        .id("path-entry")
+                        .track_focus(&self.entry_focus)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, _| w.focus(&s.entry_focus)),
+                        )
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(rgb(0xbababa))
+                        .overflow_hidden()
+                        .child(if entry.value.is_empty() {
+                            "Path…".to_string()
+                        } else {
+                            entry
+                                .value
+                                .chars()
+                                .rev()
+                                .take(100)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect()
+                        })
+                        .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                            if e.keystroke.key == "enter" {
+                                s.submit_path(cx);
+                                return;
+                            }
+                            if e.keystroke.key == "escape" {
+                                s.entry = None;
+                                cx.notify();
+                                return;
+                            }
+                            let Some(entry) = s.entry.as_mut() else {
+                                return;
+                            };
+                            let key = &e.keystroke;
+                            let ctrl = key.modifiers.control || key.modifiers.platform;
+                            if ctrl && key.key == "v" {
+                                if let Some(val) = cx.read_from_clipboard().and_then(|x| x.text()) {
+                                    entry.value = val.trim().to_owned();
+                                }
+                            } else if key.key == "backspace" {
+                                entry.value.pop();
+                            } else if !ctrl && !key.modifiers.alt {
+                                if let Some(ch) = key.key_char.as_ref() {
+                                    entry.value.push_str(ch);
+                                } else if key.key == "space" {
+                                    entry.value.push(' ');
+                                }
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("paste-path", "Paste path", false, cx, |s, cx| {
+                            let text = cx.read_from_clipboard().and_then(|item| item.text());
+                            match (s.entry.as_mut(), text) {
+                                (Some(entry), Some(path)) => {
+                                    entry.value = path.trim().to_owned();
+                                    s.status = None;
+                                }
+                                (_, None) => s.status = Some("Clipboard has no text path.".into()),
+                                _ => {}
+                            }
+                            cx.notify();
+                        }))
+                        .child(button("submit-path", "Confirm", true, cx, |s, cx| {
+                            s.submit_path(cx)
+                        }))
+                        .child(button("cancel-path", "Cancel", false, cx, |s, cx| {
+                            s.entry = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    fn submit_path(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry.take() else {
+            return;
+        };
+        let path = PathBuf::from(entry.value.trim().trim_matches('"'));
+        if !path.is_absolute() {
+            self.entry = Some(entry);
+            self.status = Some("Enter an absolute file path.".into());
+            cx.notify();
+            return;
+        }
+        match entry.action {
+            PathAction::Open => self.load_path(path, cx),
+            PathAction::Export => {
+                if let Some(glb) = &self.glb {
+                    self.write_copy(glb.bytes.clone(), path, cx);
+                }
+            }
+        }
+    }
+
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         if page != Page::Review {
@@ -272,7 +567,7 @@ impl Studio {
             .child(small("LOCAL WORKSPACE / BUILD 0.1.0"))
             .child(div().mt_2().flex().child(button(
                 "dashboard-import",
-                "[+] Import OBJ",
+                "[+] Import model",
                 false,
                 cx,
                 |s, cx| s.pick(cx),
@@ -378,11 +673,11 @@ impl Studio {
                 )),
             Page::Assets => d
                 .child(small(
-                    "The early viewer opens local OBJ geometry. It does not import old projects.",
+                    "Open a local GLB or OBJ. Project migration is not connected.",
                 ))
                 .child(button(
                     "local-model",
-                    "[+] Import OBJ",
+                    "[+] Import model",
                     false,
                     cx,
                     |s, cx| s.pick(cx),
@@ -408,10 +703,31 @@ impl Studio {
             .child(div().text_size(px(12.)).child(if self.is_demo {
                 "▾  Ruined Gate"
             } else {
-                "▾  Imported mesh"
+                "▾  Imported model"
             }))
             .children(self.is_demo.then(|| small("   Stone / arch / pillars")))
-            .child(small(format!("{} triangles", self.model.tris.len())));
+            .child(small(format!(
+                "{} triangles",
+                self.glb
+                    .as_ref()
+                    .map_or(self.model.tris.len(), |m| m.triangles)
+            )))
+            .children(self.glb.as_ref().map(|m| {
+                div()
+                    .id("mesh-list")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .children(m.nodes.iter().map(|n| {
+                        div()
+                            .text_size(px(11.))
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(n.replace('_', " "))
+                    }))
+            }));
         let inner = div()
             .flex()
             .flex_col()
@@ -435,31 +751,51 @@ impl Studio {
                 cx,
                 move |s, cx| {
                     s.camera = camera;
-                    cx.notify();
+                    s.pan = glam::Vec2::ZERO;
+                    s.adjust(cx);
                 },
             ));
         }
-        controls = controls
-            .child(button("orbit-left", "←", false, cx, |s, cx| {
-                s.camera = Camera::Orbit;
-                s.angle -= 0.26;
-                cx.notify();
-            }))
-            .child(button("orbit-right", "→", false, cx, |s, cx| {
-                s.camera = Camera::Orbit;
-                s.angle += 0.26;
-                cx.notify();
-            }))
-            .child(button(
-                "wire",
-                if self.wire { "Wire" } else { "Clay" },
-                false,
-                cx,
-                |s, cx| {
-                    s.wire = !s.wire;
-                    cx.notify();
-                },
-            ));
+        if self.glb.is_some() {
+            for (look, label) in [
+                (raster::Look::Material, "Material"),
+                (raster::Look::Clay, "Clay"),
+                (raster::Look::Wire, "Wire"),
+            ] {
+                controls =
+                    controls.child(button(label, label, self.look == look, cx, move |s, cx| {
+                        s.look = look;
+                        s.adjust(cx);
+                    }));
+            }
+            controls = controls.child(button("fit-view", "Fit", false, cx, |s, cx| {
+                s.zoom = 1.;
+                s.pan = glam::Vec2::ZERO;
+                s.adjust(cx);
+            }));
+        } else {
+            controls = controls
+                .child(button("orbit-left", "←", false, cx, |s, cx| {
+                    s.camera = Camera::Orbit;
+                    s.angle -= 0.26;
+                    s.adjust(cx);
+                }))
+                .child(button("orbit-right", "→", false, cx, |s, cx| {
+                    s.camera = Camera::Orbit;
+                    s.angle += 0.26;
+                    s.adjust(cx);
+                }))
+                .child(button(
+                    "wire",
+                    if self.wire { "Wire" } else { "Clay" },
+                    false,
+                    cx,
+                    |s, cx| {
+                        s.wire = !s.wire;
+                        s.adjust(cx);
+                    },
+                ));
+        }
         let viewer = panel()
             .flex_1()
             .min_w_0()
@@ -474,13 +810,76 @@ impl Studio {
                     .min_h_0()
                     .bg(rgb(0x171717))
                     .overflow_hidden()
-                    .child(viewport(
-                        self.model.clone(),
-                        self.camera,
-                        self.angle,
-                        self.wire,
-                        true,
-                    )),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
+                            if s.glb.is_some() {
+                                s.drag = Some(e.position);
+                                s.adjust(cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            if s.drag.take().is_some() {
+                                s.adjust(cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            if s.drag.take().is_some() {
+                                s.adjust(cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, _, cx| {
+                        if !e.dragging() {
+                            if s.drag.take().is_some() {
+                                s.adjust(cx);
+                            }
+                            return;
+                        }
+                        let Some(last) = s.drag.replace(e.position) else {
+                            return;
+                        };
+                        if s.glb.is_none() {
+                            return;
+                        }
+                        let d = e.position - last;
+                        if e.modifiers.shift {
+                            s.pan = (s.pan
+                                + glam::Vec2::new(f32::from(d.x), f32::from(d.y)) * 0.002)
+                                .clamp(glam::Vec2::splat(-3.), glam::Vec2::splat(3.));
+                        } else {
+                            let view = s.view();
+                            s.camera = Camera::Orbit;
+                            s.angle = (view.yaw - f32::from(d.x) * 0.010)
+                                .rem_euclid(std::f32::consts::TAU);
+                            s.pitch = (view.pitch + f32::from(d.y) * 0.009).clamp(-1.45, 1.45);
+                        }
+                        s.adjust(cx);
+                    }))
+                    .on_scroll_wheel(cx.listener(|s, e: &gpui::ScrollWheelEvent, _, cx| {
+                        if s.glb.is_none() {
+                            return;
+                        }
+                        let delta = match e.delta {
+                            ScrollDelta::Pixels(p) => f32::from(p.y) * 0.006,
+                            ScrollDelta::Lines(p) => p.y * 0.16,
+                        };
+                        s.zoom = (s.zoom * delta.clamp(-2., 2.).exp()).clamp(0.35, 7.);
+                        s.adjust(cx);
+                    }))
+                    .child(match &self.surface {
+                        Some(m) => m.clone().into_any_element(),
+                        None => {
+                            viewport(self.model.clone(), self.camera, self.angle, self.wire, true)
+                                .into_any_element()
+                        }
+                    }),
             );
         let mut tabs = div().flex().gap_1();
         for (tab, label) in [
@@ -494,16 +893,75 @@ impl Studio {
                 cx.notify();
             }));
         }
-        let dock=panel().w(px(239.)).flex_shrink_0().p_2().gap_3().child(tabs)
-            .child(match (self.tab,self.loading) {
-                (Tab::Tools,Some(tick))=>div().id("ansi-loading").p_2().pt_6().text_size(px(12.))
-                    .child(div().text_color(rgb(0xc3c3c3)).child(ansi_loader(12-tick)))
-                    .child(div().mt_3().text_color(rgb(MUTED)).child("Loading preview…")).into_any_element(),
-                (Tab::Tools,None)=>div().flex().flex_col().gap_2().p_2().child(title("Tools"))
-                    .child(small("Local preview only. MCP is not connected.")).into_any_element(),
-                (Tab::Codex,_)=>div().p_2().child(small("Codex integration is not connected in this build.")).into_any_element(),
-                _=>div().flex().flex_col().gap_2().p_2().child(title("Read-only review"))
-                    .child(small("Use Front, Side and Back for orthographic views. Switch to Wire to inspect triangles.")).into_any_element(),
+        let dock = panel()
+            .w(px(239.))
+            .flex_shrink_0()
+            .p_2()
+            .gap_3()
+            .child(tabs)
+            .child(match (self.tab, self.loading) {
+                (Tab::Tools, Some(tick)) => div()
+                    .id("ansi-loading")
+                    .p_2()
+                    .pt_6()
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .text_color(rgb(0xc3c3c3))
+                            .child(ansi_loader(12 - tick)),
+                    )
+                    .child(
+                        div()
+                            .mt_3()
+                            .text_color(rgb(MUTED))
+                            .child("Loading preview…"),
+                    )
+                    .into_any_element(),
+                (Tab::Tools, None) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .child(title("Tools"))
+                    .child(small("Local preview only. MCP is not connected."))
+                    .into_any_element(),
+                (Tab::Codex, _) => div()
+                    .p_2()
+                    .child(small("Codex integration is not connected in this build."))
+                    .into_any_element(),
+                _ => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .child(title("Read-only review"))
+                    .child(small(if self.glb.is_some() {
+                        "Drag to orbit. Shift + drag to pan. Scroll to zoom."
+                    } else {
+                        "Use Front, Side and Back for orthographic views."
+                    }))
+                    .children(self.glb.as_ref().map(|m| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .mt_2()
+                            .child(title("GLB content"))
+                            .child(small(format!(
+                                "{} materials / {} images",
+                                m.materials.len() - 1,
+                                m.images.len()
+                            )))
+                            .child(small(format!("{} bones / static preview", m.bones)))
+                            .child(button(
+                                "export-copy",
+                                "Export GLB copy",
+                                false,
+                                cx,
+                                |s, cx| s.export(cx),
+                            ))
+                    }))
+                    .into_any_element(),
             });
         div()
             .flex()
@@ -526,15 +984,27 @@ impl Studio {
                                     .font_weight(FontWeight::BOLD)
                                     .child("Model Review"),
                             )
-                            .child(small(self.model.name.clone())),
+                            .child(small(
+                                self.glb
+                                    .as_ref()
+                                    .map_or_else(|| self.model.name.clone(), |m| m.name.clone()),
+                            )),
                     )
-                    .child(button(
-                        "review-import",
-                        "[+] Import OBJ",
-                        false,
-                        cx,
-                        |s, cx| s.pick(cx),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(button(
+                                "review-import",
+                                "[+] Import model",
+                                false,
+                                cx,
+                                |s, cx| s.pick(cx),
+                            ))
+                            .child(button("path-import", "Open path", false, cx, |s, cx| {
+                                s.show_path(PathAction::Open, cx)
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -553,6 +1023,8 @@ impl Studio {
                     .justify_center()
                     .child(small(if self.is_demo {
                         "DEMO GEOMETRY  /  no project loaded"
+                    } else if self.glb.is_some() {
+                        "LOCAL GLB  /  read-only  /  source unmodified"
                     } else {
                         "LOCAL OBJ  /  geometry only, source unmodified"
                     })),
@@ -560,13 +1032,27 @@ impl Studio {
     }
 }
 impl Render for Studio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(old) = self.retired.take() {
+            old.read(cx).clear_gpu_cache(window);
+        }
+        if self.entry.is_some() && !self.entry_focus.is_focused(window) {
+            let h = self.entry_focus.clone();
+            window.defer(cx, move |w, _| w.focus(&h));
+        }
+        let entry = self.path_entry(cx);
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),
             Page::Review => self.review(cx),
             _ => self.section(cx),
         };
         div()
+            .id("studio-root")
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                if let [path] = paths.paths() {
+                    s.load_path(path.clone(), cx);
+                }
+            }))
             .flex()
             .size_full()
             .font_family("Obel Mono")
@@ -608,6 +1094,7 @@ impl Render for Studio {
                                     .bg(rgb(PANEL))
                                     .child(small(s.clone()))
                             }))
+                            .children(entry)
                             .child(div().flex_1().min_h_0().child(content)),
                     ),
             )
@@ -760,11 +1247,6 @@ fn main() {
             path = Some(PathBuf::from(arg));
         }
     }
-    let (model, status) = match path.as_deref().map(mesh::load_obj) {
-        Some(Ok(model)) => (Some(model), None),
-        Some(Err(e)) => (None, Some(e)),
-        None => (None, None),
-    };
     Application::new().run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(include_bytes!(concat!(
@@ -783,7 +1265,7 @@ fn main() {
                 window_min_size: Some(size(px(1040.), px(650.))),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Studio::new(model, status, page, cx)),
+            move |_, cx| cx.new(|cx| Studio::new(path, page, cx)),
         )
         .expect("open the native AetherFlow window");
         cx.activate(true);

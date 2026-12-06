@@ -1,0 +1,423 @@
+//! Software viewport with triangle depth testing and a fixed studio light rig.
+use crate::glb::{Alpha, Material, Scene, Tex, Vertex};
+use glam::{Mat3, Vec2, Vec3, Vec4};
+use gltf::texture::WrappingMode;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Material,
+    Clay,
+    Wire,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct View {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub pan: Vec2,
+    pub look: Look,
+}
+
+fn index(x: i32, n: i32, mode: WrappingMode) -> u32 {
+    (match mode {
+        WrappingMode::ClampToEdge => x.clamp(0, n - 1),
+        WrappingMode::Repeat => x.rem_euclid(n),
+        WrappingMode::MirroredRepeat => {
+            let i = x.rem_euclid(n * 2);
+            if i >= n { n * 2 - 1 - i } else { i }
+        }
+    }) as u32
+}
+
+fn decode_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+fn sample(scene: &Scene, tex: Tex, uv: Vec2, srgb: bool) -> Vec4 {
+    let lut = decode_lut();
+    let im = &scene.images[tex.image];
+    let (w, h) = (im.width() as i32, im.height() as i32);
+    let uv = uv.clamp(Vec2::splat(-1e6), Vec2::splat(1e6));
+    let p = uv * Vec2::new(w as f32, h as f32) - Vec2::splat(0.5);
+    let v = p.floor();
+    let f = p - v;
+    let x = v.x as i32;
+    let y = v.y as i32;
+    let x0 = index(x, w, tex.wrap[0]);
+    let x1 = index(x + 1, w, tex.wrap[0]);
+    let y0 = index(y, h, tex.wrap[1]);
+    let y1 = index(y + 1, h, tex.wrap[1]);
+    let get = |x, y| {
+        let a = im.get_pixel(x, y).0;
+        if srgb {
+            Vec4::new(
+                lut[a[0] as usize],
+                lut[a[1] as usize],
+                lut[a[2] as usize],
+                a[3] as f32 / 255.,
+            )
+        } else {
+            Vec4::from_array(a.map(|a| a as f32 / 255.))
+        }
+    };
+    get(x0, y0)
+        .lerp(get(x1, y0), f.x)
+        .lerp(get(x0, y1).lerp(get(x1, y1), f.x), f.y)
+}
+
+fn encode(c: f32) -> u8 {
+    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let x = i as f32 / 4095.;
+            let srgb = if x <= 0.0031308 {
+                12.92 * x
+            } else {
+                1.055 * x.powf(1. / 2.4) - 0.055
+            };
+            (srgb * 255. + 0.5) as u8
+        })
+    });
+    lut[(c.clamp(0., 1.) * 4095. + 0.5) as usize]
+}
+
+#[derive(Clone, Copy)]
+struct Projected {
+    p: Vec2,
+    z: f32,
+    src: Vertex,
+}
+
+fn orient(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    (b - a).perp_dot(c - a)
+}
+
+struct Frame<'a> {
+    scene: &'a Scene,
+    light: Vec3,
+    fill: Vec3,
+    view: Vec3,
+    color: image::RgbaImage,
+    depth: Vec<f32>,
+    width: usize,
+    height: usize,
+    look: Look,
+}
+
+impl Frame<'_> {
+    fn triangle(&mut self, a: Projected, mut b: Projected, mut c: Projected, m: &Material) {
+        let signed = orient(a.p, b.p, c.p);
+        if signed.abs() < 0.0001 || (signed > 0. && !m.two_sided) {
+            return;
+        }
+        let flip = signed > 0.;
+        if !flip {
+            std::mem::swap(&mut b, &mut c);
+        }
+        let inv = signed.abs().recip();
+        let lower = a.p.min(b.p).min(c.p).floor().max(Vec2::ZERO);
+        let upper =
+            a.p.max(b.p)
+                .max(c.p)
+                .ceil()
+                .min(Vec2::new(self.width as f32, self.height as f32));
+        let p0 = Vec2::new(lower.x + 0.5, lower.y + 0.5);
+        let (x0, y0, x1, y1) = (
+            lower.x as usize,
+            lower.y as usize,
+            upper.x as usize,
+            upper.y as usize,
+        );
+        let e0 = b.p - c.p;
+        let e1 = c.p - a.p;
+        let e2 = a.p - b.p;
+        let row = Vec3::new(
+            orient(b.p, c.p, p0),
+            orient(c.p, a.p, p0),
+            orient(a.p, b.p, p0),
+        ) * inv;
+        let dx = Vec3::new(e0.y, e1.y, e2.y) * inv;
+        let dy = -Vec3::new(e0.x, e1.x, e2.x) * inv;
+        let is_material = self.look == Look::Material;
+        let blend = is_material && m.alpha == Alpha::Blend;
+        let wire = self.look == Look::Wire;
+        let edge = Vec3::new(e0.length(), e1.length(), e2.length()) * inv * 0.68;
+        let geometric = (b.src.pos - a.src.pos)
+            .cross(c.src.pos - a.src.pos)
+            .normalize_or_zero()
+            * if flip { 1. } else { -1. };
+        let [v0, v1, v2] = [a.src, b.src, c.src];
+        let du = v1.uv - v0.uv;
+        let dv = v2.uv - v0.uv;
+        let uv_det = du.perp_dot(dv);
+        let fallback_tangent = if uv_det.abs() > 1e-10 {
+            ((v1.pos - v0.pos) * dv.y - (v2.pos - v0.pos) * du.y).normalize_or_zero()
+                * uv_det.signum()
+        } else {
+            Vec3::ZERO
+        };
+        // Top-left fill makes shared edges belong to exactly one triangle, including alpha blends.
+        let top = |v: Vec2| v.y > 0. || (v.y == 0. && v.x < 0.);
+        let ok = |w: f32, e: Vec2| w > 0. || (w == 0. && top(e));
+        for y in y0..y1 {
+            let mut r = row + dy * (y - y0) as f32;
+            for x in x0..x1 {
+                let w = r;
+                r += dx;
+                if !ok(w.x, e0) || !ok(w.y, e1) || !ok(w.z, e2) {
+                    continue;
+                }
+                let z = a.z * w.x + b.z * w.y + c.z * w.z;
+                let at = y * self.width + x;
+                if z >= self.depth[at] {
+                    continue;
+                }
+                let albedo = if is_material {
+                    let uv = v0.uv * w.x + v1.uv * w.y + v2.uv * w.z;
+                    let mut base = m.base * (v0.color * w.x + v1.color * w.y + v2.color * w.z);
+                    if let Some(t) = m.albedo {
+                        base *= sample(self.scene, t, uv, true);
+                    }
+                    if (m.alpha == Alpha::Mask && base.w < m.cutoff) || (blend && base.w <= 0.003) {
+                        continue;
+                    }
+                    Some((uv, base))
+                } else {
+                    None
+                };
+                if !blend {
+                    self.depth[at] = z;
+                }
+                let color = if wire {
+                    let level = if w.cmple(edge).any() { 170 } else { 43 };
+                    [level, level, level, 255]
+                } else {
+                    let mut n = (v0.normal * w.x + v1.normal * w.y + v2.normal * w.z)
+                        .normalize_or(geometric);
+                    let (color, alpha) = if let Some((uv, base)) = albedo {
+                        if let Some((tex, strength)) = m.normal {
+                            let mut ts = v0.tangent * w.x + v1.tangent * w.y + v2.tangent * w.z;
+                            if ts.truncate().length_squared() < 1e-12 {
+                                ts = fallback_tangent.extend(uv_det.signum());
+                            }
+                            let t = (ts.truncate() - n * ts.truncate().dot(n)).normalize_or_zero();
+                            if t != Vec3::ZERO {
+                                let bb = n.cross(t) * ts.w.signum();
+                                let mut map =
+                                    sample(self.scene, tex, uv, false).truncate() * 2. - Vec3::ONE;
+                                map.x *= strength;
+                                map.y *= strength;
+                                n = (Mat3::from_cols(t, bb, n) * map).normalize_or(n);
+                            }
+                        }
+                        if flip {
+                            n = -n;
+                        }
+                        let (mut metallic, mut roughness) = (m.metallic, m.roughness);
+                        if let Some(tex) = m.mr {
+                            let s = sample(self.scene, tex, uv, false);
+                            metallic *= s.z;
+                            roughness *= s.y;
+                        }
+                        let ao = m.occlusion.map_or(1., |(tex, s)| {
+                            1. - s * (1. - sample(self.scene, tex, uv, false).x)
+                        });
+                        let emission = m.emissive.map_or(m.emission, |tex| {
+                            m.emission * sample(self.scene, tex, uv, true).truncate()
+                        });
+                        let alpha = if blend { base.w } else { 1. };
+                        let base = base.truncate();
+                        let nl = n.dot(self.light).max(0.);
+                        let nf = n.dot(self.fill).max(0.);
+                        let nv = n.dot(self.view).max(0.);
+                        let half = (self.light + self.view).normalize_or_zero();
+                        let nh = n.dot(half).max(0.);
+                        let f0 = Vec3::splat(0.04).lerp(base, metallic);
+                        // Approximate studio lights, not an HDRI or a Blender shading match.
+                        let lobe = nh.powf(3. + (1. - roughness).powi(3) * 72.) * (0.30 + 0.5 * nl);
+                        let reflected =
+                            (0.20 + 0.30 * nf + 0.32 * nl + 0.12 * (1. - nv).powi(2)) * metallic;
+                        let diffuse = (0.47 * ao + 0.54 * nl + 0.22 * nf) * (1. - metallic);
+                        (base * diffuse + f0 * (lobe + reflected) + emission, alpha)
+                    } else {
+                        if flip {
+                            n = -n;
+                        }
+                        let l = 0.25
+                            + 0.46 * n.dot(self.light).max(0.)
+                            + 0.14 * n.dot(self.fill).max(0.);
+                        (Vec3::new(0.62, 0.64, 0.68) * l, 1.)
+                    };
+                    let bgra = if alpha < 1. {
+                        let rgba = self.color.get_pixel(x as u32, y as u32).0;
+                        let lut = decode_lut();
+                        let bg = Vec3::new(
+                            lut[rgba[2] as usize],
+                            lut[rgba[1] as usize],
+                            lut[rgba[0] as usize],
+                        );
+                        bg.lerp(color, alpha.clamp(0., 1.))
+                    } else {
+                        color
+                    };
+                    [encode(bgra.z), encode(bgra.y), encode(bgra.x), 255]
+                };
+                self.color.put_pixel(x as u32, y as u32, image::Rgba(color));
+            }
+        }
+    }
+}
+
+pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
+    let (sy, cy) = view.yaw.sin_cos();
+    let (sp, cp) = view.pitch.sin_cos();
+    let right = Vec3::new(cy, 0., -sy);
+    let up = Vec3::new(-sy * sp, cp, -cy * sp);
+    let face = right.cross(up).normalize_or_zero();
+    let center = (scene.min + scene.max) * 0.5;
+    let extent = scene.max - scene.min;
+    let scale = (h as f32 * 0.91 / extent.y.max(1e-7))
+        .min(w as f32 * 0.92 / Vec2::new(extent.x, extent.z).length().max(1e-7))
+        * view.zoom;
+    let offset = Vec2::new(w as f32, h as f32) * 0.5 + view.pan * h as f32;
+    let studio = |p: Vec3| (right * p.x + up * p.y + face * p.z).normalize_or_zero();
+    let mut surface = Frame {
+        scene,
+        light: studio(Vec3::new(-0.49, 0.65, 0.80)),
+        fill: studio(Vec3::new(0.88, 0.16, 0.65)),
+        view: face,
+        color: image::ImageBuffer::from_fn(w, h, |x, y| {
+            let u = x as f32 / w as f32 - 0.5;
+            let v = y as f32 / h as f32 - 0.48;
+            let grid = if x % 48 == 0 || y % 48 == 0 { 2. } else { 0. };
+            let t = (37. - (u * u + v * v) * 31. + grid).max(21.) as u8;
+            image::Rgba([t, t, t, 255])
+        }),
+        depth: vec![f32::INFINITY; w as usize * h as usize],
+        width: w as usize,
+        height: h as usize,
+        look: view.look,
+    };
+    let mut transparent = Vec::new();
+    for primitive in &scene.parts {
+        let material = &scene.materials[primitive.mat];
+        let vertices: Vec<_> = primitive
+            .verts
+            .iter()
+            .map(|&v| {
+                let p = v.pos - center;
+                Projected {
+                    p: offset + Vec2::new(p.dot(right), -p.dot(up)) * scale,
+                    z: -p.dot(face),
+                    src: v,
+                }
+            })
+            .collect();
+        for tri in &primitive.tris {
+            let [a, b, c] = tri.map(|i| vertices[i as usize]);
+            if material.alpha == Alpha::Blend && view.look == Look::Material {
+                transparent.push(((a.z + b.z + c.z) / 3., a, b, c, material));
+            } else {
+                surface.triangle(a, b, c, material);
+            }
+        }
+    }
+    transparent.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, a, b, c, m) in transparent {
+        surface.triangle(a, b, c, m);
+    }
+    surface.color
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wrap_modes_respect_texture_edges() {
+        assert_eq!(index(-1, 4, WrappingMode::Repeat), 3);
+        assert_eq!(index(-1, 4, WrappingMode::ClampToEdge), 0);
+        assert_eq!(index(4, 4, WrappingMode::MirroredRepeat), 3);
+    }
+    #[test]
+    fn display_white_and_black_are_stable() {
+        assert_eq!(encode(0.), 0);
+        assert_eq!(encode(1.), 255);
+        assert_eq!(encode(0.18), 118);
+    }
+
+    #[test]
+    fn depth_and_cutout_do_not_show_hidden_triangles() {
+        let material = |base, alpha| Material {
+            base,
+            albedo: None,
+            normal: None,
+            mr: None,
+            occlusion: None,
+            emissive: None,
+            emission: Vec3::ZERO,
+            metallic: 0.,
+            roughness: 1.,
+            alpha,
+            cutoff: 0.5,
+            two_sided: false,
+        };
+        let part = |z, mat| crate::glb::Primitive {
+            verts: [
+                Vec3::new(-1., -1., z),
+                Vec3::new(1., -1., z),
+                Vec3::new(0., 1., z),
+            ]
+            .into_iter()
+            .map(|pos| Vertex {
+                pos,
+                normal: Vec3::Z,
+                tangent: Vec4::X,
+                uv: Vec2::ZERO,
+                color: Vec4::ONE,
+            })
+            .collect(),
+            tris: vec![[0, 1, 2]],
+            mat,
+        };
+        let mut scene = Scene {
+            name: "depth test".into(),
+            parts: vec![part(1., 0), part(0., 1)],
+            materials: vec![
+                material(Vec4::X, Alpha::Opaque),
+                material(Vec4::Z, Alpha::Opaque),
+            ],
+            images: vec![],
+            nodes: vec![],
+            triangles: 2,
+            bones: 0,
+            min: Vec3::splat(-1.),
+            max: Vec3::ONE,
+            bytes: Default::default(),
+            source: Default::default(),
+        };
+        let view = View {
+            yaw: 0.,
+            pitch: 0.,
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            look: Look::Material,
+        };
+        let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
+        assert!(col[2] > col[0]);
+        scene.materials[0].alpha = Alpha::Mask;
+        let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
+        assert!(col[0] > col[2]);
+    }
+}
