@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod character_ui;
+mod characters;
 mod chat;
 mod codex_bridge;
 mod glb;
@@ -71,6 +73,8 @@ enum Decision {
 enum PathAction {
     Open,
     Export,
+    NewCharacter,
+    Reference,
 }
 struct PathEntry {
     action: PathAction,
@@ -107,6 +111,12 @@ struct Studio {
     cache: Vec<(String, Arc<glb::Scene>)>,
     chat: chat::Chat,
     mcp_status: Option<String>,
+    catalog_root: Option<PathBuf>,
+    catalog: characters::Catalog,
+    catalog_reviews: characters::ReviewIndex,
+    char_search: String,
+    char_search_focus: FocusHandle,
+    ref_selected: usize,
 }
 impl Studio {
     fn new(
@@ -116,14 +126,36 @@ impl Studio {
         backend: codex_bridge::Backend,
         cx: &mut Context<Self>,
     ) -> Self {
+        let catalog_root = workspace.clone();
+        let (catalog, catalog_error) = match catalog_root.as_deref().map(characters::Catalog::open)
+        {
+            Some(Ok(c)) => (c, None),
+            Some(Err(e)) => (Default::default(), Some(e)),
+            None => (Default::default(), None),
+        };
+        let resume_character = path.is_none() && catalog.active.is_some();
+        let workspace = if resume_character {
+            catalog_root
+                .as_ref()
+                .and_then(|r| catalog.selected().map(|ch| ch.path(r)))
+                .or(workspace)
+        } else {
+            workspace
+        };
+        let catalog_reviews = catalog_root
+            .as_deref()
+            .map(|r| characters::summaries(&catalog, r))
+            .unwrap_or_default();
         let (review_state, status) = match workspace.as_deref().map(Review::open) {
-            Some(Ok(state)) => (state, None),
+            Some(Ok(state)) => (state, catalog_error),
             Some(Err(e)) => (Review::default(), Some(e)),
-            None => (Review::default(), None),
+            None => (Review::default(), catalog_error),
         };
         let is_demo = path.is_none() && review_state.current.is_none();
         let (page, tab) = direct.unwrap_or((
-            if is_demo {
+            if resume_character {
+                Page::Characters
+            } else if is_demo {
                 Page::Dashboard
             } else {
                 Page::Review
@@ -186,6 +218,12 @@ impl Studio {
             cache: Vec::new(),
             chat: chat::Chat::new(backend, cx),
             mcp_status: None,
+            catalog_root,
+            catalog,
+            catalog_reviews,
+            char_search: String::new(),
+            char_search_focus: cx.focus_handle(),
+            ref_selected: 0,
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -207,6 +245,7 @@ impl Studio {
                     }
                     continue;
                 };
+                let scope = root.clone();
                 let read = worker.spawn(async move { Review::open(&root) }).await;
                 if let Ok(revision) = read
                     && revision != expected
@@ -216,6 +255,7 @@ impl Studio {
                             if !studio.import_busy
                                 && !studio.chat.busy()
                                 && studio.review_state == expected
+                                && studio.workspace.as_ref() == Some(&scope)
                             {
                                 studio.consume_workspace_update(revision, cx);
                             }
@@ -230,7 +270,8 @@ impl Studio {
         .detach();
         if let Some(path) = path {
             this.load_path(path, cx);
-        } else if this.review_state.current.is_some() && tab == Tab::Review {
+        } else if page == Page::Review && this.review_state.current.is_some() && tab == Tab::Review
+        {
             this.select(Slot::Current, cx);
         }
         this
@@ -279,6 +320,12 @@ impl Studio {
             .unwrap_or_default()
             .to_ascii_lowercase();
         self.entry = None;
+        if self.in_character_scope() && extension != "glb" {
+            self.status =
+                Some("The character workflow accepts GLB. Add images under References.".into());
+            cx.notify();
+            return;
+        }
         if !matches!(extension.as_str(), "glb" | "obj") {
             self.status = Some("Choose a local .glb or .obj model.".into());
             cx.notify();
@@ -319,6 +366,9 @@ impl Studio {
                 match result {
                     Ok(Imported::Glb(scene, state, slot)) => {
                         s.review_state = state;
+                        if s.in_character_scope() {
+                            s.set_character_stage(characters::Stage::Review, cx);
+                        }
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.show_revision(slot, scene, cx);
                     }
@@ -356,6 +406,10 @@ impl Studio {
             }
         }
         self.slot = Some(slot);
+        self.sync_character_summary();
+        if slot == Slot::Current {
+            self.save_character_preview(model.clone(), cx);
+        }
         self.remember_mcp_selection();
         self.is_demo = false;
         self.page = Page::Review;
@@ -462,11 +516,15 @@ impl Studio {
                 match res {
                     Ok(state) => {
                         s.review_state = state;
+                        s.sync_character_summary();
                         s.status = None;
                         match decision {
                             Decision::Accept | Decision::Restore => {
                                 s.slot = Some(Slot::Current);
                                 s.remember_mcp_selection();
+                                if let Some(model) = s.glb.clone() {
+                                    s.save_character_preview(model, cx);
+                                }
                             }
                             Decision::Keep => {
                                 // The rejected GLB is still in storage, but no longer an active preview.
@@ -488,72 +546,120 @@ impl Studio {
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
-        if self.import_busy || self.slot != Some(Slot::Current) {
+        if self.slot == Some(Slot::Current) {
+            self.export_current(cx);
+        }
+    }
+
+    fn export_current(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
             return;
         }
-        let Some(m) = &self.glb else {
+        let (Some(folder), Some(current)) =
+            (self.workspace.clone(), self.review_state.current.clone())
+        else {
+            self.status = Some("Import a Current GLB before exporting.".into());
+            cx.notify();
             return;
         };
-        let folder = self
-            .workspace
-            .as_deref()
-            .unwrap_or_else(|| m.source.parent().unwrap_or(std::path::Path::new(".")));
-        let stem = std::path::Path::new(&m.name)
+        let stem = std::path::Path::new(&current.name)
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
-        let response = cx.prompt_for_new_path(folder, Some(&format!("{stem}-copy.glb")));
-        let bytes = m.bytes.clone();
-        let id = self
-            .review_state
-            .current
-            .as_ref()
-            .map(|r| r.id().to_owned());
-        cx.spawn(async move |this, cx| match response.await {
-            Ok(Ok(Some(path))) => {
-                let _ = this.update(cx, |s, cx| {
-                    if s.review_state.current.as_ref().map(|r| r.id()) == id.as_deref() {
-                        s.write_copy(bytes, path, cx);
-                    } else {
-                        s.status = Some(
-                            "Current changed. Export again to save the new current model.".into(),
-                        );
-                        cx.notify();
-                    }
-                });
-            }
-            Ok(Ok(None)) => {}
-            _ => {
-                let _ = this.update(cx, |s, cx| {
-                    if s.slot == Some(Slot::Current) {
-                        s.show_path(PathAction::Export, cx);
-                    }
-                });
-            }
+        let response = cx.prompt_for_new_path(&folder, Some(&format!("{stem}-copy.glb")));
+        let id = current.id().to_owned();
+        cx.spawn(async move |this, cx| {
+            let res = response.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.workspace.as_ref() != Some(&folder)
+                    || s.review_state.current.as_ref().map(|r| r.id()) != Some(id.as_str())
+                {
+                    return;
+                }
+                match res {
+                    Ok(Ok(Some(path))) => s.write_current_copy(path, cx),
+                    Ok(Ok(None)) => {}
+                    _ => s.show_path(PathAction::Export, cx),
+                }
+            });
         })
         .detach();
     }
 
-    fn write_copy(&mut self, bytes: Arc<Vec<u8>>, path: PathBuf, cx: &mut Context<Self>) {
+    fn write_current_copy(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let (Some(root), Some(current)) =
+            (self.workspace.clone(), self.review_state.current.clone())
+        else {
+            return;
+        };
+        let record = if self.in_character_scope() {
+            self.catalog_root
+                .clone()
+                .zip(self.catalog.active.clone())
+                .map(|(root, id)| (root, id, self.catalog.clone()))
+        } else {
+            None
+        };
+        let model = self
+            .glb
+            .clone()
+            .filter(|_| self.slot == Some(Slot::Current));
         self.entry = None;
+        self.import_busy = true;
         self.status = Some("Writing GLB copy…".into());
         cx.notify();
-        let worker = cx.background_executor().spawn(async move {
-            glb::export_copy(&bytes, &path).map(|_| {
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string()
-            })
+        let task = cx.background_executor().spawn(async move {
+            let bytes = if let Some(model) = model {
+                model.bytes.clone()
+            } else {
+                use std::io::Read;
+                const LIMIT: u64 = 384 * 1024 * 1024;
+                let file = std::fs::File::open(current.path(&root))
+                    .map_err(|e| format!("Cannot open Current GLB: {e}"))?;
+                if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                    return Err("Current is not a regular GLB.".into());
+                }
+                let mut bytes = Vec::new();
+                file.take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("Cannot read Current GLB: {e}"))?;
+                if bytes.len() as u64 > LIMIT {
+                    return Err("Saved GLB exceeds 384 MiB.".into());
+                }
+                Arc::new(bytes)
+            };
+            if !current.verify_data(&bytes) {
+                return Err("Saved GLB does not match Current.".into());
+            }
+            glb::export_copy(&bytes, &path)?;
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let saved =
+                record.map(|(base, id, cat)| cat.mark_export(&base, &id, current.id(), &name));
+            Ok::<_, String>((name, saved))
         });
         cx.spawn(async move |this, cx| {
-            let result = worker.await;
-            let _ = this.update(cx, move |s, cx| {
-                s.status = Some(
-                    result
-                        .map(|name| format!("Exported: {name}"))
-                        .unwrap_or_else(|e| e),
-                );
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok((name, Some(Err(e)))) => {
+                        format!("Exported: {name}. Could not save progress: {e}")
+                    }
+                    Ok((name, saved)) => {
+                        if let Some(Ok(catalog)) = saved {
+                            s.catalog = catalog;
+                        }
+                        format!("Exported: {name}")
+                    }
+                    Err(e) => e,
+                });
                 cx.notify();
             });
         })
@@ -589,15 +695,20 @@ impl Studio {
         let label = match entry.action {
             PathAction::Open => "Open local model",
             PathAction::Export => "Export GLB copy",
+            PathAction::NewCharacter => "New character",
+            PathAction::Reference => "Add reference image",
         };
+        let is_name = matches!(entry.action, PathAction::NewCharacter);
         Some(
             panel()
                 .p_3()
                 .gap_2()
                 .child(title(label))
-                .child(small(
-                    "Paste a full file path. Enter confirms; Esc cancels.",
-                ))
+                .child(small(if is_name {
+                    "Enter a character name. Enter confirms; Esc cancels."
+                } else {
+                    "Paste a full file path. Enter confirms; Esc cancels."
+                }))
                 .child(
                     div()
                         .id("path-entry")
@@ -612,7 +723,11 @@ impl Studio {
                         .border_color(rgb(0xbababa))
                         .overflow_hidden()
                         .child(if entry.value.is_empty() {
-                            "Path…".to_string()
+                            if is_name {
+                                "Character name…".to_string()
+                            } else {
+                                "Path…".to_string()
+                            }
                         } else {
                             entry
                                 .value
@@ -660,18 +775,26 @@ impl Studio {
                     div()
                         .flex()
                         .gap_2()
-                        .child(button("paste-path", "Paste path", false, cx, |s, cx| {
-                            let text = cx.read_from_clipboard().and_then(|item| item.text());
-                            match (s.entry.as_mut(), text) {
-                                (Some(entry), Some(path)) => {
-                                    entry.value = path.trim().to_owned();
-                                    s.status = None;
+                        .child(button(
+                            "paste-path",
+                            if is_name { "Paste name" } else { "Paste path" },
+                            false,
+                            cx,
+                            |s, cx| {
+                                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                                match (s.entry.as_mut(), text) {
+                                    (Some(entry), Some(path)) => {
+                                        entry.value = path.trim().to_owned();
+                                        s.status = None;
+                                    }
+                                    (_, None) => {
+                                        s.status = Some("Clipboard has no text path.".into())
+                                    }
+                                    _ => {}
                                 }
-                                (_, None) => s.status = Some("Clipboard has no text path.".into()),
-                                _ => {}
-                            }
-                            cx.notify();
-                        }))
+                                cx.notify();
+                            },
+                        ))
                         .child(button("submit-path", "Confirm", true, cx, |s, cx| {
                             s.submit_path(cx)
                         }))
@@ -687,6 +810,10 @@ impl Studio {
         let Some(entry) = self.entry.take() else {
             return;
         };
+        if matches!(entry.action, PathAction::NewCharacter) {
+            self.create_character(&entry.value, cx);
+            return;
+        }
         let path = PathBuf::from(entry.value.trim().trim_matches('"'));
         if !path.is_absolute() {
             self.entry = Some(entry);
@@ -696,18 +823,17 @@ impl Studio {
         }
         match entry.action {
             PathAction::Open => self.load_path(path, cx),
-            PathAction::Export => {
-                if !self.import_busy
-                    && self.slot == Some(Slot::Current)
-                    && let Some(glb) = &self.glb
-                {
-                    self.write_copy(glb.bytes.clone(), path, cx);
-                }
-            }
+            PathAction::Export => self.write_current_copy(path, cx),
+            PathAction::Reference => self.import_character_reference(path, cx),
+            PathAction::NewCharacter => unreachable!(),
         }
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Characters {
+            self.open_characters(cx);
+            return;
+        }
         self.page = page;
         if page != Page::Review {
             self.loading = None;
@@ -1008,6 +1134,7 @@ impl Studio {
             .and_then(|s| self.review_state.get(s))
             .map(|r| r.id().to_owned());
         self.review_state = new;
+        self.sync_character_summary();
         if let Some(id) = viewed {
             let slot = [Slot::Current, Slot::Candidate, Slot::Previous]
                 .into_iter()
@@ -1389,7 +1516,14 @@ impl Studio {
                                 div()
                                     .text_size(px(24.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child("Model Review"),
+                                    .child(if self.in_character_scope() {
+                                        self.catalog.selected().map_or_else(
+                                            || "Model Review".to_owned(),
+                                            |c| format!("Model Review / {}", c.name),
+                                        )
+                                    } else {
+                                        "Model Review".to_owned()
+                                    }),
                             )
                             .child(small(
                                 self.glb
@@ -1473,13 +1607,24 @@ impl Render for Studio {
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),
             Page::Review => self.review(cx),
+            Page::Characters => self.characters_page(cx),
             _ => self.section(cx),
         };
         div()
             .id("studio-root")
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
                 if let [path] = paths.paths() {
-                    s.load_path(path.clone(), cx);
+                    let is_photo = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        matches!(
+                            x.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp"
+                        )
+                    });
+                    if s.page == Page::Characters && is_photo {
+                        s.import_character_reference(path.clone(), cx);
+                    } else {
+                        s.load_path(path.clone(), cx);
+                    }
                 }
             }))
             .flex()

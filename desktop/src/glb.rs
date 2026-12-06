@@ -111,7 +111,6 @@ pub struct Scene {
     pub min: Vec3,
     pub max: Vec3,
     pub bytes: Arc<Vec<u8>>,
-    pub source: std::path::PathBuf,
 }
 
 #[cfg(test)]
@@ -577,7 +576,6 @@ fn parse_reusing(
         min,
         max,
         bytes: Arc::new(bytes),
-        source,
     })
 }
 

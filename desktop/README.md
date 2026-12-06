@@ -127,3 +127,19 @@ same server. In that scope the tool validates the output only; the desktop
 imports it after the turn completes successfully. The tools do not expose an
 accept operation or the workspace index to that job. **Accept candidate**
 remains a UI action in AetherFlow. Offline checks need no Codex account.
+
+## Characters
+
+**Characters** owns a small local catalog. Create separate cards, add PNG,
+JPEG or WebP references, and move between References, Model, Review and Export.
+Reference originals are copied into each card; the catalog uses separate
+monochrome thumbnails. A card remembers its stage and the selected card is
+restored after restart.
+
+Each card has its own existing GLB review workspace and independent
+Current/Candidate/Previous slots. Review opens the existing native 3D view
+with that card active. Export saves the accepted Current GLB, checks its
+identity, and records the last export without replacing an existing file.
+File drop on Characters handles reference images; model imports remain GLB.
+The original native standalone review is not migrated into the catalog.
+No Electron migration, Assets workflow or installer is included.

@@ -408,7 +408,6 @@ mod tests {
             min: Vec3::splat(-1.),
             max: Vec3::ONE,
             bytes: Default::default(),
-            source: Default::default(),
         };
         let view = View {
             yaw: 0.,

@@ -1,0 +1,724 @@
+use crate::{
+    LINE, MUTED, Page, PathAction, Studio, Tab, WHITE, ansi, button,
+    characters::{self, Character, Stage},
+    glb, panel, raster, small, title,
+    workspace::{Review, Slot},
+};
+use gpui::{
+    Context, Div, MouseButton, ObjectFit, PathPromptOptions, SharedString, div, img, prelude::*,
+    px, relative, rgb, rgba,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+impl Studio {
+    pub fn open_characters(&mut self, cx: &mut Context<Self>) {
+        self.page = Page::Characters;
+        if let Some(ch) = self.catalog.selected().cloned()
+            && !self.in_character_scope()
+        {
+            self.activate_character(&ch.id, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn in_character_scope(&self) -> bool {
+        match (
+            self.catalog_root.as_ref(),
+            self.workspace.as_ref(),
+            self.catalog.selected(),
+        ) {
+            (Some(root), Some(workspace), Some(ch)) => ch.path(root) == *workspace,
+            _ => false,
+        }
+    }
+
+    pub fn create_character(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(root) = self.catalog_root.as_ref() else {
+            self.status = Some("No writable character catalog was configured.".into());
+            cx.notify();
+            return;
+        };
+        match self.catalog.create(root, name) {
+            Ok(next) => {
+                self.catalog = next;
+                if let Some(id) = self.catalog.active.clone() {
+                    self.activate_character(&id, cx);
+                }
+            }
+            Err(e) => {
+                self.status = Some(e);
+                cx.notify();
+            }
+        }
+    }
+
+    fn activate_character(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(root) = self.catalog_root.clone() else {
+            return;
+        };
+        let Some(card) = self.catalog.get(id) else {
+            return;
+        };
+        let next_path = card.path(&root);
+        if self.workspace.as_ref() == Some(&next_path) && self.catalog.active.as_deref() == Some(id)
+        {
+            self.page = Page::Characters;
+            cx.notify();
+            return;
+        }
+        let state = match Review::open(&next_path) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let next = match self.catalog.select(&root, id) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.catalog = next;
+        self.workspace = Some(next_path);
+        self.review_state = state;
+        self.sync_character_summary();
+        if let Some(surface) = self.surface.take() {
+            self.retired = Some(surface);
+        }
+        self.glb = None;
+        self.cache.clear();
+        self.slot = None;
+        self.is_demo = true;
+        self.compare_frame = None;
+        self.camera = crate::Camera::Front;
+        self.pan = glam::Vec2::ZERO;
+        self.zoom = 1.;
+        self.drag = None;
+        self.tab = Tab::Review;
+        self.status = None;
+        self.mcp_status = None;
+        self.entry = None;
+        self.loading = None;
+        self.ref_selected = 0;
+        self.chat.clear_context();
+        self.page = Page::Characters;
+        cx.notify();
+    }
+
+    pub fn sync_character_summary(&mut self) {
+        if self.in_character_scope()
+            && let Some(id) = &self.catalog.active
+        {
+            self.catalog_reviews
+                .insert(id.clone(), self.review_state.clone());
+        }
+    }
+
+    pub fn set_character_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        if let (Some(root), Some(id)) = (&self.catalog_root, &self.catalog.active) {
+            match self.catalog.stage(root, id, stage) {
+                Ok(c) => {
+                    self.catalog = c;
+                    self.status = None;
+                }
+                Err(e) => self.status = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    fn choose_reference(&mut self, cx: &mut Context<Self>) {
+        if !self.in_character_scope() || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let id = self.catalog.active.clone();
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add PNG, JPG or WebP reference".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let res = reply.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.catalog.active != id || !s.in_character_scope() {
+                    return;
+                }
+                match res {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.import_character_reference(path, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => s.show_path(PathAction::Reference, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_character_reference(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.in_character_scope() || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let (Some(root), Some(id)) = (self.catalog_root.clone(), self.catalog.active.clone())
+        else {
+            return;
+        };
+        let catalog = self.catalog.clone();
+        self.entry = None;
+        self.import_busy = true;
+        self.status = Some("Copying the reference…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog.import_reference(&root, &id, &path) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                match res {
+                    Ok(c) => {
+                        s.ref_selected = c
+                            .selected()
+                            .map_or(0, |x| x.references.len().saturating_sub(1));
+                        s.catalog = c;
+                        s.status = None;
+                    }
+                    Err(e) => s.status = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_card_review(&mut self, cx: &mut Context<Self>) {
+        if !self.in_character_scope() || self.import_busy || self.chat.busy() {
+            return;
+        }
+        if self.review_state.current.is_none() {
+            self.status = Some("Import a GLB on the Model stage first.".into());
+            cx.notify();
+            return;
+        }
+        self.set_character_stage(Stage::Review, cx);
+        self.page = Page::Review;
+        self.tab = Tab::Review;
+        self.select(
+            if self.review_state.candidate.is_some() {
+                Slot::Candidate
+            } else {
+                Slot::Current
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn save_character_preview(&mut self, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
+        if !self.in_character_scope() {
+            return;
+        }
+        let (Some(root), Some(ch), Some(current)) = (
+            self.catalog_root.as_ref(),
+            self.catalog.selected(),
+            self.review_state.current.as_ref(),
+        ) else {
+            return;
+        };
+        let target = ch.preview_path(root, current.id());
+        if target.is_file() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move {
+            let view = raster::View {
+                yaw: 0.20,
+                pitch: 0.03,
+                zoom: 1.,
+                pan: glam::Vec2::ZERO,
+                look: raster::Look::Material,
+                frame: None,
+            };
+            let mut img = raster::render(&model, view, 600, 440);
+            // Snapshot only: present it in the monochrome catalog without changing the model.
+            for px in img.pixels_mut() {
+                let v =
+                    ((u16::from(px.0[2]) * 54 + u16::from(px.0[1]) * 183 + u16::from(px.0[0]) * 19)
+                        >> 8) as u8;
+                px.0 = [v, v, v, 255];
+            }
+            characters::save_preview(&target, &img)
+        });
+        cx.spawn(async move |this, cx| {
+            if task.await.is_ok() {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    fn photo(path: Option<PathBuf>, label: impl Into<SharedString>, cover: bool) -> Div {
+        let d = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(0x191919));
+        if let Some(path) = path.filter(|p| p.is_file()) {
+            d.child(
+                img(path)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .grayscale(cover)
+                    .object_fit(if cover {
+                        ObjectFit::Cover
+                    } else {
+                        ObjectFit::Contain
+                    }),
+            )
+        } else {
+            d.flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(MUTED))
+                .text_size(px(12.))
+                .child(label.into())
+        }
+    }
+
+    fn card_photo(&self, ch: &Character, root: &Path, state: &Review) -> Option<PathBuf> {
+        let dir = ch.path(root);
+        state
+            .current
+            .as_ref()
+            .map(|r| ch.preview_path(root, r.id()))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                ch.references
+                    .first()
+                    .map(|r| r.thumb(&dir))
+                    .filter(|p| p.is_file())
+            })
+    }
+
+    pub fn characters_page(&self, cx: &mut Context<Self>) -> Div {
+        let header = panel()
+            .relative()
+            .h(px(155.))
+            .flex_shrink_0()
+            .p_3()
+            .gap_1()
+            .child(ansi::cathedral())
+            .child(div().text_size(px(32.)).child("Characters"))
+            .child(small("CHARACTER WORKSPACE"))
+            .child(div().flex().mt_2().child(button(
+                "new-character",
+                "[+] New character",
+                false,
+                cx,
+                |s, cx| s.show_path(PathAction::NewCharacter, cx),
+            )));
+        let search = self.char_search.clone();
+        let needle = search.to_lowercase();
+        let shown: Vec<_> = self
+            .catalog
+            .entries
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&needle))
+            .collect();
+        let count = if search.is_empty() {
+            if shown.len() == 1 {
+                "1 character".to_owned()
+            } else {
+                format!("{} characters", shown.len())
+            }
+        } else {
+            format!("{} / {}", shown.len(), self.catalog.entries.len())
+        };
+        let finder = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .justify_between()
+            .child(
+                div()
+                    .id("character-search")
+                    .track_focus(&self.char_search_focus)
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(0x111111))
+                    .py_1()
+                    .px_2()
+                    .w(relative(0.65))
+                    .text_size(px(12.))
+                    .text_color(rgb(if search.is_empty() { MUTED } else { WHITE }))
+                    .overflow_hidden()
+                    .child(if search.is_empty() {
+                        "[?] Search characters".into()
+                    } else {
+                        search
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, w, _| w.focus(&s.char_search_focus)),
+                    )
+                    .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                        let k = &e.keystroke;
+                        if matches!(k.key.as_str(), "escape" | "delete") {
+                            s.char_search.clear();
+                        } else if k.key == "backspace" {
+                            s.char_search.pop();
+                        } else if (k.modifiers.control || k.modifiers.platform) && k.key == "v" {
+                            if let Some(v) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                                s.char_search =
+                                    v.chars().filter(|c| !c.is_control()).take(64).collect();
+                            }
+                        } else if !k.modifiers.control
+                            && !k.modifiers.platform
+                            && !k.modifiers.alt
+                            && s.char_search.chars().count() < 64
+                        {
+                            if let Some(t) = &k.key_char {
+                                s.char_search.push_str(t);
+                            } else if k.key == "space" {
+                                s.char_search.push(' ');
+                            }
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+            .child(small(count));
+        let mut rows = div()
+            .id("character-roster")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .overflow_y_scroll();
+        if let Some(root) = &self.catalog_root {
+            for pair in shown.chunks(2) {
+                let mut row = div().flex().gap_2().flex_shrink_0();
+                for ch in pair {
+                    let empty = Review::default();
+                    let state = self.catalog_reviews.get(&ch.id).unwrap_or(&empty);
+                    let selected = self.catalog.active.as_deref() == Some(&ch.id);
+                    let id = ch.id.clone();
+                    let label =
+                        if state.candidate.is_some() {
+                            "IN REVIEW".to_owned()
+                        } else if state.current.as_ref().is_some_and(|r| {
+                            ch.exported.as_ref().is_some_and(|e| e.revision == r.id())
+                        }) {
+                            "EXPORTED".into()
+                        } else if state.current.is_some() {
+                            "MODEL READY".into()
+                        } else if ch.references.is_empty() {
+                            "NO REFERENCES".into()
+                        } else {
+                            "REFERENCES READY".into()
+                        };
+                    let photo = self.card_photo(ch, root, state);
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(ch.id.clone()))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(112.))
+                            .border_1()
+                            .border_color(rgb(if selected { 0xdfdfdf } else { LINE }))
+                            .bg(rgba(if selected { 0x1d1d1de3 } else { 0x111111b9 }))
+                            .overflow_hidden()
+                            .hover(|s| s.border_color(rgb(0xa3a3a3)))
+                            .child(
+                                div()
+                                    .w(px(100.))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .child(Self::photo(photo, "[ MODEL ]", true)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .pr_2()
+                                    .child(
+                                        div().text_size(px(16.)).truncate().child(ch.name.clone()),
+                                    )
+                                    .child(small(label)),
+                            )
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.activate_character(&id, cx)),
+                            ),
+                    );
+                }
+                if pair.len() == 1 {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                rows = rows.child(row);
+            }
+        }
+        if shown.is_empty() {
+            rows = rows.child(div().p_4().child(small(if self.catalog.entries.is_empty() {
+                "Create a character to add references and a model."
+            } else {
+                "No characters match this search."
+            })));
+        }
+        let roster = panel()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgba(0x11111194))
+            .p_2()
+            .gap_2()
+            .child(finder)
+            .child(rows);
+        let detail = panel()
+            .w(relative(0.36))
+            .min_w(px(280.))
+            .max_w(px(460.))
+            .flex_shrink_0()
+            .min_h_0()
+            .bg(rgba(0x111111e6))
+            .p_2()
+            .gap_2()
+            .child(self.character_details(cx));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap_3()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
+                    .child(roster)
+                    .child(detail),
+            )
+    }
+
+    fn character_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut detail = div()
+            .id("character-details")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        let (Some(ch), Some(root)) = (self.catalog.selected(), self.catalog_root.as_ref()) else {
+            return detail.child(title("No character selected")).child(small(
+                "Open a card to view its references, stages and versions.",
+            ));
+        };
+        let empty = Review::default();
+        let state = self.catalog_reviews.get(&ch.id).unwrap_or(&empty);
+        let dir = ch.path(root);
+        let reference = ch
+            .references
+            .get(self.ref_selected)
+            .or_else(|| ch.references.first());
+        let approved = state
+            .current
+            .as_ref()
+            .map(|r| ch.preview_path(root, r.id()))
+            .filter(|p| p.is_file());
+        let photo = if ch.stage == Stage::References {
+            reference.map(|r| r.thumb(&dir))
+        } else {
+            approved.or_else(|| reference.map(|r| r.thumb(&dir)))
+        };
+        detail = detail
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(22.))
+                            .child(ch.name.clone()),
+                    )
+                    .child(small(if state.candidate.is_some() {
+                        "IN REVIEW"
+                    } else if state.current.is_some() {
+                        "LOCAL MODEL"
+                    } else {
+                        "DRAFT"
+                    })),
+            )
+            .child(
+                div()
+                    .h(relative(0.38))
+                    .min_h(px(150.))
+                    .max_h(px(315.))
+                    .flex_shrink_0()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .child(Self::photo(photo, "No preview available", false)),
+            );
+        for st in Stage::ALL {
+            detail = detail.child(button(
+                st.label(),
+                st.label(),
+                ch.stage == st,
+                cx,
+                move |s, cx| s.set_character_stage(st, cx),
+            ));
+        }
+        let role = |r: Option<&crate::workspace::Revision>| {
+            r.map(|r| r.name.clone()).unwrap_or("—".into())
+        };
+        detail = detail.child(
+            div()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .pt_1()
+                .child(small(format!(
+                    "Current    {}",
+                    role(state.current.as_ref())
+                )))
+                .child(small(format!(
+                    "Candidate  {}",
+                    role(state.candidate.as_ref())
+                )))
+                .children(
+                    state
+                        .previous
+                        .as_ref()
+                        .map(|p| small(format!("Previous   {}", p.name))),
+                ),
+        );
+        match ch.stage {
+            Stage::References => {
+                detail = detail.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(button(
+                            "add-reference",
+                            "[+] Add reference",
+                            true,
+                            cx,
+                            |s, cx| s.choose_reference(cx),
+                        ))
+                        .child(button(
+                            "reference-path",
+                            "Add via path",
+                            false,
+                            cx,
+                            |s, cx| s.show_path(PathAction::Reference, cx),
+                        )),
+                );
+                if ch.references.is_empty() {
+                    detail = detail.child(small("PNG, JPG or WebP"));
+                } else {
+                    for (n, item) in ch.references.iter().enumerate() {
+                        detail = detail.child(button(
+                            ("read-reference", n),
+                            item.name.clone(),
+                            self.ref_selected == n,
+                            cx,
+                            move |s, cx| {
+                                s.ref_selected = n;
+                                cx.notify();
+                            },
+                        ));
+                    }
+                }
+            }
+            Stage::Model => {
+                detail = detail.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(button(
+                            "import-model-card",
+                            if state.current.is_some() {
+                                "[+] Open candidate"
+                            } else {
+                                "[+] Import GLB"
+                            },
+                            true,
+                            cx,
+                            |s, cx| s.pick(cx),
+                        ))
+                        .child(button(
+                            "model-path-card",
+                            "Open path",
+                            false,
+                            cx,
+                            |s, cx| s.show_path(PathAction::Open, cx),
+                        )),
+                );
+                if state.current.is_some() {
+                    detail = detail.child(button(
+                        "review-card-model",
+                        "Open Model Review",
+                        false,
+                        cx,
+                        |s, cx| s.open_card_review(cx),
+                    ));
+                }
+            }
+            Stage::Review => {
+                detail = detail.child(button(
+                    "review-character",
+                    "Open Model Review",
+                    true,
+                    cx,
+                    |s, cx| s.open_card_review(cx),
+                ));
+            }
+            Stage::Export => {
+                if let Some(e) = &ch.exported {
+                    let fresh = state.current.as_ref().is_some_and(|r| r.id() == e.revision);
+                    detail = detail.child(small(format!(
+                        "{}: {}",
+                        if fresh { "Last export" } else { "Older export" },
+                        e.filename
+                    )));
+                }
+                detail = detail.child(button(
+                    "export-character",
+                    "Export Current GLB",
+                    true,
+                    cx,
+                    |s, cx| s.export_current(cx),
+                ));
+            }
+        }
+        detail
+    }
+}

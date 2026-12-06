@@ -50,6 +50,12 @@ impl Chat {
         self.running.is_some()
     }
 
+    pub fn clear_context(&mut self) {
+        self.draft.clear();
+        self.note.clear();
+        self.reply.clear();
+        self.status = None;
+    }
     fn set_draft(&mut self, text: &str) {
         self.draft = bridge::clean_text(text, 8192);
     }

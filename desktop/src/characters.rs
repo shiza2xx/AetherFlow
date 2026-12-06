@@ -1,0 +1,476 @@
+//! The native character catalog. Every card owns a separate review workspace.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+const INDEX: &str = "characters.json";
+const MAX_INDEX: u64 = 512 * 1024;
+const MAX_IMAGE: u64 = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    #[default]
+    References,
+    Model,
+    Review,
+    Export,
+}
+impl Stage {
+    pub const ALL: [Self; 4] = [Self::References, Self::Model, Self::Review, Self::Export];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::References => "01  References",
+            Self::Model => "02  Model",
+            Self::Review => "03  Review",
+            Self::Export => "04  Export",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    pub name: String,
+    id: String,
+    extension: String,
+}
+impl Reference {
+    pub fn thumb(&self, dir: &Path) -> PathBuf {
+        dir.join("references")
+            .join(format!("{}.preview.png", self.id))
+    }
+    fn valid(&self) -> bool {
+        valid_digest(&self.id)
+            && matches!(self.extension.as_str(), "png" | "jpg" | "webp")
+            && valid_label(&self.name, 160)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exported {
+    pub revision: String,
+    pub filename: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Character {
+    pub id: String,
+    pub name: String,
+    pub stage: Stage,
+    pub references: Vec<Reference>,
+    pub exported: Option<Exported>,
+}
+impl Character {
+    pub fn path(&self, root: &Path) -> PathBuf {
+        root.join("characters").join(&self.id)
+    }
+    pub fn preview_path(&self, root: &Path, revision: &str) -> PathBuf {
+        self.path(root).join(format!("preview-{revision}.png"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog {
+    pub active: Option<String>,
+    pub entries: Vec<Character>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    format: u32,
+    catalog: Catalog,
+}
+
+pub fn valid_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+fn valid_label(s: &str, limit: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= limit && !s.chars().any(|c| c.is_control())
+}
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("character-")
+        .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+impl Catalog {
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let file = match File::open(root.join(INDEX)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("Cannot open character catalog: {e}")),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_INDEX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Cannot read character catalog: {e}"))?;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err("Character catalog exceeds its current size limit.".into());
+        }
+        let m: Manifest = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Cannot read character catalog: {e}"))?;
+        if m.format != 1 {
+            return Err("Unsupported character catalog format.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for c in &m.catalog.entries {
+            if !valid_id(&c.id)
+                || !ids.insert(&c.id)
+                || !valid_label(&c.name, 64)
+                || c.references.len() > 40
+                || !c.references.iter().all(Reference::valid)
+                || c.exported
+                    .as_ref()
+                    .is_some_and(|e| !valid_digest(&e.revision) || !valid_label(&e.filename, 160))
+            {
+                return Err("Invalid character catalog entry.".into());
+            }
+        }
+        if m.catalog
+            .active
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
+        {
+            return Err("Character catalog points to an unknown card.".into());
+        }
+        Ok(m.catalog)
+    }
+    pub fn get(&self, id: &str) -> Option<&Character> {
+        self.entries.iter().find(|c| c.id == id)
+    }
+    pub fn selected(&self) -> Option<&Character> {
+        self.active.as_deref().and_then(|id| self.get(id))
+    }
+
+    fn lock(&self, root: &Path) -> Result<File, String> {
+        fs::create_dir_all(root).map_err(|e| format!("Cannot create character catalog: {e}"))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".characters.lock"))
+            .map_err(|e| format!("Cannot open catalog lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("Character catalog is busy: {e}"))?;
+        if Self::open(root)? != *self {
+            return Err("Character catalog changed in another instance. Reopen AetherFlow.".into());
+        }
+        Ok(lock)
+    }
+
+    fn write(&self, root: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&Manifest {
+            format: 1,
+            catalog: self.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err("Character catalog exceeds its current size limit.".into());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(root)
+            .map_err(|e| format!("Cannot prepare catalog save: {e}"))?;
+        tmp.write_all(&bytes)
+            .and_then(|_| tmp.as_file().sync_all())
+            .map_err(|e| format!("Cannot write catalog: {e}"))?;
+        tmp.persist(root.join(INDEX))
+            .map_err(|e| format!("Cannot publish catalog: {}", e.error))?;
+        #[cfg(unix)]
+        {
+            let _ = File::open(root).and_then(|d| d.sync_all());
+        }
+        Ok(())
+    }
+
+    fn replace(self, previous: &Self, root: &Path) -> Result<Self, String> {
+        if self == *previous {
+            return Ok(self);
+        }
+        let _lock = previous.lock(root)?;
+        self.write(root)?;
+        Ok(self)
+    }
+
+    pub fn create(&self, root: &Path, name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if !valid_label(name, 64) {
+            return Err("Use a character name of 1–64 visible characters.".into());
+        }
+        if self.entries.len() >= 200 {
+            return Err("This catalog can contain up to 200 characters.".into());
+        }
+        let _lock = self.lock(root)?;
+        let folder = root.join("characters");
+        fs::create_dir_all(&folder).map_err(|e| format!("Cannot create character storage: {e}"))?;
+        let dir = tempfile::Builder::new()
+            .prefix("character-")
+            .rand_bytes(6)
+            .tempdir_in(&folder)
+            .map_err(|e| format!("Cannot create character: {e}"))?;
+        let id = dir
+            .path()
+            .file_name()
+            .and_then(|x| x.to_str())
+            .filter(|id| valid_id(id))
+            .ok_or("Cannot create character ID.")?
+            .to_owned();
+        let mut next = self.clone();
+        next.active = Some(id.clone());
+        next.entries.push(Character {
+            id,
+            name: name.to_owned(),
+            stage: Stage::References,
+            references: vec![],
+            exported: None,
+        });
+        next.write(root)?;
+        let _ = dir.keep();
+        Ok(next)
+    }
+
+    pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {
+        let item = self.get(id).ok_or("That character does not exist.")?;
+        if !item.path(root).is_dir() {
+            return Err("That character's local model folder is missing.".into());
+        }
+        let mut next = self.clone();
+        next.active = Some(id.to_owned());
+        next.replace(self, root)
+    }
+
+    pub fn stage(&self, root: &Path, id: &str, stage: Stage) -> Result<Self, String> {
+        let mut next = self.clone();
+        next.entries
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or("That character does not exist.")?
+            .stage = stage;
+        next.replace(self, root)
+    }
+
+    pub fn mark_export(
+        &self,
+        root: &Path,
+        id: &str,
+        revision: &str,
+        filename: &str,
+    ) -> Result<Self, String> {
+        let mut next = self.clone();
+        let c = next
+            .entries
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or("That character does not exist.")?;
+        c.stage = Stage::Export;
+        c.exported = Some(Exported {
+            revision: revision.to_owned(),
+            filename: filename
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect(),
+        });
+        next.replace(self, root)
+    }
+
+    pub fn import_reference(&self, root: &Path, id: &str, path: &Path) -> Result<Self, String> {
+        let mut next = self.clone();
+        let c = next
+            .entries
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or("That character does not exist.")?;
+        if c.references.len() >= 40 {
+            return Err("Up to 40 references per character are supported.".into());
+        }
+        let folder = c.path(root).join("references");
+        let (reference, bytes, thumb) = read_reference(path)?;
+        if c.references.iter().any(|r| r.id == reference.id) {
+            return Ok(next);
+        }
+        let _lock = self.lock(root)?;
+        fs::create_dir_all(&folder).map_err(|e| format!("Cannot create reference folder: {e}"))?;
+        persist_new(
+            &folder.join(format!("{}.{}", reference.id, reference.extension)),
+            &bytes,
+        )?;
+        save_preview(&reference.thumb(&c.path(root)), &thumb)?;
+        c.references.push(reference);
+        next.write(root)?;
+        Ok(next)
+    }
+}
+
+fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage), String> {
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("Cannot find reference: {e}"))?;
+    let file = File::open(&path).map_err(|e| format!("Cannot open reference: {e}"))?;
+    let m = file
+        .metadata()
+        .map_err(|e| format!("Cannot inspect reference: {e}"))?;
+    if !m.is_file() || m.len() > MAX_IMAGE {
+        return Err("Select a regular PNG, JPEG or WebP under 32 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read reference: {e}"))?;
+    if bytes.len() as u64 > MAX_IMAGE {
+        return Err("Reference is too large.".into());
+    }
+    let format = image::guess_format(&bytes).map_err(|_| "Unknown reference format.")?;
+    let extension = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::WebP => "webp",
+        _ => return Err("Reference must be PNG, JPEG or WebP.".into()),
+    };
+    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let thumb = reader
+        .decode()
+        .map_err(|e| format!("Invalid reference image: {e}"))?
+        .thumbnail(640, 640)
+        .into_rgba8();
+    let name: String = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let reference = Reference {
+        name: if name.trim().is_empty() {
+            format!("Reference.{extension}")
+        } else {
+            name
+        },
+        id: format!("{:x}", Sha256::digest(&bytes)),
+        extension: extension.into(),
+    };
+    Ok((reference, bytes, thumb))
+}
+
+fn persist_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or("No destination directory.")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    match tmp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists && path.is_file() => Ok(()),
+        Err(e) => Err(e.error.to_string()),
+    }
+}
+
+pub fn save_preview(path: &Path, image: &image::RgbaImage) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
+    persist_new(path, &bytes)
+}
+
+/// Summaries are only metadata; the heavy GLB and decoded maps remain in the selected review window.
+pub type ReviewIndex = std::collections::HashMap<String, crate::workspace::Review>;
+pub fn summaries(c: &Catalog, root: &Path) -> ReviewIndex {
+    c.entries
+        .iter()
+        .filter_map(|ch| {
+            crate::workspace::Review::open(&ch.path(root))
+                .ok()
+                .map(|r| (ch.id.clone(), r))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cards_keep_independent_reviews_stages_and_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let one = Catalog::default().create(p, "R16").unwrap();
+        let a = one.selected().unwrap().clone();
+        let (ra, _) = crate::workspace::Review::default()
+            .stage(&a.path(p), "R16.glb", b"native-test-fixture")
+            .unwrap();
+        let (ra, _) = ra
+            .stage(&a.path(p), "Draft.glb", b"some-other-fixture")
+            .unwrap();
+        let two = one
+            .stage(p, &a.id, Stage::Review)
+            .unwrap()
+            .create(p, "Knight")
+            .unwrap();
+        let b = two.selected().unwrap().clone();
+        let (rb, _) = crate::workspace::Review::default()
+            .stage(&b.path(p), "Knight.glb", b"knight")
+            .unwrap();
+        let _two = two
+            .mark_export(
+                p,
+                &b.id,
+                rb.current.as_ref().unwrap().id(),
+                "Knight-export.glb",
+            )
+            .unwrap();
+        let reopened = Catalog::open(p).unwrap();
+        assert_eq!(reopened.selected().unwrap().stage, Stage::Export);
+        let reopened = reopened.select(p, &a.id).unwrap();
+        assert_eq!(reopened.selected().unwrap().stage, Stage::Review);
+        assert!(reopened.selected().unwrap().exported.is_none());
+        let index = summaries(&reopened, p);
+        assert_eq!(index[&a.id], ra);
+        assert_eq!(index[&b.id], rb);
+        assert!(index[&a.id].candidate.is_some() && index[&b.id].candidate.is_none());
+    }
+    #[test]
+    fn references_are_copied_and_deduplicated_per_card() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let cat = Catalog::default().create(p, "R16").unwrap();
+        let c = cat.selected().unwrap();
+        let source = p.join("reference.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 120, 60, 255]))
+            .save(&source)
+            .unwrap();
+        let next = cat.import_reference(p, &c.id, &source).unwrap();
+        assert_eq!(next.import_reference(p, &c.id, &source).unwrap(), next);
+        assert_eq!(next.selected().unwrap().references.len(), 1);
+        assert!(
+            next.selected().unwrap().references[0]
+                .thumb(&c.path(p))
+                .is_file()
+        );
+        assert_eq!(Catalog::open(p).unwrap(), next);
+    }
+}
