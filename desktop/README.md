@@ -131,17 +131,18 @@ remains a UI action in AetherFlow. Offline checks need no Codex account.
 ## Characters
 
 **Characters** owns a small local catalog. Create separate cards, add PNG,
-JPEG or WebP references, and move between References, Model, Review and Export.
+JPEG or WebP references, and move between References, Model and Review.
 Reference originals are copied into each card; the catalog uses separate
-monochrome thumbnails. A card remembers its stage and the selected card is
-restored after restart.
+monochrome thumbnails. The workflow list is collapsed by default, and
+the selected card and stage are restored after restart.
 
 Each card has its own existing GLB review workspace and independent
-Current/Candidate/Previous slots. Review opens the existing native 3D view
-with that card active. **Continue work** opens Model Review from any stage,
-including Export, with a pending candidate selected when present.
-Export saves the accepted Current GLB, checks its
-identity, and records the last export without replacing an existing file.
-File drop on Characters handles reference images; model imports remain GLB.
+Current/Candidate/Previous slots. The compact, fixed **Continue work** button
+opens Model Review, with a pending candidate selected when present.
+Approve the initial current model in Model Review; accepting a candidate
+approves that specific version. Once references exist and the current model
+is approved with no candidate pending, **Export current GLB** is available
+beside Current directly in Characters. It copies the accepted bytes without
+overwriting an existing file or changing the selected workflow stage.
 The original native standalone review is not migrated into the catalog.
 No Electron migration, Assets workflow or installer is included.

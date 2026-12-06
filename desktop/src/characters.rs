@@ -19,7 +19,7 @@ pub enum Stage {
     Export,
 }
 impl Stage {
-    pub const ALL: [Self; 4] = [Self::References, Self::Model, Self::Review, Self::Export];
+    pub const WORKFLOW: [Self; 3] = [Self::References, Self::Model, Self::Review];
     pub fn label(self) -> &'static str {
         match self {
             Self::References => "01  References",
@@ -64,8 +64,24 @@ pub struct Character {
     pub stage: Stage,
     pub references: Vec<Reference>,
     pub exported: Option<Exported>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
 }
 impl Character {
+    pub fn is_approved(&self, review: &crate::workspace::Review) -> bool {
+        review.candidate.is_none()
+            && review.current.as_ref().is_some_and(|r| {
+                self.approved.as_deref() == Some(r.id())
+                    || self
+                        .exported
+                        .as_ref()
+                        .is_some_and(|old| old.revision == r.id())
+            })
+    }
+    pub fn export_ready(&self, review: &crate::workspace::Review) -> bool {
+        !self.references.is_empty() && self.is_approved(review)
+    }
+
     pub fn path(&self, root: &Path) -> PathBuf {
         root.join("characters").join(&self.id)
     }
@@ -127,6 +143,7 @@ impl Catalog {
                 || !valid_label(&c.name, 64)
                 || c.references.len() > 40
                 || !c.references.iter().all(Reference::valid)
+                || c.approved.as_ref().is_some_and(|id| !valid_digest(id))
                 || c.exported
                     .as_ref()
                     .is_some_and(|e| !valid_digest(&e.revision) || !valid_label(&e.filename, 160))
@@ -230,6 +247,7 @@ impl Catalog {
             stage: Stage::References,
             references: vec![],
             exported: None,
+            approved: None,
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -256,6 +274,20 @@ impl Catalog {
         next.replace(self, root)
     }
 
+    pub fn approve(&self, root: &Path, id: &str, revision: &str) -> Result<Self, String> {
+        if !valid_digest(revision) {
+            return Err("Invalid revision for approval.".into());
+        }
+        let mut next = self.clone();
+        let card = next
+            .entries
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or("That character does not exist.")?;
+        card.approved = Some(revision.to_owned());
+        next.replace(self, root)
+    }
+
     pub fn mark_export(
         &self,
         root: &Path,
@@ -269,7 +301,6 @@ impl Catalog {
             .iter_mut()
             .find(|c| c.id == id)
             .ok_or("That character does not exist.")?;
-        c.stage = Stage::Export;
         c.exported = Some(Exported {
             revision: revision.to_owned(),
             filename: filename
@@ -444,7 +475,7 @@ mod tests {
             )
             .unwrap();
         let reopened = Catalog::open(p).unwrap();
-        assert_eq!(reopened.selected().unwrap().stage, Stage::Export);
+        assert_eq!(reopened.selected().unwrap().stage, Stage::References);
         let reopened = reopened.select(p, &a.id).unwrap();
         assert_eq!(reopened.selected().unwrap().stage, Stage::Review);
         assert!(reopened.selected().unwrap().exported.is_none());
@@ -453,6 +484,37 @@ mod tests {
         assert_eq!(index[&b.id], rb);
         assert!(index[&a.id].candidate.is_some() && index[&b.id].candidate.is_none());
     }
+    #[test]
+    fn export_requires_the_reviewed_exact_revision_and_references() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let cat = Catalog::default().create(p, "R16").unwrap();
+        let c = cat.selected().unwrap();
+        let (first, _) = crate::workspace::Review::default()
+            .stage(&c.path(p), "R16.glb", b"old")
+            .unwrap();
+        let rev = first.current.as_ref().unwrap();
+        let source = p.join("ref.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 120, 60, 255]))
+            .save(&source)
+            .unwrap();
+        let with_reference = cat.import_reference(p, &c.id, &source).unwrap();
+        assert!(!with_reference.selected().unwrap().export_ready(&first));
+        let approved = with_reference.approve(p, &c.id, rev.id()).unwrap();
+        assert!(approved.selected().unwrap().export_ready(&first));
+        let mut without_reference = approved.selected().unwrap().clone();
+        without_reference.references.clear();
+        assert!(!without_reference.export_ready(&first));
+        let (pending, _) = first.stage(&c.path(p), "R17.glb", b"new").unwrap();
+        assert!(!approved.selected().unwrap().export_ready(&pending));
+        let newer = pending.accept(&c.path(p)).unwrap();
+        assert!(!approved.selected().unwrap().export_ready(&newer));
+        let newer_accepted = approved
+            .approve(p, &c.id, newer.current.as_ref().unwrap().id())
+            .unwrap();
+        assert!(newer_accepted.selected().unwrap().export_ready(&newer));
+    }
+
     #[test]
     fn references_are_copied_and_deduplicated_per_card() {
         let d = tempfile::tempdir().unwrap();

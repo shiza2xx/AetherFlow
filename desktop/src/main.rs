@@ -117,6 +117,7 @@ struct Studio {
     char_search: String,
     char_search_focus: FocusHandle,
     ref_selected: usize,
+    workflow_open: bool,
 }
 impl Studio {
     fn new(
@@ -224,6 +225,7 @@ impl Studio {
             char_search: String::new(),
             char_search_focus: cx.focus_handle(),
             ref_selected: 0,
+            workflow_open: false,
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -522,6 +524,7 @@ impl Studio {
                             Decision::Accept | Decision::Restore => {
                                 s.slot = Some(Slot::Current);
                                 s.remember_mcp_selection();
+                                s.approve_current_character(cx);
                                 if let Some(model) = s.glb.clone() {
                                     s.save_character_preview(model, cx);
                                 }
@@ -553,6 +556,12 @@ impl Studio {
 
     fn export_current(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
+            return;
+        }
+        if !self.can_export_current() {
+            self.status =
+                Some("Export unlocks after References, Model and Review are complete.".into());
+            cx.notify();
             return;
         }
         let (Some(folder), Some(current)) =
@@ -590,6 +599,12 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if !self.can_export_current() {
+            self.status =
+                Some("Export unlocks after References, Model and Review are complete.".into());
+            cx.notify();
+            return;
+        }
         let (Some(root), Some(current)) =
             (self.workspace.clone(), self.review_state.current.clone())
         else {
@@ -612,6 +627,14 @@ impl Studio {
         self.status = Some("Writing GLB copy…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
+            let latest = Review::open(&root)?;
+            if latest.current.as_ref().map(|r| r.id()) != Some(current.id())
+                || (record.is_some() && latest.candidate.is_some())
+            {
+                return Err(
+                    "The review changed before export. Reopen Current and try again.".into(),
+                );
+            }
             let bytes = if let Some(model) = model {
                 model.bytes.clone()
             } else {
@@ -1237,6 +1260,27 @@ impl Studio {
             Some(Slot::Current) if self.review_state.candidate.is_some() => {
                 Some(card.child(small("A candidate is waiting in Versions.")))
             }
+            Some(Slot::Current)
+                if self.in_character_scope()
+                    && self
+                        .catalog
+                        .selected()
+                        .is_some_and(|c| !c.is_approved(&self.review_state)) =>
+            {
+                Some(
+                    card.child(small("Approve this revision when it is ready."))
+                        .child(button(
+                            "approve-current",
+                            "Approve current",
+                            false,
+                            cx,
+                            |s, cx| s.approve_current_character(cx),
+                        )),
+                )
+            }
+            Some(Slot::Current) if self.in_character_scope() && !self.can_export_current() => {
+                Some(card.child(small("Add a reference to finish setup before exporting.")))
+            }
             _ => None,
         }
     }
@@ -1488,11 +1532,18 @@ impl Studio {
                                 m.images.len()
                             )))
                             .child(small(format!("{} bones / static preview", m.bones)))
-                            .children((self.slot == Some(Slot::Current)).then(|| {
-                                button("export-copy", "Export current GLB", false, cx, |s, cx| {
-                                    s.export(cx)
-                                })
-                            }))
+                            .children(
+                                (self.slot == Some(Slot::Current) && self.can_export_current())
+                                    .then(|| {
+                                        button(
+                                            "export-copy",
+                                            "Export current GLB",
+                                            false,
+                                            cx,
+                                            |s, cx| s.export(cx),
+                                        )
+                                    }),
+                            )
                     }))
                     .children(self.decision_controls(cx))
                     .into_any_element(),

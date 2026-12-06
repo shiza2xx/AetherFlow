@@ -113,6 +113,7 @@ impl Studio {
         self.entry = None;
         self.loading = None;
         self.ref_selected = 0;
+        self.workflow_open = false;
         self.chat.clear_context();
         self.page = Page::Characters;
         cx.notify();
@@ -208,6 +209,41 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    pub fn can_export_current(&self) -> bool {
+        !self.in_character_scope()
+            || self
+                .catalog
+                .selected()
+                .is_some_and(|c| c.export_ready(&self.review_state))
+    }
+
+    pub fn approve_current_character(&mut self, cx: &mut Context<Self>) {
+        if !self.in_character_scope()
+            || self.import_busy
+            || self.chat.busy()
+            || self.slot != Some(Slot::Current)
+            || self.review_state.candidate.is_some()
+            || self.glb.is_none()
+        {
+            return;
+        }
+        let (Some(root), Some(id), Some(rev)) = (
+            self.catalog_root.as_ref(),
+            self.catalog.active.as_ref(),
+            self.review_state.current.as_ref(),
+        ) else {
+            return;
+        };
+        match self.catalog.approve(root, id, rev.id()) {
+            Ok(c) => {
+                self.catalog = c;
+                self.status = Some("Current revision approved.".into());
+            }
+            Err(e) => self.status = Some(e),
+        }
+        cx.notify();
     }
 
     fn continue_character(&mut self, cx: &mut Context<Self>) {
@@ -544,21 +580,19 @@ impl Studio {
     }
 
     fn character_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut detail = div()
-            .id("character-details")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let outer = div().flex().flex_col().flex_1().min_h_0().gap_2();
         let (Some(ch), Some(root)) = (self.catalog.selected(), self.catalog_root.as_ref()) else {
-            return detail.child(title("No character selected")).child(small(
+            return outer.child(title("No character selected")).child(small(
                 "Open a card to view its references, stages and versions.",
             ));
         };
         let empty = Review::default();
         let state = self.catalog_reviews.get(&ch.id).unwrap_or(&empty);
+        let stage = if ch.stage == Stage::Export {
+            Stage::Review
+        } else {
+            ch.stage
+        };
         let dir = ch.path(root);
         let reference = ch
             .references
@@ -569,12 +603,29 @@ impl Studio {
             .as_ref()
             .map(|r| ch.preview_path(root, r.id()))
             .filter(|p| p.is_file());
-        let photo = if ch.stage == Stage::References {
+        let photo = if stage == Stage::References && self.workflow_open {
             reference.map(|r| r.thumb(&dir))
         } else {
             approved.or_else(|| reference.map(|r| r.thumb(&dir)))
         };
-        detail = detail
+        let completed = [
+            !ch.references.is_empty(),
+            state.current.is_some(),
+            ch.is_approved(state),
+        ];
+        let count = completed.into_iter().filter(|done| *done).count();
+        let exported = state
+            .current
+            .as_ref()
+            .is_some_and(|r| ch.exported.as_ref().is_some_and(|e| e.revision == r.id()));
+        let mut detail = div()
+            .id(SharedString::from(format!("character-detail-{}", ch.id)))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(
                 div()
                     .flex()
@@ -590,6 +641,10 @@ impl Studio {
                     )
                     .child(small(if state.candidate.is_some() {
                         "IN REVIEW"
+                    } else if exported {
+                        "EXPORTED"
+                    } else if ch.export_ready(state) {
+                        "APPROVED"
                     } else if state.current.is_some() {
                         "LOCAL MODEL"
                     } else {
@@ -598,102 +653,77 @@ impl Studio {
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(button(
-                        "continue-character",
-                        if state.current.is_some() {
-                            "Continue work"
-                        } else {
-                            "Continue setup"
-                        },
-                        true,
-                        cx,
-                        |s, cx| s.continue_character(cx),
-                    ))
-                    .child(small(if state.candidate.is_some() {
-                        "Review candidate"
-                    } else if state.current.is_some() {
-                        "Open Model Review"
-                    } else if ch.stage == Stage::References && ch.references.is_empty() {
-                        "Add references"
-                    } else {
-                        "Import a model"
-                    })),
-            )
-            .child(
-                div()
-                    .h(relative(0.38))
-                    .min_h(px(150.))
+                    .h(relative(0.47))
+                    .min_h(px(138.))
                     .max_h(px(315.))
                     .flex_shrink_0()
                     .border_1()
                     .border_color(rgb(LINE))
                     .child(Self::photo(photo, "No preview available", false)),
+            )
+            .child(
+                div()
+                    .id("toggle-workflow")
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .h(px(30.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x202020)))
+                    .child(div().text_size(px(12.)).child(if self.workflow_open {
+                        "⌄  Workflow"
+                    } else {
+                        "›  Workflow"
+                    }))
+                    .child(small(format!("{count} completed")))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.workflow_open = !s.workflow_open;
+                        cx.notify();
+                    })),
             );
-        for st in Stage::ALL {
-            detail = detail.child(button(
-                st.label(),
-                st.label(),
-                ch.stage == st,
-                cx,
-                move |s, cx| s.set_character_stage(st, cx),
-            ));
-        }
-        let role = |r: Option<&crate::workspace::Revision>| {
-            r.map(|r| r.name.clone()).unwrap_or("—".into())
-        };
-        detail = detail.child(
-            div()
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .pt_1()
-                .child(small(format!(
-                    "Current    {}",
-                    role(state.current.as_ref())
-                )))
-                .child(small(format!(
-                    "Candidate  {}",
-                    role(state.candidate.as_ref())
-                )))
-                .children(
-                    state
-                        .previous
-                        .as_ref()
-                        .map(|p| small(format!("Previous   {}", p.name))),
-                ),
-        );
-        match ch.stage {
-            Stage::References => {
-                detail = detail.child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(button(
-                            "add-reference",
-                            "[+] Add reference",
-                            true,
-                            cx,
-                            |s, cx| s.choose_reference(cx),
-                        ))
-                        .child(button(
-                            "reference-path",
-                            "Add via path",
-                            false,
-                            cx,
-                            |s, cx| s.show_path(PathAction::Reference, cx),
-                        )),
+        if self.workflow_open {
+            let mut workflow = div().flex().flex_col().gap_1().flex_shrink_0();
+            for (st, done) in Stage::WORKFLOW.into_iter().zip(completed) {
+                let label = format!(
+                    "{} {} {}",
+                    if stage == st { "›" } else { " " },
+                    if done { "[✓]" } else { "[ ]" },
+                    st.label()
                 );
-                if ch.references.is_empty() {
-                    detail = detail.child(small("PNG, JPG or WebP"));
-                } else {
+                workflow = workflow.child(button(st.label(), label, false, cx, move |s, cx| {
+                    s.set_character_stage(st, cx)
+                }));
+            }
+            match stage {
+                Stage::References => {
+                    workflow = workflow.child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(button(
+                                "add-reference",
+                                "[+] Add reference",
+                                false,
+                                cx,
+                                |s, cx| s.choose_reference(cx),
+                            ))
+                            .child(button(
+                                "reference-path",
+                                "Add via path",
+                                false,
+                                cx,
+                                |s, cx| s.show_path(PathAction::Reference, cx),
+                            )),
+                    );
                     for (n, item) in ch.references.iter().enumerate() {
-                        detail = detail.child(button(
+                        workflow = workflow.child(button(
                             ("read-reference", n),
                             item.name.clone(),
-                            self.ref_selected == n,
+                            false,
                             cx,
                             move |s, cx| {
                                 s.ref_selected = n;
@@ -702,51 +732,104 @@ impl Studio {
                         ));
                     }
                 }
-            }
-            Stage::Model => {
-                detail = detail.child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(button(
-                            "import-model-card",
-                            if state.current.is_some() {
-                                "[+] Open candidate"
-                            } else {
-                                "[+] Import GLB"
-                            },
-                            true,
-                            cx,
-                            |s, cx| s.pick(cx),
-                        ))
-                        .child(button(
-                            "model-path-card",
-                            "Open path",
-                            false,
-                            cx,
-                            |s, cx| s.show_path(PathAction::Open, cx),
-                        )),
-                );
-            }
-            Stage::Review => {}
-            Stage::Export => {
-                if let Some(e) = &ch.exported {
-                    let fresh = state.current.as_ref().is_some_and(|r| r.id() == e.revision);
-                    detail = detail.child(small(format!(
-                        "{}: {}",
-                        if fresh { "Last export" } else { "Older export" },
-                        e.filename
-                    )));
+                Stage::Model => {
+                    if state.candidate.is_none() {
+                        workflow = workflow.child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(button(
+                                    "import-model-card",
+                                    if state.current.is_some() {
+                                        "[+] Open candidate"
+                                    } else {
+                                        "[+] Import GLB"
+                                    },
+                                    false,
+                                    cx,
+                                    |s, cx| s.pick(cx),
+                                ))
+                                .child(button(
+                                    "model-path-card",
+                                    "Open path",
+                                    false,
+                                    cx,
+                                    |s, cx| s.show_path(PathAction::Open, cx),
+                                )),
+                        );
+                    } else {
+                        workflow = workflow.child(small(
+                            "Review the pending candidate before importing another.",
+                        ));
+                    }
                 }
-                detail = detail.child(button(
-                    "export-character",
-                    "Export Current GLB",
-                    false,
-                    cx,
-                    |s, cx| s.export_current(cx),
-                ));
+                Stage::Review | Stage::Export => {}
             }
+            detail = detail.child(workflow);
         }
-        detail
+        let mut models = div().flex().flex_col().gap_1().flex_shrink_0().pt_1();
+        if let Some(current) = &state.current {
+            models = models.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.))
+                            .child(format!("Current    {}", current.name)),
+                    )
+                    .children(ch.export_ready(state).then(|| {
+                        div()
+                            .id("export-character-link")
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .hover(|s| s.text_color(rgb(WHITE)))
+                            .child("Export current GLB ↗")
+                            .on_click(cx.listener(|s, _, _, cx| s.export_current(cx)))
+                    })),
+            );
+        }
+        if let Some(candidate) = &state.candidate {
+            models = models.child(small(format!("Candidate  {}", candidate.name)));
+        }
+        detail = detail.child(models);
+        let caption = if state.candidate.is_some() {
+            "Reviews pending candidate"
+        } else if state.current.is_some() {
+            "Opens Model Review"
+        } else if stage == Stage::References && ch.references.is_empty() {
+            "Add references"
+        } else {
+            "Import a model"
+        };
+        let footer = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .pt_2()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(small(caption))
+            .child(button(
+                "continue-character",
+                if state.current.is_some() {
+                    "Continue work  →"
+                } else {
+                    "Continue setup  →"
+                },
+                true,
+                cx,
+                |s, cx| s.continue_character(cx),
+            ));
+        outer.child(detail).child(footer)
     }
 }
