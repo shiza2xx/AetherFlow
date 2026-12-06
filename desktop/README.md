@@ -58,8 +58,9 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - Files are copied into local content-addressed storage. Restarting opens the
   saved current model and keeps any pending candidate. **Export current GLB**
   copies the exact accepted bytes without replacing existing files. Originals
-  are never edited. There is no project migration, multi-model catalog,
-  detailed history browser, automatic file cleanup or agent integration yet.
+  are never edited. There is no project migration, detailed history browser
+  or automatic file cleanup yet. Characters and Assets each provide their own
+  per-card review workspaces.
   Default review data: `$XDG_DATA_HOME/aetherflow-native/review` (or
   `~/.local/share/aetherflow-native/review`) on Linux and
   `%LOCALAPPDATA%/AetherFlowNative/Review` on Windows. Use another absolute
@@ -145,4 +146,29 @@ is approved with no candidate pending, **Export current GLB** is available
 beside Current directly in Characters. It copies the accepted bytes without
 overwriting an existing file or changing the selected workflow stage.
 The original native standalone review is not migrated into the catalog.
-No Electron migration, Assets workflow or installer is included.
+No Electron migration or installer is included.
+
+## Assets
+
+Open **Assets** and use **Import GLB** (or drop one GLB on the gallery) to
+create a new card. Filter by **Props** or **Modular**, or use the card's
+category control to reclassify it. Import uses the active category filter;
+**All** defaults to Prop. The name comes from the source filename.
+Selecting a tile opens a compact static preview and a collapsed workflow
+beside the gallery. Close the card for a full-width gallery.
+
+**Continue work** opens the same Model Review used by Characters. Import a
+candidate from that screen, switch versions at the same camera and choose
+Accept or Keep. The Codex and Tools tabs use only that asset's workspace.
+A new asset's initial Current needs explicit approval; accepting a candidate
+approves that revision. **Export current GLB** then appears next to Current
+in the card without any reference-image requirement. A pending candidate
+hides export on its own card only. Native assets are stored in `assets.json`
+and `assets/<id>/` under the selected workspace. There is no scene assembly,
+batch import, or pivot editing; exact-copy export retains the imported GLB's
+node transforms and pivots, rather than baking viewer framing into the mesh.
+
+## Porting handoff
+
+See [the remaining port roadmap](PORTING-ROADMAP.md) for what still needs to
+be built and checked before replacing Electron.

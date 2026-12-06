@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod asset_ui;
+mod assets_catalog;
 mod character_ui;
 mod characters;
 mod chat;
@@ -74,6 +76,7 @@ enum PathAction {
     Open,
     Export,
     NewCharacter,
+    NewAsset(assets_catalog::Kind),
     Reference,
 }
 struct PathEntry {
@@ -118,6 +121,13 @@ struct Studio {
     char_search_focus: FocusHandle,
     ref_selected: usize,
     workflow_open: bool,
+    assets: assets_catalog::Catalog,
+    asset_reviews: assets_catalog::ReviewIndex,
+    asset_search: String,
+    asset_search_focus: FocusHandle,
+    asset_filter: Option<assets_catalog::Kind>,
+    asset_workflow_open: bool,
+    asset_details_open: bool,
 }
 impl Studio {
     fn new(
@@ -134,6 +144,17 @@ impl Studio {
             Some(Err(e)) => (Default::default(), Some(e)),
             None => (Default::default(), None),
         };
+        let (assets, asset_error) = match catalog_root.as_deref().map(assets_catalog::Catalog::open)
+        {
+            Some(Ok(catalog)) => (catalog, None),
+            Some(Err(e)) => (Default::default(), Some(e)),
+            None => (Default::default(), None),
+        };
+        let asset_reviews = catalog_root
+            .as_deref()
+            .map(|root| assets.summaries(root))
+            .unwrap_or_default();
+        let catalog_error = catalog_error.or(asset_error);
         let resume_character = path.is_none() && catalog.active.is_some();
         let workspace = if resume_character {
             catalog_root
@@ -226,6 +247,13 @@ impl Studio {
             char_search_focus: cx.focus_handle(),
             ref_selected: 0,
             workflow_open: false,
+            assets,
+            asset_reviews,
+            asset_search: String::new(),
+            asset_search_focus: cx.focus_handle(),
+            asset_filter: None,
+            asset_workflow_open: false,
+            asset_details_open: true,
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -283,22 +311,37 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        let origin = (self.page, self.workspace.clone());
+        let glb_only = self.in_asset_scope() || self.in_character_scope();
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open model (.glb or .obj)".into()),
-        });
-        cx.spawn(async move |entity, cx| match response.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    let _ = entity.update(cx, |s, cx| s.load_path(path, cx));
+            prompt: Some(
+                if glb_only {
+                    "Open model (.glb)"
+                } else {
+                    "Open model (.glb or .obj)"
                 }
-            }
-            Ok(Ok(None)) => {}
-            _ => {
-                let _ = entity.update(cx, |s, cx| s.show_path(PathAction::Open, cx));
-            }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = response.await;
+            let _ = entity.update(cx, |s, cx| {
+                if (s.page, &s.workspace) != (origin.0, &origin.1) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.load_path(path, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => s.show_path(PathAction::Open, cx),
+                }
+            });
         })
         .detach();
     }
@@ -322,9 +365,8 @@ impl Studio {
             .unwrap_or_default()
             .to_ascii_lowercase();
         self.entry = None;
-        if self.in_character_scope() && extension != "glb" {
-            self.status =
-                Some("The character workflow accepts GLB. Add images under References.".into());
+        if (self.in_character_scope() || self.in_asset_scope()) && extension != "glb" {
+            self.status = Some("This card accepts self-contained GLB files.".into());
             cx.notify();
             return;
         }
@@ -408,9 +450,9 @@ impl Studio {
             }
         }
         self.slot = Some(slot);
-        self.sync_character_summary();
+        self.sync_catalog_summaries();
         if slot == Slot::Current {
-            self.save_character_preview(model.clone(), cx);
+            self.save_card_preview(model.clone(), cx);
         }
         self.remember_mcp_selection();
         self.is_demo = false;
@@ -518,15 +560,15 @@ impl Studio {
                 match res {
                     Ok(state) => {
                         s.review_state = state;
-                        s.sync_character_summary();
+                        s.sync_catalog_summaries();
                         s.status = None;
                         match decision {
                             Decision::Accept | Decision::Restore => {
                                 s.slot = Some(Slot::Current);
                                 s.remember_mcp_selection();
-                                s.approve_current_character(cx);
+                                s.approve_current_scope(cx);
                                 if let Some(model) = s.glb.clone() {
-                                    s.save_character_preview(model, cx);
+                                    s.save_card_preview(model, cx);
                                 }
                             }
                             Decision::Keep => {
@@ -559,8 +601,11 @@ impl Studio {
             return;
         }
         if !self.can_export_current() {
-            self.status =
-                Some("Export unlocks after References, Model and Review are complete.".into());
+            self.status = Some(if self.in_asset_scope() {
+                "Approve Current in Model Review and resolve any pending candidate before exporting."
+            } else {
+                "Export unlocks after References, Model and Review are complete."
+            }.into());
             cx.notify();
             return;
         }
@@ -600,8 +645,11 @@ impl Studio {
             return;
         }
         if !self.can_export_current() {
-            self.status =
-                Some("Export unlocks after References, Model and Review are complete.".into());
+            self.status = Some(if self.in_asset_scope() {
+                "Approve Current in Model Review and resolve any pending candidate before exporting."
+            } else {
+                "Export unlocks after References, Model and Review are complete."
+            }.into());
             cx.notify();
             return;
         }
@@ -618,6 +666,11 @@ impl Studio {
         } else {
             None
         };
+        let asset_record = if self.in_asset_scope() {
+            self.catalog_root.clone().zip(self.assets.active.clone())
+        } else {
+            None
+        };
         let model = self
             .glb
             .clone()
@@ -629,11 +682,18 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             let latest = Review::open(&root)?;
             if latest.current.as_ref().map(|r| r.id()) != Some(current.id())
-                || (record.is_some() && latest.candidate.is_some())
+                || ((record.is_some() || asset_record.is_some()) && latest.candidate.is_some())
             {
                 return Err(
                     "The review changed before export. Reopen Current and try again.".into(),
                 );
+            }
+            if let Some((base, id)) = &asset_record
+                && !assets_catalog::Catalog::open(base)?
+                    .get(id)
+                    .is_some_and(|asset| asset.path(base) == root && asset.export_ready(&latest))
+            {
+                return Err("The asset is not approved for export.".into());
             }
             let bytes = if let Some(model) = model {
                 model.bytes.clone()
@@ -719,6 +779,7 @@ impl Studio {
             PathAction::Open => "Open local model",
             PathAction::Export => "Export GLB copy",
             PathAction::NewCharacter => "New character",
+            PathAction::NewAsset(_) => "Import new asset GLB",
             PathAction::Reference => "Add reference image",
         };
         let is_name = matches!(entry.action, PathAction::NewCharacter);
@@ -848,15 +909,52 @@ impl Studio {
             PathAction::Open => self.load_path(path, cx),
             PathAction::Export => self.write_current_copy(path, cx),
             PathAction::Reference => self.import_character_reference(path, cx),
+            PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::NewCharacter => unreachable!(),
         }
     }
 
+    fn standalone_workspace(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.import_busy || self.chat.busy() {
+            return false;
+        }
+        if let Some(root) = self.catalog_root.clone()
+            && self.workspace.as_ref() != Some(&root)
+        {
+            match Review::open(&root) {
+                Ok(state) => self.reset_card_review(root, state),
+                Err(e) => {
+                    self.status = Some(e);
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
-        if page == Page::Characters {
-            self.open_characters(cx);
+        if self.import_busy || self.chat.busy() {
             return;
         }
+        match page {
+            Page::Characters => {
+                self.open_characters(cx);
+                return;
+            }
+            Page::Assets => {
+                self.open_assets(cx);
+                return;
+            }
+            _ => {}
+        }
+        if self.page == Page::Dashboard && page == Page::Review {
+            if !self.standalone_workspace(cx) {
+                return;
+            }
+            self.select(Slot::Current, cx);
+        }
+        self.entry = None;
         self.page = page;
         if page != Page::Review {
             self.loading = None;
@@ -891,7 +989,14 @@ impl Studio {
             (Page::Tasks, "[✓]"),
             (Page::Unity, "[↗]"),
         ] {
-            let active = self.page == page || (page == Page::Assets && self.page == Page::Review);
+            let active = self.page == page
+                || (self.page == Page::Review
+                    && page
+                        == if self.in_character_scope() {
+                            Page::Characters
+                        } else {
+                            Page::Assets
+                        });
             out = out.child(
                 div()
                     .id(page.title())
@@ -981,7 +1086,11 @@ impl Studio {
                 "[+] Import model",
                 false,
                 cx,
-                |s, cx| s.pick(cx),
+                |s, cx| {
+                    if s.standalone_workspace(cx) {
+                        s.pick(cx);
+                    }
+                },
             )));
         let row_1 = div()
             .flex()
@@ -1082,24 +1191,6 @@ impl Studio {
                         cx.notify();
                     },
                 )),
-            Page::Assets => d
-                .child(small(
-                    "Open a local GLB or OBJ. Project migration is not connected.",
-                ))
-                .child(button(
-                    "local-model",
-                    "[+] Import model",
-                    false,
-                    cx,
-                    |s, cx| s.pick(cx),
-                ))
-                .child(button(
-                    "open-review",
-                    "[>] Open 3D review",
-                    true,
-                    cx,
-                    |s, cx| s.navigate(Page::Review, cx),
-                )),
             _ => d.child(small(
                 "Reserved for migration from AetherFlow 1.x. No workspace data is modified.",
             )),
@@ -1157,7 +1248,7 @@ impl Studio {
             .and_then(|s| self.review_state.get(s))
             .map(|r| r.id().to_owned());
         self.review_state = new;
-        self.sync_character_summary();
+        self.sync_catalog_summaries();
         if let Some(id) = viewed {
             let slot = [Slot::Current, Slot::Candidate, Slot::Previous]
                 .into_iter()
@@ -1260,24 +1351,16 @@ impl Studio {
             Some(Slot::Current) if self.review_state.candidate.is_some() => {
                 Some(card.child(small("A candidate is waiting in Versions.")))
             }
-            Some(Slot::Current)
-                if self.in_character_scope()
-                    && self
-                        .catalog
-                        .selected()
-                        .is_some_and(|c| !c.is_approved(&self.review_state)) =>
-            {
-                Some(
-                    card.child(small("Approve this revision when it is ready."))
-                        .child(button(
-                            "approve-current",
-                            "Approve current",
-                            false,
-                            cx,
-                            |s, cx| s.approve_current_character(cx),
-                        )),
-                )
-            }
+            Some(Slot::Current) if self.needs_scope_approval() => Some(
+                card.child(small("Approve this revision when it is ready."))
+                    .child(button(
+                        "approve-current",
+                        "Approve current",
+                        false,
+                        cx,
+                        |s, cx| s.approve_current_scope(cx),
+                    )),
+            ),
             Some(Slot::Current) if self.in_character_scope() && !self.can_export_current() => {
                 Some(card.child(small("Add a reference to finish setup before exporting.")))
             }
@@ -1567,7 +1650,12 @@ impl Studio {
                                 div()
                                     .text_size(px(24.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child(if self.in_character_scope() {
+                                    .child(if self.in_asset_scope() {
+                                        self.assets.selected().map_or_else(
+                                            || "Model Review".to_owned(),
+                                            |a| format!("Model Review / {}", a.name),
+                                        )
+                                    } else if self.in_character_scope() {
                                         self.catalog.selected().map_or_else(
                                             || "Model Review".to_owned(),
                                             |c| format!("Model Review / {}", c.name),
@@ -1659,6 +1747,7 @@ impl Render for Studio {
             Page::Dashboard => self.dashboard(cx),
             Page::Review => self.review(cx),
             Page::Characters => self.characters_page(cx),
+            Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
             _ => self.section(cx),
         };
         div()
@@ -1671,10 +1760,21 @@ impl Render for Studio {
                             "png" | "jpg" | "jpeg" | "webp"
                         )
                     });
-                    if s.page == Page::Characters && is_photo {
-                        s.import_character_reference(path.clone(), cx);
-                    } else {
-                        s.load_path(path.clone(), cx);
+                    match s.page {
+                        Page::Assets => {
+                            s.import_asset(path.clone(), s.asset_filter.unwrap_or_default(), cx)
+                        }
+                        Page::Characters if s.in_character_scope() && is_photo => {
+                            s.import_character_reference(path.clone(), cx)
+                        }
+                        Page::Characters if s.in_character_scope() => s.load_path(path.clone(), cx),
+                        Page::Dashboard => {
+                            if s.standalone_workspace(cx) {
+                                s.load_path(path.clone(), cx);
+                            }
+                        }
+                        Page::Review => s.load_path(path.clone(), cx),
+                        _ => {}
                     }
                 }
             }))

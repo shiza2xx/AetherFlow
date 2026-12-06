@@ -92,9 +92,15 @@ impl Studio {
             }
         };
         self.catalog = next;
-        self.workspace = Some(next_path);
+        self.reset_card_review(next_path, state);
+        self.sync_catalog_summaries();
+        self.page = Page::Characters;
+        cx.notify();
+    }
+
+    pub fn reset_card_review(&mut self, path: PathBuf, state: Review) {
+        self.workspace = Some(path);
         self.review_state = state;
-        self.sync_character_summary();
         if let Some(surface) = self.surface.take() {
             self.retired = Some(surface);
         }
@@ -115,15 +121,21 @@ impl Studio {
         self.ref_selected = 0;
         self.workflow_open = false;
         self.chat.clear_context();
-        self.page = Page::Characters;
-        cx.notify();
+        self.look = raster::Look::Material;
+        self.wire = false;
     }
 
-    pub fn sync_character_summary(&mut self) {
+    pub fn sync_catalog_summaries(&mut self) {
         if self.in_character_scope()
             && let Some(id) = &self.catalog.active
         {
             self.catalog_reviews
+                .insert(id.clone(), self.review_state.clone());
+        }
+        if self.in_asset_scope()
+            && let Some(id) = &self.assets.active
+        {
+            self.asset_reviews
                 .insert(id.clone(), self.review_state.clone());
         }
     }
@@ -212,21 +224,45 @@ impl Studio {
     }
 
     pub fn can_export_current(&self) -> bool {
-        !self.in_character_scope()
-            || self
-                .catalog
+        if self.in_asset_scope() {
+            self.assets
                 .selected()
-                .is_some_and(|c| c.export_ready(&self.review_state))
+                .is_some_and(|a| a.export_ready(&self.review_state))
+        } else {
+            !self.in_character_scope()
+                || self
+                    .catalog
+                    .selected()
+                    .is_some_and(|c| c.export_ready(&self.review_state))
+        }
     }
 
-    pub fn approve_current_character(&mut self, cx: &mut Context<Self>) {
-        if !self.in_character_scope()
-            || self.import_busy
+    pub fn needs_scope_approval(&self) -> bool {
+        if self.in_asset_scope() {
+            !self.can_export_current()
+        } else {
+            self.in_character_scope()
+                && self
+                    .catalog
+                    .selected()
+                    .is_some_and(|c| !c.is_approved(&self.review_state))
+        }
+    }
+
+    pub fn approve_current_scope(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy
             || self.chat.busy()
             || self.slot != Some(Slot::Current)
             || self.review_state.candidate.is_some()
             || self.glb.is_none()
         {
+            return;
+        }
+        if self.in_asset_scope() {
+            self.approve_current_asset(cx);
+            return;
+        }
+        if !self.in_character_scope() {
             return;
         }
         let (Some(root), Some(id), Some(rev)) = (
@@ -287,40 +323,30 @@ impl Studio {
         cx.notify();
     }
 
-    pub fn save_character_preview(&mut self, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
-        if !self.in_character_scope() {
-            return;
-        }
-        let (Some(root), Some(ch), Some(current)) = (
+    pub fn save_card_preview(&mut self, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
+        let (Some(root), Some(current)) = (
             self.catalog_root.as_ref(),
-            self.catalog.selected(),
             self.review_state.current.as_ref(),
         ) else {
             return;
         };
-        let target = ch.preview_path(root, current.id());
-        if target.is_file() {
+        let target = if self.in_asset_scope() {
+            self.assets
+                .selected()
+                .map(|a| a.preview_path(root, current.id()))
+        } else if self.in_character_scope() {
+            self.catalog
+                .selected()
+                .map(|c| c.preview_path(root, current.id()))
+        } else {
+            None
+        };
+        let Some(target) = target.filter(|p| !p.is_file()) else {
             return;
-        }
-        let task = cx.background_executor().spawn(async move {
-            let view = raster::View {
-                yaw: 0.20,
-                pitch: 0.03,
-                zoom: 1.,
-                pan: glam::Vec2::ZERO,
-                look: raster::Look::Material,
-                frame: None,
-            };
-            let mut img = raster::render(&model, view, 600, 440);
-            // Snapshot only: present it in the monochrome catalog without changing the model.
-            for px in img.pixels_mut() {
-                let v =
-                    ((u16::from(px.0[2]) * 54 + u16::from(px.0[1]) * 183 + u16::from(px.0[0]) * 19)
-                        >> 8) as u8;
-                px.0 = [v, v, v, 255];
-            }
-            characters::save_preview(&target, &img)
-        });
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { save_model_snapshot(&model, &target) });
         cx.spawn(async move |this, cx| {
             if task.await.is_ok() {
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -329,7 +355,7 @@ impl Studio {
         .detach();
     }
 
-    fn photo(path: Option<PathBuf>, label: impl Into<SharedString>, cover: bool) -> Div {
+    pub fn photo(path: Option<PathBuf>, label: impl Into<SharedString>, cover: bool) -> Div {
         let d = div()
             .relative()
             .size_full()
@@ -832,4 +858,22 @@ impl Studio {
             ));
         outer.child(detail).child(footer)
     }
+}
+
+pub fn save_model_snapshot(model: &glb::Scene, path: &Path) -> Result<(), String> {
+    let view = raster::View {
+        yaw: 0.20,
+        pitch: 0.03,
+        zoom: 1.,
+        pan: glam::Vec2::ZERO,
+        look: raster::Look::Material,
+        frame: None,
+    };
+    let mut img = raster::render(model, view, 600, 440);
+    for px in img.pixels_mut() {
+        let v = ((u16::from(px.0[2]) * 54 + u16::from(px.0[1]) * 183 + u16::from(px.0[0]) * 19)
+            >> 8) as u8;
+        px.0 = [v, v, v, 255];
+    }
+    characters::save_preview(path, &img)
 }
