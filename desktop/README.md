@@ -20,7 +20,12 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 
 ## Preview scope
 
-- Monochrome dashboard, persistent sidebar, animated ANSI castle, pause toggle.
+- Monochrome dashboard, persistent ANSI wordmark and Gothic cathedral header.
+- Animated glyph gradient at the bottom of the window, outside the viewer.
+  Settings can pause the ambient motion.
+- PNG and multi-resolution ICO in `assets/`, rendered from the ANSI grid
+  sampled from the original AetherFlow dark icon. The ICO is configured as a
+  resource for Windows-native builds.
 - Model Review with one built-in 3D gate, front/side/back and stepped orbit,
   clay and wire displays. The native canvas draws projected triangles.
 - Read-only local OBJ import (geometry only, up to 25,000 triangles; polygon

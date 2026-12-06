@@ -24,6 +24,7 @@ dependencies = [
 name = "aetherflow-desktop"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "woff2-patched",
 ]

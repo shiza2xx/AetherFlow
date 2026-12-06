@@ -1,4 +1,12 @@
 fn main() {
+    #[cfg(target_os = "windows")]
+    {
+        println!("cargo:rerun-if-changed=assets/aetherflow.rc");
+        println!("cargo:rerun-if-changed=assets/AetherFlow-ANSI.ico");
+        embed_resource::compile("assets/aetherflow.rc", embed_resource::NONE)
+            .manifest_optional()
+            .expect("compile the preview's Windows icon resource");
+    }
     let path = "../app/src/renderer/assets/fonts/obel-mono/ObelMono-VF.woff2";
     println!("cargo:rerun-if-changed={path}");
     let woff = std::fs::read(path).expect("Obel Mono in the existing AetherFlow source tree");

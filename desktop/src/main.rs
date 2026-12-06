@@ -2,10 +2,11 @@
     all(target_os = "windows", not(debug_assertions)),
     windows_subsystem = "windows"
 )]
+mod ansi;
 mod mesh;
 
 use gpui::{
-    App, Application, Bounds, Context, Div, FontWeight, PathBuilder, PathPromptOptions,
+    App, Application, Bounds, Context, Div, Entity, FontWeight, PathBuilder, PathPromptOptions,
     SharedString, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb,
     size,
 };
@@ -57,7 +58,7 @@ struct Studio {
     is_demo: bool,
     wire: bool,
     angle: f32,
-    phase: usize,
+    waves: Entity<ansi::Waves>,
     animate: bool,
     loading: Option<usize>,
     status: Option<String>,
@@ -85,10 +86,6 @@ impl Studio {
                 if entity
                     .update(cx, |studio, cx| {
                         let mut redraw = false;
-                        if studio.page == Page::Dashboard && studio.animate {
-                            studio.phase = studio.phase.wrapping_add(1);
-                            redraw = true;
-                        }
                         if let Some(frames) = studio.loading {
                             studio.loading = frames.checked_sub(1);
                             redraw = true;
@@ -112,7 +109,7 @@ impl Studio {
             is_demo,
             wire: false,
             angle: 0.35,
-            phase: 0,
+            waves: cx.new(ansi::Waves::new),
             animate: true,
             loading: if page == Page::Review && tab == Tab::Tools {
                 Some(12)
@@ -172,12 +169,7 @@ impl Studio {
             .bg(rgb(BG))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(
-                div()
-                    .text_size(px(25.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("AetherFlow"),
-            )
+            .child(div().mt_2().mb_1().child(ansi::wordmark()))
             .child(
                 div()
                     .text_size(px(12.))
@@ -265,26 +257,11 @@ impl Studio {
         let demo = Arc::new(mesh::demo_arch());
         let banner = panel()
             .w_full()
-            .h(px(124.))
+            .h(px(142.))
             .flex_shrink_0()
             .p_3()
             .relative()
-            .child(
-                div()
-                    .absolute()
-                    .right_3()
-                    .top_1()
-                    .w(px(420.))
-                    .overflow_hidden()
-                    .text_size(px(9.))
-                    .line_height(px(10.))
-                    .children(ansi_castle(self.phase).into_iter().map(|line| {
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(rgb(0x7d7d7d))
-                            .child(line)
-                    })),
-            )
+            .child(ansi::cathedral())
             .child(
                 div()
                     .text_size(px(30.))
@@ -292,7 +269,7 @@ impl Studio {
                     .child("Studio Dashboard"),
             )
             .child(small("LOCAL WORKSPACE / BUILD 0.1.0"))
-            .child(div().mt_2().child(button(
+            .child(div().mt_2().flex().child(button(
                 "dashboard-import",
                 "[+] Import OBJ",
                 false,
@@ -394,6 +371,7 @@ impl Studio {
                     cx,
                     |s, cx| {
                         s.animate = !s.animate;
+                        s.waves.update(cx, |waves, cx| waves.toggle(cx));
                         cx.notify();
                     },
                 )),
@@ -589,28 +567,38 @@ impl Render for Studio {
         };
         div()
             .flex()
+            .flex_col()
             .size_full()
             .font_family("Obel Mono")
             .text_color(rgb(WHITE))
             .bg(rgb(BG))
-            .child(self.side(cx))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .p_3()
-                    .gap_2()
                     .flex_1()
-                    .min_w_0()
-                    .children(self.status.as_ref().map(|s| {
+                    .min_h_0()
+                    .overflow_hidden()
+                    .w_full()
+                    .child(self.side(cx))
+                    .child(
                         div()
-                            .p_2()
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .child(small(s.clone()))
-                    }))
-                    .child(div().flex_1().min_h_0().child(content)),
+                            .flex()
+                            .flex_col()
+                            .p_3()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .children(self.status.as_ref().map(|s| {
+                                div()
+                                    .p_2()
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .child(small(s.clone()))
+                            }))
+                            .child(div().flex_1().min_h_0().child(content)),
+                    ),
             )
+            .child(self.waves.clone())
     }
 }
 
@@ -744,38 +732,6 @@ fn ansi_loader(phase: usize) -> String {
             5..=6 => '▒',
             7..=8 => '░',
             _ => '·',
-        })
-        .collect()
-}
-fn ansi_castle(phase: usize) -> Vec<String> {
-    (0_i32..10)
-        .map(|y| {
-            (0_i32..70)
-                .map(|x| {
-                    let shaft = |a, b, roof| {
-                        x >= a && x <= b && y >= roof && ((y == roof && x % 3 != 0) || y > roof)
-                    };
-                    let central = (17..=53).contains(&x) && y >= 4;
-                    let towers = shaft(12, 21, 2) || shaft(30, 40, 0) || shaft(50, 59, 2);
-                    let vault = matches!(y, 6..=9) && (31 + (9 - y)..=39 - (9 - y)).contains(&x);
-                    let windows = (x % 8 == 1 || x % 8 == 2) && (3..=7).contains(&y);
-                    let pattern = (x * 13 + y * 37 + ((phase / 2) % 21) as i32) % 21;
-                    if (central || towers) && !vault && !windows {
-                        match pattern {
-                            0..=3 => '▓',
-                            4..=9 => '▒',
-                            10..=16 => '░',
-                            _ => '·',
-                        }
-                    } else if y == 9 && (5..65).contains(&x) {
-                        if pattern > 14 { '+' } else { '·' }
-                    } else if pattern == 0 && (8..64).contains(&x) {
-                        '.'
-                    } else {
-                        ' '
-                    }
-                })
-                .collect()
         })
         .collect()
 }
