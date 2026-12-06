@@ -257,7 +257,7 @@ impl Studio {
         let demo = Arc::new(mesh::demo_arch());
         let banner = panel()
             .w_full()
-            .h(px(142.))
+            .h(px(155.))
             .flex_shrink_0()
             .p_3()
             .relative()
