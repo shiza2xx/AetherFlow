@@ -138,7 +138,9 @@ restored after restart.
 
 Each card has its own existing GLB review workspace and independent
 Current/Candidate/Previous slots. Review opens the existing native 3D view
-with that card active. Export saves the accepted Current GLB, checks its
+with that card active. **Continue work** opens Model Review from any stage,
+including Export, with a pending candidate selected when present.
+Export saves the accepted Current GLB, checks its
 identity, and records the last export without replacing an existing file.
 File drop on Characters handles reference images; model imports remain GLB.
 The original native standalone review is not migrated into the catalog.

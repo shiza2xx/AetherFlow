@@ -210,6 +210,24 @@ impl Studio {
         .detach();
     }
 
+    fn continue_character(&mut self, cx: &mut Context<Self>) {
+        if !self.in_character_scope() || self.import_busy || self.chat.busy() {
+            return;
+        }
+        if self.review_state.current.is_some() {
+            self.open_card_review(cx);
+        } else if self
+            .catalog
+            .selected()
+            .is_some_and(|c| c.stage == Stage::References && c.references.is_empty())
+        {
+            self.choose_reference(cx);
+        } else {
+            self.set_character_stage(Stage::Model, cx);
+            self.pick(cx);
+        }
+    }
+
     pub fn open_card_review(&mut self, cx: &mut Context<Self>) {
         if !self.in_character_scope() || self.import_busy || self.chat.busy() {
             return;
@@ -580,6 +598,33 @@ impl Studio {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(button(
+                        "continue-character",
+                        if state.current.is_some() {
+                            "Continue work"
+                        } else {
+                            "Continue setup"
+                        },
+                        true,
+                        cx,
+                        |s, cx| s.continue_character(cx),
+                    ))
+                    .child(small(if state.candidate.is_some() {
+                        "Review candidate"
+                    } else if state.current.is_some() {
+                        "Open Model Review"
+                    } else if ch.stage == Stage::References && ch.references.is_empty() {
+                        "Add references"
+                    } else {
+                        "Import a model"
+                    })),
+            )
+            .child(
+                div()
                     .h(relative(0.38))
                     .min_h(px(150.))
                     .max_h(px(315.))
@@ -682,25 +727,8 @@ impl Studio {
                             |s, cx| s.show_path(PathAction::Open, cx),
                         )),
                 );
-                if state.current.is_some() {
-                    detail = detail.child(button(
-                        "review-card-model",
-                        "Open Model Review",
-                        false,
-                        cx,
-                        |s, cx| s.open_card_review(cx),
-                    ));
-                }
             }
-            Stage::Review => {
-                detail = detail.child(button(
-                    "review-character",
-                    "Open Model Review",
-                    true,
-                    cx,
-                    |s, cx| s.open_card_review(cx),
-                ));
-            }
+            Stage::Review => {}
             Stage::Export => {
                 if let Some(e) = &ch.exported {
                     let fresh = state.current.as_ref().is_some_and(|r| r.id() == e.revision);
@@ -713,7 +741,7 @@ impl Studio {
                 detail = detail.child(button(
                     "export-character",
                     "Export Current GLB",
-                    true,
+                    false,
                     cx,
                     |s, cx| s.export_current(cx),
                 ));
