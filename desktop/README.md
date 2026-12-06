@@ -21,6 +21,9 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 ## Preview scope
 
 - Monochrome dashboard, persistent ANSI wordmark and Gothic cathedral header.
+  Both are drawn as styled monospace text: the cathedral is traced through
+  procedural façade layers, while the wordmark is shaded from the original
+  Obel Mono outlines. Neither is a screenshot, image texture, or animation clip.
 - Animated glyph gradient at the bottom of the window, outside the viewer.
   Settings can pause the ambient motion.
 - PNG and multi-resolution ICO in `assets/`, rendered from the ANSI grid

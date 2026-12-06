@@ -26,6 +26,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "gpui",
+ "ttf-parser 0.25.1",
  "woff2-patched",
 ]
 

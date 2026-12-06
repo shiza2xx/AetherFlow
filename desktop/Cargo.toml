@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[dependencies]
+ttf-parser = { version = "=0.25.1", features = ["variable-fonts"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["x11"] }
 
