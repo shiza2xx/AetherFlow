@@ -148,6 +148,7 @@ impl Studio {
                 &backend,
                 &root,
                 &scene.bytes,
+                &current,
                 &note,
                 cancel.clone(),
                 |event| {

@@ -121,11 +121,22 @@ pub fn load(path: &Path) -> Result<Scene, String> {
 
 pub fn load_reusing(path: &Path, reuse: Option<&Scene>) -> Result<Scene, String> {
     let source = fs::canonicalize(path).map_err(|e| format!("Cannot locate GLB: {e}"))?;
-    let m = fs::metadata(&source).map_err(|e| format!("Cannot inspect GLB: {e}"))?;
+    let stream = File::open(&source).map_err(|e| format!("Cannot open GLB: {e}"))?;
+    load_stream(source, stream, reuse)
+}
+
+/// Decode an already opened descriptor; scoped callers need not reopen an untrusted path.
+pub fn load_stream(
+    source: std::path::PathBuf,
+    stream: File,
+    reuse: Option<&Scene>,
+) -> Result<Scene, String> {
+    let m = stream
+        .metadata()
+        .map_err(|e| format!("Cannot inspect GLB: {e}"))?;
     if !m.is_file() || m.len() > MAX_FILE {
         return Err("Select a regular GLB under 384 MiB.".into());
     }
-    let stream = File::open(&source).map_err(|e| format!("Cannot open GLB: {e}"))?;
     let mut bytes = Vec::new();
     stream
         .take(MAX_FILE + 1)

@@ -55,3 +55,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.sha2]
 opt-level = 2
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"

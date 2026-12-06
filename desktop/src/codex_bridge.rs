@@ -90,8 +90,12 @@ impl Server {
         backend: &Backend,
         directory: &Path,
         private_home: Option<&Path>,
+        mcp_override: Option<&str>,
     ) -> Result<Self, String> {
         let mut command = backend.command(directory)?;
+        if let Some(config) = mcp_override {
+            command.arg("-c").arg(config);
+        }
         if let Some(home) = private_home {
             // This process cannot pick up the user's CLI profile, API keys, or proxy settings.
             command
@@ -278,7 +282,7 @@ pub fn probe(backend: &Backend) -> Result<String, String> {
         .tempdir()
         .map_err(|e| format!("Cannot create isolated probe: {e}"))?;
     let cancel = AtomicBool::new(false);
-    let mut server = Server::launch(backend, d.path(), Some(d.path()))?;
+    let mut server = Server::launch(backend, d.path(), Some(d.path()), None)?;
     let initialized = server.start(&cancel)?;
     let signed_in = server.signed_in(&cancel)?;
     if backend.offline() {
@@ -330,6 +334,7 @@ pub fn submit(
     backend: &Backend,
     root: &Path,
     current: &[u8],
+    revision: &crate::workspace::Revision,
     prompt: &str,
     cancel: Arc<AtomicBool>,
     mut event: impl FnMut(SessionEvent),
@@ -357,7 +362,19 @@ pub fn submit(
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled. Current model unchanged.".into());
     }
-    let mut server = Server::launch(backend, directory.path(), None)?;
+    let config = if backend.offline() {
+        None
+    } else {
+        let fields = crate::review_mcp::command_config(
+            directory.path(),
+            Some((revision.id(), &revision.name)),
+        )?;
+        Some(format!(
+            "mcp_servers={{aetherflow_review={{{}}}}}",
+            fields.lines().collect::<Vec<_>>().join(", ")
+        ))
+    };
+    let mut server = Server::launch(backend, directory.path(), None, config.as_deref())?;
     server.start(&cancel)?;
     if !backend.offline() && !server.signed_in(&cancel)? {
         return Err("Codex CLI is not signed in. No model request was sent.".into());
@@ -381,7 +398,7 @@ pub fn submit(
         .as_str()
         .ok_or("App Server did not return a thread ID.")?;
     let text = format!(
-        "AetherFlow model review. Work only in this job directory. input.glb is a disposable copy of the user's accepted model; leave it unchanged. Save the edited, self-contained result to candidate.glb in this directory. Do not use any other output location. If you cannot complete the edit, say why and do not write candidate.glb.\n\nUser request:\n{}",
+        "AetherFlow model review. Work only in this job directory. input.glb is a disposable copy of the user's accepted model; leave it unchanged. Save the edited, self-contained result to candidate.glb in this directory. Do not use any other output location. If available, use the aetherflow_review MCP tools to inspect the revision, get the job paths, and validate the output before finishing. If you cannot complete the edit, say why and do not write candidate.glb.\n\nUser request:\n{}",
         prompt.trim()
     );
     let response=server.request("turn/start",json!({

@@ -65,8 +65,8 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   `%LOCALAPPDATA%/AetherFlowNative/Review` on Windows. Use another absolute
   directory with `--workspace` for a disposable test or isolated review.
 - Read-only OBJ geometry import is still available (up to 25,000 triangles).
-- The Tools tab demonstrates the ANSI loading transition. Live MCP tools,
-  workspace migration and other production tabs are not connected.
+- Tools lists the scoped Model Review MCP actions and can copy local client
+  setup. Workspace migration and other production tabs are not connected.
 
 `cargo test --locked --manifest-path desktop/Cargo.toml` runs parser, sparse
 accessor, rendering and non-overwriting export tests, not the old app or Unity.
@@ -99,5 +99,31 @@ A job receives a copy called `input.glb`; the only imported output is a valid
 `candidate.glb` in that job. Approvals and shell network access are disabled
 for this slice. No automatic acceptance: the result is validated and staged
 in **Candidate** while **Current** remains unchanged. One job at a time; no
-long-lived conversation session, automatic project migration, or MCP tools
-are wired here. No genuine model edit was performed during the offline test.
+persistent chat history or automatic project migration is wired here. No genuine model edit was performed during the offline test.
+
+## Model Review MCP
+
+The application can serve the three tools over local stdio using
+`aetherflow-desktop --review-mcp /absolute/path/to/review-workspace`.
+**Tools → Copy Codex MCP config** copies the equivalent configuration for the
+workspace you opened. Open a trusted workspace and add the configuration only to
+clients you want to have these review permissions. There is no network listener,
+account login, shell tool, or generic filesystem API in this MCP server.
+
+1. `review_selection` reports the last selected saved GLB revision (Current,
+   Candidate or Previous). It has no read access to unrelated paths.
+2. `review_checkout` makes a job-local copy. The client can work with the
+   returned `input_path` and write its result at the returned `output_path`.
+   Paths are outputs, not tool arguments. Outside an integrated Codex job the
+   temporary exchange is scoped to the current MCP connection.
+3. `review_stage_candidate` validates that exact result before staging it.
+   It refuses paths supplied as arguments, symbolic links, invalid GLBs,
+   unchanged output, another candidate already pending, or a stale Current
+   revision. Only a checkout made from Current can stage. The app picks up
+   a staged candidate without changing Current.
+
+A real integrated Codex job is configured with the job-scoped variant of the
+same server. In that scope the tool validates the output only; the desktop
+imports it after the turn completes successfully. The tools do not expose an
+accept operation or the workspace index to that job. **Accept candidate**
+remains a UI action in AetherFlow. Offline checks need no Codex account.

@@ -9,6 +9,7 @@ mod glb;
 mod mesh;
 mod model_surface;
 mod raster;
+mod review_mcp;
 mod workspace;
 
 use gpui::{
@@ -105,6 +106,7 @@ struct Studio {
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
     chat: chat::Chat,
+    mcp_status: Option<String>,
 }
 impl Studio {
     fn new(
@@ -183,7 +185,49 @@ impl Studio {
             compare_frame: None,
             cache: Vec::new(),
             chat: chat::Chat::new(backend, cx),
+            mcp_status: None,
         };
+        let worker = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                worker.timer(Duration::from_millis(850)).await;
+                let query = this.update(cx, |studio, _| {
+                    if studio.import_busy || studio.chat.busy() {
+                        None
+                    } else {
+                        studio
+                            .workspace
+                            .clone()
+                            .map(|root| (root, studio.review_state.clone()))
+                    }
+                });
+                let Ok(Some((root, expected))) = query else {
+                    if query.is_err() {
+                        break;
+                    }
+                    continue;
+                };
+                let read = worker.spawn(async move { Review::open(&root) }).await;
+                if let Ok(revision) = read
+                    && revision != expected
+                {
+                    if this
+                        .update(cx, |studio, cx| {
+                            if !studio.import_busy
+                                && !studio.chat.busy()
+                                && studio.review_state == expected
+                            {
+                                studio.consume_workspace_update(revision, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
         if let Some(path) = path {
             this.load_path(path, cx);
         } else if this.review_state.current.is_some() && tab == Tab::Review {
@@ -282,6 +326,7 @@ impl Studio {
                         s.retired = s.surface.take();
                         s.glb = None;
                         s.slot = None;
+                        s.remember_mcp_selection();
                         s.model = Arc::new(obj);
                         s.is_demo = false;
                         s.page = Page::Review;
@@ -311,6 +356,7 @@ impl Studio {
             }
         }
         self.slot = Some(slot);
+        self.remember_mcp_selection();
         self.is_demo = false;
         self.page = Page::Review;
         self.tab = Tab::Review;
@@ -418,7 +464,10 @@ impl Studio {
                         s.review_state = state;
                         s.status = None;
                         match decision {
-                            Decision::Accept | Decision::Restore => s.slot = Some(Slot::Current),
+                            Decision::Accept | Decision::Restore => {
+                                s.slot = Some(Slot::Current);
+                                s.remember_mcp_selection();
+                            }
                             Decision::Keep => {
                                 // The rejected GLB is still in storage, but no longer an active preview.
                                 s.slot = None;
@@ -943,6 +992,90 @@ impl Studio {
         p
     }
 
+    fn remember_mcp_selection(&self) {
+        if let Some(root) = &self.workspace {
+            let active = self
+                .slot
+                .and_then(|slot| self.review_state.get(slot).map(|rev| (slot, rev)));
+            let _ = workspace::remember_selection(root, active);
+        }
+    }
+
+    fn consume_workspace_update(&mut self, new: Review, cx: &mut Context<Self>) {
+        let got_candidate = self.review_state.candidate != new.candidate && new.candidate.is_some();
+        let viewed = self
+            .slot
+            .and_then(|s| self.review_state.get(s))
+            .map(|r| r.id().to_owned());
+        self.review_state = new;
+        if let Some(id) = viewed {
+            let slot = [Slot::Current, Slot::Candidate, Slot::Previous]
+                .into_iter()
+                .find(|&slot| self.review_state.get(slot).is_some_and(|r| r.id() == id));
+            self.slot = slot;
+            if self.slot.is_none() {
+                self.retired = self.surface.take();
+                self.glb = None;
+                self.select(Slot::Current, cx);
+            }
+            self.remember_mcp_selection();
+        }
+        if got_candidate {
+            self.mcp_status = Some("MCP candidate received. Current unchanged.".into());
+        }
+        cx.notify();
+    }
+
+    fn mcp_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("mcp-tool-list")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_2()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(title("Model Review MCP"))
+            .child(small("LOCAL STDIO / selected workspace only"))
+            .child(small(if self.review_state.candidate.is_some() {
+                "Candidate pending. Only you can accept it."
+            } else {
+                "No candidate pending."
+            }))
+            .children(review_mcp::titles().map(|(name, description)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_size(px(12.)).child(name))
+                    .child(small(description))
+            }))
+            .children(self.workspace.as_ref().map(|_| {
+                button(
+                    "copy-mcp-config",
+                    "Copy Codex MCP config",
+                    false,
+                    cx,
+                    |s, cx| {
+                        let Some(root) = &s.workspace else {
+                            return;
+                        };
+                        s.mcp_status = Some(match review_mcp::command_config(root, None) {
+                            Ok(config) => {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
+                                    "[mcp_servers.aetherflow_review]\n{config}\n"
+                                )));
+                                "Copied setup for this workspace.".into()
+                            }
+                            Err(e) => e,
+                        });
+                        cx.notify();
+                    },
+                )
+            }))
+            .children(self.mcp_status.as_ref().map(|s| small(s.clone())))
+    }
+
     fn decision_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
         let card = div().flex().flex_col().gap_2().mt_2();
         match self.slot {
@@ -1175,7 +1308,11 @@ impl Studio {
             }));
         }
         let dock = panel()
-            .w(px(if self.tab == Tab::Codex { 310. } else { 239. }))
+            .w(px(if self.tab == Tab::Codex || self.tab == Tab::Tools {
+                310.
+            } else {
+                239.
+            }))
             .flex_shrink_0()
             .p_2()
             .gap_3()
@@ -1198,14 +1335,7 @@ impl Studio {
                             .child("Loading preview…"),
                     )
                     .into_any_element(),
-                (Tab::Tools, None) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_2()
-                    .child(title("Tools"))
-                    .child(small("Local preview only. MCP is not connected."))
-                    .into_any_element(),
+                (Tab::Tools, None) => self.mcp_panel(cx).into_any_element(),
                 (Tab::Codex, _) => self.codex_panel(cx).into_any_element(),
                 _ => div()
                     .flex()
@@ -1535,6 +1665,33 @@ fn ansi_loader(phase: usize) -> String {
 }
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args
+        .peek()
+        .is_some_and(|s| s == "--review-mcp" || s == "--review-mcp-job")
+    {
+        let mode = args.next().unwrap();
+        let result = if mode == "--review-mcp" {
+            args.next()
+                .ok_or_else(|| "Pass an absolute workspace directory.".to_string())
+                .and_then(|path| review_mcp::serve_workspace(std::path::Path::new(&path)))
+        } else {
+            match (
+                args.next(),
+                args.next().and_then(|s| s.into_string().ok()),
+                args.next().and_then(|s| s.into_string().ok()),
+            ) {
+                (Some(path), Some(id), Some(name)) => {
+                    review_mcp::serve_job(std::path::Path::new(&path), id, name)
+                }
+                _ => Err("Pass the MCP job directory, revision hash and name.".into()),
+            }
+        };
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.peek().is_some_and(|s| s == "--offline-codex-server") {
         args.next();
         let Some(fixture) = args.next() else {

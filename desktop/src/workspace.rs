@@ -58,6 +58,68 @@ pub fn default_root() -> Option<PathBuf> {
     }
 }
 
+impl Slot {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Candidate => "candidate",
+            Self::Previous => "previous",
+        }
+    }
+    fn parse(t: &str) -> Option<Self> {
+        match t {
+            "current" => Some(Self::Current),
+            "candidate" => Some(Self::Candidate),
+            "previous" => Some(Self::Previous),
+            _ => None,
+        }
+    }
+}
+
+const SELECTION: &str = "review-selection";
+
+pub fn remember_selection(
+    root: &Path,
+    selection: Option<(Slot, &Revision)>,
+) -> std::io::Result<()> {
+    if !root.join(INDEX).is_file() {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    match selection {
+        Some((slot, r)) => writeln!(file, "{} {}", slot.label(), r.id)?,
+        None => writeln!(file, "none")?,
+    };
+    file.persist(root.join(SELECTION)).map_err(|e| e.error)?;
+    Ok(())
+}
+
+pub fn stored_selection(root: &Path, state: &Review) -> Option<(Slot, Revision)> {
+    let default = || state.current.clone().map(|r| (Slot::Current, r));
+    let Ok(f) = File::open(root.join(SELECTION)) else {
+        return default();
+    };
+    let mut s = String::new();
+    if f.take(256).read_to_string(&mut s).is_err() {
+        return default();
+    }
+    if s.trim() == "none" {
+        return None;
+    }
+    let Some((slot, id)) = s.trim().split_once(' ') else {
+        return default();
+    };
+    let Some(slot) = Slot::parse(slot) else {
+        return default();
+    };
+    state
+        .get(slot)
+        .filter(|r| r.id() == id)
+        .cloned()
+        .map(|r| (slot, r))
+        .or_else(default)
+}
+
 impl Review {
     pub fn get(&self, slot: Slot) -> Option<&Revision> {
         match slot {
