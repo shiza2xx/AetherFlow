@@ -89,6 +89,21 @@ fn is_current_project(root: &Path, project_id: &str) -> bool {
         .is_ok_and(|(active_root, info)| active_root == root && info.id == project_id)
 }
 
+pub(crate) fn check_card_path(
+    root: &Path,
+    project_id: &str,
+    card_id: &str,
+    folder: &Path,
+) -> Result<(), String> {
+    if is_current_project(root, project_id)
+        && root.join(Card::open(root, card_id)?.relative(root)?) == folder
+    {
+        Ok(())
+    } else {
+        Err("The review project or card changed. Reopen its archive.".into())
+    }
+}
+
 fn recorded(root: &Path, card: &Card) -> Result<Review, String> {
     review(root, &root.join(card.relative(root)?))
         .map_err(|_| "Cannot read the saved Review index.".into())
@@ -102,12 +117,7 @@ fn card_binding(card: &Card) -> Value {
 }
 
 fn revision_metadata(slot: &str, rev: &Revision) -> Value {
-    let name = if rev.name.contains(['/', '\\', ':']) || matches!(rev.name.as_str(), "." | "..") {
-        "Model.glb"
-    } else {
-        &rev.name
-    };
-    json!({"slot":slot,"sha256":rev.id(),"name":name})
+    json!({"slot":slot,"sha256":rev.id(),"name":rev.display_name()})
 }
 
 pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<Value, String> {
@@ -139,7 +149,7 @@ pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<V
     }))
 }
 
-fn same_object(before: &Metadata, after: &Metadata) -> bool {
+pub(crate) fn same_object(before: &Metadata, after: &Metadata) -> bool {
     #[cfg(unix)]
     let same_identity = {
         use std::os::unix::fs::MetadataExt;

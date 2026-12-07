@@ -325,6 +325,70 @@ impl Review {
         Ok(next)
     }
 
+    pub(crate) fn stage_archived(
+        &self,
+        project: &crate::projects::Project,
+        card_id: &str,
+        folder: &Path,
+        expected_sha: &str,
+    ) -> Result<(Self, crate::glb::Scene), String> {
+        if self.candidate.is_some() {
+            return Err("Resolve the pending candidate first.".into());
+        }
+        let rev = self
+            .archived
+            .iter()
+            .find(|r| r.id() == expected_sha)
+            .ok_or("That version is no longer in this archive.")?;
+        let root = &project.root;
+        let check_scope =
+            || crate::viewer_inspect::check_card_path(root, &project.info.id, card_id, folder);
+        check_scope()?;
+        let relative = folder
+            .strip_prefix(root)
+            .map_err(|_| "Review card is outside the project.")?;
+        let read_live = || {
+            Self::from_stream(crate::projects::open_regular_member(
+                root,
+                &relative.join(INDEX),
+            )?)
+        };
+        if read_live()? != *self {
+            return Err("Review changed. Open the archive again.".into());
+        }
+        let object = rev.path(relative);
+        let open = || {
+            crate::projects::open_regular_member(root, &object)
+                .map_err(|_| "Cannot open the archived GLB as a regular project file.")
+        };
+        let file = open()?;
+        let stamp = file
+            .metadata()
+            .map_err(|_| "Cannot read the archived GLB metadata.")?;
+        let mut scene = crate::glb::load_verified_stream(
+            PathBuf::from("Archived model.glb"),
+            file,
+            expected_sha,
+        )?;
+        scene.name = rev.display_name().into();
+        let _lock = self.lock(folder)?;
+        check_scope()?;
+        if read_live()? != *self
+            || !crate::viewer_inspect::same_object(
+                &stamp,
+                &open()?
+                    .metadata()
+                    .map_err(|_| "Cannot recheck the archived GLB metadata.")?,
+            )
+        {
+            return Err("Review or archived GLB changed during verification.".into());
+        }
+        let mut next = self.clone();
+        next.candidate = Some(rev.clone());
+        next.write(folder)?;
+        Ok((next, scene))
+    }
+
     pub fn accept(&self, root: &Path) -> Result<Self, String> {
         let mut state = self.clone();
         let candidate = state.candidate.take().ok_or("No pending candidate.")?;
@@ -430,6 +494,14 @@ impl Review {
 }
 
 impl Revision {
+    pub(crate) fn display_name(&self) -> &str {
+        if self.name.contains(['/', '\\', ':']) || matches!(self.name.as_str(), "." | "..") {
+            "Model.glb"
+        } else {
+            &self.name
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -557,6 +629,86 @@ mod tests {
         assert!(accepted.archived.iter().all(|r| r.id() != recalled.id()));
         assert_eq!(Review::open(p).unwrap(), accepted);
         assert_eq!(accepted.restore(p).unwrap().archived, accepted.archived);
+    }
+
+    #[test]
+    fn archived_candidate_checks_exact_card_and_bytes_without_modifying_other_slots() {
+        use crate::assets_catalog::{Catalog, Kind, tests::triangle};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(tmp.path().join("app"));
+        let project = lib.create("Archive").unwrap();
+        let (catalog, a) = Catalog::default()
+            .add(&project.root, "One.glb", Kind::Modular, &triangle(1.))
+            .unwrap();
+        let (catalog, _) = catalog
+            .add(&project.root, "Two.glb", Kind::Modular, &triangle(2.))
+            .unwrap();
+        let card = &catalog.entries[0];
+        let folder = card.path(&project.root);
+        let b = a
+            .stage(&folder, "B.glb", &triangle(2.))
+            .unwrap()
+            .0
+            .accept(&folder)
+            .unwrap();
+        let c = b
+            .stage(&folder, "C.glb", &triangle(3.))
+            .unwrap()
+            .0
+            .accept(&folder)
+            .unwrap();
+        let original = &c.archived()[0];
+        let file = original.path(&folder);
+        let bytes = fs::read(&file).unwrap();
+        let saved = fs::read(folder.join(INDEX)).unwrap();
+        assert!(
+            c.stage_archived(&project, &catalog.entries[1].id, &folder, original.id())
+                .is_err()
+        );
+        assert!(
+            c.stage_archived(
+                &project,
+                &card.id,
+                &folder,
+                c.previous.as_ref().unwrap().id()
+            )
+            .is_err()
+        );
+        fs::write(&file, b"broken").unwrap();
+        assert!(
+            c.stage_archived(&project, &card.id, &folder, original.id())
+                .is_err()
+        );
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(), saved);
+        fs::write(&file, &bytes).unwrap();
+        let (staged, preview) = c
+            .stage_archived(&project, &card.id, &folder, original.id())
+            .unwrap();
+        assert_eq!(preview.bytes.as_ref(), &bytes);
+        assert_eq!(staged.candidate.as_ref(), Some(original));
+        assert_eq!(staged.current, c.current);
+        assert_eq!(staged.previous, c.previous);
+        assert_eq!(staged.archived, c.archived);
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        assert_eq!(Review::open(&folder).unwrap(), staged);
+        assert!(
+            c.stage_archived(&project, &card.id, &folder, original.id())
+                .is_err()
+        );
+        assert!(
+            staged
+                .stage_archived(&project, &card.id, &folder, original.id())
+                .is_err()
+        );
+        assert_eq!(staged.keep(&folder).unwrap(), c);
+        let (staged, _) = c
+            .stage_archived(&project, &card.id, &folder, original.id())
+            .unwrap();
+        let accepted = staged.accept(&folder).unwrap();
+        assert_eq!(accepted.current.as_ref(), Some(original));
+        assert_eq!(accepted.previous, c.current);
+        assert_eq!(accepted.archived[0].id(), c.previous.as_ref().unwrap().id());
+        assert_eq!(accepted.archived.len(), 1);
     }
 
     #[test]

@@ -38,6 +38,7 @@ mod prop_batch_ui;
 mod prop_batches;
 mod prop_return_map;
 mod raster;
+mod review_archive_ui;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
@@ -187,6 +188,7 @@ struct Studio {
     entry_focus: FocusHandle,
     workspace: Option<PathBuf>,
     review_state: Review,
+    archive_ui: review_archive_ui::Ui,
     slot: Option<Slot>,
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
@@ -308,6 +310,7 @@ impl Studio {
             look: raster::Look::Material,
             drag: None,
             import_busy: false,
+            archive_ui: Default::default(),
             retired: None,
             entry: None,
             entry_focus: cx.focus_handle(),
@@ -1265,6 +1268,9 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if self.page == Page::Review && page != Page::Review {
+            self.archive_ui = Default::default();
+        }
         if self.page == Page::Workbench && page != Page::Workbench {
             self.clear_workbench_packet_task();
             self.close_workbench_map();
@@ -1590,7 +1596,7 @@ impl Studio {
                 );
             }
         }
-        p
+        p.children(self.archive_button(cx))
     }
 
     fn remember_mcp_selection(&self) {
@@ -1946,6 +1952,7 @@ impl Studio {
         let dock_content = match self.tab {
             Tab::Tools => self.mcp_panel(cx).into_any_element(),
             Tab::Codex => self.codex_panel(cx).into_any_element(),
+            Tab::Review if self.archive_ui.open => self.archive_panel(cx).into_any_element(),
             Tab::Review => div()
                 .flex()
                 .flex_col()

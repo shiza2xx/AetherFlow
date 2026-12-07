@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added an Archive panel to card Review. Confirm an exact archived model to view it as Candidate without copying the GLB or changing Current, Previous, or production approval.
+
 - Retain up to 16 displaced accepted Review versions per workspace, without changing ordinary Previous restore. Scoped MCP reads and portable backups include only registered archive entries, never merely orphaned GLBs.
 
 - Added read-only project MCP queries for the three saved Review slots and an exact model byte manifest. The manifest checks SHA-256 without decoding the model or returning file paths; older unbound objects remain inaccessible.

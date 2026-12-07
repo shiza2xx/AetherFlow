@@ -103,6 +103,7 @@ impl Studio {
     pub fn reset_card_review(&mut self, path: PathBuf, state: Review) {
         self.workspace = Some(path);
         self.review_state = state;
+        self.archive_ui = Default::default();
         if let Some(surface) = self.surface.take() {
             self.retired = Some(surface);
         }

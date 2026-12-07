@@ -50,6 +50,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   The process is scoped to the explicit project. The tool list is generated
   exclusively from registered handlers. The separate Review endpoint still
   provides selection, checkout and candidate submission; acceptance stays manual.
+- **Review archive UI:** on an open native character or asset, **Archive**
+  lists displaced accepted versions. Choose a row and explicitly confirm
+  **Use as candidate**. A pending candidate, changed card or Review, or
+  invalid archived bytes blocks staging. A valid version opens in the
+  ordinary 3D Candidate view without replacing Current, Previous or the
+  archived copy, changing the card's approval, or preparing an export.
+  **Keep current** leaves that archival entry intact; only the separate
+  **Accept candidate** decision promotes it. Nothing is re-imported or copied.
 - **Native Review read-only MCP:** `review_list_versions(projectId, id)`
   returns up to three saved slot bindings in Current/Candidate/Previous order
   and a distinct `archived` list, newest displaced version first. Digests are
