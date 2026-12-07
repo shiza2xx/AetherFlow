@@ -15,6 +15,43 @@ pub(super) struct FbxInput {
     pub(super) source: Artifact,
 }
 
+pub(super) struct PreparedMeshFbx {
+    model: Artifact,
+    bytes: std::sync::Arc<Vec<u8>>,
+    source: Artifact,
+    original: Vec<u8>,
+}
+
+fn scratch() -> R<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("aetherflow-mesh-fbx-")
+        .tempdir()
+        .map_err(err)
+}
+
+fn check_header(bytes: &[u8], size: u64) -> R<()> {
+    if !(40..=LIMIT).contains(&size) {
+        return Err("The selected FBX file is empty or exceeds 192 MiB.".into());
+    }
+    if !bytes.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00") {
+        return Err("Select a binary FBX; ASCII FBX is not supported.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_zip_mesh_fbx(slot: Slot, name: &str, bytes: Vec<u8>) -> R<PreparedMeshFbx> {
+    check_header(&bytes, bytes.len() as u64)?;
+    let temp = scratch()?;
+    let work = temp.path().canonicalize().map_err(err)?;
+    let input = work.join("source.fbx");
+    let hash = digest(&bytes);
+    // The logical ZIP name is a display label only. Blender only sees this
+    // fixed private filename and never sees the archive or its other entries.
+    fs::write(&input, &bytes).map_err(err)?;
+    let size = bytes.len() as u64;
+    prepare_snapshot(slot, name, &work, &input, hash, size, Some(bytes))
+}
+
 impl Route {
     pub(super) fn validate_fbx_inputs(&self) -> R<()> {
         let mut keys = std::collections::BTreeSet::new();
@@ -75,10 +112,7 @@ impl Route {
             .and_then(|x| x.to_str())
             .filter(|x| !x.is_empty() && x.len() <= 160 && !x.chars().any(char::is_control))
             .ok_or("Unsupported FBX file name.")?;
-        let temp = tempfile::Builder::new()
-            .prefix("aetherflow-mesh-fbx-")
-            .tempdir()
-            .map_err(err)?;
+        let temp = scratch()?;
         let work = temp.path().canonicalize().map_err(err)?;
         let input = work.join("source.fbx");
         let mut snap = OpenOptions::new()
@@ -88,9 +122,7 @@ impl Route {
             .map_err(err)?;
         let mut magic = [0; 23];
         file.read_exact(&mut magic).map_err(err)?;
-        if &magic != b"Kaydara FBX Binary  \x00\x1a\x00" {
-            return Err("Select a binary FBX; ASCII FBX is not supported.".into());
-        }
+        check_header(&magic, size)?;
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(0)).map_err(err)?;
         let (len, hash) = crate::projects::stream(file, &mut snap, size)?;
@@ -108,55 +140,33 @@ impl Route {
             check_artifact(dir, self.get(slot).ok_or("Missing saved mesh version.")?)?;
             return Ok(self.clone());
         }
-        blender_version(&work)?;
-        fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;
-        fs::write(work.join("fbx.py"), include_str!("../workbench/fbx.py")).map_err(err)?;
-        let output = work.join("model.glb");
-        let proof = polish_request(
-            &work,
-            SCRIPT,
-            "import-mesh-fbx",
-            &json!({"input":input,"output":output,"inputHash":hash}),
-        )?;
-        let output_hash = text(&proof, "outputHash")?;
-        if proof["reopened"] != true
-            || !valid_digest(output_hash)
-            || proof["parts"].as_object().is_none_or(|rows| {
-                rows.is_empty() || rows.len() > 256 || proof["meshes"] != rows.len()
-            })
-        {
-            return Err("Blender did not verify the reconstructed mesh parts.".into());
-        }
-        let generated = marked(&output)?;
-        let size_generated = generated.metadata().map_err(err)?.len();
-        let (mut model, bytes) = Self::prepare_ingest(
-            slot,
-            &output,
-            generated,
-            Some(size_generated),
-            Some(output_hash),
-        )?;
-        if proof["triangles"] != model.triangles.ok_or("Missing derived GLB surface.")? {
-            return Err("Derived GLB does not match verified FBX triangle counts.".into());
-        }
+        let prepared = prepare_snapshot(slot, name, &work, &input, hash, size, None)?;
         if !same_object(&start, &marked(path)?.metadata().map_err(err)?) {
             return Err("Selected FBX changed during conversion; select it again.".into());
         }
-        let raw = Artifact {
-            extension: "fbx".into(),
-            original: name.into(),
-            sha256: hash,
-            bytes: size,
-            triangles: None,
-        };
-        let mut original = Vec::new();
-        if crate::projects::stream(marked(&input)?, &mut original, size)?
-            != (size, raw.sha256.clone())
-        {
-            return Err("Selected FBX snapshot bytes changed before saving.".into());
-        }
-        model.original = name.into();
         let _lock = self.guard(dir)?;
+        self.publish_prepared_fbx(dir, slot, prepared)
+    }
+
+    // Only called under the saved route guard (and the character binding for ZIP).
+    pub(super) fn publish_prepared_fbx(
+        &self,
+        dir: &Path,
+        slot: Slot,
+        prepared: PreparedMeshFbx,
+    ) -> R<Self> {
+        self.check_stage(slot)?;
+        let PreparedMeshFbx {
+            model,
+            bytes,
+            source: raw,
+            original,
+        } = prepared;
+        if self.current_fbx_source(slot).is_some_and(|a| a == &raw) {
+            self.check_mesh_source(dir, slot)?;
+            check_artifact(dir, self.get(slot).ok_or("Missing saved mesh version.")?)?;
+            return Ok(self.clone());
+        }
         let mut next = self.clone();
         let versions = next.items.entry(slot.key()).or_default();
         if versions.len() >= 8 || next.revision == u64::MAX {
@@ -175,6 +185,72 @@ impl Route {
         next.save(dir)?;
         Ok(next)
     }
+}
+fn prepare_snapshot(
+    slot: Slot,
+    name: &str,
+    work: &Path,
+    input: &Path,
+    hash: String,
+    size: u64,
+    original: Option<Vec<u8>>,
+) -> R<PreparedMeshFbx> {
+    blender_version(work)?;
+    fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;
+    fs::write(work.join("fbx.py"), include_str!("../workbench/fbx.py")).map_err(err)?;
+    let output = work.join("model.glb");
+    let proof = polish_request(
+        work,
+        SCRIPT,
+        "import-mesh-fbx",
+        &json!({"input":input,"output":output,"inputHash":hash}),
+    )?;
+    let output_hash = text(&proof, "outputHash")?;
+    if proof["reopened"] != true
+        || !valid_digest(output_hash)
+        || proof["parts"]
+            .as_object()
+            .is_none_or(|rows| rows.is_empty() || rows.len() > 256 || proof["meshes"] != rows.len())
+    {
+        return Err("Blender did not verify the reconstructed mesh parts.".into());
+    }
+    let generated = marked(&output)?;
+    let size_generated = generated.metadata().map_err(err)?.len();
+    let (mut model, bytes) = Route::prepare_ingest(
+        slot,
+        &output,
+        generated,
+        Some(size_generated),
+        Some(output_hash),
+    )?;
+    if proof["triangles"] != model.triangles.ok_or("Missing derived GLB surface.")? {
+        return Err("Derived GLB does not match verified FBX triangle counts.".into());
+    }
+    let raw = Artifact {
+        extension: "fbx".into(),
+        original: name.into(),
+        sha256: hash,
+        bytes: size,
+        triangles: None,
+    };
+    let original = if let Some(original) = original {
+        original
+    } else {
+        let mut original = Vec::new();
+        if crate::projects::stream(marked(input)?, &mut original, size)?
+            != (size, raw.sha256.clone())
+        {
+            return Err("Selected FBX snapshot bytes changed before saving.".into());
+        }
+        original
+    };
+    model.original = name.into();
+    Ok(PreparedMeshFbx {
+        model,
+        bytes,
+        source: raw,
+        original,
+    })
 }
 
 #[cfg(test)]

@@ -119,20 +119,21 @@ which stays usable until its replacement has passed the acceptance scenarios.
   original FBX and derivative are bound to that slot version and backed up;
   the other slot and stage approval stay unchanged. PNG and JPEG images
   must be embedded. Rigged/animated FBX is handled by the separate rig
-  return path; ZIP intake still accepts GLB only. OBJ/glTF companion-file
-  intake and legacy multi-format ZIP are not part of this restore.
+  return path. OBJ/glTF companion-file intake and the broader legacy ZIP
+  dependency handling are not part of this restore.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
-  **Import** on the exact head or body row, or drop one file
-  on that row. **By path** uses the same importer. If the ZIP contains
-  one eligible GLB, it is imported into that row; if there are several,
-  choose the exact entry by name or cancel. Each row still imports one
-  self-contained GLB; the other row and the stage approval stay unchanged.
-  The ZIP can be in Downloads or another selected local folder, not
-  the MCP inbox. No MCP connection, Tripo account or extracted folder is
-  required. This is the manual import path from Electron, with a narrower
-  supported archive/format subset (ordinary Stored/Deflate ZIP with
-  self-contained GLBs only; no FBX/OBJ sidecars, encryption, or ZIP64).
+  **Import** on the exact head or body row, or drop one file on that row.
+  **By path** uses the same importer. One eligible GLB or binary FBX is
+  imported into that row; for several models the user picks the exact
+  entry path or cancels. An FBX uses the same checked conversion as a
+  direct FBX and retains its exact original bytes. Other rows and stage
+  approval stay unchanged. ZIP can be in Downloads or another selected
+  local folder, not the MCP inbox. No MCP connection, Tripo account or
+  manually extracted folder is required. Supported ZIP subset: ordinary
+  Stored/Deflate, self-contained GLB or binary FBX with embedded PNG/JPEG,
+  without external sidecars, encryption, or ZIP64. The MCP ZIP tools
+  remain unchanged and accept only GLB members.
 - **Stage the initial mesh pair:** for active `receive-mesh`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
   Put two distinct self-contained binary glTFs in `production-model-inbox`.

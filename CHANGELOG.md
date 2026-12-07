@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored manual choice of a self-contained binary FBX within a local mesh ZIP, using the checked direct-import converter.
+
 - Restored manual binary FBX intake into the head/body and segmented slots, retaining the original alongside its checked GLB derivative.
 
 - Restored static Wavefront delivery from approved Stage 16: OBJ, MTL and referenced local textures, checked by Blender reimport.

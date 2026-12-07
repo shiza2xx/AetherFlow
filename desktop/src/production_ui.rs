@@ -176,7 +176,7 @@ impl Studio {
                     if zip.names.len() == 1 {
                         let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                         let r = zip.import(project, pid, cid, &source, &zip.names[0])?;
-                        Ok(Output::State(r, format!("Imported GLB from ZIP into {}. Review it before confirming the stage.",slot.key())))
+                        Ok(Output::State(r, format!("Imported {} from ZIP into {}. Review it before confirming the stage.",zip.format(&zip.names[0])?,slot.key())))
                     } else {
                         Ok(Output::ChooseZip(Arc::new(zip)))
                     }
@@ -184,7 +184,7 @@ impl Studio {
                 Job::ChooseMeshZip(zip, name) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let r = zip.import(project, pid, cid, &source, &name)?;
-                    Ok(Output::State(r, format!("Imported GLB from ZIP into {}. Review it before confirming the stage.",zip.slot.key())))
+                    Ok(Output::State(r, format!("Imported {} from ZIP into {}. Review it before confirming the stage.",zip.format(&name)?,zip.slot.key())))
                 }
                 Job::Handoff(path) => initial.handoff(&root, &path).map(|(s, p)| {
                     Output::State(s, format!("Tripo handoff saved: {}", p.display()))
@@ -737,14 +737,14 @@ impl Studio {
             stage_view = stage_view.child(self.final_export_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
-                stage_view=stage_view.child(small("Choose a GLB, binary FBX or ZIP, or drop it on its slot. If a ZIP contains several GLBs, choose the one for that slot. Confirm the stage separately."));
+                stage_view=stage_view.child(small("Choose a GLB, binary FBX or ZIP, or drop it on its slot. If a ZIP contains several models, choose the one for that slot. Confirm the stage separately."));
                 if let Some(zip) = ui.zip.as_ref().filter(|_| active) {
                     let mut selector = panel()
                         .p_2()
                         .flex_col()
                         .gap_1()
                         .flex_shrink_0()
-                        .child(title(format!("Choose a GLB for {}", zip.slot.key())))
+                        .child(title(format!("Choose a model for {}", zip.slot.key())))
                         .child(small(zip.label.clone()))
                         .child(button(
                             "guided-zip-cancel",
@@ -833,13 +833,13 @@ impl Studio {
                         ));
                 }
                 if active && matches!(slot, Slot::Mesh(..)) {
-                    stage_view =
-                        stage_view.child(
-                            row.id(SharedString::from(format!(
-                                "production-mesh-drop-{}",
-                                slot.key()
-                            )))
-                            .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {
+                    stage_view = stage_view.child(
+                        row.id(SharedString::from(format!(
+                            "production-mesh-drop-{}",
+                            slot.key()
+                        )))
+                        .on_drop(cx.listener(
+                            move |s, paths: &ExternalPaths, _, cx| {
                                 cx.stop_propagation();
                                 if let [path] = paths.paths() {
                                     s.production_input(slot, path.clone(), cx);
@@ -850,8 +850,9 @@ impl Studio {
                                     );
                                     cx.notify();
                                 }
-                            })),
-                        );
+                            },
+                        )),
+                    );
                 } else {
                     stage_view = stage_view.child(row);
                 }

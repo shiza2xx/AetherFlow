@@ -1,4 +1,5 @@
 //! Inspect and read only explicitly named members; never extract to a path.
+use super::mesh_fbx::prepare_zip_mesh_fbx;
 use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty, publish_pair};
 use super::staged_return::{Scope, plain_basename};
 use super::{Artifact, Part, R, Slot, digest, valid_digest};
@@ -270,6 +271,21 @@ fn member_glb(name: &str) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
 }
 
+fn manual_member_format(name: &str) -> Option<&'static str> {
+    if member_glb(name) {
+        Some("GLB")
+    } else if safe_entry(name, false)
+        && Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
+    {
+        Some("FBX")
+    } else {
+        None
+    }
+}
+
 impl CheckedArchive {
     fn recheck(&self, scope: &Scope<'_>) -> R<()> {
         let after = scope
@@ -286,6 +302,11 @@ impl CheckedArchive {
         if !member_glb(name) {
             return Err("Use an exact safe GLB entry name from the ZIP listing.".into());
         }
+        self.exact_member(name)
+            .ok_or_else(|| "Selected GLB entry was not found or is empty.".into())
+    }
+
+    fn exact_member(&self, name: &str) -> Option<(usize, u64)> {
         self.reader
             .file()
             .entries()
@@ -294,7 +315,6 @@ impl CheckedArchive {
             .find(|(_, entry)| entry.filename().as_bytes() == name.as_bytes())
             .map(|(index, entry)| (index, entry.uncompressed_size()))
             .filter(|(_, size)| *size > 0)
-            .ok_or_else(|| "Selected GLB entry was not found or is empty.".into())
     }
 
     fn decompress(&self, i: usize, size: u64, sha: Option<&str>) -> R<Vec<u8>> {
@@ -487,7 +507,7 @@ pub(crate) fn open_user_mesh_zip(route: &super::Route, slot: Slot, path: &Path) 
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     {
-        return Err("Choose a local ZIP containing a self-contained GLB.".into());
+        return Err("Choose a local ZIP containing a self-contained GLB or binary FBX.".into());
     }
     let file_name = path.file_name().ok_or("Choose a local ZIP file.")?;
     let parent = path
@@ -504,13 +524,12 @@ pub(crate) fn open_user_mesh_zip(route: &super::Route, slot: Slot, path: &Path) 
         .iter()
         .filter_map(|entry| {
             let name = std::str::from_utf8(entry.filename().as_bytes()).ok()?;
-            (member_glb(name) && entry.uncompressed_size() > 0).then(|| name.to_owned())
+            (manual_member_format(name).is_some() && entry.uncompressed_size() > 0)
+                .then(|| name.to_owned())
         })
         .collect::<Vec<_>>();
     if names.is_empty() {
-        return Err(
-            "This ZIP contains no self-contained GLB to import. Export GLB from Tripo.".into(),
-        );
+        return Err("This ZIP contains no GLB or FBX model to choose.".into());
     }
     Ok(UserMeshZip {
         checked,
@@ -527,6 +546,24 @@ pub(crate) fn open_user_mesh_zip(route: &super::Route, slot: Slot, path: &Path) 
 }
 
 impl UserMeshZip {
+    pub fn format(&self, name: &str) -> R<&'static str> {
+        if self.names.iter().any(|entry| entry == name) {
+            manual_member_format(name).ok_or("This ZIP member is not a supported model.".into())
+        } else {
+            Err("Choose an exact model entry name from this ZIP listing.".into())
+        }
+    }
+
+    fn recheck_user_archive(&self) -> R<()> {
+        let after = open_user_file(&self.checked.path)?
+            .metadata()
+            .map_err(|_| "Cannot recheck the selected ZIP.")?;
+        if !same_object(&self.checked.stamp, &after) {
+            return Err("The selected ZIP changed. Choose it again.".into());
+        }
+        Ok(())
+    }
+
     pub fn import(
         &self,
         root: &Path,
@@ -538,10 +575,21 @@ impl UserMeshZip {
         let binding = Scope::new(root, project, project, character, self.revision, refs)?;
         let route = binding.load()?;
         route.check_stage(self.slot)?;
-        let (index, size) = self.checked.exact(name)?;
+        let format = self.format(name)?;
+        self.recheck_user_archive()?;
+        let (index, size) = self
+            .checked
+            .exact_member(name)
+            .ok_or("The selected ZIP member is missing or empty.")?;
         let bytes = self.checked.decompress(index, size, None)?;
-        let sha256 = digest(&bytes);
         let label = name.rsplit('/').next().unwrap_or(name);
+        if format == "FBX" {
+            let prepared = prepare_zip_mesh_fbx(self.slot, label, bytes)?;
+            let _locks = binding.lock_for_commit(&route)?;
+            self.recheck_user_archive()?;
+            return route.publish_prepared_fbx(&binding.folder, self.slot, prepared);
+        }
+        let sha256 = digest(&bytes);
         let scene = glb::parse_staged_bytes(label.into(), bytes)
             .map_err(|_| "The selected ZIP entry is not a readable self-contained GLB.")?;
         let artifact = Artifact {
@@ -552,12 +600,23 @@ impl UserMeshZip {
             triangles: Some(scene.triangles),
         };
         let _locks = binding.lock_for_commit(&route)?;
-        let after = open_user_file(&self.checked.path)?
-            .metadata()
-            .map_err(|_| "Cannot recheck the selected ZIP.")?;
-        if !same_object(&self.checked.stamp, &after) {
-            return Err("The selected ZIP changed. Choose it again.".into());
-        }
+        self.recheck_user_archive()?;
         route.record_ingest_set(&binding.folder, &[(self.slot, &artifact, &scene.bytes)])
+    }
+}
+
+#[cfg(test)]
+mod manual_tests {
+    use super::*;
+
+    #[test]
+    fn manual_zip_adds_safe_fbx_without_widening_mcp_glb_selection() {
+        assert_eq!(manual_member_format("Part 1/Source.FBX"), Some("FBX"));
+        assert!(!member_glb("Part 1/Source.FBX"));
+        assert_eq!(manual_member_format("Part 1/Source.GLB"), Some("GLB"));
+        assert!(member_glb("Part 1/Source.GLB"));
+        for name in ["../bad.fbx", "nested/folder.fbx/", "Model.obj", "next.zip"] {
+            assert_eq!(manual_member_format(name), None);
+        }
     }
 }
