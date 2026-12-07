@@ -419,6 +419,104 @@ mod tests {
             asset_jobs::load_review(&restored.root, second).unwrap(),
             pending
         );
+        let submit = |s: &crate::prop_return_map::Scan, index| {
+            s.submit(&restored.root, &restored.info.id, index)
+        };
+        assert!(submit(&checked, 1).is_err());
+        assert!(checked.submit(&project.root, &project.info.id, 0).is_err());
+        let approved_bytes = fs::read(file(0)).unwrap();
+        let substitute = crate::glb::test_triangle(0);
+        assert_eq!(approved_bytes.len(), substitute.len());
+        fs::write(file(0), &substitute).unwrap();
+        assert!(submit(&checked, 0).err().unwrap().contains("GLB changed"));
+        fs::write(file(0), &approved_bytes).unwrap();
+
+        // A newly duplicated sibling, even one whose review was blocked.
+        fs::copy(file(0), file(1)).unwrap();
+        assert!(submit(&checked, 0).err().unwrap().contains("Identical"));
+        fs::write(file(1), &substitute).unwrap();
+
+        let map_bytes = fs::read(&manifest).unwrap();
+        let mut changed_map = map_bytes.clone();
+        changed_map.push(b' '); // exactly the same JSON, but not the same scan
+        fs::write(&manifest, changed_map).unwrap();
+        assert!(submit(&checked, 0).err().unwrap().contains("map changed"));
+        fs::write(&manifest, map_bytes).unwrap();
+
+        let original = fs::read(manifest_at(0)).unwrap();
+        let mut changed_handoff = original.clone();
+        changed_handoff.push(b' ');
+        fs::write(manifest_at(0), changed_handoff).unwrap();
+        assert!(
+            submit(&checked, 0)
+                .err()
+                .unwrap()
+                .contains("handoff or target")
+        );
+        fs::write(manifest_at(0), original).unwrap();
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(file(0)).unwrap();
+            std::os::unix::fs::symlink(file(1), file(0)).unwrap();
+            assert!(submit(&checked, 0).is_err());
+            fs::remove_file(file(0)).unwrap();
+            fs::write(file(0), &approved_bytes).unwrap();
+        }
+
+        let first_card_path = assets.get(first).unwrap().path(&restored.root);
+        let another_pending = one_before
+            .stage(
+                &first_card_path,
+                "already-pending.glb",
+                b"standalone alternative",
+            )
+            .unwrap()
+            .0;
+        assert!(
+            submit(&checked, 0)
+                .err()
+                .unwrap()
+                .contains("pending Candidate")
+        );
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, first).unwrap(),
+            another_pending
+        );
+        another_pending.keep(&first_card_path).unwrap();
+
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, first).unwrap(),
+            one_before
+        );
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, second).unwrap(),
+            pending
+        );
+        let (after, scene) = submit(&run(), 0).unwrap();
+        assert_eq!(after.current, one_before.current);
+        assert_eq!(after.previous, one_before.previous);
+        let candidate = after.candidate.as_ref().unwrap();
+        let origin = candidate.prop_return.as_ref().unwrap();
+        assert_eq!(origin.project_id, restored.info.id);
+        assert_eq!(origin.asset_id, *first);
+        assert_eq!(origin.job_id, saved.members[0].job_id);
+        assert_eq!(origin.source_sha256, saved.members[0].source_sha256);
+        assert_eq!(origin.baseline_sha256, saved.members[0].baseline_sha256);
+        assert_eq!(
+            fs::read(candidate.path(&first_card_path)).unwrap(),
+            approved_bytes
+        );
+        assert_eq!(scene.bytes.as_slice(), approved_bytes);
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, first).unwrap(),
+            after
+        );
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, second).unwrap(),
+            pending
+        );
+        assert!(submit(&checked, 0).is_err()); // never replace the first Candidate
         assert_eq!(Catalog::open(&restored.root).unwrap(), assets);
     }
 }

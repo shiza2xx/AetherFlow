@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added explicit single-row Prop batch submission with exact SHA-256 confirmation and drift checks. Opens only the saved Candidate in 3D for manual review; no bulk submission or automatic approval.
+
 - Added read-only return-folder preflight for manual Prop batches. It checks exact project/card/job bindings, verified originals and fixed GLB slots, and opens an exact manual job without importing or altering review state.
 
 - Added saved manual Prop batches with explicit job selection and all-or-nothing verified handoff export. A top-level map identifies the exact card, job, source and baseline for every separate return folder. No automatic import, generation or review changes.

@@ -83,10 +83,14 @@ port the legacy prop-set/composite generation and segmentation system.
 map, each handoff and original hash to the saved batch. It only inspects the
 fixed per-card `return/model.glb` paths and validates static, self-contained
 GLBs. It shows missing, invalid, blocked and ready rows separately, and flags
-identical returned bytes across ready slots. A ready row opens the precise
-manual job or copies the local path; it does not import, approve or modify
-model revisions. This is native UI preflight, not legacy MCP
-`asset_job_return_map` or bulk submission.
+identical returned bytes across ready slots. The scan itself does not import or
+modify revisions. **Review submission…** shows one card/job and the full
+scanned SHA-256. **Submit one Candidate** rechecks the exact project and verifies the map, handoff, pinned reference,
+baseline and opened GLB before staging only that file. New duplicate return
+bytes, unsafe links, changed data or a pending Candidate make the confirmation
+fail closed. On success the desktop opens the saved Candidate for 3D review;
+Current and Previous remain as they were. This is native UI only; there is no
+legacy MCP `asset_job_return_map`, bulk submission or automatic approval.
 
 ### Native manual Prop jobs over MCP
 

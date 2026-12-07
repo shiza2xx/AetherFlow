@@ -5,7 +5,7 @@ use crate::{
     small, title,
 };
 use gpui::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, div, prelude::*, px};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
 pub struct Ui {
@@ -14,7 +14,8 @@ pub struct Ui {
     page: usize,
     export: Option<(PathBuf, String, Batch)>,
     scanning: Option<(PathBuf, String, Batch)>,
-    result: Option<Scan>,
+    result: Option<Arc<Scan>>,
+    confirming: Option<usize>,
 }
 
 impl Studio {
@@ -34,6 +35,7 @@ impl Studio {
             self.status = Some("Open a native project first.".into());
         } else {
             self.prop_batch_ui.open = true;
+            self.prop_batch_ui.confirming = None;
             self.prop_batch_ui.page = 0;
             self.status = None;
         }
@@ -53,6 +55,7 @@ impl Studio {
             Ok((assets, id)) => {
                 self.assets = assets;
                 self.prop_batch_ui.result = None;
+                self.prop_batch_ui.confirming = None;
                 self.prop_batch_ui.selected = Some(id);
                 self.prop_batch_ui.page = 0;
                 self.status = None;
@@ -83,6 +86,7 @@ impl Studio {
             Ok(assets) => {
                 self.assets = assets;
                 self.prop_batch_ui.result = None;
+                self.prop_batch_ui.confirming = None;
                 self.status = None;
             }
             Err(err) => self.status = Some(err),
@@ -217,6 +221,7 @@ impl Studio {
         let wanted = batch.clone();
         self.import_busy = true;
         self.prop_batch_ui.result = None;
+        self.prop_batch_ui.confirming = None;
         self.status = Some("Checking the saved batch and its fixed return slots…".into());
         cx.notify();
         let work = cx
@@ -230,7 +235,7 @@ impl Studio {
                 {
                     match result {
                         Ok(scan) => {
-                            s.prop_batch_ui.result = Some(scan);
+                            s.prop_batch_ui.result = Some(Arc::new(scan));
                             s.status = Some("Return scan complete. Nothing was imported.".into());
                         }
                         Err(err) => s.status = Some(err),
@@ -279,6 +284,79 @@ impl Studio {
         cx.notify();
     }
 
+    fn can_submit_prop_row(&self, scan: &Arc<Scan>, index: usize) -> bool {
+        self.page == Page::Assets
+            && self.prop_batch_ui.open
+            && !self.import_busy
+            && !self.chat.busy()
+            && self.entry.is_none()
+            && self.active_prop_batch() == Some(&scan.batch)
+            && self
+                .prop_batch_ui
+                .result
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, scan))
+            && matches!(
+                scan.rows.get(index).map(|row| &row.state),
+                Some(State::Ready { .. })
+            )
+    }
+
+    fn submit_prop_row(&mut self, scan: Arc<Scan>, index: usize, cx: &mut Context<Self>) {
+        if self.prop_batch_ui.confirming != Some(index) || !self.can_submit_prop_row(&scan, index) {
+            return;
+        }
+        let Some(p) = &self.project else { return };
+        let root = p.root.clone();
+        let project_id = p.info.id.clone();
+        let scope = root.clone();
+        let batch = scan.batch.clone();
+        let member = scan.rows[index].member.clone();
+        let card = member.asset_id.clone();
+        self.import_busy = true;
+        self.prop_batch_ui.confirming = None;
+        self.prop_batch_ui.result = None;
+        self.status = Some("Rechecking this exact row before saving one Candidate…".into());
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { scan.submit(&root, &project_id, index) });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() == Some(&scope) {
+                    match result {
+                        Ok((review, scene)) => {
+                            s.open_prop_return_job(&batch, &member, cx);
+                            if s.in_asset_scope() && s.assets.active.as_deref() == Some(&card) {
+                                s.review_state = review.clone();
+                                s.show_revision(
+                                    crate::workspace::Slot::Candidate,
+                                    Arc::new(scene),
+                                    cx,
+                                );
+                                s.asset_reviews.insert(card, review);
+                                s.status = Some(
+                                    "Batch Candidate saved. Current and Previous are unchanged."
+                                        .into(),
+                                );
+                            } else {
+                                s.asset_reviews.insert(card.clone(), review);
+                                s.status = Some(format!(
+                                    "Batch Candidate saved on {card}. Open that card to review it."
+                                ));
+                            }
+                        }
+                        Err(error) => s.status = Some(format!("Nothing submitted. {error}")),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn prop_scan_panel(&self, batch: &Batch, cx: &mut Context<Self>) -> Option<Div> {
         let scan = self
             .prop_batch_ui
@@ -298,9 +376,9 @@ impl Studio {
                 scan.rows.len()
             )))
             .child(small(
-                "Read-only. Confirm the mesh belongs to the pictured prop before returning it.",
+                "Nothing imports until you select and confirm one row. Check that the mesh belongs to its prop.",
             ));
-        for row in &scan.rows {
+        for (i, row) in scan.rows.iter().enumerate() {
             let mut item = panel()
                 .p_2()
                 .gap_1()
@@ -310,7 +388,8 @@ impl Studio {
                 )))
                 .child(small(row.relative_return.to_string_lossy().to_string()))
                 .child(small(row.state.label()));
-            if matches!(row.state, State::Ready { .. }) {
+            if let State::Ready { sha256, .. } = &row.state {
+                let display = scan.clone();
                 let b = batch.clone();
                 let m = row.member.clone();
                 let full = scan
@@ -331,6 +410,18 @@ impl Studio {
                             move |s, cx| s.open_prop_return_job(&b, &m, cx),
                         ))
                         .child(button(
+                            SharedString::from(format!("select-prop-return-{i}")),
+                            "Review submission…",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if s.can_submit_prop_row(&display, i) {
+                                    s.prop_batch_ui.confirming = Some(i);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(button(
                             SharedString::from(format!("copy-path-{}", row.member.asset_id)),
                             "Copy file path",
                             false,
@@ -340,6 +431,46 @@ impl Studio {
                             },
                         )),
                 );
+                if self.prop_batch_ui.confirming == Some(i) {
+                    let submitted = scan.clone();
+                    item = item.child(
+                        panel()
+                            .p_2()
+                            .gap_1()
+                            .child(small(
+                                "Confirm one Candidate. This does not approve the model.",
+                            ))
+                            .child(small(format!(
+                                "Card: {} · Job: {}",
+                                row.member.asset_id, row.member.job_id
+                            )))
+                            .child(small("SHA-256 of scanned GLB"))
+                            .child(small(sha256.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .child(button(
+                                        "confirm-prop-row",
+                                        "Submit one Candidate",
+                                        true,
+                                        cx,
+                                        move |s, cx| s.submit_prop_row(submitted.clone(), i, cx),
+                                    ))
+                                    .child(button(
+                                        "cancel-prop-row",
+                                        "Cancel",
+                                        false,
+                                        cx,
+                                        |s, cx| {
+                                            s.prop_batch_ui.confirming = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    );
+                }
             }
             out = out.child(item);
         }
@@ -376,6 +507,7 @@ impl Studio {
                 move |s, cx| {
                     if !s.import_busy && !s.chat.busy() {
                         s.prop_batch_ui.result = None;
+                        s.prop_batch_ui.confirming = None;
                         s.prop_batch_ui.selected = Some(id.clone());
                         s.prop_batch_ui.page = 0;
                         cx.notify();
@@ -561,6 +693,7 @@ impl Studio {
                         |s, cx| {
                             if !s.import_busy {
                                 s.prop_batch_ui.open = false;
+                                s.prop_batch_ui.confirming = None;
                                 cx.notify();
                             }
                         },

@@ -310,6 +310,18 @@ pub(crate) fn load_static_return(
     file: std::fs::File,
 ) -> Result<crate::glb::Scene, String> {
     let scene = crate::glb::load_stream(source, file, None)?;
+    validate_static_return(scene)
+}
+
+pub(crate) fn load_verified_static_return(
+    source: PathBuf,
+    file: std::fs::File,
+    digest: &str,
+) -> Result<crate::glb::Scene, String> {
+    validate_static_return(crate::glb::load_verified_stream(source, file, digest)?)
+}
+
+fn validate_static_return(scene: crate::glb::Scene) -> Result<crate::glb::Scene, String> {
     let document = gltf::Gltf::from_slice(&scene.bytes).map_err(|e| e.to_string())?;
     if document.document.skins().len() != 0
         || document.document.animations().len() != 0
