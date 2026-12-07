@@ -1,0 +1,395 @@
+use crate::{
+    BG, LINE, Page, PathAction, PathEntry, Studio, button, panel, projects, small, title,
+    workspace::Review,
+};
+use gpui::{Context, Div, PathPromptOptions, div, prelude::*, rgb};
+use std::path::PathBuf;
+
+pub enum Work {
+    Create(String),
+    Open(PathBuf),
+    SetHome(PathBuf),
+    Backup(Option<PathBuf>),
+    Restore(PathBuf),
+}
+
+enum ResultValue {
+    Open(projects::Project),
+    Note(String),
+}
+
+impl Studio {
+    pub fn setup_projects(
+        &mut self,
+        library: Option<projects::Library>,
+        active: Option<projects::Project>,
+        warning: Option<String>,
+    ) {
+        self.project_listing = library.as_ref().map(projects::Library::list);
+        self.project_library = library;
+        self.project = active;
+        self.project_note = warning;
+        if self.catalog_root.is_none() {
+            self.page = Page::Projects;
+        }
+    }
+
+    pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        self.project_listing = self.project_library.as_ref().map(projects::Library::list);
+        cx.notify();
+    }
+
+    fn set_project(&mut self, project: projects::Project) -> Result<(), String> {
+        let root = project.root.clone();
+        let catalog = crate::characters::Catalog::open(&root)?;
+        let assets = crate::assets_catalog::Catalog::open(&root)?;
+        let reviews = crate::characters::summaries(&catalog, &root);
+        let asset_reviews = assets.summaries(&root);
+        let review = Review::open(&root)?;
+        self.reset_card_review(root.clone(), review);
+        self.model = std::sync::Arc::new(crate::mesh::demo_arch());
+        self.catalog_root = Some(root);
+        self.catalog = catalog;
+        self.catalog_reviews = reviews;
+        self.char_search.clear();
+        self.assets = assets;
+        self.asset_reviews = asset_reviews;
+        self.asset_search.clear();
+        self.asset_filter = None;
+        self.asset_details_open = true;
+        self.asset_workflow_open = false;
+        self.project = Some(project);
+        Ok(())
+    }
+
+    pub fn project_entry(&mut self, action: PathAction, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        self.project_note = None;
+        self.status = None;
+        self.entry = Some(PathEntry {
+            action,
+            value: String::new(),
+        });
+        cx.notify();
+    }
+
+    pub fn browse_project_path(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.entry.as_ref().map(|e| e.action) else {
+            return;
+        };
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a folder".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = response.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.page != Page::Projects || s.entry.as_ref().map(|e| e.action) != Some(action) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                        let path = paths.remove(0);
+                        let work = match action {
+                            PathAction::OpenProject => Work::Open(path),
+                            PathAction::ProjectHome => Work::SetHome(path),
+                            PathAction::BackupProject => Work::Backup(Some(path)),
+                            PathAction::RestoreProject => Work::Restore(path),
+                            _ => return,
+                        };
+                        s.project_work(work, cx);
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => {
+                        s.project_note = Some(
+                            "The folder picker is unavailable. Paste an absolute path instead."
+                                .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn project_work(&mut self, work: Work, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(library) = self.project_library.clone() else {
+            self.project_note = Some("The system data directory is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let current = self.project.clone();
+        if let Work::Open(path) = &work
+            && current.as_ref().is_some_and(|p| &p.root == path)
+        {
+            self.project_note = Some("This project is already open.".into());
+            cx.notify();
+            return;
+        }
+        let status = match &work {
+            Work::Create(_) => "Creating project…",
+            Work::Open(_) => "Opening project…",
+            Work::SetHome(_) => "Saving projects folder…",
+            Work::Backup(_) => "Copying and verifying project files…",
+            Work::Restore(_) => "Verifying the backup and restoring a separate project…",
+        };
+        self.entry = None;
+        self.status = None;
+        self.project_note = Some(status.into());
+        self.import_busy = true;
+        cx.notify();
+        let work_library = library.clone();
+        let task = cx.background_executor().spawn(async move {
+            match work {
+                Work::Create(name) => work_library.create(name.trim()).map(ResultValue::Open),
+                Work::Open(path) => projects::Project::open(&path).map(ResultValue::Open),
+                Work::Restore(path) => work_library.restore(&path).map(ResultValue::Open),
+                Work::SetHome(path) => work_library.set_home(&path).map(|()| {
+                    ResultValue::Note(
+                        "New projects folder saved. Existing projects were not moved.".into(),
+                    )
+                }),
+                Work::Backup(path) => {
+                    let p = current.ok_or("Open a managed project first.")?;
+                    work_library
+                        .backup(&p, path.as_deref())
+                        .map(|p| ResultValue::Note(format!("Backup saved: {}", shown(&p))))
+                }
+            }
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.project_note = Some(match result {
+                    Ok(ResultValue::Note(note)) => note,
+                    Ok(ResultValue::Open(project)) => {
+                        let name = project.info.name.clone();
+                        let root = project.root.clone();
+                        match s.set_project(project) {
+                            Err(e) => format!("Could not open project: {e}"),
+                            Ok(()) => match library.remember(&root) {
+                                Err(e) => {
+                                    format!("Opened {name}. Could not save startup selection: {e}")
+                                }
+                                Ok(()) => format!("Opened {name}."),
+                            },
+                        }
+                    }
+                    Err(e) => e,
+                });
+                s.refresh_projects(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn projects_page(&self, cx: &mut Context<Self>) -> Div {
+        let active = self.project.as_ref();
+        let list = self.project_listing.as_ref();
+        let enabled = self.project_library.is_some() && !self.import_busy && !self.chat.busy();
+        let mut page = div().flex().flex_col().size_full().gap_3().child(
+            panel()
+                .p_4()
+                .gap_2()
+                .flex_shrink_0()
+                .child(title("Projects"))
+                .child(small(
+                    "LOCAL WORKSPACES / independent catalogs, review revisions and backups",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(button(
+                            "project-new",
+                            "[+] New project",
+                            true,
+                            cx,
+                            move |s, cx| {
+                                if enabled {
+                                    s.project_entry(PathAction::NewProject, cx);
+                                }
+                            },
+                        ))
+                        .child(button(
+                            "project-open",
+                            "Open folder…",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if enabled {
+                                    s.project_entry(PathAction::OpenProject, cx);
+                                }
+                            },
+                        ))
+                        .child(button(
+                            "project-restore",
+                            "Restore a copy",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if enabled {
+                                    s.project_entry(PathAction::RestoreProject, cx);
+                                }
+                            },
+                        )),
+                )
+                .child(small(list.map_or_else(
+                    || "Storage unavailable".into(),
+                    |l| format!("Projects folder: {}", shown(&l.home)),
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button(
+                            "project-choose-home",
+                            "Change projects folder",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if enabled {
+                                    s.project_entry(PathAction::ProjectHome, cx);
+                                }
+                            },
+                        ))
+                        .child(button(
+                            "project-refresh",
+                            "Refresh",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if enabled {
+                                    s.refresh_projects(cx);
+                                }
+                            },
+                        )),
+                ),
+        );
+        if let Some(p) = active {
+            page = page.child(
+                panel()
+                    .p_4()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(small("CURRENT PROJECT"))
+                    .child(title(p.info.name.clone()))
+                    .child(small(shown(&p.root)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button(
+                                "project-continue",
+                                "Continue work",
+                                true,
+                                cx,
+                                |s, cx| s.navigate(Page::Dashboard, cx),
+                            ))
+                            .child(button(
+                                "project-backup",
+                                "Create backup",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    if enabled {
+                                        s.project_work(Work::Backup(None), cx);
+                                    }
+                                },
+                            ))
+                            .child(button(
+                                "project-backup-to",
+                                "Back up to folder…",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    if enabled {
+                                        s.project_entry(PathAction::BackupProject, cx);
+                                    }
+                                },
+                            )),
+                    ),
+            );
+        }
+        if let Some(note) = self
+            .project_note
+            .as_ref()
+            .or_else(|| list.and_then(|l| l.warning.as_ref()))
+        {
+            page = page.child(panel().p_3().flex_shrink_0().child(small(note.clone())));
+        }
+        let mut rows = div()
+            .id("project-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .overflow_y_scroll();
+        if let Some(list) = list {
+            if list.rows.is_empty() {
+                rows = rows.child(panel().p_4().child(small(
+                    "No projects yet. Create one or open a native project folder.",
+                )));
+            }
+            for (i, row) in list.rows.iter().enumerate() {
+                let scoped = active.is_some_and(|p| p.root == row.root);
+                let name = row
+                    .info
+                    .as_ref()
+                    .map_or_else(|| "Unavailable project".into(), |p| p.name.clone());
+                let path = row.root.clone();
+                let available = row.info.is_some();
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(BG))
+                        .p_3()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(title(name))
+                                .child(small(row.issue.clone().unwrap_or_else(|| shown(&path)))),
+                        )
+                        .children((available && !scoped).then(|| {
+                            button(("project-switch", i), "Open", false, cx, move |s, cx| {
+                                if enabled {
+                                    s.project_work(Work::Open(path.clone()), cx);
+                                }
+                            })
+                        }))
+                        .children(scoped.then(|| small("ACTIVE"))),
+                );
+            }
+        }
+        page.child(rows)
+    }
+}
+
+fn shown(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+}

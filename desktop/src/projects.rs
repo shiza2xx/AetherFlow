@@ -1,0 +1,918 @@
+//! Native project folders and portable, integrity-checked backup directories.
+use crate::{
+    assets_catalog, characters,
+    workspace::{Review, Slot},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+const PROJECT: &str = "aetherflow-project.json";
+const SETTINGS: &str = "project-library.json";
+const SNAPSHOT: &str = "aetherflow-backup.json";
+const FORMAT: u32 = 1;
+const MAX_FILES: usize = 32_000;
+const INDEX_BYTES: u64 = 8 * 1024 * 1024;
+type Result<T> = std::result::Result<T, String>;
+type Plan = BTreeMap<PathBuf, Option<String>>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Info {
+    format: u32,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone)]
+pub struct Project {
+    pub info: Info,
+    pub root: PathBuf,
+    _lease: Arc<File>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    home: Option<PathBuf>,
+    active: Option<PathBuf>,
+    recent: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+pub struct Library {
+    data: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct Row {
+    pub root: PathBuf,
+    pub info: Option<Info>,
+    pub issue: Option<String>,
+}
+
+pub struct Listing {
+    pub home: PathBuf,
+    pub rows: Vec<Row>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileRecord {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    format: u32,
+    source: Info,
+    files: Vec<FileRecord>,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn ordinary(m: &Metadata) -> bool {
+    if m.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // A junction is a reparse point even when file_type().is_symlink() is false.
+        if m.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn directory(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err("Select an absolute folder path.".into());
+    }
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    if !ordinary(&m) || !m.is_dir() {
+        return Err("Select a regular directory, not a link.".into());
+    }
+    path.canonicalize().map_err(err)
+}
+
+fn rel(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    !s.is_empty()
+        && !s.contains(':')
+        && !s.chars().any(|c| c.is_control())
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && s.split(['/', '\\'])
+            .all(|part| !matches!(part, "" | "." | "..") && !part.ends_with(['.', ' ']))
+}
+
+fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
+    if !rel(path) {
+        return Err("Invalid relative project path.".into());
+    }
+    let mut full = root.to_path_buf();
+    let mut parts = path.components().peekable();
+    while let Some(p) = parts.next() {
+        full.push(p);
+        match fs::symlink_metadata(&full) {
+            Ok(m) if ordinary(&m) && parts.peek().is_none() => return Ok(Some(m)),
+            Ok(m) if ordinary(&m) && m.is_dir() => (),
+            Ok(_) => return Err(format!("Unsafe storage path: {}", full.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Cannot inspect {}: {e}", full.display())),
+        }
+    }
+    Err("Empty project path.".into())
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    if !ordinary(&m) || !m.is_file() || m.len() > INDEX_BYTES {
+        return Err(format!("Invalid or oversized manifest: {}", path.display()));
+    }
+    let f = File::open(path).map_err(err)?;
+    let mut raw = Vec::new();
+    f.take(INDEX_BYTES + 1).read_to_end(&mut raw).map_err(err)?;
+    if raw.len() as u64 > INDEX_BYTES {
+        return Err("Manifest too large.".into());
+    }
+    serde_json::from_slice(&raw).map_err(err)
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    let _ = File::open(dir).and_then(|d| d.sync_all());
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+fn write_json(root: &Path, name: &str, data: &impl Serialize, new: bool) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(data).map_err(err)?;
+    if bytes.len() as u64 > INDEX_BYTES {
+        return Err("Manifest too large.".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(err)?;
+    let path = root.join(name);
+    if new {
+        tmp.persist_noclobber(path).map_err(err)?;
+    } else {
+        tmp.persist(path).map_err(err)?;
+    }
+    sync_dir(root);
+    Ok(())
+}
+
+fn lease(root: &Path, name: &str) -> Result<File> {
+    if checked(root, Path::new(name))?.is_some_and(|m| !m.is_file()) {
+        return Err("Project lock is not a regular file.".into());
+    }
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join(name))
+        .map_err(err)?;
+    f.try_lock()
+        .map_err(|e| format!("This workspace is busy in another window: {e}"))?;
+    Ok(f)
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s == s.trim() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
+}
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("project-").is_some_and(|suffix| {
+        suffix.len() == 12 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+fn read_info(root: &Path) -> Result<Info> {
+    let info: Info =
+        read_json(&root.join(PROJECT)).map_err(|e| format!("Not an AetherFlow project: {e}"))?;
+    if info.format != FORMAT || !valid_id(&info.id) || !valid_name(&info.name) {
+        return Err("Unsupported project manifest.".into());
+    }
+    Ok(info)
+}
+
+fn has_ancestor_marker(path: &Path, marker: &str) -> bool {
+    let check = |p: &Path| {
+        p.ancestors()
+            .any(|a| fs::symlink_metadata(a.join(marker)).is_ok())
+    };
+    // Resolve the closest existing parent, including symlink aliases.
+    check(path)
+        || path
+            .ancestors()
+            .find_map(|p| p.canonicalize().ok())
+            .is_some_and(|p| check(&p))
+}
+
+fn inside_project(path: &Path) -> bool {
+    has_ancestor_marker(path, PROJECT)
+}
+fn in_backup(path: &Path) -> bool {
+    has_ancestor_marker(path, SNAPSHOT)
+}
+pub fn reserved_storage(path: &Path) -> bool {
+    inside_project(path) || in_backup(path)
+}
+
+fn safe_parent(path: &Path) -> Result<PathBuf> {
+    let dir = directory(path)?;
+    if reserved_storage(&dir) {
+        return Err("Choose a folder outside existing projects and backups.".into());
+    }
+    Ok(dir)
+}
+
+impl Project {
+    pub fn open(path: &Path) -> Result<Self> {
+        let root = directory(path)?;
+        if in_backup(&root) {
+            return Err("Use Restore a copy to open a backup.".into());
+        }
+        if root.parent().is_some_and(inside_project) {
+            return Err("Projects cannot be nested.".into());
+        }
+        let info = read_info(&root)?;
+        let lock = Arc::new(lease(&root, ".project.lock")?);
+        plan(&root)?;
+        Ok(Self {
+            info,
+            root,
+            _lease: lock,
+        })
+    }
+
+    pub fn backup(&self, parent: &Path) -> Result<PathBuf> {
+        let parent = safe_parent(parent)?;
+        let stage = reserved(&parent, "backup-")?;
+        let payload = stage.path().join("files");
+        fs::create_dir(&payload).map_err(err)?;
+        let files = plan(&self.root)?;
+        let mut records = Vec::with_capacity(files.len());
+        for (path, expected) in &files {
+            records.push(copy_checked(
+                &self.root,
+                &payload,
+                path,
+                expected.as_deref(),
+                None,
+            )?);
+        }
+        // External review MCP may commit its own manifest while we copy. The
+        // live catalog is leased; reject changed review manifests, don't publish
+        // a mixture of states. Stored GLBs and references are content addressed.
+        if plan(&self.root)? != files {
+            return Err("Project changed during backup. Try again.".into());
+        }
+        for r in &records {
+            if r.path.extension().is_some_and(|x| x == "json")
+                && hash_file(&self.root, &r.path)? != (r.bytes, r.sha256.clone())
+            {
+                return Err("Project changed during backup. Try again.".into());
+            }
+        }
+        write_json(
+            stage.path(),
+            SNAPSHOT,
+            &Backup {
+                format: FORMAT,
+                source: self.info.clone(),
+                files: records,
+            },
+            true,
+        )?;
+        Ok(stage.keep())
+    }
+}
+
+impl Library {
+    pub fn default_location() -> Option<Self> {
+        crate::workspace::default_root()
+            .and_then(|p| p.parent().map(|p| Self { data: p.to_owned() }))
+    }
+    #[cfg(test)]
+    pub fn at(data: PathBuf) -> Self {
+        Self { data }
+    }
+    fn settings(&self) -> Result<Settings> {
+        match fs::symlink_metadata(self.data.join(SETTINGS)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(err(e)),
+            Ok(_) => {
+                let s: Settings = read_json(&self.data.join(SETTINGS))?;
+                if s.home
+                    .iter()
+                    .chain(s.active.iter())
+                    .chain(s.recent.iter())
+                    .any(|p| !p.is_absolute())
+                    || s.recent.len() > 100
+                {
+                    return Err("Invalid project library settings.".into());
+                }
+                Ok(s)
+            }
+        }
+    }
+    pub fn active(&self) -> Result<Option<PathBuf>> {
+        Ok(self.settings()?.active)
+    }
+    pub fn home(&self) -> Result<PathBuf> {
+        Ok(self
+            .settings()?
+            .home
+            .unwrap_or_else(|| self.data.join("Projects")))
+    }
+    pub fn backup_home(&self) -> PathBuf {
+        self.data.join("Backups")
+    }
+    fn with_settings(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+        fs::create_dir_all(&self.data).map_err(err)?;
+        let data = directory(&self.data)?;
+        let _lock = lease(&data, ".project-library.lock")?;
+        let mut s = self.settings()?;
+        edit(&mut s);
+        write_json(&data, SETTINGS, &s, false)
+    }
+    pub fn remember(&self, root: &Path) -> Result<()> {
+        self.with_settings(|s| {
+            s.active = Some(root.to_owned());
+            s.recent.retain(|p| p != root);
+            s.recent.insert(0, root.to_owned());
+            s.recent.truncate(100);
+        })
+    }
+    pub fn set_home(&self, path: &Path) -> Result<()> {
+        let root = safe_parent(path)?;
+        self.with_settings(|s| s.home = Some(root))
+    }
+    pub fn list(&self) -> Listing {
+        let (settings, mut warning) = match self.settings() {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(e)),
+        };
+        let home = settings.home.unwrap_or_else(|| self.data.join("Projects"));
+        let mut roots = BTreeSet::new();
+        if let Ok(dir) = directory(&home) {
+            match fs::read_dir(dir) {
+                Ok(list) => roots.extend(
+                    list.flatten()
+                        .take(2000)
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| e.path())
+                        .filter(|p| fs::symlink_metadata(p.join(PROJECT)).is_ok()),
+                ),
+                Err(e) => warning = Some(format!("Cannot list projects: {e}")),
+            }
+        }
+        roots.extend(settings.recent);
+        let mut rows: Vec<_> = roots
+            .into_iter()
+            .map(|root| {
+                let (info, issue) = match directory(&root).and_then(|p| read_info(&p)) {
+                    Ok(info) => (Some(info), None),
+                    Err(e) => (None, Some(e)),
+                };
+                Row { root, info, issue }
+            })
+            .collect();
+        rows.sort_by_cached_key(|r| {
+            (
+                r.info.is_none(),
+                r.info.as_ref().map(|i| i.name.to_lowercase()),
+                r.root.clone(),
+            )
+        });
+        Listing {
+            home,
+            rows,
+            warning,
+        }
+    }
+
+    pub fn create(&self, name: &str) -> Result<Project> {
+        if !valid_name(name) {
+            return Err("Enter a name of 1–64 characters.".into());
+        }
+        let home = self.home()?;
+        if reserved_storage(&home) {
+            return Err("Invalid project home.".into());
+        }
+        fs::create_dir_all(&home).map_err(err)?;
+        let stage = reserved(&safe_parent(&home)?, "project-")?;
+        let info = info_for(stage.path(), name.to_owned())?;
+        publish(stage, info)
+    }
+
+    pub fn backup(&self, project: &Project, parent: Option<&Path>) -> Result<PathBuf> {
+        let default = self.backup_home();
+        let base = match parent {
+            Some(p) => p,
+            None => {
+                if reserved_storage(&default) {
+                    return Err("Invalid backup home.".into());
+                }
+                fs::create_dir_all(&default).map_err(err)?;
+                &default
+            }
+        };
+        project.backup(base)
+    }
+
+    pub fn restore(&self, backup: &Path) -> Result<Project> {
+        // Accept a portable backup folder, not a live project.
+        let root = directory(backup)?;
+        if inside_project(&root) {
+            return Err("Select a backup folder, not a live project.".into());
+        }
+        let manifest: Backup = read_json(&root.join(SNAPSHOT))
+            .map_err(|e| format!("Cannot read backup manifest: {e}"))?;
+        if manifest.format != FORMAT
+            || manifest.source.format != FORMAT
+            || !valid_name(&manifest.source.name)
+            || !valid_id(&manifest.source.id)
+            || manifest.files.len() > MAX_FILES
+        {
+            return Err("Unsupported backup manifest.".into());
+        }
+        let payload = match checked(&root, Path::new("files"))? {
+            Some(m) if m.is_dir() => root.join("files"),
+            _ => return Err("Backup files directory is missing.".into()),
+        };
+        let home = self.home()?;
+        if reserved_storage(&home) {
+            return Err("Invalid restore destination.".into());
+        }
+        fs::create_dir_all(&home).map_err(err)?;
+        let stage = reserved(&safe_parent(&home)?, "project-")?;
+        let mut seen = BTreeMap::new();
+        for r in manifest.files {
+            if !allowed_payload(&r.path)
+                || !characters::valid_digest(&r.sha256)
+                || seen.contains_key(&r.path)
+            {
+                return Err("Backup contains an invalid or duplicate path.".into());
+            }
+            copy_checked(
+                &payload,
+                stage.path(),
+                &r.path,
+                Some(&r.sha256),
+                Some(r.bytes),
+            )?;
+            seen.insert(r.path, r.sha256);
+        }
+        let restored = plan(stage.path())?;
+        if restored.keys().ne(seen.keys()) {
+            return Err("Backup does not match its catalog.".into());
+        }
+        for (path, digest) in restored {
+            if let Some(expected) = digest
+                && seen.get(&path) != Some(&expected)
+            {
+                return Err("Restored file does not match the saved revision.".into());
+            }
+        }
+        let suffix = " (restored)";
+        let name: String = manifest
+            .source
+            .name
+            .chars()
+            .take(64 - suffix.len())
+            .collect();
+        let info = info_for(stage.path(), format!("{name}{suffix}"))?;
+        publish(stage, info)
+    }
+}
+
+fn reserved(parent: &Path, prefix: &str) -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(12)
+        .tempdir_in(parent)
+        .map_err(err)
+}
+fn info_for(path: &Path, name: String) -> Result<Info> {
+    let id = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| valid_id(s))
+        .ok_or("Could not allocate a unique project ID.")?
+        .to_owned();
+    Ok(Info {
+        format: FORMAT,
+        id,
+        name,
+    })
+}
+fn publish(stage: tempfile::TempDir, info: Info) -> Result<Project> {
+    let root = stage.path().to_path_buf();
+    let lock = Arc::new(lease(&root, ".project.lock")?);
+    write_json(&root, PROJECT, &info, true)?;
+    let root = stage.keep();
+    if let Some(parent) = root.parent() {
+        sync_dir(parent);
+    }
+    Ok(Project {
+        info,
+        root,
+        _lease: lock,
+    })
+}
+
+fn allowed_payload(path: &Path) -> bool {
+    if !rel(path) {
+        return false;
+    }
+    let v: Vec<_> = path.iter().filter_map(|s| s.to_str()).collect();
+    let named = |s: &str, prefix: &str| {
+        s.strip_prefix(prefix)
+            .is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let object = |s: &str| s.strip_suffix(".glb").is_some_and(characters::valid_digest);
+    let preview = |s: &str| {
+        s.strip_prefix("preview-")
+            .and_then(|s| s.strip_suffix(".png"))
+            .is_some_and(characters::valid_digest)
+    };
+    match v.as_slice() {
+        ["review.json" | "characters.json" | "assets.json"] => true,
+        ["objects", file] => object(file),
+        [base @ ("characters" | "assets"), id, file] => {
+            named(
+                id,
+                if *base == "characters" {
+                    "character-"
+                } else {
+                    "asset-"
+                },
+            ) && (*file == "review.json" || preview(file))
+        }
+        [base @ ("characters" | "assets"), id, "objects", file] => {
+            named(
+                id,
+                if *base == "characters" {
+                    "character-"
+                } else {
+                    "asset-"
+                },
+            ) && object(file)
+        }
+        ["characters", id, "references", file] => {
+            named(id, "character-")
+                && [".preview.png", ".png", ".jpg", ".webp"]
+                    .iter()
+                    .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
+        }
+        _ => false,
+    }
+}
+
+fn add(
+    plan: &mut Plan,
+    root: &Path,
+    absolute: &Path,
+    optional: bool,
+    expected: Option<&str>,
+) -> Result<()> {
+    let path = absolute.strip_prefix(root).map_err(err)?;
+    if !allowed_payload(path) {
+        return Err("Unknown project data path.".into());
+    }
+    match checked(root, path)? {
+        Some(m) if m.is_file() => {
+            plan.insert(path.to_owned(), expected.map(str::to_owned));
+            if plan.len() > MAX_FILES {
+                return Err("Project has too many files to back up.".into());
+            }
+        }
+        None if optional => (),
+        _ => {
+            return Err(format!(
+                "Missing or unsafe project file: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn safe_storage_dir(root: &Path, path: &Path) -> Result<()> {
+    let p = path.strip_prefix(root).map_err(err)?;
+    if !p.as_os_str().is_empty() && checked(root, p)?.is_some_and(|m| !m.is_dir()) {
+        return Err(format!("Invalid storage folder: {}", path.display()));
+    }
+    Ok(())
+}
+
+fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool) -> Result<()> {
+    safe_storage_dir(root, folder)?;
+    safe_storage_dir(root, &folder.join("objects"))?;
+    add(plan, root, &folder.join("review.json"), true, None)?;
+    let review = Review::open(folder)?;
+    for slot in [Slot::Current, Slot::Candidate, Slot::Previous] {
+        if let Some(r) = review.get(slot) {
+            add(plan, root, &r.path(folder), false, Some(r.id()))?;
+            if with_previews {
+                add(
+                    plan,
+                    root,
+                    &folder.join(format!("preview-{}.png", r.id())),
+                    true,
+                    None,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plan(root: &Path) -> Result<Plan> {
+    let mut out = BTreeMap::new();
+    for dir in ["characters", "assets"] {
+        safe_storage_dir(root, &root.join(dir))?;
+    }
+    for file in ["characters.json", "assets.json"] {
+        add(&mut out, root, &root.join(file), true, None)?;
+    }
+    review_plan(&mut out, root, root, false)?;
+    for c in characters::Catalog::open(root)?.entries {
+        let dir = c.path(root);
+        review_plan(&mut out, root, &dir, true)?;
+        safe_storage_dir(root, &dir.join("references"))?;
+        for r in c.references {
+            add(&mut out, root, &r.source(&dir), false, Some(r.digest()))?;
+            add(&mut out, root, &r.thumb(&dir), true, None)?;
+        }
+    }
+    for a in assets_catalog::Catalog::open(root)?.entries {
+        review_plan(&mut out, root, &a.path(root), true)?;
+    }
+    Ok(out)
+}
+
+fn checked_file(root: &Path, path: &Path) -> Result<(File, u64)> {
+    if !checked(root, path)?.is_some_and(|m| m.is_file()) {
+        return Err(format!("Missing file: {}", path.display()));
+    }
+    let file = File::open(root.join(path)).map_err(err)?;
+    let len = file.metadata().map_err(err)?.len();
+    Ok((file, len))
+}
+
+fn stream(mut file: File, mut sink: impl Write, limit: u64) -> Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buffer).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes.checked_add(n as u64).ok_or("File too large.")?;
+        if bytes > limit {
+            return Err("File grew while it was being copied.".into());
+        }
+        hasher.update(&buffer[..n]);
+        sink.write_all(&buffer[..n]).map_err(err)?;
+    }
+    if bytes != limit {
+        return Err("File changed size during copy.".into());
+    }
+    Ok((bytes, format!("{:x}", hasher.finalize())))
+}
+
+fn hash_file(root: &Path, path: &Path) -> Result<(u64, String)> {
+    let (src, len) = checked_file(root, path)?;
+    stream(src, io::sink(), len)
+}
+
+fn copy_checked(
+    from: &Path,
+    to: &Path,
+    path: &Path,
+    digest: Option<&str>,
+    size: Option<u64>,
+) -> Result<FileRecord> {
+    let (src, len) = checked_file(from, path)?;
+    if size.is_some_and(|size| size != len) {
+        return Err(format!("Backup file size changed: {}", path.display()));
+    }
+    let target = to.join(path);
+    let parent = target.parent().ok_or("No target parent.")?;
+    fs::create_dir_all(parent).map_err(err)?;
+    let mut dst = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&target)
+        .map_err(err)?;
+    let (bytes, sha256) = stream(src, &mut dst, len)?;
+    if digest.is_some_and(|digest| digest != sha256) {
+        return Err(format!("Checksum mismatch: {}", path.display()));
+    }
+    dst.sync_all().map_err(err)?;
+    sync_dir(parent);
+    Ok(FileRecord {
+        path: path
+            .iter()
+            .map(|x| x.to_str().expect("checked relative storage path"))
+            .collect::<Vec<_>>()
+            .join("/")
+            .into(),
+        bytes,
+        sha256,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use assets_catalog::Kind;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn projects_are_independent_locked_and_reopen_from_persisted_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let a = lib.create("Север").unwrap();
+        let b = lib.create("South").unwrap();
+        assert_ne!(a.root, b.root);
+        assert!(Project::open(&a.root).is_err());
+        assert!(inside_project(&a.root.join("future/subdir")));
+        let (ar, _) = Review::default().stage(&a.root, "A.glb", b"first").unwrap();
+        let (br, _) = Review::default()
+            .stage(&b.root, "B.glb", b"second")
+            .unwrap();
+        lib.remember(&b.root).unwrap();
+        let b_path = b.root.clone();
+        let a_path = a.root.clone();
+        drop((a, b));
+        assert_eq!(lib.active().unwrap(), Some(b_path.clone()));
+        let b = Project::open(&b_path).unwrap();
+        let a = Project::open(&a_path).unwrap();
+        assert_eq!(Review::open(&a.root).unwrap(), ar);
+        assert_eq!(Review::open(&b.root).unwrap(), br);
+        assert_eq!(lib.list().rows.len(), 2);
+    }
+
+    #[test]
+    fn backup_round_trip_restores_cards_references_and_revisions_as_a_new_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let a = lib.create("Winter").unwrap();
+        let catalog = characters::Catalog::default()
+            .create(&a.root, "Scout")
+            .unwrap();
+        let reference = temp.path().join("reference.png");
+        RgbaImage::from_pixel(20, 20, Rgba([40, 45, 50, 255]))
+            .save(&reference)
+            .unwrap();
+        let catalog = catalog
+            .import_reference(&a.root, &catalog.selected().unwrap().id, &reference)
+            .unwrap();
+        let character = catalog.selected().unwrap();
+        let ch_dir = character.path(&a.root);
+        let (r, _) = Review::default()
+            .stage(&ch_dir, "01.glb", b"first revision")
+            .unwrap();
+        let (r, _) = r.stage(&ch_dir, "02.glb", b"approved revision").unwrap();
+        let r = r.accept(&ch_dir).unwrap();
+        let (r, _) = r.stage(&ch_dir, "03.glb", b"pending revision").unwrap();
+
+        let (assets, _) = assets_catalog::Catalog::default()
+            .add(&a.root, "Wall.glb", Kind::Modular, b"wall")
+            .unwrap();
+        fs::create_dir(ch_dir.join("codex-jobs")).unwrap();
+        fs::write(ch_dir.join("codex-jobs/job.log"), "temporary job").unwrap();
+        let snap = lib.backup(&a, None).unwrap();
+        assert!(
+            !snap
+                .join("files")
+                .join(&character.id)
+                .join("codex-jobs")
+                .exists()
+        );
+        assert!(Project::open(&snap).is_err());
+        assert!(reserved_storage(&snap.join("files")));
+
+        let other_disk = temp.path().join("portable-backup");
+        fs::rename(&snap, &other_disk).unwrap();
+        let restored = lib.restore(&other_disk).unwrap();
+        assert_ne!(restored.info.id, a.info.id);
+        assert_ne!(restored.root, a.root);
+        assert_eq!(restored.info.name, "Winter (restored)");
+        assert_eq!(characters::Catalog::open(&restored.root).unwrap(), catalog);
+        assert_eq!(
+            assets_catalog::Catalog::open(&restored.root).unwrap(),
+            assets
+        );
+        assert_eq!(Review::open(&character.path(&restored.root)).unwrap(), r);
+        assert_eq!(Review::open(&ch_dir).unwrap(), r);
+        assert_eq!(
+            fs::read(character.references[0].source(&character.path(&restored.root))).unwrap(),
+            fs::read(&reference).unwrap(),
+        );
+        assert!(!character.path(&restored.root).join("codex-jobs").exists());
+        assert_eq!(plan(&a.root).unwrap(), plan(&restored.root).unwrap());
+
+        let manifest: Backup = read_json(&other_disk.join(SNAPSHOT)).unwrap();
+        let model = manifest
+            .files
+            .iter()
+            .find(|f| f.path.extension().is_some_and(|x| x == "glb"))
+            .unwrap();
+        let path = other_disk.join("files").join(&model.path);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] ^= 0x80;
+        fs::write(path, bytes).unwrap();
+        let before = fs::read_dir(lib.home().unwrap()).unwrap().count();
+        assert!(
+            lib.restore(&other_disk)
+                .err()
+                .unwrap()
+                .contains("Checksum mismatch")
+        );
+        assert_eq!(fs::read_dir(lib.home().unwrap()).unwrap().count(), before);
+        assert_eq!(Review::open(&ch_dir).unwrap(), r);
+    }
+
+    #[test]
+    fn corrupt_settings_cannot_be_overwritten_and_home_change_does_not_move_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let a = lib.create("A").unwrap();
+        lib.remember(&a.root).unwrap();
+        let home = temp.path().join("Новые проекты");
+        fs::create_dir(&home).unwrap();
+        lib.set_home(&home).unwrap();
+        let b = lib.create("B").unwrap();
+        assert_eq!(
+            b.root.parent(),
+            Some(home.canonicalize().unwrap().as_path())
+        );
+        assert!(a.root.join(PROJECT).is_file());
+        assert_eq!(lib.list().rows.len(), 2);
+        let settings = lib.data.join(SETTINGS);
+        fs::write(&settings, b"broken json").unwrap();
+        assert!(lib.remember(&b.root).is_err());
+        assert_eq!(fs::read(settings).unwrap(), b"broken json");
+        assert!(lib.create("Must not create").is_err());
+        assert!(a.root.join(PROJECT).is_file());
+    }
+
+    #[test]
+    fn failed_backup_and_unsafe_locations_do_not_publish_anything() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let a = lib.create("A").unwrap();
+        let (r, _) = Review::default()
+            .stage(&a.root, "A.glb", b"original")
+            .unwrap();
+        let stored = r.current.as_ref().unwrap().path(&a.root);
+        fs::write(&stored, b"corrupt!").unwrap();
+        let backups = lib.backup_home();
+        assert!(
+            lib.backup(&a, None)
+                .err()
+                .unwrap()
+                .contains("Checksum mismatch")
+        );
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 0);
+        assert!(lib.set_home(&a.root).is_err());
+        assert!(lib.backup(&a, Some(&a.root)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_linked_storage_without_following_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let a = lib.create("A").unwrap();
+        let outside = temp.path().join("elsewhere");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, a.root.join("objects")).unwrap();
+        assert!(lib.backup(&a, None).is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        assert_eq!(fs::read_dir(lib.backup_home()).unwrap().count(), 0);
+    }
+}

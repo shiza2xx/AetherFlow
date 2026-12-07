@@ -38,6 +38,13 @@ pub struct Reference {
     extension: String,
 }
 impl Reference {
+    pub fn source(&self, dir: &Path) -> PathBuf {
+        dir.join("references")
+            .join(format!("{}.{}", self.id, self.extension))
+    }
+    pub fn digest(&self) -> &str {
+        &self.id
+    }
     pub fn thumb(&self, dir: &Path) -> PathBuf {
         dir.join("references")
             .join(format!("{}.preview.png", self.id))

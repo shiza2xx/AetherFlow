@@ -12,6 +12,8 @@ mod codex_bridge;
 mod glb;
 mod mesh;
 mod model_surface;
+mod project_ui;
+mod projects;
 mod raster;
 mod review_mcp;
 mod workspace;
@@ -34,6 +36,7 @@ const MUTED: u32 = 0xa5a5a5;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Dashboard,
+    Projects,
     Characters,
     Assets,
     References,
@@ -46,6 +49,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "Studio Dashboard",
+            Self::Projects => "Projects",
             Self::Characters => "Characters",
             Self::Assets => "Assets",
             Self::References => "References",
@@ -72,12 +76,18 @@ enum Decision {
     Restore,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PathAction {
     Open,
     Export,
     NewCharacter,
     NewAsset(assets_catalog::Kind),
     Reference,
+    NewProject,
+    OpenProject,
+    ProjectHome,
+    BackupProject,
+    RestoreProject,
 }
 struct PathEntry {
     action: PathAction,
@@ -114,6 +124,10 @@ struct Studio {
     cache: Vec<(String, Arc<glb::Scene>)>,
     chat: chat::Chat,
     mcp_status: Option<String>,
+    project_library: Option<projects::Library>,
+    project_listing: Option<projects::Listing>,
+    project: Option<projects::Project>,
+    project_note: Option<String>,
     catalog_root: Option<PathBuf>,
     catalog: characters::Catalog,
     catalog_reviews: characters::ReviewIndex,
@@ -240,6 +254,10 @@ impl Studio {
             cache: Vec::new(),
             chat: chat::Chat::new(backend, cx),
             mcp_status: None,
+            project_library: None,
+            project_listing: None,
+            project: None,
+            project_note: None,
             catalog_root,
             catalog,
             catalog_reviews,
@@ -781,15 +799,32 @@ impl Studio {
             PathAction::NewCharacter => "New character",
             PathAction::NewAsset(_) => "Import new asset GLB",
             PathAction::Reference => "Add reference image",
+            PathAction::NewProject => "New project",
+            PathAction::OpenProject => "Open native project folder",
+            PathAction::ProjectHome => "Change projects folder",
+            PathAction::BackupProject => "Choose backup destination folder",
+            PathAction::RestoreProject => "Restore a copy from a backup folder",
         };
-        let is_name = matches!(entry.action, PathAction::NewCharacter);
+        let is_name = matches!(
+            entry.action,
+            PathAction::NewCharacter | PathAction::NewProject
+        );
+        let is_folder = matches!(
+            entry.action,
+            PathAction::OpenProject
+                | PathAction::ProjectHome
+                | PathAction::BackupProject
+                | PathAction::RestoreProject
+        );
         Some(
             panel()
                 .p_3()
                 .gap_2()
                 .child(title(label))
                 .child(small(if is_name {
-                    "Enter a character name. Enter confirms; Esc cancels."
+                    "Enter a name. Enter confirms; Esc cancels."
+                } else if is_folder {
+                    "Paste an absolute folder path. Enter confirms; Esc cancels."
                 } else {
                     "Paste a full file path. Enter confirms; Esc cancels."
                 }))
@@ -808,7 +843,7 @@ impl Studio {
                         .overflow_hidden()
                         .child(if entry.value.is_empty() {
                             if is_name {
-                                "Character name…".to_string()
+                                "Name…".to_string()
                             } else {
                                 "Path…".to_string()
                             }
@@ -879,6 +914,11 @@ impl Studio {
                                 cx.notify();
                             },
                         ))
+                        .children(is_folder.then(|| {
+                            button("browse-project-path", "Browse…", false, cx, |s, cx| {
+                                s.browse_project_path(cx)
+                            })
+                        }))
                         .child(button("submit-path", "Confirm", true, cx, |s, cx| {
                             s.submit_path(cx)
                         }))
@@ -898,10 +938,18 @@ impl Studio {
             self.create_character(&entry.value, cx);
             return;
         }
+        if matches!(entry.action, PathAction::NewProject) {
+            self.project_work(project_ui::Work::Create(entry.value), cx);
+            return;
+        }
         let path = PathBuf::from(entry.value.trim().trim_matches('"'));
         if !path.is_absolute() {
             self.entry = Some(entry);
-            self.status = Some("Enter an absolute file path.".into());
+            if self.page == Page::Projects {
+                self.project_note = Some("Enter an absolute folder path.".into());
+            } else {
+                self.status = Some("Enter an absolute file path.".into());
+            }
             cx.notify();
             return;
         }
@@ -910,7 +958,13 @@ impl Studio {
             PathAction::Export => self.write_current_copy(path, cx),
             PathAction::Reference => self.import_character_reference(path, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
-            PathAction::NewCharacter => unreachable!(),
+            PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
+            PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),
+            PathAction::BackupProject => {
+                self.project_work(project_ui::Work::Backup(Some(path)), cx)
+            }
+            PathAction::RestoreProject => self.project_work(project_ui::Work::Restore(path), cx),
+            PathAction::NewCharacter | PathAction::NewProject => unreachable!(),
         }
     }
 
@@ -937,7 +991,20 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if self.catalog_root.is_none()
+            && matches!(
+                page,
+                Page::Dashboard | Page::Characters | Page::Assets | Page::Review
+            )
+        {
+            self.entry = None;
+            self.page = Page::Projects;
+            self.project_note = Some("Create or open a project first.".into());
+            self.refresh_projects(cx);
+            return;
+        }
         match page {
+            Page::Projects => self.refresh_projects(cx),
             Page::Characters => {
                 self.open_characters(cx);
                 return;
@@ -983,6 +1050,7 @@ impl Studio {
             );
         for (page, icon) in [
             (Page::Dashboard, "[⌂]"),
+            (Page::Projects, "[▣]"),
             (Page::Characters, "[◇]"),
             (Page::Assets, "[□]"),
             (Page::References, "[▤]"),
@@ -1036,7 +1104,11 @@ impl Studio {
                     .pt_2()
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .child("■ LOCAL PROTOTYPE"),
+                    .truncate()
+                    .child(self.project.as_ref().map_or_else(
+                        || "■ LOCAL PROTOTYPE".to_owned(),
+                        |p| format!("■ {}", p.info.name),
+                    )),
             )
     }
     fn dashboard(&self, cx: &mut Context<Self>) -> Div {
@@ -1080,7 +1152,10 @@ impl Studio {
                     .font_weight(FontWeight::BOLD)
                     .child("Studio Dashboard"),
             )
-            .child(small("LOCAL WORKSPACE / BUILD 0.1.0"))
+            .child(small(self.project.as_ref().map_or_else(
+                || "STANDALONE REVIEW / BUILD 0.1.0".to_owned(),
+                |p| format!("PROJECT / {}", p.info.name),
+            )))
             .child(div().mt_2().flex().child(button(
                 "dashboard-import",
                 "[+] Import model",
@@ -1099,7 +1174,7 @@ impl Studio {
             .min_h_0()
             .child(card(
                 "Continue",
-                "Ruined Gate  /  open 3D review",
+                "Open this project's standalone 3D review",
                 model_card(demo.clone(), 0.55),
                 Page::Review,
                 cx,
@@ -1745,6 +1820,7 @@ impl Render for Studio {
         let entry = self.path_entry(cx);
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),
+            Page::Projects => self.projects_page(cx),
             Page::Review => self.review(cx),
             Page::Characters => self.characters_page(cx),
             Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
@@ -2002,7 +2078,7 @@ fn main() {
     let mut probe = false;
     let mut page = None;
     let mut path = None;
-    let mut workspace = workspace::default_root();
+    let mut workspace = None;
     while let Some(arg) = args.next() {
         if arg == "--probe-codex" {
             probe = true;
@@ -2050,6 +2126,31 @@ fn main() {
         }
         return;
     }
+    let library = projects::Library::default_location();
+    let mut startup_warning = None;
+    let mut project = None;
+    if let Some(root) = workspace.as_deref() {
+        if projects::reserved_storage(root) {
+            eprintln!("Open managed projects and backups via Projects, not --workspace.");
+            return;
+        }
+    } else if path.is_some() || page.is_some() {
+        // Preserve the standalone review CLI. Opening the normal GUI does
+        // not load or migrate this or any Electron workspace.
+        workspace = workspace::default_root();
+    } else if let Some(library) = &library {
+        match library.active() {
+            Ok(Some(root)) => match projects::Project::open(&root) {
+                Ok(open) => {
+                    workspace = Some(open.root.clone());
+                    project = Some(open);
+                }
+                Err(e) => startup_warning = Some(format!("Last project was not opened: {e}")),
+            },
+            Err(e) => startup_warning = Some(format!("Could not read the project library: {e}")),
+            Ok(None) => (),
+        }
+    }
     Application::new().run(move |cx: &mut App| {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(include_bytes!(concat!(
@@ -2068,7 +2169,13 @@ fn main() {
                 window_min_size: Some(size(px(1040.), px(650.))),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Studio::new(path, page, workspace, backend, cx)),
+            move |_, cx| {
+                cx.new(|cx| {
+                    let mut studio = Studio::new(path, page, workspace, backend, cx);
+                    studio.setup_projects(library, project, startup_warning);
+                    studio
+                })
+            },
         )
         .expect("open the native AetherFlow window");
         cx.activate(true);

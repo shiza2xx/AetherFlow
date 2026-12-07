@@ -20,6 +20,34 @@ Windows are the only configured targets. It uses the original Obel Mono font;
 the build script decodes the existing WOFF2 to OpenType for GPUI. See the font
 license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 
+## Projects and backups
+
+- Normal launch opens the last native project or the **Projects** page. Use
+  **New project**, **Open folder…**, or **Open** on an existing row. The
+  sidebar and Dashboard identify the active project. Every project owns its
+  Characters, Assets, standalone Model Review and all saved revision slots.
+- Projects live in separate directories below `$XDG_DATA_HOME/aetherflow-native/Projects`
+  (or `~/.local/share/aetherflow-native/Projects`) or
+  `%LOCALAPPDATA%/AetherFlowNative/Projects`. **Change projects folder**
+  changes discovery and where new and restored projects are created. It does
+  not move any existing projects. A native project can be moved or copied
+  with the editor closed, then reopened by its folder elsewhere.
+- Use **Create backup** for the adjacent app data **Backups** folder, or
+  **Back up to folder…** to use an existing directory on another drive.
+  Select the resulting `backup-…` folder in **Restore a copy**. The backup
+  is portable and each saved file is checked by SHA-256. Restore publishes a
+  separate project with a new ID only after all files verify. The backup and
+  original are untouched; there is no overwrite or destructive restore.
+- Backups contain the catalogs, referenced originals, available previews
+  and Current/Candidate/Previous model files. They omit orphaned files,
+  exports outside the project, lock files, disposable job folders and
+  account data. Backups are manual. The live project uses an exclusive writer
+  lease; save files are replaced atomically. Switching is blocked while a
+  model operation, project copy or Codex job is running.
+- The standalone CLI review remains available via `--workspace` or
+  `--review`. Managed project folders are opened through **Projects**, not as
+  standalone review directories. No Electron data is imported.
+
 ## Preview scope
 
 - Monochrome dashboard, persistent ANSI wordmark and Gothic cathedral header.
@@ -61,7 +89,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   are never edited. There is no project migration, detailed history browser
   or automatic file cleanup yet. Characters and Assets each provide their own
   per-card review workspaces.
-  Default review data: `$XDG_DATA_HOME/aetherflow-native/review` (or
+  Default **standalone** review data: `$XDG_DATA_HOME/aetherflow-native/review` (or
   `~/.local/share/aetherflow-native/review`) on Linux and
   `%LOCALAPPDATA%/AetherFlowNative/Review` on Windows. Use another absolute
   directory with `--workspace` for a disposable test or isolated review.
