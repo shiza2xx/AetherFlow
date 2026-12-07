@@ -9,14 +9,23 @@ mod character_ui;
 mod characters;
 mod chat;
 mod codex_bridge;
+mod gallery;
+mod gallery_ui;
 mod glb;
 mod mesh;
 mod model_surface;
 mod motion;
+mod notebook;
+mod notebook_ui;
+mod plan;
+mod plan_ui;
+mod project_mcp;
 mod project_ui;
 mod projects;
 mod raster;
 mod review_mcp;
+mod unity_report;
+mod unity_ui;
 mod workspace;
 
 use gpui::{
@@ -41,6 +50,7 @@ enum Page {
     Characters,
     Assets,
     References,
+    Notebook,
     Tasks,
     Unity,
     Settings,
@@ -53,8 +63,9 @@ impl Page {
             Self::Projects => "Projects",
             Self::Characters => "Characters",
             Self::Assets => "Assets",
-            Self::References => "References",
-            Self::Tasks => "Tasks",
+            Self::References => "Gallery",
+            Self::Notebook => "Notebook",
+            Self::Tasks => "Planner",
             Self::Unity => "Unity Activity",
             Self::Settings => "Settings",
             Self::Review => "Model Review",
@@ -129,6 +140,11 @@ struct Studio {
     project_listing: Option<projects::Listing>,
     project: Option<projects::Project>,
     project_note: Option<String>,
+    planner: plan_ui::PlannerUi,
+    unity_ui: unity_ui::UnityUi,
+    notebook: notebook_ui::NotebookUi,
+    gallery: gallery_ui::GalleryUi,
+
     catalog_root: Option<PathBuf>,
     catalog: characters::Catalog,
     catalog_reviews: characters::ReviewIndex,
@@ -238,6 +254,11 @@ impl Studio {
             project_listing: None,
             project: None,
             project_note: None,
+            planner: Default::default(),
+            unity_ui: Default::default(),
+            notebook: Default::default(),
+            gallery: Default::default(),
+
             catalog_root,
             catalog,
             catalog_reviews,
@@ -971,6 +992,9 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if self.page == Page::Unity && page != Page::Unity {
+            self.unity_ui.pause_for_navigation();
+        }
         if self.catalog_root.is_none()
             && matches!(
                 page,
@@ -1031,6 +1055,7 @@ impl Studio {
             (Page::Characters, "[◇]"),
             (Page::Assets, "[□]"),
             (Page::References, "[▤]"),
+            (Page::Notebook, "[≡]"),
             (Page::Tasks, "[✓]"),
             (Page::Unity, "[↗]"),
         ] {
@@ -1179,17 +1204,17 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .child(card(
-                "Tasks",
-                "Prototype checklist",
+                "Planner",
+                "Plans, tasks and checklists",
                 tile(
-                    "[✓]  Native shell",
-                    &["[✓]  Scene preview", "[ ]  Workspace migration"],
+                    "[✓]  PROJECT PLANNING",
+                    &["Tasks and deadlines", "Progress and checklists"],
                 ),
                 Page::Tasks,
                 cx,
             ))
             .child(card(
-                "References",
+                "Gallery",
                 "Concepts and source views",
                 tile(
                     "[▤]  ARCH STUDY",
@@ -1200,10 +1225,10 @@ impl Studio {
             ))
             .child(card(
                 "Unity Activity",
-                "Reports are not connected in this build",
+                "Before / after, checks and evidence",
                 tile(
                     "[↗]  UNITY REPORTS",
-                    &["No live connection", "Existing reports unchanged"],
+                    &["Screenshots and motion", "Local verification history"],
                 ),
                 Page::Unity,
                 cx,
@@ -1790,10 +1815,19 @@ impl Render for Studio {
             window.defer(cx, move |w, _| w.focus(&h));
         }
         self.motion.observe(self.page, self.tab, self.animate);
+        self.sync_notebook(window, cx);
+        if self.page == Page::Unity {
+            self.focus_unity_entry(window);
+        }
         let entry = self.path_entry(cx);
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),
             Page::Projects => self.projects_page(cx),
+            Page::Tasks => self.plan_page(cx),
+            Page::Unity => self.unity_page(cx),
+            Page::Notebook => self.notebook_page(window, cx),
+            Page::References => self.gallery_page(window, cx),
+
             Page::Review => self.review(cx),
             Page::Characters => self.characters_page(cx),
             Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
@@ -1802,11 +1836,15 @@ impl Render for Studio {
         div()
             .id("studio-root")
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                if s.page == Page::References && !paths.paths().is_empty() {
+                    s.gallery_import_paths(paths.paths().to_vec(), cx);
+                    return;
+                }
                 if let [path] = paths.paths() {
                     let is_photo = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
                         matches!(
                             x.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "webp"
+                            "png" | "jpg" | "jpeg" | "webp" | "gif"
                         )
                     });
                     match s.page {
@@ -2013,6 +2051,18 @@ fn viewport(
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--project-mcp") {
+        args.next();
+        let result = match (args.next(), args.next()) {
+            (Some(path), None) => project_mcp::serve(std::path::Path::new(&path)),
+            _ => Err("Usage: aetherflow-desktop --project-mcp /absolute/project".into()),
+        };
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args
         .peek()
         .is_some_and(|s| s == "--review-mcp" || s == "--review-mcp-job")
@@ -2131,6 +2181,7 @@ fn main() {
         }
     }
     Application::new().run(move |cx: &mut App| {
+        notebook_ui::keys(cx);
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(include_bytes!(concat!(
                 env!("OUT_DIR"),

@@ -1,0 +1,1187 @@
+//! The native project endpoint is separate from the per-model review endpoint.
+//! It is explicitly bound to one managed project and advertises only live handlers.
+use crate::{assets_catalog, characters, plan, projects};
+use serde::Serialize;
+use serde_json::{Map, Value as J, json};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+type R<T> = Result<T, String>;
+const MAX_REQUEST: u64 = 512 * 1024;
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+#[derive(Clone)]
+struct Scope {
+    root: PathBuf,
+    id: String,
+}
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    read_only: bool,
+    schema: J,
+}
+
+fn schema(properties: J, required: &[&str]) -> J {
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+fn tool(name: &'static str, description: &'static str, read_only: bool, schema: J) -> Tool {
+    Tool {
+        name,
+        description,
+        read_only,
+        schema,
+    }
+}
+fn catalog() -> Vec<Tool> {
+    let list = || {
+        schema(
+            json!({"query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":500},"offset":{"type":"integer","minimum":0}}),
+            &[],
+        )
+    };
+    let create = || {
+        schema(
+            json!({"name":{"type":"string","minLength":1,"maxLength":240},"data":{"type":"object"},"idempotencyKey":{"type":"string","minLength":8,"maxLength":200}}),
+            &["name"],
+        )
+    };
+    let edit = || {
+        schema(
+            json!({"id":{"type":"string"},"name":{"type":"string","maxLength":240},"data":{"type":"object"},"expectedRevision":{"type":"integer","minimum":0}}),
+            &["id", "expectedRevision"],
+        )
+    };
+    vec![
+        tool(
+            "project_get_context",
+            "Read only the native project this session was explicitly opened for.",
+            true,
+            list(),
+        ),
+        tool(
+            "project_get_status",
+            "Read totals and pending model reviews in this native project.",
+            true,
+            list(),
+        ),
+        tool(
+            "asset_list",
+            "List native asset cards and their saved review slots.",
+            true,
+            list(),
+        ),
+        tool(
+            "asset_get",
+            "Read one native asset card and its saved review slots.",
+            true,
+            schema(json!({"id":{"type":"string"}}), &["id"]),
+        ),
+        tool(
+            "plan_list",
+            "List plans in the scoped project.",
+            true,
+            list(),
+        ),
+        tool(
+            "task_list",
+            "List tasks in the scoped project, including archived records.",
+            true,
+            list(),
+        ),
+        tool(
+            "plan_get_context",
+            "Resolve a plan or task by exact name or ID; read its tasks or blockers.",
+            true,
+            schema(
+                json!({"id":{"type":"string"},"name":{"type":"string"},"kind":{"enum":["plan","task"]}}),
+                &[],
+            ),
+        ),
+        tool(
+            "plan_create",
+            "Create a native plan. Supply an idempotency key before retrying.",
+            false,
+            create(),
+        ),
+        tool(
+            "plan_update",
+            "Update native plan name/description using its latest revision.",
+            false,
+            edit(),
+        ),
+        tool(
+            "task_create",
+            "Create a task with optional native plan/parent and an idempotency key.",
+            false,
+            schema(
+                json!({"name":{"type":"string"},"data":{"type":"object"},"parentId":{"type":"string"},"role":{"type":"string"},"idempotencyKey":{"type":"string","minLength":8,"maxLength":200}}),
+                &["name"],
+            ),
+        ),
+        tool(
+            "task_update",
+            "Update task fields, checklist or dependencies using its latest revision.",
+            false,
+            schema(
+                json!({"id":{"type":"string"},"name":{"type":"string"},"data":{"type":"object"},"status":{"type":"string"},"progress":{"type":"integer","minimum":0,"maximum":100},"expectedRevision":{"type":"integer","minimum":0}}),
+                &["id", "expectedRevision"],
+            ),
+        ),
+        tool(
+            "task_update_progress",
+            "Update planned progress, respecting completion guards.",
+            false,
+            schema(
+                json!({"id":{"type":"string"},"progress":{"type":"integer","minimum":0,"maximum":100},"status":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}}),
+                &["id", "progress", "expectedRevision"],
+            ),
+        ),
+        tool(
+            "task_link",
+            "Link a task to a plan, parent task or prerequisite. Supply the latest revision.",
+            false,
+            schema(
+                json!({"id":{"type":"string"},"parentId":{"type":"string"},"role":{"enum":["task","subtask","parent","dependency","depends_on"]},"expectedRevision":{"type":"integer","minimum":0}}),
+                &["id", "parentId", "role", "expectedRevision"],
+            ),
+        ),
+        tool(
+            "reference_list",
+            "List native Gallery concepts in this project.",
+            true,
+            list(),
+        ),
+        tool(
+            "reference_update",
+            "Update a Gallery concept's name or description with its latest revision.",
+            false,
+            edit(),
+        ),
+        tool(
+            "unity_report_list",
+            "Read native Unity verification reports saved in this project.",
+            true,
+            list(),
+        ),
+        tool(
+            "unity_report_publish",
+            "Publish a verification report. Evidence must be staged inside the project's unity-evidence-inbox.",
+            false,
+            schema(
+                json!({"name":{"type":"string"},"summary":{"type":"string"},"unityProjectPath":{"type":"string"},
+                "projectId":{"type":"string"},"category":{"enum":["General","Shader","Mechanic","Scene","Bug fix","Performance","Other"]},
+                "checks":{"type":"array","items":{"type":"string"}},"taskIds":{"type":"array","items":{"type":"string"}},
+                "evidence":{"type":"object"},"missingEvidence":{"type":"object"},"videoViews":{"type":"array"},
+                "idempotencyKey":{"type":"string"}}),
+                &[
+                    "name",
+                    "summary",
+                    "unityProjectPath",
+                    "category",
+                    "idempotencyKey",
+                ],
+            ),
+        ),
+        tool(
+            "unity_report_replace_evidence",
+            "Process a replacement from the project's evidence inbox and keep the previous version.",
+            false,
+            schema(
+                json!({"id":{"type":"string"},"expectedRevision":{"type":"integer"},"role":{"enum":["before","after","gif","video","beforeVideo","afterVideo"]},
+                "path":{"type":"string"},"reason":{"type":"string"},"idempotencyKey":{"type":"string"},"viewId":{"type":"string"}}),
+                &[
+                    "id",
+                    "expectedRevision",
+                    "role",
+                    "path",
+                    "reason",
+                    "idempotencyKey",
+                ],
+            ),
+        ),
+    ]
+}
+
+fn as_json(v: impl Serialize) -> R<J> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+fn str_arg<'a>(args: &'a Map<String, J>, key: &str) -> R<Option<&'a str>> {
+    args.get(key)
+        .map(|v| v.as_str().ok_or_else(|| format!("{key} must be a string.")))
+        .transpose()
+}
+fn required<'a>(args: &'a Map<String, J>, key: &str) -> R<&'a str> {
+    str_arg(args, key)?
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("{key} is required."))
+}
+fn int_arg(args: &Map<String, J>, key: &str) -> R<Option<u64>> {
+    args.get(key)
+        .map(|v| {
+            v.as_u64()
+                .ok_or_else(|| format!("{key} must be a nonnegative integer."))
+        })
+        .transpose()
+}
+fn page(args: &Map<String, J>) -> R<(String, usize, usize)> {
+    let query = str_arg(args, "query")?.unwrap_or_default();
+    if query.chars().count() > 500 {
+        return Err("query is too long.".into());
+    }
+    let limit = int_arg(args, "limit")?.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err("limit must be 1–500.".into());
+    }
+    let offset = int_arg(args, "offset")?.unwrap_or(0);
+    Ok((
+        query.trim().to_lowercase(),
+        usize::try_from(offset).unwrap_or(usize::MAX),
+        limit as usize,
+    ))
+}
+fn payload(args: &Map<String, J>, fields: &[&str]) -> R<Map<String, J>> {
+    let data = match args.get("data") {
+        None => Map::new(),
+        Some(v) => v.as_object().cloned().ok_or("data must be an object.")?,
+    };
+    if let Some(key) = data.keys().find(|k| !fields.contains(&k.as_str())) {
+        return Err(format!("Native project MCP does not support data.{key}."));
+    }
+    Ok(data)
+}
+fn parse_status(text: &str) -> R<plan::Status> {
+    let s = text.trim().to_lowercase().replace([' ', '-'], "_");
+    match s.as_str() {
+        "to_do" | "todo" => Ok(plan::Status::Todo),
+        "in_progress" => Ok(plan::Status::InProgress),
+        "review" | "in_review" => Ok(plan::Status::Review),
+        "blocked" => Ok(plan::Status::Blocked),
+        "done" => Ok(plan::Status::Done),
+        "cancelled" | "canceled" => Ok(plan::Status::Cancelled),
+        _ => Err("Invalid task status.".into()),
+    }
+}
+fn parse_priority(text: &str) -> R<plan::Priority> {
+    plan::Priority::VALUES
+        .iter()
+        .find(|(_, label)| label.eq_ignore_ascii_case(text.trim()))
+        .map(|(value, _)| *value)
+        .ok_or("Invalid task priority.".into())
+}
+fn creation_key(args: &Map<String, J>, domain: &str) -> R<Option<String>> {
+    match str_arg(args, "idempotencyKey")? {
+        None => Ok(None),
+        Some(s) if (8..=200).contains(&s.chars().count()) && !s.chars().any(char::is_control) => {
+            Ok(Some(format!("{domain}:{:x}", Sha256::digest(s.as_bytes()))))
+        }
+        _ => Err("Invalid idempotency key.".into()),
+    }
+}
+
+impl Scope {
+    fn id(&self, domain: &str, native: plan::Id) -> String {
+        // IDs sent over MCP are project-bound, not a local counter a different
+        // project's caller could accidentally use. Format is UUID-compatible.
+        let mut d: [u8; 32] =
+            Sha256::digest(format!("aetherflow:{}/{domain}/{native}", self.id)).into();
+        d[6] = (d[6] & 0x0f) | 0x50;
+        d[8] = (d[8] & 0x3f) | 0x80;
+        let h: String = d[..16].iter().map(|b| format!("{b:02x}")).collect();
+        format!(
+            "{}-{}-{}-{}-{}",
+            &h[..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..32]
+        )
+    }
+    fn plan_id(&self, b: &plan::Board, s: &str) -> R<plan::Id> {
+        b.plans
+            .iter()
+            .map(|p| p.id)
+            .find(|id| self.id("plan", *id) == s)
+            .ok_or("Plan not found in this project.".into())
+    }
+    fn task_id(&self, b: &plan::Board, s: &str) -> R<plan::Id> {
+        b.tasks
+            .iter()
+            .map(|t| t.id)
+            .find(|id| self.id("task", *id) == s)
+            .ok_or("Task not found in this project.".into())
+    }
+    fn task(&self, b: &plan::Board, t: &plan::Task) -> J {
+        json!({"id":self.id("task",t.id),"kind":"task","name":t.name,"revision":b.revision(),"data":{
+            "description":t.description,"status":t.status.label(),"priority":t.priority.label(),
+            "dueDate":t.due,"progress":t.progress,"archived":t.archived,
+            "planId":t.plan_id.map(|x|self.id("plan",x)),"milestoneId":t.milestone_id.map(|x|self.id("milestone",x)),
+            "parentId":t.parent_id.map(|x|self.id("task",x)),
+            "dependencies":t.dependencies.iter().map(|x|self.id("task",*x)).collect::<Vec<_>>(),
+            "checklist":t.checklist.iter().map(|x|json!({"id":self.id("step",x.id),"name":x.name,"completed":x.done})).collect::<Vec<_>>()
+        }})
+    }
+    fn plan(&self, b: &plan::Board, p: &plan::Plan) -> J {
+        json!({"id":self.id("plan",p.id),"kind":"plan","name":p.name,"revision":b.revision(),"data":{
+            "description":p.description,"status":"active","milestones":p.milestones.iter().map(|m|json!({
+                "id":self.id("milestone",m.id),"name":m.name,"dueDate":m.due,"priority":m.priority.label(),
+                "progress":m.progress,"dependencies":m.dependencies.iter().map(|x|self.id("task",*x)).collect::<Vec<_>>()
+            })).collect::<Vec<_>>()
+        }})
+    }
+    fn task_list(&self, b: &plan::Board, args: &Map<String, J>) -> R<Vec<J>> {
+        let (q, o, l) = page(args)?;
+        Ok(b.tasks
+            .iter()
+            .filter(|t| {
+                t.name.to_lowercase().contains(&q) || t.description.to_lowercase().contains(&q)
+            })
+            .skip(o)
+            .take(l)
+            .map(|t| self.task(b, t))
+            .collect())
+    }
+
+    fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        // Re-check the marker on every call; never route a stale connection to
+        // a different project that later appeared at the same path.
+        let (real, info) = projects::inspect_project(&self.root)?;
+        if real != self.root || info.id != self.id {
+            return Err("The MCP project has changed. Reconnect.".into());
+        }
+        match name {
+            "asset_list" | "asset_get" => {
+                let cats = assets_catalog::Catalog::open(&self.root)?;
+                let record = |a: &assets_catalog::Asset| -> R<J> {
+                    Ok(
+                        json!({"asset":a,"review":crate::workspace::Review::open(&a.path(&self.root))?}),
+                    )
+                };
+                if name == "asset_get" {
+                    return record(
+                        cats.get(required(args, "id")?)
+                            .ok_or("Asset not found in this project.")?,
+                    );
+                }
+                let (q, o, l) = page(args)?;
+                let cards = cats
+                    .entries
+                    .iter()
+                    .filter(|a| a.name.to_lowercase().contains(&q))
+                    .skip(o)
+                    .take(l)
+                    .map(record)
+                    .collect::<R<Vec<_>>>()?;
+                return Ok(json!(cards));
+            }
+            "reference_list" | "reference_update" => {
+                let gallery = crate::gallery::Gallery::open(&self.root)?;
+                if name == "reference_list" {
+                    let (q, o, l) = page(args)?;
+                    let refs = gallery
+                        .concepts
+                        .iter()
+                        .filter(|c| {
+                            c.name.to_lowercase().contains(&q)
+                                || c.description.to_lowercase().contains(&q)
+                        })
+                        .skip(o)
+                        .take(l)
+                        .collect::<Vec<_>>();
+                    return as_json(refs);
+                }
+                let id = required(args, "id")?;
+                let concept = gallery
+                    .get(id)
+                    .ok_or("Gallery concept not found in this project.")?;
+                if int_arg(args, "expectedRevision")? != Some(concept.revision) {
+                    return Err(
+                        "Gallery concept changed. Read the current revision and retry.".into(),
+                    );
+                }
+                let data = payload(args, &["description"])?;
+                let saved = gallery.update(
+                    &self.root,
+                    id,
+                    str_arg(args, "name")?,
+                    str_arg(&data, "description")?,
+                )?;
+                return as_json(saved.get(id).ok_or("Saved Gallery concept is missing.")?);
+            }
+            "unity_report_publish" | "unity_report_replace_evidence" => {
+                return self.unity_write(name, args);
+            }
+            "unity_report_list" => {
+                let (q, o, l) = page(args)?;
+                let book = crate::unity_report::Book::open(&self.root)?;
+                let reports = book.reports.iter().map(as_json).collect::<R<Vec<_>>>()?;
+                return Ok(json!(
+                    reports
+                        .into_iter()
+                        .filter(|r| r["name"]
+                            .as_str()
+                            .or_else(|| r["title"].as_str())
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&q))
+                        .skip(o)
+                        .take(l)
+                        .collect::<Vec<_>>()
+                ));
+            }
+            _ => {}
+        }
+        let board = plan::Board::load(&self.root)?;
+        match name {
+            "project_get_context" => {
+                let (q, o, l) = page(args)?;
+                let characters = characters::Catalog::open(&self.root)?;
+                let visible = characters
+                    .entries
+                    .iter()
+                    .filter(|c| c.name.to_lowercase().contains(&q))
+                    .skip(o)
+                    .take(l)
+                    .collect::<Vec<_>>();
+                Ok(
+                    json!({"project":info,"workspace":self.root,"tasks":self.task_list(&board,args)?,"characters":visible,
+                    "pagination":{"limit":l,"offset":o},"native":true}),
+                )
+            }
+            "project_get_status" => {
+                page(args)?;
+                let characters = characters::Catalog::open(&self.root)?;
+                let assets = assets_catalog::Catalog::open(&self.root)?;
+                let reports = crate::unity_report::Book::open(&self.root)?;
+                let standalone = crate::workspace::Review::open(&self.root)?;
+                let pending = usize::from(standalone.candidate.is_some())
+                    + characters::summaries(&characters, &self.root)
+                        .values()
+                        .filter(|v| v.candidate.is_some())
+                        .count()
+                    + assets
+                        .summaries(&self.root)
+                        .values()
+                        .filter(|v| v.candidate.is_some())
+                        .count();
+                Ok(
+                    json!({"counts":{"plan":board.plans.len(),"task":board.tasks.len(),"character":characters.entries.len(),
+                    "asset":assets.entries.len(),"unityReport":reports.reports.len()},"pendingReviews":pending,"native":true}),
+                )
+            }
+            "plan_list" => {
+                let (q, o, l) = page(args)?;
+                Ok(json!(
+                    board
+                        .plans
+                        .iter()
+                        .filter(|p| p.name.to_lowercase().contains(&q)
+                            || p.description.to_lowercase().contains(&q))
+                        .skip(o)
+                        .take(l)
+                        .map(|p| self.plan(&board, p))
+                        .collect::<Vec<_>>()
+                ))
+            }
+            "task_list" => as_json(self.task_list(&board, args)?),
+            "plan_get_context" => self.context(&board, args),
+            "plan_create" | "plan_update" => self.edit_plan(&board, name, args),
+            "task_create" | "task_update" | "task_update_progress" | "task_link" => {
+                self.edit_task(&board, name, args)
+            }
+            _ => Err("Tool unavailable in this native project endpoint.".into()),
+        }
+    }
+
+    fn unity_write(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "unity_report_publish" {
+            let mut input: crate::unity_report::Publish =
+                serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
+            if input.project_id.as_ref().is_some_and(|id| id != &self.id) {
+                return Err("The requested project does not match this session.".into());
+            }
+            let unity_path = &input.unity_project_path;
+            let known = crate::unity_report::Book::open(&self.root)?
+                .reports
+                .iter()
+                .any(|report| report.unity_project_path.as_ref() == Some(unity_path));
+            let local = unity_path
+                .strip_prefix(&self.root)
+                .ok()
+                .filter(|p| {
+                    p.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                })
+                .is_some()
+                && unity_path
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(&self.root));
+            if !known && !local {
+                return Err(
+                    "Select this Unity project once in the app before using it over MCP.".into(),
+                );
+            }
+            input.project_id = Some(self.id.clone());
+            let board = plan::Board::load(&self.root)?;
+            input.task_ids = input
+                .task_ids
+                .iter()
+                .map(|id| self.task_id(&board, id).map(|id| id.to_string()))
+                .collect::<R<Vec<_>>>()?;
+            let allowed = board
+                .tasks
+                .iter()
+                .map(|p| p.id.to_string())
+                .collect::<Vec<_>>();
+            for path in input.evidence.values_mut() {
+                *path = self.evidence(path)?;
+            }
+            if let Some(views) = &mut input.video_views {
+                for view in views {
+                    for path in view.evidence.values_mut() {
+                        *path = self.evidence(path)?;
+                    }
+                }
+            }
+            as_json(crate::unity_report::publish(&self.root, input, &allowed)?)
+        } else {
+            let mut input: crate::unity_report::Replacement =
+                serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
+            input.path = self.evidence(&input.path)?;
+            as_json(crate::unity_report::replace(&self.root, input)?)
+        }
+    }
+
+    fn evidence(&self, value: &Path) -> R<PathBuf> {
+        let inbox = self.root.join("unity-evidence-inbox");
+        let parent = inbox.symlink_metadata().map_err(
+            |_| "Create unity-evidence-inbox inside the project, then place evidence files there.",
+        )?;
+        if !parent.is_dir()
+            || parent.file_type().is_symlink()
+            || inbox.canonicalize().ok().as_deref() != Some(&inbox)
+        {
+            return Err("Evidence inbox may not point outside this project.".into());
+        }
+        let path = if value.is_absolute() {
+            value.to_owned()
+        } else {
+            inbox.join(value)
+        };
+        let canonical = path
+            .canonicalize()
+            .map_err(|_| "Evidence file does not exist in this project's inbox.")?;
+        let file = path.symlink_metadata().map_err(|e| e.to_string())?;
+        if !file.is_file() || file.file_type().is_symlink() || canonical.parent() != Some(&inbox) {
+            return Err(
+                "Evidence must be a regular file directly inside this project's inbox.".into(),
+            );
+        }
+        Ok(canonical)
+    }
+
+    fn context(&self, b: &plan::Board, args: &Map<String, J>) -> R<J> {
+        let kind = str_arg(args, "kind")?.unwrap_or("plan");
+        let which = str_arg(args, "id")?;
+        let name = str_arg(args, "name")?;
+        if which.is_none() && name.is_none() {
+            return Err("Provide an exact name or ID.".into());
+        }
+        let matches = |id: String, n: &str| {
+            which.map_or_else(
+                || name.is_some_and(|s| n.trim().to_lowercase() == s.trim().to_lowercase()),
+                |s| s == id,
+            )
+        };
+        match kind {
+            "plan" => {
+                let hits = b
+                    .plans
+                    .iter()
+                    .filter(|p| matches(self.id("plan", p.id), &p.name))
+                    .collect::<Vec<_>>();
+                if hits.len() != 1 {
+                    return Ok(
+                        json!({"found":false,"ambiguous":hits.len()>1,"candidates":hits.iter().map(|p|self.plan(b,p)).collect::<Vec<_>>()}),
+                    );
+                }
+                let p = hits[0];
+                Ok(
+                    json!({"found":true,"target":self.plan(b,p),"tasks":b.tasks.iter().filter(|t|t.plan_id==Some(p.id)).map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                )
+            }
+            "task" => {
+                let hits = b
+                    .tasks
+                    .iter()
+                    .filter(|t| matches(self.id("task", t.id), &t.name))
+                    .collect::<Vec<_>>();
+                if hits.len() != 1 {
+                    return Ok(
+                        json!({"found":false,"ambiguous":hits.len()>1,"candidates":hits.iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                    );
+                }
+                let t = hits[0];
+                Ok(
+                    json!({"found":true,"target":self.task(b,t),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                )
+            }
+            _ => Err("kind must be plan or task.".into()),
+        }
+    }
+    fn revision(board: &plan::Board, args: &Map<String, J>) -> R<()> {
+        if int_arg(args, "expectedRevision")? == Some(board.revision()) {
+            Ok(())
+        } else {
+            Err("Plan changed. Read the current revision and retry.".into())
+        }
+    }
+    fn edit_plan(&self, b: &plan::Board, name: &str, args: &Map<String, J>) -> R<J> {
+        let data = payload(args, &["description"])?;
+        let add = name == "plan_create";
+        let key = if add {
+            creation_key(args, "plan")?
+        } else {
+            None
+        };
+        let id = if add {
+            None
+        } else {
+            Self::revision(b, args)?;
+            Some(self.plan_id(b, required(args, "id")?)?)
+        };
+        let name = if add {
+            Some(required(args, "name")?)
+        } else {
+            str_arg(args, "name")?
+        };
+        let description = str_arg(&data, "description")?;
+        let (next, id) = b.update(&self.root, |dst| {
+            if let Some(key) = &key
+                && let Some(id) = dst.mcp_creates.get(key)
+            {
+                return Ok(*id);
+            }
+            let id = if let Some(id) = id {
+                id
+            } else {
+                let id = dst.new_id()?;
+                dst.plans.push(plan::Plan {
+                    id,
+                    ..Default::default()
+                });
+                id
+            };
+            let p = dst.plan_mut(id)?;
+            if let Some(n) = name {
+                p.name = n.trim().into();
+            }
+            if let Some(n) = description {
+                p.description = n.into();
+            }
+            if let Some(key) = key {
+                dst.mcp_creates.insert(key, id);
+            }
+            Ok(id)
+        })?;
+        Ok(self.plan(
+            &next,
+            next.plan(id).ok_or("Plan could not be read after save.")?,
+        ))
+    }
+    fn edit_task(&self, b: &plan::Board, op: &str, args: &Map<String, J>) -> R<J> {
+        let add = op == "task_create";
+        let key = if add {
+            creation_key(args, "task")?
+        } else {
+            None
+        };
+        let id = if add {
+            None
+        } else {
+            Self::revision(b, args)?;
+            Some(self.task_id(b, required(args, "id")?)?)
+        };
+        let data = payload(
+            args,
+            &[
+                "description",
+                "dueDate",
+                "due",
+                "priority",
+                "status",
+                "progress",
+                "archived",
+                "planId",
+                "parentId",
+                "milestoneId",
+                "dependencies",
+                "checklist",
+            ],
+        )?;
+        let title = if add {
+            Some(required(args, "name")?)
+        } else {
+            str_arg(args, "name")?
+        };
+        let described = str_arg(&data, "description")?;
+        let due = str_arg(&data, "dueDate")?.or(str_arg(&data, "due")?);
+        let priority = str_arg(&data, "priority")?
+            .map(parse_priority)
+            .transpose()?;
+        let status = str_arg(args, "status")?
+            .or(str_arg(&data, "status")?)
+            .map(parse_status)
+            .transpose()?;
+        let progress = int_arg(args, "progress")?.or(int_arg(&data, "progress")?);
+        if progress.is_some_and(|x| x > 100) {
+            return Err("Progress must be 0–100.".into());
+        }
+        let archived = data
+            .get("archived")
+            .map(|v| v.as_bool().ok_or("archived must be a boolean."))
+            .transpose()?;
+        let mut plan_id = data
+            .get("planId")
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    self.plan_id(b, v.as_str().ok_or("Invalid planId.")?)
+                        .map(Some)
+                }
+            })
+            .transpose()?;
+        let mut parent_id = data
+            .get("parentId")
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    self.task_id(b, v.as_str().ok_or("Invalid parentId.")?)
+                        .map(Some)
+                }
+            })
+            .transpose()?;
+        let diff_dep = data
+            .get("dependencies")
+            .map(|v| {
+                v.as_array()
+                    .ok_or("dependencies must be an array.")?
+                    .iter()
+                    .map(|v| self.task_id(b, v.as_str().ok_or("Invalid dependency ID.")?))
+                    .collect::<R<Vec<_>>>()
+            })
+            .transpose()?;
+        let mut extra_dep = None;
+        if let Some(parent) = str_arg(args, "parentId")? {
+            let role = str_arg(args, "role")?.unwrap_or("task");
+            match role {
+                "task" => plan_id = Some(Some(self.plan_id(b, parent)?)),
+                "subtask" | "parent" => parent_id = Some(Some(self.task_id(b, parent)?)),
+                "dependency" | "depends_on" => extra_dep = Some(self.task_id(b, parent)?),
+                _ => return Err("Unsupported native link role.".into()),
+            }
+        }
+        let (next, id) = b.update(&self.root, |dst| {
+            if let Some(key) = &key
+                && let Some(id) = dst.mcp_creates.get(key)
+            {
+                return Ok(*id);
+            }
+            let id = if let Some(id) = id {
+                id
+            } else {
+                let id = dst.new_id()?;
+                dst.tasks.push(plan::Task {
+                    id,
+                    ..Default::default()
+                });
+                id
+            };
+            let trial = dst.task(id).ok_or("Task missing.")?.clone();
+            let final_plan = plan_id.unwrap_or(trial.plan_id);
+            let milestone = data
+                .get("milestoneId")
+                .map(|v| {
+                    if v.is_null() {
+                        return Ok(None);
+                    }
+                    let eid = v.as_str().ok_or("Invalid milestoneId.")?;
+                    let parent = final_plan
+                        .and_then(|id| dst.plan(id))
+                        .ok_or("Set a plan before a milestone.")?;
+                    parent
+                        .milestones
+                        .iter()
+                        .map(|m| m.id)
+                        .find(|id| self.id("milestone", *id) == eid)
+                        .map(Some)
+                        .ok_or("Milestone not found under the task's plan.".to_string())
+                })
+                .transpose()?;
+            let checklist = if let Some(v) = data.get("checklist") {
+                let mut next = Vec::new();
+                for s in v.as_array().ok_or("checklist must be an array.")? {
+                    let s = s.as_object().ok_or("Invalid checklist step.")?;
+                    let sid = if let Some(external) = str_arg(s, "id")? {
+                        trial
+                            .checklist
+                            .iter()
+                            .map(|s| s.id)
+                            .find(|id| self.id("step", *id) == external)
+                            .ok_or("Step not found under this task.")?
+                    } else {
+                        dst.new_id()?
+                    };
+                    let done = s
+                        .get("completed")
+                        .map(|v| v.as_bool().ok_or("completed must be a boolean."))
+                        .transpose()?
+                        .unwrap_or(false);
+                    next.push(plan::Step {
+                        id: sid,
+                        name: required(s, "name")?.trim().to_owned(),
+                        done,
+                    });
+                }
+                Some(next)
+            } else {
+                None
+            };
+            let t = dst.task_mut(id)?;
+            if let Some(value) = title {
+                t.name = value.trim().into();
+            }
+            if let Some(value) = described {
+                t.description = value.into();
+            }
+            if let Some(value) = due {
+                t.due = value.into();
+            }
+            if let Some(value) = priority {
+                t.priority = value;
+            }
+            if let Some(value) = status {
+                t.status = value;
+            }
+            if let Some(value) = progress {
+                t.progress = value as u8;
+            }
+            if let Some(value) = archived {
+                t.archived = value;
+            }
+            if let Some(value) = plan_id {
+                if t.plan_id != value {
+                    t.milestone_id = None;
+                }
+                t.plan_id = value;
+            }
+            if let Some(value) = parent_id {
+                t.parent_id = value;
+            }
+            if let Some(value) = milestone {
+                t.milestone_id = value;
+            }
+            if let Some(value) = diff_dep {
+                t.dependencies = value;
+            }
+            if let Some(value) = extra_dep
+                && !t.dependencies.contains(&value)
+            {
+                t.dependencies.push(value);
+            }
+            if let Some(value) = checklist {
+                if status.is_none()
+                    && t.status == plan::Status::Done
+                    && value.iter().any(|s| !s.done)
+                {
+                    t.status = plan::Status::Todo;
+                }
+                t.checklist = value;
+            }
+            if let Some(key) = key {
+                dst.mcp_creates.insert(key, id);
+            }
+            Ok(id)
+        })?;
+        Ok(self.task(
+            &next,
+            next.task(id).ok_or("Task could not be read after save.")?,
+        ))
+    }
+}
+
+pub fn command_config(root: &Path) -> R<String> {
+    let (root, _) = projects::inspect_project(root)?;
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let command = executable.to_str().ok_or("MCP requires Unicode paths.")?;
+    let path = root.to_str().ok_or("MCP requires Unicode paths.")?;
+    Ok(format!(
+        "[mcp_servers.aetherflow_project]\ncommand = {}\nargs = {}\nstartup_timeout_sec = 20\ntool_timeout_sec = 120",
+        json!(command),
+        json!(["--project-mcp", path])
+    ))
+}
+pub fn serve(root: &Path) -> R<()> {
+    let (root, info) = projects::inspect_project(root)?;
+    run(
+        Scope { root, id: info.id },
+        std::io::stdin().lock(),
+        BufWriter::new(std::io::stdout().lock()),
+    )
+}
+
+fn response(id: &J, result: J) -> J {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+fn error(id: &J, code: i32, message: &str) -> J {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> {
+    let tools = catalog();
+    let mut initialized = false;
+    let mut ready = false;
+    loop {
+        let mut raw = Vec::new();
+        let size = (&mut reader)
+            .take(MAX_REQUEST + 1)
+            .read_until(b'\n', &mut raw)
+            .map_err(|e| e.to_string())?;
+        if size == 0 {
+            break;
+        }
+        if size as u64 > MAX_REQUEST {
+            return Err("MCP message exceeds 512 KiB.".into());
+        }
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let reply = match serde_json::from_slice::<J>(&raw) {
+            Err(_) => error(&J::Null, -32700, "Invalid JSON."),
+            Ok(ref r) if r["jsonrpc"] != "2.0" || !r["method"].is_string() => {
+                error(&r["id"], -32600, "Invalid request.")
+            }
+            Ok(ref r) if r.get("id").is_none() => {
+                if r["method"] == "notifications/initialized" && initialized {
+                    ready = true;
+                }
+                continue;
+            }
+            Ok(ref r) if !r["id"].is_number() && !r["id"].is_string() => {
+                error(&J::Null, -32600, "Invalid request ID.")
+            }
+            Ok(r) => {
+                let id = &r["id"];
+                match r["method"].as_str().unwrap_or_default() {
+                    "initialize" if !initialized => {
+                        if let Some(version) = r["params"]["protocolVersion"].as_str() {
+                            initialized = true;
+                            response(
+                                id,
+                                json!({"protocolVersion":PROTOCOLS.iter().find(|p|**p==version).copied().unwrap_or(PROTOCOLS[0]),
+                                "serverInfo":{"name":"aetherflow-project","version":env!("CARGO_PKG_VERSION")},
+                                "capabilities":{"tools":{"listChanged":false}},
+                                "instructions":"Native project API, one project per session. Only listed operations are supported; model review is a separate endpoint."}),
+                            )
+                        } else {
+                            error(id, -32602, "protocolVersion is required.")
+                        }
+                    }
+                    "ping" => response(id, json!({})),
+                    _ if !ready => error(id, -32002, "Initialize first."),
+                    "tools/list" => response(
+                        id,
+                        json!({"tools":tools.iter().map(|t|
+                        json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
+                            "annotations":{"readOnlyHint":t.read_only,"destructiveHint":false,"openWorldHint":false}})).collect::<Vec<_>>()}),
+                    ),
+                    "tools/call" => {
+                        let p = &r["params"];
+                        let Some(t) = tools.iter().find(|t| p["name"] == t.name) else {
+                            send(
+                                &mut writer,
+                                &error(id, -32602, "Unknown native project tool."),
+                            )?;
+                            continue;
+                        };
+                        let empty = Map::new();
+                        let args = match p.get("arguments") {
+                            None => Some(&empty),
+                            Some(v) => v.as_object(),
+                        };
+                        let checked = args
+                            .ok_or("arguments must be a JSON object.".to_string())
+                            .and_then(|a| {
+                                if let Some(key) =
+                                    a.keys().find(|k| t.schema["properties"].get(*k).is_none())
+                                {
+                                    return Err(format!("Unknown argument: {key}."));
+                                }
+                                if let Some(key) = t.schema["required"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(J::as_str)
+                                    .find(|k| !a.contains_key(*k))
+                                {
+                                    return Err(format!("Missing argument: {key}."));
+                                }
+                                scope.call(t.name, a)
+                            });
+                        let (payload, failed) = match checked {
+                            Ok(data) => (json!({"ok":true,"data":data}), false),
+                            Err(message) => (json!({"ok":false,"error":{"message":message}}), true),
+                        };
+                        response(
+                            id,
+                            json!({"isError":failed,"content":[{"type":"text","text":payload.to_string()}]}),
+                        )
+                    }
+                    _ => error(id, -32601, "Unsupported MCP method."),
+                }
+            }
+        };
+        send(&mut writer, &reply)?;
+    }
+    Ok(())
+}
+fn send(w: &mut impl Write, body: &J) -> R<()> {
+    serde_json::to_writer(&mut *w, body).map_err(|e| e.to_string())?;
+    w.write_all(b"\n")
+        .and_then(|_| w.flush())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scope(p: &projects::Project) -> Scope {
+        Scope {
+            root: p.root.clone(),
+            id: p.info.id.clone(),
+        }
+    }
+    fn call(s: &Scope, name: &str, args: J) -> R<J> {
+        s.call(name, args.as_object().unwrap())
+    }
+    #[test]
+    fn planner_mcp_is_durable_revision_checked_and_bound_to_one_project() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(home.path().join("native"));
+        let a = lib.create("First").unwrap();
+        let b = lib.create("Second").unwrap();
+        let a = scope(&a);
+        let b = scope(&b);
+        let plan = call(
+            &a,
+            "plan_create",
+            json!({"name":"Sprint","idempotencyKey":"same-request"}),
+        )
+        .unwrap();
+        let retry = call(
+            &a,
+            "plan_create",
+            json!({"name":"Sprint","idempotencyKey":"same-request"}),
+        )
+        .unwrap();
+        assert_eq!(plan, retry);
+        let task = call(
+            &a,
+            "task_create",
+            json!({"name":"Gate","parentId":plan["id"],"idempotencyKey":"task-import"}),
+        )
+        .unwrap();
+        let progress = call(
+            &a,
+            "task_update_progress",
+            json!({"id":task["id"],"expectedRevision":task["revision"],"progress":57}),
+        )
+        .unwrap();
+        assert_eq!(progress["data"]["progress"], 57);
+        assert!(
+            call(
+                &a,
+                "task_update_progress",
+                json!({"id":task["id"],"expectedRevision":task["revision"],"progress":99})
+            )
+            .is_err()
+        );
+        let other = call(
+            &b,
+            "task_create",
+            json!({"name":"Gate","idempotencyKey":"task-import"}),
+        )
+        .unwrap();
+        assert_ne!(other["id"], task["id"]);
+        assert!(
+            call(
+                &b,
+                "task_update_progress",
+                json!({"id":task["id"],"expectedRevision":other["revision"],"progress":99})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            call(&a, "task_list", json!({})).unwrap()[0]["data"]["progress"],
+            57
+        );
+    }
+    #[test]
+    fn stdio_advertises_exact_handlers_and_rejects_private_or_unported_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("native"));
+        let a = lib.create("Scope").unwrap();
+        let mut out = Vec::new();
+        run(scope(&a),&br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_list","arguments":{"path":"/tmp/elsewhere"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"notebook_open","arguments":{}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_get_status","arguments":{}}}
+"#[..],&mut out).unwrap();
+        let replies = std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<J>(l).unwrap())
+            .collect::<Vec<_>>();
+        let names = replies[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), catalog().len());
+        assert!(names.contains(&"unity_report_publish"));
+        assert!(!names.contains(&"notebook_open"));
+        assert!(!names.contains(&"blender_export"));
+        assert_eq!(replies[2]["result"]["isError"], true);
+        assert_eq!(replies[3]["error"]["code"], -32602);
+        let result =
+            serde_json::from_str::<J>(replies[4]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(result["data"]["counts"]["task"], 0);
+    }
+    #[test]
+    fn files_outside_inbox_are_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("native"));
+        let p = lib.create("Scope").unwrap();
+        let s = scope(&p);
+        let inbox = s.root.join("unity-evidence-inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        std::fs::write(inbox.join("image.png"), b"fixture").unwrap();
+        std::fs::write(s.root.join("outside.png"), b"not evidence").unwrap();
+        assert!(s.evidence(Path::new("image.png")).is_ok());
+        assert!(s.evidence(Path::new("../outside.png")).is_err());
+        assert!(s.evidence(&s.root.join("outside.png")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(s.root.join("outside.png"), inbox.join("jump.png")).unwrap();
+            assert!(s.evidence(Path::new("jump.png")).is_err());
+        }
+    }
+}

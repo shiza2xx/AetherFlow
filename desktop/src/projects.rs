@@ -232,6 +232,15 @@ fn inside_project(path: &Path) -> bool {
 fn in_backup(path: &Path) -> bool {
     has_ancestor_marker(path, SNAPSHOT)
 }
+pub fn inspect_project(path: &Path) -> Result<(PathBuf, Info)> {
+    let root = directory(path)?;
+    if in_backup(&root) || root.parent().is_some_and(inside_project) {
+        return Err("Select the root of a native project.".into());
+    }
+    let info = read_info(&root)?;
+    Ok((root, info))
+}
+
 pub fn reserved_storage(path: &Path) -> bool {
     inside_project(path) || in_backup(path)
 }
@@ -556,7 +565,21 @@ fn allowed_payload(path: &Path) -> bool {
             .is_some_and(characters::valid_digest)
     };
     match v.as_slice() {
-        ["review.json" | "characters.json" | "assets.json"] => true,
+        [
+            "review.json"
+            | "characters.json"
+            | "assets.json"
+            | "plan.json"
+            | "unity-reports.json"
+            | "private-notebook.json"
+            | "gallery.json",
+        ] => true,
+        ["unity-report-media", file] => [".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webp"]
+            .iter()
+            .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
+        ["gallery-media", file] => [".png", ".jpg", ".jpeg", ".webp", ".gif", ".preview.png"]
+            .iter()
+            .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
         ["objects", file] => object(file),
         [base @ ("characters" | "assets"), id, file] => {
             named(
@@ -580,7 +603,7 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["characters", id, "references", file] => {
             named(id, "character-")
-                && [".preview.png", ".png", ".jpg", ".webp"]
+                && [".preview.png", ".png", ".jpg", ".webp", ".gif"]
                     .iter()
                     .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
@@ -654,6 +677,24 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     for file in ["characters.json", "assets.json"] {
         add(&mut out, root, &root.join(file), true, None)?;
+    }
+    for file in ["plan.json", "private-notebook.json"] {
+        add(&mut out, root, &root.join(file), true, None)?;
+    }
+    crate::plan::Board::load(root)?;
+    crate::notebook::validate(root).map_err(err)?;
+    for folder in ["unity-report-media", "gallery-media"] {
+        safe_storage_dir(root, &root.join(folder))?;
+    }
+    for path in crate::unity_report::Book::backup_files(root)?
+        .into_iter()
+        .chain(crate::gallery::Gallery::backup_files(root)?)
+    {
+        let expected = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| characters::valid_digest(s));
+        add(&mut out, root, &root.join(&path), false, expected)?;
     }
     review_plan(&mut out, root, root, false)?;
     for c in characters::Catalog::open(root)?.entries {
@@ -878,6 +919,58 @@ mod tests {
         assert_eq!(fs::read(settings).unwrap(), b"broken json");
         assert!(lib.create("Must not create").is_err());
         assert!(a.root.join(PROJECT).is_file());
+    }
+
+    #[test]
+    fn backup_round_trip_includes_the_native_workflow_catalogs() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let project = lib.create("Workflow catalog").unwrap();
+        crate::plan::Board::default()
+            .update(&project.root, |board| {
+                let id = board.new_id()?;
+                board.plans.push(crate::plan::Plan {
+                    id,
+                    name: "Lighting".into(),
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+        crate::notebook::Notebook::create(
+            &project.root,
+            "Private round trip",
+            crate::notebook::Document {
+                text: "Working notes".into(),
+                spans: Vec::new(),
+            },
+        )
+        .unwrap();
+        crate::unity_report::create_draft(&project.root, "Lighting verification".into()).unwrap();
+        let image = temp.path().join("photo.png");
+        RgbaImage::from_pixel(24, 24, Rgba([40, 45, 50, 255]))
+            .save(&image)
+            .unwrap();
+        crate::gallery::Gallery::open(&project.root)
+            .unwrap()
+            .import(&project.root, None, &[image], Some("North Gate"), None)
+            .unwrap();
+        let snapshot = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&snapshot).unwrap();
+        for file in [
+            "plan.json",
+            "private-notebook.json",
+            "gallery.json",
+            "unity-reports.json",
+        ] {
+            assert_eq!(
+                fs::read(project.root.join(file)).unwrap(),
+                fs::read(restored.root.join(file)).unwrap()
+            );
+        }
+        let gallery = crate::gallery::Gallery::open(&restored.root).unwrap();
+        assert_eq!(gallery.concepts[0].name, "North Gate");
+        assert!(gallery.concepts[0].images[0].path(&restored.root).is_file());
     }
 
     #[test]

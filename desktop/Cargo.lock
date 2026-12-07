@@ -36,6 +36,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "ttf-parser 0.25.1",
+ "unicode-segmentation",
  "woff2-patched",
 ]
 

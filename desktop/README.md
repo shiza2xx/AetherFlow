@@ -38,8 +38,8 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   is portable and each saved file is checked by SHA-256. Restore publishes a
   separate project with a new ID only after all files verify. The backup and
   original are untouched; there is no overwrite or destructive restore.
-- Backups contain the catalogs, referenced originals, available previews
-  and Current/Candidate/Previous model files. They omit orphaned files,
+- Backups contain the catalogs, plans, Notebook, Unity reports and evidence,
+  referenced originals, available previews and Current/Candidate/Previous model files. They omit orphaned files,
   exports outside the project, lock files, disposable job folders and
   account data. Backups are manual. The live project uses an exclusive writer
   lease; save files are replaced atomically. Switching is blocked while a
@@ -47,6 +47,29 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - The standalone CLI review remains available via `--workspace` or
   `--review`. Managed project folders are opened through **Projects**, not as
   standalone review directories. No Electron data is imported.
+
+## Planner, Gallery, Notebook and Unity Activity
+
+- **Planner** holds project-local plans, milestones, tasks, dependencies,
+  completion checklists and archived tasks. It does not yet start the full
+  guided character or asset production route.
+- **Gallery** imports PNG/JPEG/WebP/GIF references into reusable concepts.
+  A concept can start or reopen a character with its references copied into
+  that character's workspace.
+- **Notebook** keeps per-project rich notes concealed until revealed; notes
+  are stored locally, not encrypted. Project backups include them. They are
+  not visible to MCP or the catalog search.
+- **Unity Activity** stores local verification reports and before/after
+  evidence; reports can be exported as a portable HTML folder. FFmpeg and
+  FFprobe are used for video validation and previews. This does not start
+  Unity or create gameplay captures by itself.
+- **Projects → Copy Project MCP config** copies the native project stdio
+  configuration. This is separate from the per-model Review MCP. Agent
+  evidence inputs go directly in `unity-evidence-inbox` under the selected
+  project; the app copies evidence that it accepts into managed storage.
+  Plan/task edits use the revision returned by the latest read.
+- [Parity ledger](PARITY.md) records the legacy MCP inventory and what still
+  needs a native implementation. Advertised tools are not fabricated stubs.
 
 ## Preview scope
 
@@ -98,7 +121,8 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   directory with `--workspace` for a disposable test or isolated review.
 - Read-only OBJ geometry import is still available (up to 25,000 triangles).
 - Tools lists the scoped Model Review MCP actions and can copy local client
-  setup. Workspace migration and other production tabs are not connected.
+  setup. Automatic Electron migration and the full guided production routes
+  are not connected.
 
 `cargo test --locked --manifest-path desktop/Cargo.toml` runs parser, sparse
 accessor, rendering and non-overwriting export tests, not the old app or Unity.

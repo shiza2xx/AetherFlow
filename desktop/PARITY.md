@@ -1,0 +1,186 @@
+# Rust desktop parity ledger
+
+Source of truth for the Electron side: `app/src/main/mcp.ts`, the tool
+registry. This file tracks complete behaviors, not placeholder buttons or
+tool names alone. The Rust client remains separate from the Electron app,
+which stays usable until its replacement has passed the acceptance scenarios.
+
+## Current batch
+
+- **Planner:** local plans and milestones, tasks, dependencies, subtasks,
+  checklists, status, priority, progress, dates, filters, archive and restore.
+  Production orchestration from the plan is a separate open item.
+- **Unity Activity:** project-local drafts and verification reports,
+  before/after evidence, image/video checks, evidence revision history,
+  native previews and portable HTML. Test against local fixtures; this does
+  not connect to a running Unity editor or confirm game changes.
+- **Notebook and Gallery:** project-local notes/editor and concept images;
+  compare private notes, direct Gallery-to-production paths and media
+  limits against Electron separately. Project backups include Notebook notes;
+  they are never exposed by the native project MCP. Do not share a backup
+  containing notes unintentionally.
+- **Native project MCP:** use **Projects → Copy Project MCP config** or
+  `aetherflow-desktop --project-mcp /absolute/path/to/native-project`.
+  The process is scoped to the explicit project. The tool list is generated
+  exclusively from registered handlers. The separate Review endpoint still
+  provides selection, checkout and candidate submission; acceptance stays manual.
+- **Unity MCP evidence:** place inputs in that project's
+  `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
+  report evidence is copied to managed media and backed up. For an external
+  Unity project path, first save that path in a report in the UI. Neither
+  endpoint launches Unity. Planner API uses native project-bound IDs and
+  requires the latest board revision for writes (including link changes).
+  Gallery reads/updates native concepts; asset reads return native cards
+  and review slots, not the Electron artifact catalog. Passing an
+  unsupported field is an error, not a silently dropped change.
+
+## Remaining dependencies
+
+1. **Production:** compatible artifact/lineage model, then full 16-stage
+   character flow, Tripo manual handoffs, source/angle/depth planning, and
+   asset production, grouping and modular scene assembly.
+2. **Workbench and jobs:** Blender 5.3 operations on copies, validated
+   exports with rollback/candidate acceptance, real viewer animation and
+   capture, and reusable production skills. Do not advertise missing
+   commands in MCP to pad tool coverage.
+3. **Integration and delivery:** scoped persistent Codex sessions, actual
+   Unity/Blender workflow acceptance (local fixture tests are not Unity
+   engine tests), remaining Settings/localization, and Windows build and
+   clean install on a test environment, without using the user's machine
+   or accounts. Keep Electron until parity is verified; do not silently
+   migrate its database.
+
+## MCP inventory
+
+The Electron registry currently lists 124 names. “Native endpoint” means
+that operation has a native handler; it does **not** mean all legacy
+payload shapes or workflow dependencies are compatible. Native-only
+`review_selection`, `review_checkout`, and `review_stage_candidate` do not
+count as ports of old tool names.
+
+| Electron tool | Rust status |
+|---|---|
+| `project_get_context` | Native endpoint (see scope below) |
+| `project_get_status` | Native endpoint (see scope below) |
+| `asset_list` | Native endpoint (see scope below) |
+| `asset_get` | Native endpoint (see scope below) |
+| `asset_register` | Not yet |
+| `reference_import` | Not yet |
+| `reference_list` | Native endpoint (see scope below) |
+| `reference_update` | Native endpoint (see scope below) |
+| `plan_create` | Native endpoint (see scope below) |
+| `plan_list` | Native endpoint (see scope below) |
+| `plan_update` | Native endpoint (see scope below) |
+| `task_create` | Native endpoint (see scope below) |
+| `task_list` | Native endpoint (see scope below) |
+| `task_update` | Native endpoint (see scope below) |
+| `task_link` | Native endpoint (see scope below) |
+| `task_update_progress` | Native endpoint (see scope below) |
+| `artifact_register_version` | Not yet |
+| `artifact_list_versions` | Not yet |
+| `artifact_get_manifest` | Not yet |
+| `operation_begin` | Not yet |
+| `operation_finish` | Not yet |
+| `blender_export` | Not yet |
+| `blender_weight_repair` | Not yet |
+| `blender_weight_transfer` | Not yet |
+| `blender_uv_surface` | Not yet |
+| `blender_assembly_join` | Not yet |
+| `blender_job_list` | Not yet |
+| `blender_job_events` | Not yet |
+| `blender_job_cancel` | Not yet |
+| `checkpoint_create` | Not yet |
+| `checkpoint_list` | Not yet |
+| `checkpoint_restore` | Not yet |
+| `export_create` | Not yet |
+| `export_recreate` | Not yet |
+| `viewer_inspect` | Not yet |
+| `viewer_set_view` | Not yet |
+| `viewer_select_part` | Not yet |
+| `viewer_play_animation` | Not yet |
+| `viewer_pause_animation` | Not yet |
+| `viewer_seek_animation` | Not yet |
+| `viewer_rest_pose` | Not yet |
+| `viewer_capture` | Not yet |
+| `unity_report_create` | Not yet |
+| `unity_report_attach` | Not yet |
+| `unity_report_publish` | Native endpoint (see scope below) |
+| `unity_report_replace_evidence` | Native endpoint (see scope below) |
+| `unity_report_list` | Native endpoint (see scope below) |
+| `asset_job_return_map` | Not yet |
+| `asset_job_return_submit` | Not yet |
+| `asset_job_validate` | Not yet |
+| `asset_job_export` | Not yet |
+| `asset_job_components_list` | Not yet |
+| `asset_job_surface_run` | Not yet |
+| `asset_job_handoff_prepare` | Not yet |
+| `asset_job_photos_export` | Not yet |
+| `asset_job_photos_read` | Not yet |
+| `asset_job_model_import` | Not yet |
+| `asset_job_shared_sheets` | Not yet |
+| `asset_job_shared_import` | Not yet |
+| `asset_job_shared_submit` | Not yet |
+| `asset_job_create` | Not yet |
+| `asset_job_list` | Not yet |
+| `asset_job_get` | Not yet |
+| `asset_job_update` | Not yet |
+| `asset_job_catalog_submit` | Not yet |
+| `asset_job_submit_outputs` | Not yet |
+| `asset_job_manual_image_prompts_save` | Not yet |
+| `asset_job_list_deleted` | Not yet |
+| `asset_job_delete_preview` | Not yet |
+| `asset_job_delete` | Not yet |
+| `asset_job_restore` | Not yet |
+| `plan_get_context` | Native endpoint (see scope below) |
+| `plan_start` | Not yet |
+| `guided_components_list` | Not yet |
+| `guided_character_create` | Not yet |
+| `gallery_import` | Not yet |
+| `guided_workflow_get` | Not yet |
+| `guided_next_actions_get` | Not yet |
+| `guided_candidates_list` | Not yet |
+| `guided_candidate_restore` | Not yet |
+| `guided_handoff_inspect` | Not yet |
+| `guided_handoff_export_directory` | Not yet |
+| `guided_output_batch_submit` | Not yet |
+| `guided_manual_image_prompts_save` | Not yet |
+| `guided_handoff_prepare` | Not yet |
+| `guided_source_add` | Not yet |
+| `guided_output_submit` | Not yet |
+| `guided_context_get` | Not yet |
+| `guided_context_ack` | Not yet |
+| `guided_surface_run` | Not yet |
+| `guided_head_fit_run` | Not yet |
+| `guided_validate` | Not yet |
+| `guided_correction_submit` | Not yet |
+| `guided_export_prepare` | Not yet |
+| `guided_session_binding_get` | Not yet |
+| `guided_session_binding_repair` | Not yet |
+| `guided_asset_preview_status` | Not yet |
+| `guided_asset_preview_retry` | Not yet |
+| `guided_material_audit` | Not yet |
+| `mcp_diagnostics_get` | Not yet |
+| `blender_assembly_transform` | Not yet |
+| `model_workbench_asset_preview_status` | Not yet |
+| `model_workbench_asset_preview_retry` | Not yet |
+| `ui_get_context` | Not yet |
+| `ui_navigate` | Not yet |
+| `model_workbench_open` | Not yet |
+| `model_workbench_get_context` | Not yet |
+| `model_workbench_prepare_request` | Not yet |
+| `model_workbench_begin_correction` | Not yet |
+| `model_workbench_submit_correction` | Not yet |
+| `model_workbench_open_blender` | Not yet |
+| `character_delete_preview` | Not yet |
+| `character_delete` | Not yet |
+| `character_restore` | Not yet |
+| `character_list_deleted` | Not yet |
+| `texture_annotation_list` | Not yet |
+| `texture_annotation_get` | Not yet |
+| `texture_annotation_prepare_repair` | Not yet |
+| `storage_layout_status` | Not yet |
+| `storage_audit` | Not yet |
+| `storage_migration_status` | Not yet |
+| `storage_migration_plan` | Not yet |
+| `storage_migration_apply` | Not yet |
+| `storage_migration_rollback` | Not yet |

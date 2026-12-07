@@ -1,0 +1,678 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions, symlink_metadata};
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
+
+pub const FILE_NAME: &str = "plan.json";
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_RECORDS: usize = 4096;
+pub type Id = u64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Todo,
+    InProgress,
+    Review,
+    Blocked,
+    Done,
+    Cancelled,
+}
+impl Status {
+    pub const EDITABLE: [(Self, &str); 5] = [
+        (Self::Todo, "To do"),
+        (Self::InProgress, "In progress"),
+        (Self::Review, "Review"),
+        (Self::Blocked, "Blocked"),
+        (Self::Cancelled, "Cancelled"),
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Done => "Done",
+            _ => {
+                Self::EDITABLE
+                    .iter()
+                    .find(|(status, _)| *status == self)
+                    .unwrap()
+                    .1
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Urgent,
+}
+impl Priority {
+    pub const VALUES: [(Self, &str); 4] = [
+        (Self::Low, "Low"),
+        (Self::Normal, "Normal"),
+        (Self::High, "High"),
+        (Self::Urgent, "Urgent"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::VALUES
+            .iter()
+            .find(|(priority, _)| *priority == self)
+            .unwrap()
+            .1
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub id: Id,
+    pub name: String,
+    pub done: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub id: Id,
+    pub name: String,
+    pub description: String,
+    pub status: Status,
+    pub priority: Priority,
+    pub due: String,
+    pub archived: bool,
+    #[serde(default)]
+    pub progress: u8,
+    pub plan_id: Option<Id>,
+    pub milestone_id: Option<Id>,
+    pub parent_id: Option<Id>,
+    pub dependencies: Vec<Id>,
+    pub checklist: Vec<Step>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Milestone {
+    pub id: Id,
+    pub name: String,
+    pub due: String,
+    pub priority: Priority,
+    pub progress: u8,
+    pub dependencies: Vec<Id>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub id: Id,
+    pub name: String,
+    pub description: String,
+    pub milestones: Vec<Milestone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Board {
+    version: u8,
+    revision: u64,
+    next_id: Id,
+    pub plans: Vec<Plan>,
+    pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub mcp_creates: BTreeMap<String, Id>,
+}
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            revision: 0,
+            next_id: 1,
+            plans: vec![],
+            tasks: vec![],
+            mcp_creates: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Active,
+    Completed,
+    All,
+    Archive,
+}
+impl View {
+    pub const VALUES: [(Self, &str); 4] = [
+        (Self::Active, "Active"),
+        (Self::Completed, "Completed"),
+        (Self::All, "All"),
+        (Self::Archive, "Archive"),
+    ];
+}
+
+impl Board {
+    pub fn load(root: &Path) -> Result<Self, String> {
+        let path = root.join(FILE_NAME);
+        match symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_file() || meta.len() > MAX_BYTES => {
+                return Err("The plan file is not a regular file or is too large.".into());
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(format!("Could not inspect plan: {error}")),
+            _ => {}
+        }
+        let mut bytes = vec![];
+        File::open(path)
+            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("Could not read plan: {error}"))?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("The plan file is too large.".into());
+        }
+        let board: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid plan file: {error}"))?;
+        board.validate()?;
+        Ok(board)
+    }
+
+    /// Apply mutations against the exact saved snapshot, never clobbering another writer.
+    pub fn update<R>(
+        &self,
+        root: &Path,
+        edit: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<(Self, R), String> {
+        let lock_path = root.join(".plan.lock");
+        if let Ok(meta) = symlink_metadata(&lock_path)
+            && !meta.file_type().is_file()
+        {
+            return Err("The plan lock is not a regular file.".into());
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| format!("Could not lock plan: {error}"))?;
+        lock.try_lock()
+            .map_err(|error| format!("Plan is busy: {error}"))?;
+        if Self::load(root)? != *self {
+            return Err("Plan changed on disk. Reload before saving.".into());
+        }
+        let mut next = self.clone();
+        let value = edit(&mut next)?;
+        if next == *self {
+            return Ok((next, value));
+        }
+        next.validate()?;
+        next.validate_completion_changes(self)?;
+        next.revision = next
+            .revision
+            .checked_add(1)
+            .ok_or("Plan revision limit reached.")?;
+        let data = serde_json::to_vec_pretty(&next).map_err(|error| error.to_string())?;
+        if data.len() as u64 > MAX_BYTES {
+            return Err("The plan is too large to save.".into());
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(root)
+            .map_err(|error| format!("Could not create temporary plan: {error}"))?;
+        temp.write_all(&data)
+            .and_then(|()| temp.as_file().sync_all())
+            .map_err(|error| format!("Could not save plan: {error}"))?;
+        temp.persist(root.join(FILE_NAME))
+            .map_err(|error| format!("Could not replace the plan file: {error}"))?;
+        #[cfg(unix)]
+        let _ = File::open(root).and_then(|dir| dir.sync_all());
+        Ok((next, value))
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn new_id(&mut self) -> Result<Id, String> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or("Plan ID limit reached.")?;
+        Ok(id)
+    }
+    pub fn plan(&self, id: Id) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.id == id)
+    }
+    pub fn plan_mut(&mut self, id: Id) -> Result<&mut Plan, String> {
+        self.plans
+            .iter_mut()
+            .find(|plan| plan.id == id)
+            .ok_or("Plan no longer exists.".into())
+    }
+    pub fn task(&self, id: Id) -> Option<&Task> {
+        self.tasks.iter().find(|task| task.id == id)
+    }
+    pub fn task_mut(&mut self, id: Id) -> Result<&mut Task, String> {
+        self.tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or("Task no longer exists.".into())
+    }
+    pub fn milestone(&self, plan: Id, milestone: Id) -> Option<&Milestone> {
+        self.plan(plan)?
+            .milestones
+            .iter()
+            .find(|item| item.id == milestone)
+    }
+    pub fn milestone_mut(&mut self, plan: Id, milestone: Id) -> Result<&mut Milestone, String> {
+        self.plan_mut(plan)?
+            .milestones
+            .iter_mut()
+            .find(|item| item.id == milestone)
+            .ok_or("Milestone no longer exists.".into())
+    }
+    pub fn blockers(&self, task: &Task) -> Vec<&Task> {
+        let mut ids = task.dependencies.iter().copied().collect::<BTreeSet<_>>();
+        ids.extend(
+            self.tasks
+                .iter()
+                .filter(|item| item.parent_id == Some(task.id))
+                .map(|item| item.id),
+        );
+        ids.into_iter()
+            .filter_map(|id| self.task(id))
+            .filter(|item| item.status != Status::Done)
+            .collect()
+    }
+    pub fn matches(task: &Task, plan: Option<Id>, query: &str, view: View) -> bool {
+        if plan.is_some_and(|id| task.plan_id != Some(id)) {
+            return false;
+        }
+        let query = query.trim().to_lowercase();
+        let matches = query.is_empty()
+            || task.name.to_lowercase().contains(&query)
+            || task.description.to_lowercase().contains(&query);
+        if !matches {
+            return false;
+        }
+        // Like the old board, an explicit search can find archived items even in Active/Completed.
+        match view {
+            View::Archive => task.archived,
+            View::All => true,
+            _ if task.archived => !query.is_empty(),
+            View::Active => task.status != Status::Done,
+            View::Completed => task.status == Status::Done,
+        }
+    }
+
+    pub fn progress(&self, plan: Option<Id>) -> (usize, usize) {
+        let tasks = self.tasks.iter().filter(|task| {
+            !task.archived
+                && task.status != Status::Cancelled
+                && plan.is_none_or(|id| task.plan_id == Some(id))
+        });
+        tasks.fold((0, 0), |(done, total), task| {
+            (done + usize::from(task.status == Status::Done), total + 1)
+        })
+    }
+
+    fn validate_completion_changes(&self, previous: &Self) -> Result<(), String> {
+        for task in self.tasks.iter().filter(|task| task.status == Status::Done) {
+            let links_changed = previous.task(task.id).is_none_or(|old| {
+                old.status != Status::Done || old.dependencies != task.dependencies
+            });
+            let has_new_open_child = self.tasks.iter().any(|child| {
+                child.parent_id == Some(task.id)
+                    && child.status != Status::Done
+                    && previous
+                        .task(child.id)
+                        .is_none_or(|old| old.parent_id != Some(task.id))
+            });
+            if (links_changed || has_new_open_child)
+                && let Some(blocker) = self.blockers(task).first()
+            {
+                return Err(format!("Complete the linked task first: {}", blocker.name));
+            }
+        }
+        for plan in &self.plans {
+            for item in plan.milestones.iter().filter(|item| item.progress == 100) {
+                let changed = previous
+                    .milestone(plan.id, item.id)
+                    .is_none_or(|old| old.progress != 100 || old.dependencies != item.dependencies);
+                if changed
+                    && let Some(blocker) = item
+                        .dependencies
+                        .iter()
+                        .filter_map(|id| self.milestone(plan.id, *id))
+                        .find(|m| m.progress < 100)
+                {
+                    return Err(format!("Complete the milestone first: {}", blocker.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1
+            || self.next_id == 0
+            || self.tasks.len() > MAX_RECORDS
+            || self.plans.len() > MAX_RECORDS
+        {
+            return Err("Unsupported, malformed, or oversized plan.".into());
+        }
+        let mut all = BTreeSet::new();
+        let mut id = |id| {
+            if id == 0 || id >= self.next_id || !all.insert(id) {
+                Err("Invalid or duplicate record ID.".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        for plan in &self.plans {
+            id(plan.id)?;
+            title(&plan.name, 240)?;
+            description(&plan.description)?;
+            if plan.milestones.len() > MAX_RECORDS {
+                return Err("Too many milestones.".into());
+            }
+            let mut graph = BTreeMap::new();
+            for item in &plan.milestones {
+                id(item.id)?;
+                title(&item.name, 240)?;
+                date(&item.due)?;
+                if item.progress > 100 {
+                    return Err("Progress must be 0–100.".into());
+                }
+                graph.insert(item.id, item.dependencies.clone());
+            }
+            validate_graph(&graph)?;
+        }
+        let mut graph = BTreeMap::new();
+        for task in &self.tasks {
+            id(task.id)?;
+            title(&task.name, 240)?;
+            description(&task.description)?;
+            date(&task.due)?;
+            if task.progress > 100 {
+                return Err("Progress must be 0–100.".into());
+            }
+            if task.plan_id.is_some_and(|plan| self.plan(plan).is_none())
+                || task.milestone_id.is_some_and(|milestone| {
+                    task.plan_id
+                        .is_none_or(|plan| self.milestone(plan, milestone).is_none())
+                })
+            {
+                return Err("Task points to a missing plan or milestone.".into());
+            }
+            if task.checklist.len() > MAX_RECORDS {
+                return Err("Too many checklist items.".into());
+            }
+            for step in &task.checklist {
+                id(step.id)?;
+                title(&step.name, 500)?;
+            }
+            if task
+                .dependencies
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != task.dependencies.len()
+            {
+                return Err("A dependency occurs more than once.".into());
+            }
+            let mut links = task.dependencies.clone();
+            if let Some(parent) = task.parent_id
+                && !links.contains(&parent)
+            {
+                links.push(parent);
+            }
+            graph.insert(task.id, links);
+        }
+        if self.mcp_creates.len() > 1024
+            || self.mcp_creates.iter().any(|(key, &id)| {
+                key.is_empty()
+                    || key.len() > 300
+                    || key.chars().any(char::is_control)
+                    || (self.task(id).is_none() && self.plan(id).is_none())
+            })
+        {
+            return Err("Invalid or oversized idempotency index.".into());
+        }
+        validate_graph(&graph)
+    }
+}
+
+fn title(value: &str, max: usize) -> Result<(), String> {
+    if value.trim().is_empty() || value.chars().count() > max || value.chars().any(char::is_control)
+    {
+        return Err(format!("Enter a nonempty name up to {max} characters."));
+    }
+    Ok(())
+}
+
+fn description(value: &str) -> Result<(), String> {
+    if value.chars().count() > 4000 || value.contains('\0') {
+        return Err("Description must be at most 4000 characters.".into());
+    }
+    Ok(())
+}
+
+pub fn date(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        let year = value[..4].parse::<u16>().unwrap();
+        let month = value[5..7].parse::<u8>().unwrap();
+        let day = value[8..].parse::<u8>().unwrap();
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            2 => 28 + u8::from(leap),
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => 0,
+        };
+        if year > 0 && day > 0 && day <= days {
+            return Ok(());
+        }
+    }
+    Err("Use a valid date in YYYY-MM-DD format, or leave it empty.".into())
+}
+
+fn validate_graph(graph: &BTreeMap<Id, Vec<Id>>) -> Result<(), String> {
+    let mut pending = BTreeMap::new();
+    let mut parents: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    let mut leaves = Vec::new();
+    for (&id, linked) in graph {
+        if linked.iter().copied().collect::<BTreeSet<_>>().len() != linked.len() {
+            return Err("A dependency occurs more than once.".into());
+        }
+        pending.insert(id, linked.len());
+        if linked.is_empty() {
+            leaves.push(id);
+        }
+        for &target in linked {
+            if !graph.contains_key(&target) {
+                return Err("A dependency points to a missing record.".into());
+            }
+            parents.entry(target).or_default().push(id);
+        }
+    }
+    let mut visited = 0;
+    while let Some(leaf) = leaves.pop() {
+        visited += 1;
+        if let Some(links) = parents.get(&leaf) {
+            for id in links {
+                let pending = pending.get_mut(id).unwrap();
+                *pending -= 1;
+                if *pending == 0 {
+                    leaves.push(*id);
+                }
+            }
+        }
+    }
+    if visited != graph.len() {
+        return Err("Parent and dependency links cannot contain a cycle.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn task(board: &mut Board, name: &str) -> Result<Id, String> {
+        let id = board.new_id()?;
+        board.tasks.push(Task {
+            id,
+            name: name.into(),
+            ..Task::default()
+        });
+        Ok(id)
+    }
+    #[test]
+    fn survives_reload_and_never_overwrites_a_newer_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let empty = Board::load(root).unwrap();
+        let (board, id) = empty
+            .update(root, |board| task(board, "Build rig"))
+            .unwrap();
+        assert_eq!(
+            Board::load(root).unwrap().task(id).unwrap().name,
+            "Build rig"
+        );
+        assert!(
+            empty
+                .update(root, |board| task(board, "Stale edit"))
+                .is_err()
+        );
+        assert_eq!(Board::load(root).unwrap(), board);
+        let second = tempfile::tempdir().unwrap();
+        assert!(Board::load(second.path()).unwrap().tasks.is_empty());
+    }
+    #[test]
+    fn blocks_unfinished_children_and_prerequisites_and_rejects_cycles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (board, (parent, child, dependency)) = Board::default()
+            .update(root, |b| {
+                let p = task(b, "Publish")?;
+                let c = task(b, "Check materials")?;
+                let d = task(b, "Approve mesh")?;
+                b.task_mut(p)?.dependencies.push(d);
+                b.task_mut(c)?.parent_id = Some(p);
+                Ok((p, c, d))
+            })
+            .unwrap();
+        let complete = |board: &mut Board| {
+            board.task_mut(parent)?.status = Status::Done;
+            Ok(())
+        };
+        assert!(board.update(root, complete).is_err());
+        assert!(
+            board
+                .update(root, |b| {
+                    b.task_mut(dependency)?.dependencies.push(child);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(Board::load(root).unwrap(), board);
+        let (board, ()) = board
+            .update(root, |b| {
+                b.task_mut(child)?.status = Status::Done;
+                b.task_mut(dependency)?.status = Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        let (next, ()) = board.update(root, complete).unwrap();
+        assert_eq!(next.progress(None), (3, 3));
+    }
+    #[test]
+    fn preserves_archive_search_and_groups() {
+        let archived_done = Task {
+            name: "Old export".into(),
+            status: Status::Done,
+            archived: true,
+            plan_id: Some(12),
+            ..Task::default()
+        };
+        assert!(!Board::matches(&archived_done, None, "", View::Completed));
+        assert!(Board::matches(&archived_done, None, "EXPORT", View::Active));
+        assert!(Board::matches(&archived_done, Some(12), "", View::Archive));
+        assert!(!Board::matches(
+            &archived_done,
+            Some(13),
+            "EXPORT",
+            View::All
+        ));
+    }
+    #[test]
+    fn milestone_links_and_idempotency_survive_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (board, (plan, first, final_id)) = Board::default()
+            .update(root, |b| {
+                let plan = b.new_id()?;
+                let first = b.new_id()?;
+                let final_id = b.new_id()?;
+                b.plans.push(Plan {
+                    id: plan,
+                    name: "Release".into(),
+                    milestones: vec![
+                        Milestone {
+                            id: first,
+                            name: "Check assets".into(),
+                            ..Milestone::default()
+                        },
+                        Milestone {
+                            id: final_id,
+                            name: "Ship".into(),
+                            dependencies: vec![first],
+                            ..Milestone::default()
+                        },
+                    ],
+                    ..Plan::default()
+                });
+                b.mcp_creates.insert("plan:retry-key".into(), plan);
+                Ok((plan, first, final_id))
+            })
+            .unwrap();
+        assert_eq!(board.revision(), 1);
+        assert!(
+            board
+                .update(root, |b| {
+                    b.milestone_mut(plan, final_id)?.progress = 100;
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(Board::load(root).unwrap(), board);
+        let (changed, ()) = board
+            .update(root, |b| {
+                b.milestone_mut(plan, first)?.progress = 100;
+                b.milestone_mut(plan, final_id)?.progress = 100;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(changed.revision(), 2);
+        let reloaded = Board::load(root).unwrap();
+        assert_eq!(reloaded.mcp_creates.get("plan:retry-key"), Some(&plan));
+        assert_eq!(reloaded.milestone(plan, final_id).unwrap().progress, 100);
+    }
+
+    #[test]
+    fn date_validation_handles_leap_years_and_utf8() {
+        assert!(date("2000-02-29").is_ok());
+        assert!(date("1900-02-29").is_err());
+        assert!(date("2026-04-31").is_err());
+        assert!(date("dé-🤔-04").is_err());
+        assert!(date("").is_ok());
+    }
+}

@@ -1,0 +1,1534 @@
+use crate::{
+    BG, LINE, MUTED, PANEL, Page, Studio, WHITE, button, panel,
+    plan::{Board, Id, Milestone, Plan, Priority, Status, Step, Task, View},
+    small, title,
+};
+use gpui::{
+    Context, Div, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px, relative,
+    rgb,
+};
+use std::{path::PathBuf, time::Duration};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inspect {
+    Task(Id),
+    Plan(Id),
+    Milestone(Id, Id),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    Find,
+    FindLink,
+    NewPlan,
+    PlanName(Id),
+    PlanDescription(Id),
+    NewTask(Option<Id>),
+    TaskName(Id),
+    TaskDescription(Id),
+    TaskDate(Id),
+    TaskProgress(Id),
+    NewStep(Id),
+    StepName(Id, Id),
+    NewMilestone(Id),
+    MilestoneName(Id, Id),
+    MilestoneDate(Id, Id),
+    MilestoneProgress(Id, Id),
+}
+impl Edit {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Find => "Search tasks",
+            Self::FindLink => "Find a link target",
+            Self::NewPlan => "New plan",
+            Self::PlanName(_) => "Plan name",
+            Self::PlanDescription(_) => "Plan description",
+            Self::NewTask(_) => "New task",
+            Self::TaskName(_) => "Task name",
+            Self::TaskDescription(_) => "Task description",
+            Self::TaskProgress(_) => "Task progress (0–100)",
+            Self::TaskDate(_) => "Due date (YYYY-MM-DD, or empty)",
+            Self::NewStep(_) => "New checklist item",
+            Self::StepName(_, _) => "Checklist item",
+            Self::NewMilestone(_) => "New milestone",
+            Self::MilestoneName(_, _) => "Milestone name",
+            Self::MilestoneDate(_, _) => "Milestone due date (YYYY-MM-DD, or empty)",
+            Self::MilestoneProgress(_, _) => "Milestone progress (0–100)",
+        }
+    }
+    fn multiline(self) -> bool {
+        matches!(self, Self::PlanDescription(_) | Self::TaskDescription(_))
+    }
+}
+struct Editor {
+    field: Edit,
+    value: String,
+    replace: bool,
+}
+impl Editor {
+    fn insert(&mut self, text: &str) {
+        if self.replace {
+            self.value.clear();
+            self.replace = false;
+        }
+        let remaining = 4000usize.saturating_sub(self.value.chars().count());
+        self.value.extend(
+            text.chars()
+                .filter(|c| !c.is_control() || (self.field.multiline() && *c == '\n'))
+                .take(remaining),
+        );
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choose {
+    TaskPlan(Id),
+    TaskMilestone(Id),
+    TaskParent(Id),
+    TaskDependencies(Id),
+    MilestoneDependencies(Id, Id),
+}
+#[derive(Default)]
+pub struct PlannerUi {
+    watching: bool,
+    root: Option<PathBuf>,
+    board: Option<Board>,
+    plan: Option<Id>,
+    view: View,
+    query: String,
+    link_query: String,
+    page: usize,
+    inspected: Option<Inspect>,
+    choose: Option<Choose>,
+    editor: Option<Editor>,
+    focus: Option<FocusHandle>,
+    note: Option<String>,
+}
+
+impl Studio {
+    fn ensure_planner(&mut self) {
+        if self.planner.root != self.catalog_root {
+            self.planner = PlannerUi {
+                watching: self.planner.watching,
+                root: self.catalog_root.clone(),
+                ..PlannerUi::default()
+            };
+            self.reload_plan();
+        }
+    }
+    fn watch_plan(&mut self, cx: &mut Context<Self>) {
+        if self.planner.watching {
+            return;
+        }
+        self.planner.watching = true;
+        let worker = cx.background_executor().clone();
+        cx.spawn(async move |entity, cx| {
+            loop {
+                worker.timer(Duration::from_millis(1250)).await;
+                let query = entity.update(cx, |studio, _| {
+                    (studio.page == Page::Tasks
+                        && studio.planner.editor.is_none()
+                        && !studio.import_busy
+                        && !studio.chat.busy())
+                    .then(|| {
+                        (
+                            studio.planner.root.clone(),
+                            studio.planner.board.as_ref().map(Board::revision),
+                        )
+                    })
+                });
+                let Ok(query) = query else { break };
+                let Some((Some(root), revision)) = query else {
+                    continue;
+                };
+                let read = root.clone();
+                let result = worker.spawn(async move { Board::load(&read) }).await;
+                if entity
+                    .update(cx, |studio, cx| {
+                        let state = &mut studio.planner;
+                        if state.editor.is_none()
+                            && state.root.as_ref() == Some(&root)
+                            && state.board.as_ref().map(Board::revision) == revision
+                        {
+                            match result {
+                                Ok(board) if state.board.as_ref() != Some(&board) => {
+                                    state.plan = state.plan.filter(|id| board.plan(*id).is_some());
+                                    state.board = Some(board);
+                                    state.note = None;
+                                    cx.notify();
+                                }
+                                Err(error) if state.note.as_deref() != Some(error.as_str()) => {
+                                    state.board = None;
+                                    state.note = Some(error);
+                                    cx.notify();
+                                }
+                                _ => {}
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn reload_plan(&mut self) {
+        self.planner.note = None;
+        self.planner.board =
+            self.planner
+                .root
+                .as_deref()
+                .and_then(|path| match Board::load(path) {
+                    Ok(board) => Some(board),
+                    Err(err) => {
+                        self.planner.note = Some(err);
+                        None
+                    }
+                });
+        if let Some(board) = &self.planner.board {
+            self.planner.plan = self.planner.plan.filter(|id| board.plan(*id).is_some());
+        }
+    }
+    fn plan_change<R>(
+        &mut self,
+        f: impl FnOnce(&mut Board) -> Result<R, String>,
+        cx: &mut Context<Self>,
+    ) -> Option<R> {
+        if self.import_busy || self.chat.busy() {
+            return None;
+        }
+        let (Some(root), Some(board)) = (&self.planner.root, &self.planner.board) else {
+            return None;
+        };
+        match board.update(root, f) {
+            Ok((next, result)) => {
+                self.planner.board = Some(next);
+                self.planner.note = None;
+                cx.notify();
+                Some(result)
+            }
+            Err(err) => {
+                self.planner.note = Some(err);
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub fn open_planner_task(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.navigate(Page::Tasks, cx);
+        if self.page != Page::Tasks {
+            return;
+        }
+        self.ensure_planner();
+        self.reload_plan();
+        if self
+            .planner
+            .board
+            .as_ref()
+            .and_then(|b| b.task(id))
+            .is_some()
+        {
+            self.planner.inspected = Some(Inspect::Task(id));
+            self.planner.choose = None;
+        } else {
+            self.planner.note = Some("Task no longer exists in this project.".into());
+        }
+        cx.notify();
+    }
+
+    fn planner_entry(
+        &mut self,
+        field: Edit,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_busy || self.chat.busy() || self.planner.board.is_none() {
+            return;
+        }
+        self.planner.editor = Some(Editor {
+            field,
+            value,
+            replace: false,
+        });
+        self.planner.note = None;
+        let focus = self.planner.focus.get_or_insert_with(|| cx.focus_handle());
+        window.focus(focus);
+        cx.notify();
+    }
+
+    fn save_planner_entry(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.planner.editor else {
+            return;
+        };
+        let field = editor.field;
+        let value = editor.value.trim().to_owned();
+        if matches!(field, Edit::Find | Edit::FindLink) {
+            if field == Edit::Find {
+                self.planner.query = value;
+                self.planner.page = 0;
+            } else {
+                self.planner.link_query = value;
+            }
+            self.planner.editor = None;
+            cx.notify();
+            return;
+        }
+        let result = self.plan_change(
+            move |b| {
+                let mut inspect = None;
+                match field {
+                    Edit::Find | Edit::FindLink => {}
+                    Edit::NewPlan => {
+                        let id = b.new_id()?;
+                        b.plans.push(Plan {
+                            id,
+                            name: value,
+                            ..Plan::default()
+                        });
+                        inspect = Some(Inspect::Plan(id));
+                    }
+                    Edit::PlanName(id) => b.plan_mut(id)?.name = value,
+                    Edit::PlanDescription(id) => b.plan_mut(id)?.description = value,
+                    Edit::NewTask(plan_id) => {
+                        let id = b.new_id()?;
+                        b.tasks.push(Task {
+                            id,
+                            name: value,
+                            plan_id,
+                            ..Task::default()
+                        });
+                        inspect = Some(Inspect::Task(id));
+                    }
+                    Edit::TaskName(id) => b.task_mut(id)?.name = value,
+                    Edit::TaskDescription(id) => b.task_mut(id)?.description = value,
+                    Edit::TaskDate(id) => b.task_mut(id)?.due = value,
+                    Edit::TaskProgress(id) => {
+                        let task = b.task_mut(id)?;
+                        task.progress = value
+                            .parse::<u8>()
+                            .map_err(|_| "Enter a whole number between 0 and 100.")?;
+                    }
+                    Edit::NewStep(task) => {
+                        let id = b.new_id()?;
+                        b.task_mut(task)?.checklist.push(Step {
+                            id,
+                            name: value,
+                            done: false,
+                        });
+                    }
+                    Edit::StepName(task, step) => {
+                        b.task_mut(task)?
+                            .checklist
+                            .iter_mut()
+                            .find(|v| v.id == step)
+                            .ok_or("Checklist item no longer exists.")?
+                            .name = value;
+                    }
+                    Edit::NewMilestone(plan) => {
+                        let id = b.new_id()?;
+                        b.plan_mut(plan)?.milestones.push(Milestone {
+                            id,
+                            name: value,
+                            ..Milestone::default()
+                        });
+                        inspect = Some(Inspect::Milestone(plan, id));
+                    }
+                    Edit::MilestoneName(plan, id) => b.milestone_mut(plan, id)?.name = value,
+                    Edit::MilestoneDate(plan, id) => b.milestone_mut(plan, id)?.due = value,
+                    Edit::MilestoneProgress(plan, id) => {
+                        b.milestone_mut(plan, id)?.progress = value
+                            .parse::<u8>()
+                            .map_err(|_| "Enter a whole number between 0 and 100.")?;
+                    }
+                }
+                Ok(inspect)
+            },
+            cx,
+        );
+        if let Some(inspect) = result {
+            self.planner.editor = None;
+            if let Some(inspect) = inspect {
+                self.planner.inspected = Some(inspect);
+                self.planner.choose = None;
+                if let Inspect::Plan(id) = inspect {
+                    self.planner.plan = Some(id);
+                    self.planner.page = 0;
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    fn plan_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let editor = self.planner.editor.as_ref()?;
+        let focus = self.planner.focus.as_ref()?;
+        let visible = if editor.value.is_empty() {
+            "Type a value…".to_owned()
+        } else if editor.value.chars().count() > 420 {
+            let tail: Vec<_> = editor.value.chars().rev().take(420).collect();
+            format!("…{}", tail.into_iter().rev().collect::<String>())
+        } else {
+            editor.value.clone()
+        };
+        Some(
+            panel()
+                .p_3()
+                .gap_2()
+                .flex_shrink_0()
+                .child(title(editor.field.title()))
+                .child(
+                    div()
+                        .id("plan-editor-input")
+                        .track_focus(focus)
+                        .px_2()
+                        .py_2()
+                        .min_h(px(35.))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(if editor.replace { 0x464646 } else { BG }))
+                        .text_color(rgb(if editor.value.is_empty() {
+                            MUTED
+                        } else {
+                            WHITE
+                        }))
+                        .child(visible)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, w, _| {
+                                if let Some(focus) = &s.planner.focus {
+                                    w.focus(focus);
+                                }
+                            }),
+                        )
+                        .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+                            let k = &e.keystroke;
+                            let ctrl = k.modifiers.control || k.modifiers.platform;
+                            if k.key == "escape" {
+                                s.planner.editor = None;
+                                s.planner.note = None;
+                            } else if k.key == "enter" && !k.modifiers.shift {
+                                s.save_planner_entry(cx);
+                            } else if let Some(editor) = &mut s.planner.editor {
+                                if ctrl && k.key == "a" {
+                                    editor.replace = true;
+                                } else if ctrl && k.key == "v" {
+                                    if let Some(paste) =
+                                        cx.read_from_clipboard().and_then(|item| item.text())
+                                    {
+                                        editor.insert(&paste);
+                                    }
+                                } else if k.key == "backspace" {
+                                    if editor.replace {
+                                        editor.value.clear();
+                                        editor.replace = false;
+                                    } else {
+                                        editor.value.pop();
+                                    }
+                                } else if k.key == "enter" && k.modifiers.shift {
+                                    editor.insert("\n");
+                                } else if !ctrl && !k.modifiers.alt {
+                                    if let Some(ch) = &k.key_char {
+                                        editor.insert(ch);
+                                    } else if k.key == "space" {
+                                        editor.insert(" ");
+                                    }
+                                }
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("plan-input-save", "Save", true, cx, |s, cx| {
+                            s.save_planner_entry(cx)
+                        }))
+                        .child(button("plan-input-cancel", "Cancel", false, cx, |s, cx| {
+                            s.planner.editor = None;
+                            s.planner.note = None;
+                            cx.notify();
+                        }))
+                        .child(small(if editor.field.multiline() {
+                            "Enter saves · Shift+Enter adds a line · Esc cancels"
+                        } else {
+                            "Enter saves · Esc cancels"
+                        })),
+                ),
+        )
+    }
+
+    pub fn plan_page(&mut self, cx: &mut Context<Self>) -> Div {
+        self.ensure_planner();
+        self.watch_plan(cx);
+        let mut page = div().flex().flex_col().size_full().gap_3().child(
+            panel()
+                .p_3()
+                .gap_2()
+                .flex_shrink_0()
+                .child(title("Planning"))
+                .child(small(
+                    "PROJECT TASKS / plans, milestones, checklists and dependencies",
+                ))
+                .children(self.planner.board.as_ref().map(|b| {
+                    let filter = self.planner.plan;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(edit_button(
+                            "new-plan-task",
+                            "+ Task",
+                            true,
+                            Edit::NewTask(filter),
+                            String::new(),
+                            cx,
+                        ))
+                        .child(edit_button(
+                            "new-plan-group",
+                            "+ Plan",
+                            false,
+                            Edit::NewPlan,
+                            String::new(),
+                            cx,
+                        ))
+                        .child(edit_button(
+                            "find-plan-task",
+                            if self.planner.query.is_empty() {
+                                "Search tasks…".to_string()
+                            } else {
+                                format!("Search: {}", clip(&self.planner.query, 45))
+                            },
+                            false,
+                            Edit::Find,
+                            self.planner.query.clone(),
+                            cx,
+                        ))
+                        .children((!self.planner.query.is_empty()).then(|| {
+                            button("plan-search-clear", "Clear", false, cx, |s, cx| {
+                                s.planner.query.clear();
+                                s.planner.page = 0;
+                                cx.notify();
+                            })
+                        }))
+                        .child(button("plan-refresh", "Reload", false, cx, |s, cx| {
+                            s.reload_plan();
+                            cx.notify();
+                        }))
+                        .child(small(progress_text(b.progress(filter))))
+                })),
+        );
+        if let Some(editor) = self.plan_editor(cx) {
+            page = page.child(editor);
+        }
+        if let Some(note) = &self.planner.note {
+            page = page.child(panel().p_3().flex_shrink_0().child(small(note.clone())));
+        }
+        let Some(board) = &self.planner.board else {
+            return page.child(
+                panel()
+                    .p_4()
+                    .gap_2()
+                    .child(small(if self.planner.root.is_none() {
+                        "Open a project to use Planning."
+                    } else {
+                        "The saved plan could not be opened. Existing data has not been changed."
+                    }))
+                    .child(button("retry-load-plan", "Reload", false, cx, |s, cx| {
+                        s.reload_plan();
+                        cx.notify();
+                    })),
+            );
+        };
+        let current = self.planner.plan;
+        let mut groups = div()
+            .id("plan-filter-scroll")
+            .flex()
+            .gap_2()
+            .overflow_x_scroll()
+            .child(button(
+                "all-plan-groups",
+                "All plans",
+                current.is_none(),
+                cx,
+                |s, cx| {
+                    s.planner.plan = None;
+                    s.planner.page = 0;
+                    s.planner.choose = None;
+                    cx.notify();
+                },
+            ));
+        for item in &board.plans {
+            let id = item.id;
+            groups = groups.child(button(
+                ("plan-group", id as usize),
+                clip(&item.name, 32),
+                current == Some(id),
+                cx,
+                move |s, cx| {
+                    s.planner.plan = Some(id);
+                    s.planner.page = 0;
+                    s.planner.inspected = Some(Inspect::Plan(id));
+                    s.planner.choose = None;
+                    cx.notify();
+                },
+            ));
+        }
+        let mut views = div().flex().gap_2().items_center();
+        for (index, (view, label)) in View::VALUES.into_iter().enumerate() {
+            views = views.child(button(
+                ("plan-view", index),
+                label,
+                self.planner.view == view,
+                cx,
+                move |s, cx| {
+                    s.planner.view = view;
+                    s.planner.page = 0;
+                    cx.notify();
+                },
+            ));
+        }
+        let mut list = div()
+            .id("plan-task-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll();
+        const PAGE_SIZE: usize = 100;
+        let tasks: Vec<_> = board
+            .tasks
+            .iter()
+            .filter(|task| Board::matches(task, current, &self.planner.query, self.planner.view))
+            .collect();
+        let count = tasks.len();
+        let pages = count.div_ceil(PAGE_SIZE).max(1);
+        let page_index = self.planner.page.min(pages - 1);
+        let mut pager = div().flex().gap_1().items_center();
+        if pages > 1 {
+            pager = pager
+                .child(small(format!("Page {}/{}", page_index + 1, pages)))
+                .children((page_index > 0).then(|| {
+                    button("plan-prev", "Previous", false, cx, move |s, cx| {
+                        s.planner.page = page_index - 1;
+                        cx.notify();
+                    })
+                }))
+                .children((page_index + 1 < pages).then(|| {
+                    button("plan-next", "Next", false, cx, move |s, cx| {
+                        s.planner.page = page_index + 1;
+                        cx.notify();
+                    })
+                }));
+        }
+        for task in tasks
+            .into_iter()
+            .skip(page_index * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            let id = task.id;
+            let done = task.status == Status::Done;
+            let steps = task.checklist.iter().filter(|v| v.done).count();
+            let line = format!(
+                "{} · {}{}{}{}",
+                task.status.label(),
+                task.priority.label(),
+                if task.due.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", task.due)
+                },
+                if task.checklist.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {steps}/{} items", task.checklist.len())
+                },
+                if task.archived { " · Archived" } else { "" },
+            );
+            let selected = self.planner.inspected == Some(Inspect::Task(id));
+            list = list.child(
+                panel()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .p_2()
+                    .flex_shrink_0()
+                    .border_color(rgb(if selected { 0xa2a2a2 } else { LINE }))
+                    .child(button(
+                        ("task-done", id as usize),
+                        if done { "[x]" } else { "[ ]" },
+                        done,
+                        cx,
+                        move |s, cx| {
+                            s.plan_change(
+                                |b| {
+                                    let task = b.task_mut(id)?;
+                                    task.status = if done { Status::Todo } else { Status::Done };
+                                    task.progress = if done { 0 } else { 100 };
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id(("task-card", id as usize))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .p_1()
+                            .cursor_pointer()
+                            .child(div().text_size(px(14.)).child(task.name.clone()))
+                            .child(small(line))
+                            .children(
+                                (!task.description.is_empty())
+                                    .then(|| small(clip(&task.description, 120))),
+                            )
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.planner.inspected = Some(Inspect::Task(id));
+                                s.planner.choose = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if count == 0 {
+            list = list.child(
+                panel()
+                    .p_4()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(title(if board.tasks.is_empty() {
+                        "No tasks yet"
+                    } else {
+                        "No matching tasks"
+                    }))
+                    .child(small(if board.tasks.is_empty() {
+                        "Create a task to start planning."
+                    } else {
+                        "Try another view, plan, or search."
+                    })),
+            );
+        }
+        page.child(
+            panel()
+                .p_2()
+                .gap_2()
+                .flex_shrink_0()
+                .child(groups)
+                .child(views.child(small(format!("{count} tasks"))).child(pager)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .children(self.plan_inspector(board, cx)),
+        )
+    }
+
+    fn plan_inspector(&self, board: &Board, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let inspect = self.planner.inspected?;
+        let subject = match inspect {
+            Inspect::Task(id) => board.task(id)?.name.clone(),
+            Inspect::Plan(id) => board.plan(id)?.name.clone(),
+            Inspect::Milestone(plan, milestone) => board.milestone(plan, milestone)?.name.clone(),
+        };
+        let id_label = match inspect {
+            Inspect::Task(_) => "TASK",
+            Inspect::Plan(_) => "PLAN",
+            Inspect::Milestone(_, _) => "MILESTONE",
+        };
+        let mut body = panel()
+            .w(px(450.))
+            .max_w(relative(0.55))
+            .flex_shrink_0()
+            .min_h_0()
+            .p_3()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(small(id_label))
+                    .child(button(
+                        "close-plan-inspector",
+                        "Close",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.planner.inspected = None;
+                            s.planner.choose = None;
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(title(subject));
+        if let Some(mode) = self.planner.choose {
+            body = body.child(self.link_choices(board, mode, cx));
+        }
+        body = match inspect {
+            Inspect::Task(id) => self.task_inspector(body, board, board.task(id)?, cx),
+            Inspect::Plan(id) => self.group_inspector(body, board, board.plan(id)?, cx),
+            Inspect::Milestone(plan, milestone) => {
+                self.milestone_inspector(body, board, plan, board.milestone(plan, milestone)?, cx)
+            }
+        };
+        Some(body.id("plan-inspector").overflow_y_scroll())
+    }
+
+    fn task_inspector(&self, mut body: Div, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
+        let id = task.id;
+        let done = task.status == Status::Done;
+        let archived = task.archived;
+        let mut metadata = div()
+            .flex()
+            .gap_2()
+            .flex_wrap()
+            .child(edit_button(
+                "task-title",
+                "Rename",
+                false,
+                Edit::TaskName(id),
+                task.name.clone(),
+                cx,
+            ))
+            .child(edit_button(
+                "task-description",
+                "Edit description",
+                false,
+                Edit::TaskDescription(id),
+                task.description.clone(),
+                cx,
+            ))
+            .child(edit_button(
+                "task-date",
+                "Due date…",
+                false,
+                Edit::TaskDate(id),
+                task.due.clone(),
+                cx,
+            ))
+            .child(edit_button(
+                "task-progress-input",
+                format!("Progress: {}%", if done { 100 } else { task.progress }),
+                false,
+                Edit::TaskProgress(id),
+                task.progress.to_string(),
+                cx,
+            ));
+        if !task.due.is_empty() {
+            metadata = metadata.child(small(task.due.clone()));
+        }
+        body = body.child(small(task.description.clone())).child(metadata);
+        let mut status = div().flex().gap_1().flex_wrap();
+        for (index, (value, label)) in Status::EDITABLE.into_iter().enumerate() {
+            status = status.child(button(
+                ("task-status", index),
+                label,
+                task.status == value,
+                cx,
+                move |s, cx| {
+                    s.plan_change(
+                        |b| {
+                            {
+                                let task = b.task_mut(id)?;
+                                task.status = value;
+                                if task.progress == 100 {
+                                    task.progress = 0;
+                                }
+                            }
+                            Ok(())
+                        },
+                        cx,
+                    );
+                },
+            ));
+        }
+        let mut priority = div().flex().gap_1().flex_wrap();
+        for (index, (value, label)) in Priority::VALUES.into_iter().enumerate() {
+            priority = priority.child(button(
+                ("task-priority", index),
+                label,
+                task.priority == value,
+                cx,
+                move |s, cx| {
+                    s.plan_change(
+                        |b| {
+                            b.task_mut(id)?.priority = value;
+                            Ok(())
+                        },
+                        cx,
+                    );
+                },
+            ));
+        }
+        body = body
+            .child(small("STATUS"))
+            .child(status)
+            .child(small("PRIORITY"))
+            .child(priority);
+        let group = task.plan_id.and_then(|id| b.plan(id));
+        let milestone = group.and_then(|g| task.milestone_id.and_then(|m| b.milestone(g.id, m)));
+        let parent = task.parent_id.and_then(|p| b.task(p));
+        body = body
+            .child(small("LINKS"))
+            .child(small(format!(
+                "Plan: {} · Milestone: {} · Parent: {}",
+                group.map_or("None", |g| g.name.as_str()),
+                milestone.map_or("None", |m| m.name.as_str()),
+                parent.map_or("None", |p| p.name.as_str())
+            )))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(choose_button(
+                        "task-plan-link",
+                        "Plan…",
+                        Choose::TaskPlan(id),
+                        cx,
+                    ))
+                    .children(group.is_some().then(|| {
+                        choose_button(
+                            "task-milestone-link",
+                            "Milestone…",
+                            Choose::TaskMilestone(id),
+                            cx,
+                        )
+                    }))
+                    .child(choose_button(
+                        "task-parent-link",
+                        "Parent…",
+                        Choose::TaskParent(id),
+                        cx,
+                    ))
+                    .child(choose_button(
+                        "task-dependency-link",
+                        format!("Dependencies ({})", task.dependencies.len()),
+                        Choose::TaskDependencies(id),
+                        cx,
+                    )),
+            );
+        let blockers = b.blockers(task);
+        if !blockers.is_empty() && !done {
+            body = body.child(small(format!(
+                "Completion blocked by: {}",
+                blockers
+                    .iter()
+                    .take(5)
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(small(format!(
+                    "CHECKLIST · {}/{}",
+                    task.checklist.iter().filter(|step| step.done).count(),
+                    task.checklist.len()
+                )))
+                .child(edit_button(
+                    "task-new-step",
+                    "+ Item",
+                    false,
+                    Edit::NewStep(id),
+                    String::new(),
+                    cx,
+                )),
+        );
+        for (index, item) in task.checklist.iter().enumerate() {
+            let sid = item.id;
+            let checked = item.done;
+            let has_next = index + 1 < task.checklist.len();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(button(
+                        ("checklist-done", sid as usize),
+                        if checked { "[x]" } else { "[ ]" },
+                        checked,
+                        cx,
+                        move |s, cx| {
+                            s.plan_change(
+                                |b| {
+                                    b.task_mut(id)?
+                                        .checklist
+                                        .iter_mut()
+                                        .find(|v| v.id == sid)
+                                        .ok_or("Checklist item no longer exists.")?
+                                        .done = !checked;
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(edit_button(
+                        ("edit-checklist-item", sid as usize),
+                        clip(&item.name, 38),
+                        false,
+                        Edit::StepName(id, sid),
+                        item.name.clone(),
+                        cx,
+                    ))
+                    .children((index > 0).then(|| {
+                        button(
+                            ("checklist-up", sid as usize),
+                            "↑",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.plan_change(
+                                    |b| {
+                                        b.task_mut(id)?.checklist.swap(index, index - 1);
+                                        Ok(())
+                                    },
+                                    cx,
+                                );
+                            },
+                        )
+                    }))
+                    .children(has_next.then(|| {
+                        button(
+                            ("checklist-down", sid as usize),
+                            "↓",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.plan_change(
+                                    |b| {
+                                        b.task_mut(id)?.checklist.swap(index, index + 1);
+                                        Ok(())
+                                    },
+                                    cx,
+                                );
+                            },
+                        )
+                    }))
+                    .child(button(
+                        ("checklist-remove", sid as usize),
+                        "Remove",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.plan_change(
+                                |b| {
+                                    b.task_mut(id)?.checklist.retain(|v| v.id != sid);
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+            );
+        }
+        body.child(
+            div()
+                .flex()
+                .gap_2()
+                .flex_wrap()
+                .child(button(
+                    "plan-inspector-complete",
+                    if done { "Reopen task" } else { "Complete task" },
+                    true,
+                    cx,
+                    move |s, cx| {
+                        s.plan_change(
+                            |b| {
+                                let task = b.task_mut(id)?;
+                                task.status = if done { Status::Todo } else { Status::Done };
+                                task.progress = if done { 0 } else { 100 };
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    },
+                ))
+                .child(button(
+                    "plan-inspector-archive",
+                    if archived {
+                        "Restore from archive"
+                    } else {
+                        "Archive task"
+                    },
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.plan_change(
+                            |b| {
+                                b.task_mut(id)?.archived = !archived;
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    },
+                )),
+        )
+    }
+
+    fn group_inspector(
+        &self,
+        mut body: Div,
+        board: &Board,
+        plan: &Plan,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = plan.id;
+        body = body
+            .child(small(plan.description.clone()))
+            .child(small(progress_text(board.progress(Some(id)))))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(edit_button(
+                        "plan-rename",
+                        "Rename plan",
+                        false,
+                        Edit::PlanName(id),
+                        plan.name.clone(),
+                        cx,
+                    ))
+                    .child(edit_button(
+                        "plan-description",
+                        "Edit description",
+                        false,
+                        Edit::PlanDescription(id),
+                        plan.description.clone(),
+                        cx,
+                    ))
+                    .child(edit_button(
+                        "plan-add-milestone",
+                        "+ Milestone",
+                        true,
+                        Edit::NewMilestone(id),
+                        String::new(),
+                        cx,
+                    )),
+            );
+        for item in &plan.milestones {
+            let mid = item.id;
+            body = body.child(button(
+                ("inspect-plan-milestone", mid as usize),
+                format!(
+                    "{} · {}%{}",
+                    clip(&item.name, 33),
+                    item.progress,
+                    if item.due.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", item.due)
+                    }
+                ),
+                item.progress == 100,
+                cx,
+                move |s, cx| {
+                    s.planner.inspected = Some(Inspect::Milestone(id, mid));
+                    s.planner.choose = None;
+                    cx.notify();
+                },
+            ));
+        }
+        body
+    }
+
+    fn milestone_inspector(
+        &self,
+        mut body: Div,
+        b: &Board,
+        plan: Id,
+        item: &Milestone,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = item.id;
+        let complete = item.progress == 100;
+        let mut priority = div().flex().flex_wrap().gap_1();
+        for (index, (value, label)) in Priority::VALUES.into_iter().enumerate() {
+            priority = priority.child(button(
+                ("milestone-priority", index),
+                label,
+                item.priority == value,
+                cx,
+                move |s, cx| {
+                    s.plan_change(
+                        |b| {
+                            b.milestone_mut(plan, id)?.priority = value;
+                            Ok(())
+                        },
+                        cx,
+                    );
+                },
+            ));
+        }
+        body = body
+            .child(small(format!(
+                "{}% complete{}",
+                item.progress,
+                if item.due.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · Due {}", item.due)
+                }
+            )))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(edit_button(
+                        "milestone-rename",
+                        "Rename",
+                        false,
+                        Edit::MilestoneName(plan, id),
+                        item.name.clone(),
+                        cx,
+                    ))
+                    .child(edit_button(
+                        "milestone-date",
+                        "Due date…",
+                        false,
+                        Edit::MilestoneDate(plan, id),
+                        item.due.clone(),
+                        cx,
+                    ))
+                    .child(edit_button(
+                        "milestone-progress",
+                        "Progress…",
+                        false,
+                        Edit::MilestoneProgress(plan, id),
+                        item.progress.to_string(),
+                        cx,
+                    )),
+            )
+            .child(small("PRIORITY"))
+            .child(priority)
+            .child(choose_button(
+                "milestone-dependencies",
+                format!("Dependencies ({})", item.dependencies.len()),
+                Choose::MilestoneDependencies(plan, id),
+                cx,
+            ));
+        let tasks = b
+            .tasks
+            .iter()
+            .filter(|t| t.plan_id == Some(plan) && t.milestone_id == Some(id));
+        for task in tasks {
+            let task_id = task.id;
+            body = body.child(button(
+                ("milestone-task", task_id as usize),
+                clip(&task.name, 38),
+                false,
+                cx,
+                move |s, cx| {
+                    s.planner.inspected = Some(Inspect::Task(task_id));
+                    s.planner.choose = None;
+                    cx.notify();
+                },
+            ));
+        }
+        body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(button(
+                    "milestone-complete",
+                    if complete {
+                        "Reopen milestone"
+                    } else {
+                        "Complete milestone"
+                    },
+                    true,
+                    cx,
+                    move |s, cx| {
+                        s.plan_change(
+                            |b| {
+                                b.milestone_mut(plan, id)?.progress =
+                                    if complete { 0 } else { 100 };
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    },
+                ))
+                .child(button(
+                    "milestone-back",
+                    "Back to plan",
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.planner.inspected = Some(Inspect::Plan(plan));
+                        s.planner.choose = None;
+                        cx.notify();
+                    },
+                )),
+        )
+    }
+
+    fn link_choices(&self, b: &Board, mode: Choose, cx: &mut Context<Self>) -> Div {
+        let header = match mode {
+            Choose::TaskPlan(_) => "SELECT PLAN",
+            Choose::TaskMilestone(_) => "SELECT MILESTONE",
+            Choose::TaskParent(_) => "SELECT PARENT",
+            Choose::TaskDependencies(_) | Choose::MilestoneDependencies(_, _) => {
+                "TOGGLE DEPENDENCIES"
+            }
+        };
+        let mut rows = panel().p_2().gap_1().child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .child(small(header))
+                .child(button("plan-chooser-close", "Close", false, cx, |s, cx| {
+                    s.planner.choose = None;
+                    cx.notify();
+                })),
+        );
+        if matches!(
+            mode,
+            Choose::TaskPlan(_) | Choose::TaskMilestone(_) | Choose::TaskParent(_)
+        ) {
+            rows = rows.child(button(
+                "clear-planner-link",
+                "None",
+                false,
+                cx,
+                move |s, cx| {
+                    s.set_plan_link(mode, None, cx);
+                },
+            ));
+        }
+        let options: Vec<(Id, &str, bool)> = match mode {
+            Choose::TaskPlan(id) => b
+                .task(id)
+                .map(|t| {
+                    b.plans
+                        .iter()
+                        .map(|plan| (plan.id, plan.name.as_str(), t.plan_id == Some(plan.id)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Choose::TaskMilestone(id) => b
+                .task(id)
+                .and_then(|t| {
+                    t.plan_id.and_then(|pid| b.plan(pid)).map(|p| {
+                        p.milestones
+                            .iter()
+                            .map(|m| (m.id, m.name.as_str(), t.milestone_id == Some(m.id)))
+                            .collect()
+                    })
+                })
+                .unwrap_or_default(),
+            Choose::TaskParent(id) => b
+                .task(id)
+                .map(|t| {
+                    b.tasks
+                        .iter()
+                        .filter(|o| o.id != id)
+                        .map(|o| (o.id, o.name.as_str(), t.parent_id == Some(o.id)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Choose::TaskDependencies(id) => b
+                .task(id)
+                .map(|t| {
+                    b.tasks
+                        .iter()
+                        .filter(|o| o.id != id)
+                        .map(|o| (o.id, o.name.as_str(), t.dependencies.contains(&o.id)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Choose::MilestoneDependencies(pid, id) => b
+                .milestone(pid, id)
+                .zip(b.plan(pid))
+                .map(|(m, p)| {
+                    p.milestones
+                        .iter()
+                        .filter(|o| o.id != id)
+                        .map(|o| (o.id, o.name.as_str(), m.dependencies.contains(&o.id)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let query = self.planner.link_query.trim().to_lowercase();
+        rows = rows.child(edit_button(
+            "planner-link-search",
+            if query.is_empty() {
+                "Find a record…".to_string()
+            } else {
+                format!("Find: {}", clip(&self.planner.link_query, 30))
+            },
+            false,
+            Edit::FindLink,
+            self.planner.link_query.clone(),
+            cx,
+        ));
+        let mut options = options
+            .into_iter()
+            .filter(|(_, name, _)| name.to_lowercase().contains(&query))
+            .peekable();
+        if options.peek().is_none() {
+            return rows.child(small("No matching records."));
+        }
+        for (id, name, selected) in options.by_ref().take(24) {
+            rows = rows.child(button(
+                ("planner-link-option", id as usize),
+                format!(
+                    "{} {} · #{}",
+                    if selected { "[x]" } else { "[ ]" },
+                    clip(name, 37),
+                    id
+                ),
+                selected,
+                cx,
+                move |s, cx| {
+                    s.set_plan_link(mode, Some(id), cx);
+                },
+            ));
+        }
+        if options.next().is_some() {
+            rows = rows.child(small(
+                "Showing 24 matches. Narrow the search to find other records.",
+            ));
+        }
+        rows
+    }
+
+    fn set_plan_link(&mut self, mode: Choose, id: Option<Id>, cx: &mut Context<Self>) {
+        let keep_open = matches!(
+            mode,
+            Choose::TaskDependencies(_) | Choose::MilestoneDependencies(_, _)
+        );
+        if self
+            .plan_change(
+                |b| {
+                    match mode {
+                        Choose::TaskPlan(task) => {
+                            let t = b.task_mut(task)?;
+                            if t.plan_id != id {
+                                t.plan_id = id;
+                                t.milestone_id = None;
+                            }
+                        }
+                        Choose::TaskMilestone(task) => b.task_mut(task)?.milestone_id = id,
+                        Choose::TaskParent(task) => b.task_mut(task)?.parent_id = id,
+                        Choose::TaskDependencies(task) => {
+                            if let Some(id) = id {
+                                toggle_link(&mut b.task_mut(task)?.dependencies, id);
+                            }
+                        }
+                        Choose::MilestoneDependencies(plan, milestone) => {
+                            if let Some(id) = id {
+                                toggle_link(
+                                    &mut b.milestone_mut(plan, milestone)?.dependencies,
+                                    id,
+                                );
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+                cx,
+            )
+            .is_some()
+            && !keep_open
+        {
+            self.planner.choose = None;
+            cx.notify();
+        }
+    }
+}
+
+fn toggle_link(links: &mut Vec<Id>, id: Id) {
+    if let Some(index) = links.iter().position(|v| *v == id) {
+        links.remove(index);
+    } else {
+        links.push(id);
+    }
+}
+
+fn choose_button(
+    id: &'static str,
+    text: impl Into<gpui::SharedString>,
+    mode: Choose,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    button(id, text, false, cx, move |s, cx| {
+        s.planner.choose = if s.planner.choose == Some(mode) {
+            None
+        } else {
+            Some(mode)
+        };
+        s.planner.link_query.clear();
+        cx.notify();
+    })
+}
+
+fn edit_button(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+    selected: bool,
+    edit: Edit,
+    value: String,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .flex_shrink_0()
+        .border_1()
+        .border_color(rgb(if selected { WHITE } else { LINE }))
+        .text_size(px(12.))
+        .bg(rgb(if selected { WHITE } else { PANEL }))
+        .text_color(rgb(if selected { BG } else { WHITE }))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(if selected { 0xc6c6c6 } else { 0x272727 })))
+        .child(text.into())
+        .on_click(cx.listener(move |s, _, w, cx| s.planner_entry(edit, value.clone(), w, cx)))
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let mut next = chars.by_ref().take(max).collect::<String>();
+    if chars.next().is_some() {
+        next.push('…');
+    }
+    next
+}
+fn progress_text((done, all): (usize, usize)) -> String {
+    let percent = if all == 0 { 0 } else { done * 100 / all };
+    let filled = percent / 10;
+    format!(
+        "{}{}  {percent}% · {done}/{all} complete",
+        "▓".repeat(filled),
+        "░".repeat(10 - filled)
+    )
+}

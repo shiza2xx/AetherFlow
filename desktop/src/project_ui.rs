@@ -317,9 +317,28 @@ impl Studio {
                                         s.project_entry(PathAction::BackupProject, cx);
                                     }
                                 },
-                            )),
+                            ))
+                            .child(button("project-mcp-config", "Copy Project MCP config", false, cx, move |s,cx| {
+                                if !enabled { return; }
+                                if let Some(active) = &s.project {
+                                    let result = crate::project_mcp::command_config(&active.root);
+                                    s.project_note = Some(match result {
+                                        Ok(config) => {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(config));
+                                            "Copied the scoped project MCP config. Model review has a separate connection.".into()
+                                        }
+                                        Err(e) => e,
+                                    });
+                                    cx.notify();
+                                }
+                            })),
                     ),
             );
+        }
+        if active.is_some() {
+            page = page.child(small(
+                "Backups include private Notebook notes. Share only if you intend to include them.",
+            ));
         }
         if let Some(note) = self
             .project_note

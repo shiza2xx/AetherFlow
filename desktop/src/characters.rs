@@ -51,7 +51,7 @@ impl Reference {
     }
     fn valid(&self) -> bool {
         valid_digest(&self.id)
-            && matches!(self.extension.as_str(), "png" | "jpg" | "webp")
+            && matches!(self.extension.as_str(), "png" | "jpg" | "webp" | "gif")
             && valid_label(&self.name, 160)
     }
 }
@@ -356,7 +356,7 @@ fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage),
         .metadata()
         .map_err(|e| format!("Cannot inspect reference: {e}"))?;
     if !m.is_file() || m.len() > MAX_IMAGE {
-        return Err("Select a regular PNG, JPEG or WebP under 32 MiB.".into());
+        return Err("Select a regular PNG, JPEG, WebP or GIF under 32 MiB.".into());
     }
     let mut bytes = Vec::new();
     file.take(MAX_IMAGE + 1)
@@ -370,7 +370,8 @@ fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage),
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
         image::ImageFormat::WebP => "webp",
-        _ => return Err("Reference must be PNG, JPEG or WebP.".into()),
+        image::ImageFormat::Gif => "gif",
+        _ => return Err("Reference must be PNG, JPEG, WebP or GIF.".into()),
     };
     let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
     let mut limits = image::Limits::default();
