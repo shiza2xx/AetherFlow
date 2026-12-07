@@ -8,7 +8,7 @@ use async_zip::{Compression, base::read::mem::ZipFileReader};
 use futures_lite::{future::block_on, io::AsyncReadExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -318,29 +318,33 @@ impl CheckedArchive {
     }
 
     fn decompress(&self, i: usize, size: u64, sha: Option<&str>) -> R<Vec<u8>> {
-        let bytes = block_on(async {
-            let mut reader = self
-                .reader
-                .reader_with_entry(i)
-                .await
-                .map_err(|_| "Cannot open ZIP member.")?;
-            let crc = reader.entry().crc32();
-            let mut raw = Vec::with_capacity((size + 1) as usize);
-            (&mut reader)
-                .take(size + 1)
-                .read_to_end(&mut raw)
-                .await
-                .map_err(|_| "Cannot decode ZIP member.")?;
-            if raw.len() as u64 != size || reader.compute_hash() != crc {
-                return Err("ZIP member length or CRC does not match.");
-            }
-            Ok(raw)
-        })?;
+        let bytes = decode_member(&self.reader, i, size)?;
         if sha.is_some_and(|sha| digest(&bytes) != sha) {
             return Err("ZIP member SHA-256 does not match.".into());
         }
         Ok(bytes)
     }
+}
+
+fn decode_member(source: &ZipFileReader, i: usize, size: u64) -> R<Vec<u8>> {
+    block_on(async {
+        let mut reader = source
+            .reader_with_entry(i)
+            .await
+            .map_err(|_| "Cannot open ZIP member.")?;
+        let crc = reader.entry().crc32();
+        let mut raw = Vec::with_capacity((size + 1) as usize);
+        (&mut reader)
+            .take(size + 1)
+            .read_to_end(&mut raw)
+            .await
+            .map_err(|_| "Cannot decode ZIP member.")?;
+        if raw.len() as u64 != size || reader.compute_hash() != crc {
+            return Err("ZIP member length or CRC does not match.");
+        }
+        Ok(raw)
+    })
+    .map_err(Into::into)
 }
 
 fn scope<'a>(root: &'a Path, session: &'a str, req: &'a Request) -> R<Scope<'a>> {
@@ -494,6 +498,72 @@ pub(crate) fn asset_zip_model_format(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Virtual OBJ root inside one immutable, fully checked ZIP. Only the exact
+/// requested dependency is read; no package filename is written to disk.
+pub(super) struct AssetZipObjReader {
+    reader: ZipFileReader,
+    prefix: String,
+}
+
+impl AssetZipObjReader {
+    pub fn read(&self, path: &str, max_bytes: u64) -> R<Vec<u8>> {
+        let name = format!("{}{path}", self.prefix);
+        if !safe_entry(&name, false) {
+            return Err("OBJ/MTL dependencies must use safe local relative paths.".into());
+        }
+        let (i, entry) = self
+            .reader
+            .file()
+            .entries()
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.filename().as_bytes() == name.as_bytes())
+            .ok_or_else(|| {
+                format!("Required ZIP OBJ package file is missing (case-sensitive): {name}")
+            })?;
+        let size = entry.uncompressed_size();
+        if size == 0 || size > max_bytes {
+            return Err(
+                "ZIP OBJ package exceeds its input limits or contains an empty file.".into(),
+            );
+        }
+        decode_member(&self.reader, i, size)
+    }
+}
+
+/// Refuse conflicting namespace types and aliases even when the intent is a
+/// virtual read, so accepted packages have one portable layout.
+fn check_asset_namespace(reader: &ZipFileReader) -> R<()> {
+    let mut paths = BTreeMap::<String, (&str, bool)>::new();
+    for entry in reader.file().entries() {
+        let full =
+            std::str::from_utf8(entry.filename().as_bytes()).map_err(|_| "Invalid ZIP path.")?;
+        let clean = full.trim_end_matches('/');
+        for node in clean
+            .match_indices('/')
+            .map(|(i, _)| (&clean[..i], true))
+            .chain(std::iter::once((clean, full.ends_with('/'))))
+        {
+            if let Some(prior) = paths.insert(node.0.to_ascii_lowercase(), node)
+                && prior != node
+            {
+                return Err("ZIP contains conflicting file, folder or letter-case paths.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn asset_zip_obj_original(entry: &str, name: &str) -> bool {
+    let prefix = entry.rsplit_once('/').map_or("", |(prefix, _)| prefix);
+    let joined = if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}/{name}")
+    };
+    safe_entry(&joined, false)
+}
+
 pub(crate) struct AssetZipCheck {
     path: PathBuf,
     stamp: Metadata,
@@ -518,6 +588,7 @@ pub(crate) struct AssetZipSnapshot {
     pub member_sha256: String,
     pub member_bytes: u64,
     pub fbx: Option<Vec<u8>>,
+    pub obj: Option<super::mesh_obj::ObjSourceSnapshot>,
 }
 
 impl AssetZipSnapshot {
@@ -530,6 +601,7 @@ impl AssetZipSnapshot {
             return Err("The combined imported and derived asset files exceed 1 GiB.".into());
         }
         let archive = read_archive(file, path, None)?;
+        check_asset_namespace(&archive.reader)?;
         let entries = archive.reader.file().entries();
         let models = entries
             .iter()
@@ -550,9 +622,6 @@ impl AssetZipSnapshot {
                 models.len()
             ));
         };
-        if format == "OBJ" {
-            return Err("OBJ inside ZIP is not supported yet. Extract the OBJ with its MTL and textures, then queue the OBJ directly.".into());
-        }
         if size == 0 {
             return Err("The model inside this ZIP is empty.".into());
         }
@@ -580,21 +649,48 @@ impl AssetZipSnapshot {
                 Ok(())
             })?;
         }
-        let bytes = archive.decompress(index, size, None)?;
-        let member_sha256 = digest(&bytes);
         let archive_sha256 = digest(archive.reader.data());
-        let label = name.rsplit('/').next().unwrap_or(name);
-        let (scene, fbx) = if format == "FBX" {
-            (
-                super::mesh_fbx::asset_zip_fbx_scene(label, &bytes, &member_sha256)?,
-                Some(bytes),
-            )
+        let (prefix, label) = name
+            .rsplit_once('/')
+            .map_or((String::new(), name), |(dir, label)| {
+                (format!("{dir}/"), label)
+            });
+        let (scene, member_sha256, fbx, obj) = if format == "OBJ" {
+            let source = super::mesh_obj::ObjSourceSnapshot::from_asset_zip(
+                AssetZipObjReader {
+                    reader: archive.reader.clone(),
+                    prefix,
+                },
+                label,
+                budget - archive.reader.data().len() as u64,
+            )?;
+            let hash = source
+                .originals()
+                .find(|(a, _)| a.extension == "obj" && a.original == label)
+                .ok_or("Missing exact ZIP OBJ original.")?
+                .0
+                .sha256
+                .clone();
+            (source.scene()?, hash, None, Some(source))
         } else {
-            (
-                glb::parse_staged_bytes(label.into(), bytes)
-                    .map_err(|_| "The ZIP model is not a readable self-contained GLB.")?,
-                None,
-            )
+            let bytes = archive.decompress(index, size, None)?;
+            let hash = digest(&bytes);
+            if format == "FBX" {
+                (
+                    super::mesh_fbx::asset_zip_fbx_scene(label, &bytes, &hash)?,
+                    hash,
+                    Some(bytes),
+                    None,
+                )
+            } else {
+                (
+                    glb::parse_staged_bytes(label.into(), bytes)
+                        .map_err(|_| "The ZIP model is not a readable self-contained GLB.")?,
+                    hash,
+                    None,
+                    None,
+                )
+            }
         };
         Ok((
             Self {
@@ -603,6 +699,7 @@ impl AssetZipSnapshot {
                 member_sha256,
                 member_bytes: size,
                 fbx,
+                obj,
                 archive,
             },
             scene,

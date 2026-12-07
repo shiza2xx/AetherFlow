@@ -914,6 +914,13 @@ fn plan(root: &Path) -> Result<Plan> {
                 if let Some(fbx) = origin.fbx_path(&dir) {
                     add_original(fbx, &origin.member_sha256, origin.member_bytes)?;
                 }
+                for file in &origin.obj_originals {
+                    add_original(
+                        assets_catalog::ObjImport::path_for(&dir, file),
+                        &file.sha256,
+                        file.bytes,
+                    )?;
+                }
                 add_original(
                     origin.model_path(&dir),
                     &origin.model_sha256,

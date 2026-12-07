@@ -34,6 +34,7 @@ mod mesh_slot_return;
 pub(crate) use mesh_slot_return::{mesh_slot_options, stage_mesh_slot};
 pub(crate) use mesh_zip_return::{
     ASSET_ZIP_BYTES, AssetZipCheck, AssetZipSnapshot, asset_zip_model_format,
+    asset_zip_obj_original,
 };
 pub(crate) use mesh_zip_return::{UserMeshZip, list_mesh_zip, open_user_mesh_zip, stage_mesh_zip};
 mod staged_return;

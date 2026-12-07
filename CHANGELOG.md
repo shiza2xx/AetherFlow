@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored OBJ packages in the manual Assets ZIP queue, including exact nested MTL and base-color maps.
+
 - Restored the manual Assets queue for ZIPs with one self-contained GLB or static binary FBX. Retains the exact archive and model provenance in backups.
 
 - Restored direct OBJ with local MTL/base-color maps in the Props/Modular import queue, including exact source retention and backup.

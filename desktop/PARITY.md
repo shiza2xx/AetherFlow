@@ -411,12 +411,13 @@ PNG/JPEG base-color maps kept with the selected model, subject to the same
 closed-package MTL subset as Production. Both use a Blender 5.3-verified
 GLB for review and retain the precise original files and their paths in
 the card and backup, even after a later review revision. Approval remains
-separate. ZIP must contain exactly one FBX, GLB or OBJ entry; multiple
-models are refused even if one of them is an unsupported OBJ. A self-contained
-GLB or a static binary FBX with no textures or embedded PNG/JPEG is read
-without extracting ZIP paths. The original archive, exact entry name, original
-FBX member if applicable, and verified GLB all survive backup and restore.
-OBJ inside ZIP, additional OBJ map channels, external FBX textures, rigged FBX
+separate. ZIP must contain exactly one FBX, GLB or OBJ entry. The same
+closed-package limits apply to an archived GLB, binary FBX, or OBJ with
+MTL and base-color maps. OBJ dependencies are resolved by exact,
+case-sensitive paths within the model's archived folder. No archive paths
+are extracted onto the filesystem. The original archive, exact entry name,
+used original model/dependency files, and verified GLB all survive backup
+and restore. Additional OBJ map channels, external FBX textures, rigged FBX
 and plain glTF are not supported by this route.
 
 The new asset cards share an import-batch ID and can be filtered together,

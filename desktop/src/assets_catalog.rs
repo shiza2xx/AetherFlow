@@ -107,6 +107,8 @@ pub(crate) struct ZipImport {
     pub member_bytes: u64,
     pub model_sha256: String,
     pub model_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obj_originals: Vec<crate::production::Artifact>,
 }
 
 impl ZipImport {
@@ -122,12 +124,27 @@ impl ZipImport {
             .all(|sha| valid_digest(sha))
             && match crate::production::asset_zip_model_format(&self.entry) {
                 Some("FBX") => {
-                    (40..=crate::production::STATIC_FBX_BYTES).contains(&self.member_bytes)
+                    self.obj_originals.is_empty()
+                        && (40..=crate::production::STATIC_FBX_BYTES).contains(&self.member_bytes)
                 }
                 Some("GLB") => {
-                    self.member_bytes == self.model_bytes
+                    self.obj_originals.is_empty()
+                        && self.member_bytes == self.model_bytes
                         && self.member_bytes <= crate::production::ASSET_ZIP_BYTES
                         && self.member_sha256 == self.model_sha256
+                }
+                Some("OBJ") => {
+                    let name = self.entry.rsplit('/').next().unwrap_or(&self.entry);
+                    crate::production::valid_obj_originals(&self.obj_originals)
+                        && self.obj_originals.iter().any(|a| {
+                            a.extension == "obj"
+                                && a.original == name
+                                && a.sha256 == self.member_sha256
+                                && a.bytes == self.member_bytes
+                        })
+                        && self.obj_originals.iter().all(|a| {
+                            crate::production::asset_zip_obj_original(&self.entry, &a.original)
+                        })
                 }
                 _ => false,
             }
@@ -576,7 +593,8 @@ impl Catalog {
                         MAX_BATCH_BYTES - total,
                     )?;
                     total += source.bytes().len() as u64
-                        + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64);
+                        + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64)
+                        + source.obj.as_ref().map_or(0, |obj| obj.encoded_size());
                     (model, Some(SourceSnapshot::Zip(source)))
                 } else {
                     let m = fs::symlink_metadata(&entry.path).map_err(|e| e.to_string())?;
@@ -684,6 +702,9 @@ impl Catalog {
                             member_bytes: source.member_bytes,
                             model_sha256: current.id().into(),
                             model_bytes: model.bytes.len() as u64,
+                            obj_originals: source.obj.as_ref().map_or_else(Vec::new, |obj| {
+                                obj.originals().map(|(a, _)| a.clone()).collect()
+                            }),
                         };
                         if !origin.valid() {
                             return Err("Invalid asset ZIP provenance.".into());
@@ -694,6 +715,15 @@ impl Catalog {
                                 &origin.fbx_path(dir.path()).ok_or("Missing FBX entry.")?,
                                 raw,
                             )?;
+                        }
+                        if let Some(obj) = source.obj.as_ref() {
+                            let mut written = HashSet::new();
+                            for (a, bytes) in obj.originals() {
+                                let path = ObjImport::path_for(dir.path(), a);
+                                if written.insert(path.clone()) {
+                                    save_source(&path, bytes)?;
+                                }
+                            }
                         }
                         sources_checks
                             .push(SourceCheck::Zip(entry.name.clone(), source.into_check()));
@@ -1142,7 +1172,7 @@ bar"
             (make_zip(&[("A.glb", &glb), ("empty.OBJ", b"")]), "found 2"),
             (
                 make_zip(&[("Models/model.obj", b"v 0 0 0")]),
-                "OBJ inside ZIP",
+                "no mesh faces",
             ),
             (make_zip(&[("../outside.GLb", &glb)]), "unsafe"),
             (make_zip(&[("License.txt", b"hello")]), "found 0"),
@@ -1188,6 +1218,163 @@ bar"
             fs::read(origin.model_path(&card.path(&project.root))).unwrap(),
             glb
         );
+    }
+
+    #[test]
+    fn asset_zip_obj_resolves_only_exact_archive_paths() {
+        let t = tempfile::tempdir().unwrap();
+        let geometry = "v 0 0 0
+v 1 0 0
+v 0 1 0
+usemtl M
+f 1 2 3
+";
+        let obj = format!(
+            "mtllib Materials/Local.mtl
+{geometry}"
+        );
+        let mtl = b"newmtl M
+map_Kd Maps/Map.png
+";
+        for (files, why) in [
+            (
+                vec![
+                    ("Parts/Body.obj", obj.as_bytes()),
+                    ("Parts/Materials/local.mtl", mtl),
+                ],
+                "missing (case-sensitive): Parts/Materials/Local.mtl",
+            ),
+            (
+                vec![
+                    ("Parts/Body.obj", obj.as_bytes()),
+                    ("Parts/Materials/Local.mtl", mtl),
+                    ("Parts/Materials/Maps/Map.png", b"not a PNG"),
+                ],
+                "genuine PNG",
+            ),
+            (
+                vec![
+                    ("Parts/Body.obj", obj.as_bytes()),
+                    ("Parts/Materials", b"ordinary file"),
+                    ("Parts/Materials/Local.mtl", mtl),
+                ],
+                "conflicting file",
+            ),
+            (
+                vec![
+                    ("Parts/Body.obj", obj.as_bytes()),
+                    ("Parts/materials/Local.mtl", mtl),
+                    ("Parts/Materials/Other.txt", b"note"),
+                ],
+                "letter-case",
+            ),
+            (
+                vec![
+                    ("Parts/Body.obj", obj.as_bytes()),
+                    ("Parts/Materials/Local.mtl", mtl),
+                    ("Parts/Materials/Maps/../Map.png", b"blob"),
+                ],
+                "unsafe",
+            ),
+        ] {
+            let item = input(t.path(), "Mesh.zip", &make_zip(&files), Kind::Prop);
+            let error =
+                match crate::production::AssetZipSnapshot::from_path(&item.path, MAX_BATCH_BYTES) {
+                    Ok(_) => panic!("Accepted {why}"),
+                    Err(error) => error,
+                };
+            assert!(error.contains(why), "{error}");
+        }
+
+        let outside = format!(
+            "mtllib ../Elsewhere.mtl
+{geometry}"
+        );
+        let item = input(
+            t.path(),
+            "Mesh.zip",
+            &make_zip(&[
+                ("Parts/Body.obj", outside.as_bytes()),
+                ("Elsewhere.mtl", mtl),
+            ]),
+            Kind::Prop,
+        );
+        assert!(
+            matches!(crate::production::AssetZipSnapshot::from_path(&item.path, MAX_BATCH_BYTES),
+            Err(error) if error.contains("safe local relative paths"))
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires Blender 5.3 and the nested real OBJ ZIP QA package"]
+    fn real_asset_zip_obj_restores_exact_archive_maps_and_glb() {
+        let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_QA_ASSET_OBJ_ZIP").unwrap());
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Nested OBJ ZIP").unwrap();
+        let valid =
+            PendingAsset::from_path(fixture.join("Atelier pack.zip"), Kind::Modular).unwrap();
+        let broken = PendingAsset::from_path(fixture.join("Missing map.zip"), Kind::Prop).unwrap();
+        let glb = input(t.path(), "separate.glb", &triangle(2.), Kind::Prop);
+        let err = Catalog::default()
+            .import_batch(&project.root, &[glb.clone(), broken])
+            .unwrap_err();
+        assert!(
+            err.contains("missing (case-sensitive)") && err.contains("Nothing was imported."),
+            "{err}"
+        );
+        assert_eq!(Catalog::open(&project.root).unwrap(), Catalog::default());
+        let (catalog, reviews) = Catalog::default()
+            .import_batch(&project.root, &[valid.clone(), glb])
+            .unwrap();
+        let a = &catalog.entries[0];
+        let origin = a.zip_import.as_ref().unwrap();
+        assert_eq!(origin.entry, "Delivery/Mesh/Atelier sample.obj");
+        assert_eq!(origin.obj_originals.len(), 9);
+        let scene = glb::load(&origin.model_path(&a.path(&project.root))).unwrap();
+        assert_eq!(scene.triangles, 75764);
+        assert_eq!(scene.images.len(), 7);
+        assert!(
+            a.preview_path(&project.root, &origin.model_sha256)
+                .is_file()
+        );
+        assert!(!a.export_ready(&reviews[&a.id]));
+        let backup = lib.backup(&project, None).unwrap();
+        let portable = t.path().join("portable");
+        fs::rename(backup, &portable).unwrap();
+        let restored = lib.restore(&portable).unwrap();
+        assert_eq!(Catalog::open(&restored.root).unwrap(), catalog);
+        let card = a.path(&restored.root);
+        assert_eq!(
+            fs::read(origin.archive_path(&card)).unwrap(),
+            fs::read(valid.path).unwrap()
+        );
+        assert_eq!(
+            fs::read(origin.model_path(&card)).unwrap(),
+            fs::read(origin.model_path(&a.path(&project.root))).unwrap()
+        );
+        let mut maps = 0;
+        for f in &origin.obj_originals {
+            let raw = fs::read(fixture.join("source").join(&f.original)).unwrap();
+            assert_eq!(fs::read(ObjImport::path_for(&card, f)).unwrap(), raw);
+            assert_eq!(f.bytes, raw.len() as u64);
+            assert_eq!(f.sha256, format!("{:x}", Sha256::digest(&raw)));
+            if f.extension == "png" {
+                assert!(f.original.starts_with("Materials/Textures/"));
+                maps += 1;
+            }
+        }
+        assert_eq!(maps, 7);
+        let source = origin
+            .obj_originals
+            .iter()
+            .find(|f| f.extension == "png")
+            .unwrap();
+        let file = ObjImport::path_for(&a.path(&project.root), source);
+        let mut bad = fs::read(&file).unwrap();
+        bad[0] ^= 1;
+        fs::write(file, bad).unwrap();
+        assert!(lib.backup(&project, None).is_err());
     }
 
     #[test]

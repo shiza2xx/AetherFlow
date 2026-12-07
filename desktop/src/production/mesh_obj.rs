@@ -83,10 +83,11 @@ fn reference(value: &str) -> R<String> {
 pub(super) struct Input {
     pub(super) raw: Artifact,
     pub(super) bytes: Vec<u8>,
-    stamp: fs::Metadata,
+    stamp: Option<fs::Metadata>,
 }
 pub(super) struct Bundle {
     root: PathBuf,
+    archive: Option<super::mesh_zip_return::AssetZipObjReader>,
     format: &'static str,
     originals: BTreeMap<String, Input>,
     size: u64,
@@ -98,6 +99,7 @@ impl Bundle {
     pub(super) fn new(root: &Path, format: &'static str) -> Self {
         Self {
             root: root.into(),
+            archive: None,
             format,
             originals: BTreeMap::new(),
             size: 0,
@@ -118,32 +120,41 @@ impl Bundle {
             if self.originals.len() >= FILES_LIMIT {
                 return Err(format!("{} package has more than 32 files.", self.format));
             }
-            let file = open_regular_member(&self.root, Path::new(path)).map_err(|_| {
-                format!(
-                    "Required {} package file is missing or unsafe: {path}",
-                    self.format
-                )
-            })?;
-            let stamp = file.metadata().map_err(err)?;
-            let size = stamp.len();
-            if size == 0 || size > limit || self.size + size > self.max_bytes {
-                return Err(format!(
-                    "{} package exceeds its input limits or contains an empty file.",
-                    self.format
-                ));
-            }
-            let mut bytes = Vec::new();
-            let (len, hash) = crate::projects::stream(file, &mut bytes, size)?;
-            if len != size
-                || !same_object(
-                    &stamp,
-                    &open_regular_member(&self.root, Path::new(path))?
-                        .metadata()
-                        .map_err(err)?,
-                )
-            {
-                return Err(format!("{} package changed while copying.", self.format));
-            }
+            let max = limit.min(self.max_bytes - self.size);
+            let (bytes, hash, stamp) = if let Some(archive) = &self.archive {
+                let bytes = archive.read(path, max)?;
+                let hash = digest(&bytes);
+                (bytes, hash, None)
+            } else {
+                let file = open_regular_member(&self.root, Path::new(path)).map_err(|_| {
+                    format!(
+                        "Required {} package file is missing or unsafe: {path}",
+                        self.format
+                    )
+                })?;
+                let stamp = file.metadata().map_err(err)?;
+                let size = stamp.len();
+                if size == 0 || size > max {
+                    return Err(format!(
+                        "{} package exceeds its input limits or contains an empty file.",
+                        self.format
+                    ));
+                }
+                let mut bytes = Vec::new();
+                let (len, hash) = crate::projects::stream(file, &mut bytes, size)?;
+                if len != size
+                    || !same_object(
+                        &stamp,
+                        &open_regular_member(&self.root, Path::new(path))?
+                            .metadata()
+                            .map_err(err)?,
+                    )
+                {
+                    return Err(format!("{} package changed while copying.", self.format));
+                }
+                (bytes, hash, Some(stamp))
+            };
+            let size = bytes.len() as u64;
             if matches!(ext, "png" | "jpg") {
                 let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
                     .with_guessed_format()
@@ -192,8 +203,13 @@ impl Bundle {
     }
     pub(super) fn check(&self) -> R<()> {
         for (path, f) in &self.originals {
+            let Some(stamp) = &f.stamp else {
+                // In-memory checked archive members cannot be changed here. The
+                // Assets batch checks the archive file before publishing.
+                continue;
+            };
             let current = open_regular_member(&self.root, Path::new(path))?;
-            if !same_object(&f.stamp, &current.metadata().map_err(err)?) {
+            if !same_object(stamp, &current.metadata().map_err(err)?) {
                 return Err(format!(
                     "{} package changed during conversion; select it again.",
                     self.format
@@ -456,13 +472,26 @@ impl ObjSourceSnapshot {
             return Err("Select a local OBJ.".into());
         }
         let root = crate::projects::directory(path.parent().ok_or("Missing OBJ parent folder.")?)?;
+        let mut bundle = Bundle::new(&root, "OBJ");
+        bundle.max_bytes = TOTAL.min(budget);
+        Self::from_bundle(bundle, name)
+    }
+    pub(super) fn from_asset_zip(
+        archive: super::mesh_zip_return::AssetZipObjReader,
+        name: &str,
+        budget: u64,
+    ) -> R<Self> {
+        let mut bundle = Bundle::new(Path::new(""), "OBJ");
+        bundle.archive = Some(archive);
+        bundle.max_bytes = TOTAL.min(budget);
+        Self::from_bundle(bundle, name)
+    }
+    fn from_bundle(mut bundle: Bundle, name: &str) -> R<Self> {
         let temp = tempfile::Builder::new()
             .prefix("aetherflow-mesh-obj-")
             .tempdir()
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
-        let mut bundle = Bundle::new(&root, "OBJ");
-        bundle.max_bytes = TOTAL.min(budget);
         let (triangles, expected) = stage(&work, &mut bundle, name)?;
         Ok(Self {
             _scratch: temp,
@@ -489,7 +518,7 @@ impl ObjSourceSnapshot {
                 .bundle
                 .originals
                 .into_iter()
-                .map(|(path, i)| (path, i.stamp))
+                .filter_map(|(path, i)| i.stamp.map(|stamp| (path, stamp)))
                 .collect(),
         }
     }
