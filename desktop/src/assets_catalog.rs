@@ -130,7 +130,7 @@ struct Manifest {
 
 pub type ReviewIndex = HashMap<String, Review>;
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.strip_prefix("asset-")
         .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
@@ -186,7 +186,7 @@ impl Catalog {
             .collect()
     }
 
-    fn lock(&self, root: &Path) -> Result<File, String> {
+    pub(crate) fn lock(&self, root: &Path) -> Result<File, String> {
         fs::create_dir_all(root).map_err(|e| format!("Cannot create asset catalog: {e}"))?;
         let lock = OpenOptions::new()
             .create(true)
@@ -452,11 +452,11 @@ impl Catalog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::workspace::Slot;
 
-    fn triangle(w: f32) -> Vec<u8> {
+    pub(crate) fn triangle(w: f32) -> Vec<u8> {
         let doc = serde_json::json!({
             "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
             "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
@@ -482,7 +482,7 @@ mod tests {
         out
     }
 
-    fn input(base: &Path, file: &str, data: &[u8], kind: Kind) -> PendingAsset {
+    pub(crate) fn input(base: &Path, file: &str, data: &[u8], kind: Kind) -> PendingAsset {
         let p = base.join(file);
         fs::write(&p, data).unwrap();
         PendingAsset::from_path(p, kind).unwrap()

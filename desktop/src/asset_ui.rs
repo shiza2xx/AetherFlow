@@ -413,6 +413,9 @@ impl Studio {
     }
 
     pub fn assets_page(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        if self.sets_ui.open {
+            return self.asset_sets_page(cx);
+        }
         let header = panel()
             .relative()
             .h(px(155.))
@@ -525,6 +528,9 @@ impl Studio {
         let import = div()
             .flex()
             .gap_1()
+            .child(button("open-asset-sets", "Sets", false, cx, |s, cx| {
+                s.open_asset_sets(cx)
+            }))
             .child(button(
                 "import-asset",
                 "+ Import GLB",

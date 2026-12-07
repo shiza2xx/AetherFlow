@@ -98,7 +98,7 @@ pub(crate) fn ordinary(m: &Metadata) -> bool {
     true
 }
 
-fn directory(path: &Path) -> Result<PathBuf> {
+pub(crate) fn directory(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err("Select an absolute folder path.".into());
     }
@@ -569,6 +569,7 @@ fn allowed_payload(path: &Path) -> bool {
             "review.json"
             | "characters.json"
             | "assets.json"
+            | crate::asset_sets::INDEX
             | "plan.json"
             | "unity-reports.json"
             | "private-notebook.json"
@@ -580,7 +581,7 @@ fn allowed_payload(path: &Path) -> bool {
         ["gallery-media", file] => [".png", ".jpg", ".jpeg", ".webp", ".gif", ".preview.png"]
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
-        ["objects", file] => object(file),
+        ["objects" | crate::asset_sets::FILES, file] => object(file),
         [base @ ("characters" | "assets"), id, file] => {
             named(
                 id,
@@ -683,7 +684,8 @@ fn plan(root: &Path) -> Result<Plan> {
     for dir in ["characters", "assets"] {
         safe_storage_dir(root, &root.join(dir))?;
     }
-    for file in ["characters.json", "assets.json"] {
+    safe_storage_dir(root, &root.join(crate::asset_sets::FILES))?;
+    for file in ["characters.json", "assets.json", crate::asset_sets::INDEX] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     for file in ["plan.json", "private-notebook.json"] {
@@ -725,10 +727,13 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
     }
+    for (path, hash) in crate::asset_sets::Book::backup_files(root)? {
+        add(&mut out, root, &root.join(path), false, Some(&hash))?;
+    }
     Ok(out)
 }
 
-fn checked_file(root: &Path, path: &Path) -> Result<(File, u64)> {
+pub(crate) fn checked_file(root: &Path, path: &Path) -> Result<(File, u64)> {
     if !checked(root, path)?.is_some_and(|m| m.is_file()) {
         return Err(format!("Missing file: {}", path.display()));
     }
@@ -737,7 +742,7 @@ fn checked_file(root: &Path, path: &Path) -> Result<(File, u64)> {
     Ok((file, len))
 }
 
-fn stream(mut file: File, mut sink: impl Write, limit: u64) -> Result<(u64, String)> {
+pub(crate) fn stream(mut file: File, mut sink: impl Write, limit: u64) -> Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = vec![0u8; 256 * 1024];

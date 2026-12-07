@@ -7,6 +7,8 @@
 
 - Added a multi-file GLB import queue with per-card names and categories, all-or-none import, exact duplicate rejection, and persistent batch grouping. Each card keeps its own approval and export history.
 
+- Added named asset sets with separate draft membership, immutable revisions of approved GLBs, per-part 3D previews, and a checked package export. Frozen bytes are included in backup/restore.
+
 ## 1.0.18
 
 ### Unity reports

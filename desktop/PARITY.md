@@ -109,6 +109,20 @@ histories. Batch membership is backed up as catalog data; the existing
 read-only asset MCP returns the same native cards without local source paths.
 This is not yet a production catalog/scene editor, ZIP intake or FBX/OBJ import.
 
+## Native named asset sets
+
+**Assets → Sets** creates named drafts from existing cards independently of
+import batches. Freeze requires each member's exact approved Current GLB
+with no pending candidate. A frozen revision keeps ordered member names,
+categories and digests, with a separate content-addressed copy per digest.
+New card revisions, including versions beyond review's Previous slot, do
+not replace frozen files. Each frozen part can be inspected in the 3D viewer.
+Delivery is a fresh folder of verified GLBs and a SHA-256 manifest. The same
+historical bytes are covered by native project backup/restore. Drafts are
+editable without rewriting the revision history. The set has no placement
+transforms/scene assembly yet, no planned generation actions, and no new MCP
+write endpoints. This is native prop-set delivery, not Unity validation.
+
 ## Remaining dependencies
 
 1. **Production:** remaining character parity (source/angle/depth planning,

@@ -229,7 +229,7 @@ impl Review {
         state.commit_from(root, self)
     }
 
-    fn lock(&self, root: &Path) -> Result<File, String> {
+    pub(crate) fn lock(&self, root: &Path) -> Result<File, String> {
         fs::create_dir_all(root).map_err(|e| format!("Cannot create review workspace: {e}"))?;
         let lock = OpenOptions::new()
             .create(true)
