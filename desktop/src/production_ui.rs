@@ -39,6 +39,7 @@ enum Job {
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     RestoreMeshVersion(MeshHistory, usize, String),
+    RejectMeshVersion(MeshHistory, usize, String),
     Handoff(PathBuf),
     Inventory,
     GroupAssignment(PathBuf),
@@ -172,6 +173,11 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
+                Job::RejectMeshVersion(selected, index, hash) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let r = production::reject_mesh_revision(project, pid, cid, &source, &selected, index, &hash)?;
+                    Ok(Output::State(r, format!("{} rejected. Its files stay in Versions; import or restore a model before confirming.", selected.slot.key())))
+                }
                 Job::RestoreMeshVersion(history, index, hash) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let r = production::restore_mesh_revision(project, pid, cid, &source, &history, index, &hash)?;
@@ -831,9 +837,15 @@ impl Studio {
                             .flex_1()
                             .min_w_0()
                             .child(small(slot.key()))
-                            .child(small(
-                                file.map_or_else(|| "No file".into(), |a| a.original.clone()),
-                            )),
+                            .child(small(file.map_or_else(
+                                || {
+                                    ui.route.rejected_mesh(slot).map_or_else(
+                                        || "No file".into(),
+                                        |a| format!("Rejected: {}", a.original),
+                                    )
+                                },
+                                |a| a.original.clone(),
+                            ))),
                     );
                 if file.is_some() {
                     row = row.child(button(
@@ -884,6 +896,31 @@ impl Studio {
                         move |s, cx| s.production_mesh_history(slot, cx),
                     ));
                 }
+                if active
+                    && let Some((index, artifact)) = ui.route.rejectable_mesh(slot)
+                    && let Some((project, card)) =
+                        self.project.as_ref().zip(self.catalog.selected())
+                {
+                    let selected = MeshHistory {
+                        project: project.info.id.clone(),
+                        character: card.id.clone(),
+                        revision: ui.route.revision,
+                        slot,
+                    };
+                    let hash = artifact.sha256.clone();
+                    row = row.child(button(
+                        SharedString::from(format!("reject-{}", slot.key())),
+                        "Reject model",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.production_job(
+                                Job::RejectMeshVersion(selected.clone(), index, hash.clone()),
+                                cx,
+                            )
+                        },
+                    ));
+                }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
                         row.id(SharedString::from(format!(
@@ -931,10 +968,15 @@ impl Studio {
                     }
                     for (index, artifact) in ui.route.mesh_history(history.slot) {
                         let label = format!(
-                            "Version {} · {} · {}",
+                            "Version {} · {} · {}{}",
                             index + 1,
                             artifact.original,
-                            &artifact.sha256[..10]
+                            &artifact.sha256[..10],
+                            if ui.route.mesh_version_rejected(history.slot, index) {
+                                " · Rejected"
+                            } else {
+                                ""
+                            }
                         );
                         if limit {
                             versions = versions.child(small(label));

@@ -23,7 +23,7 @@ pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod mesh_fbx;
 mod mesh_gltf;
 mod mesh_history;
-pub(crate) use mesh_history::{MeshHistory, restore_mesh_revision};
+pub(crate) use mesh_history::{MeshHistory, reject_mesh_revision, restore_mesh_revision};
 mod mesh_obj;
 mod mesh_pair_return;
 mod mesh_zip_return;
@@ -247,6 +247,8 @@ pub struct Route {
     gltf_inputs: Vec<mesh_gltf::GltfInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mesh_restores: Vec<mesh_history::RestoreRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mesh_rejections: Vec<mesh_history::RejectRecord>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -273,6 +275,7 @@ impl Default for Route {
             obj_inputs: Vec::new(),
             gltf_inputs: Vec::new(),
             mesh_restores: Vec::new(),
+            mesh_rejections: Vec::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -391,6 +394,7 @@ impl Route {
         self.validate_obj_inputs()?;
         self.validate_gltf_inputs()?;
         self.validate_mesh_restores()?;
+        self.validate_mesh_rejections()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -463,7 +467,9 @@ impl Route {
     pub fn get(&self, slot: Slot) -> Option<&Artifact> {
         let key = slot.key();
         let data = self.items.get(&key)?;
-        if data.len() > self.floors.get(&key).copied().unwrap_or(0) {
+        if data.len() > self.floors.get(&key).copied().unwrap_or(0)
+            && !self.mesh_version_rejected(slot, data.len() - 1)
+        {
             data.last()
         } else {
             None
@@ -721,9 +727,16 @@ impl Route {
             }
             1 | 2 | 4 | 6 => {
                 for slot in slots(phase) {
-                    let a = self
-                        .get(slot)
-                        .ok_or_else(|| format!("Missing {}.", slot.key()))?;
+                    let a = self.get(slot).ok_or_else(|| {
+                        if self.rejected_mesh(slot).is_some() {
+                            format!(
+                                "{} was rejected. Import or restore a model before confirming.",
+                                slot.key()
+                            )
+                        } else {
+                            format!("Missing {}.", slot.key())
+                        }
+                    })?;
                     check_artifact(dir, a)?;
                     self.check_mesh_source(dir, slot)?;
                     self.check_obj_source(dir, slot)?;

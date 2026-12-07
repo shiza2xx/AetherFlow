@@ -1,4 +1,4 @@
-//! Restore an immutable former model in the same active manual slot.
+//! Review and restore immutable models in active manual slots.
 use super::{
     mesh_fbx::FbxInput, mesh_gltf::GltfInput, mesh_obj::ObjInput, staged_return::Scope, *,
 };
@@ -18,6 +18,14 @@ pub(super) struct RestoreRecord {
     slot: String,
     version: usize,
     restored_from: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RejectRecord {
+    slot: String,
+    version: usize,
+    sha256: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -118,6 +126,57 @@ impl Route {
         }
         Ok(())
     }
+    pub(super) fn validate_mesh_rejections(&self) -> R<()> {
+        let mut keys = BTreeSet::new();
+        if self.mesh_rejections.len() > 28 {
+            return Err("Invalid mesh rejection history.".into());
+        }
+        for r in &self.mesh_rejections {
+            if !matches!(slot_for(&r.slot), Some(Slot::Mesh(..)))
+                || !keys.insert((&r.slot, r.version))
+                || !valid_digest(&r.sha256)
+                || self
+                    .items
+                    .get(&r.slot)
+                    .and_then(|v| v.get(r.version))
+                    .is_none_or(|a| a.sha256 != r.sha256)
+            {
+                return Err("Saved mesh rejection is not bound to its exact version.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn mesh_version_rejected(&self, slot: Slot, index: usize) -> bool {
+        if !matches!(slot, Slot::Mesh(..)) || self.mesh_rejections.is_empty() {
+            return false;
+        }
+        let key = slot.key();
+        self.mesh_rejections
+            .iter()
+            .any(|r| r.version == index && r.slot == key)
+    }
+    pub(crate) fn rejected_mesh(&self, slot: Slot) -> Option<&Artifact> {
+        if !matches!(slot, Slot::Mesh(..)) {
+            return None;
+        }
+        let key = slot.key();
+        let data = self.items.get(&key)?;
+        if data.len() > self.floors.get(&key).copied().unwrap_or(0)
+            && self.mesh_version_rejected(slot, data.len() - 1)
+        {
+            data.last()
+        } else {
+            None
+        }
+    }
+    pub(crate) fn rejectable_mesh(&self, slot: Slot) -> Option<(usize, &Artifact)> {
+        if !matches!(slot, Slot::Mesh(..)) || self.completed != slot.phase() {
+            return None;
+        }
+        let len = self.items.get(&slot.key())?.len();
+        // Rejecting the eighth item would leave no room to import or restore.
+        (len < 8).then_some((len.checked_sub(1)?, self.get(slot)?))
+    }
     pub(crate) fn mesh_history(&self, slot: Slot) -> impl Iterator<Item = (usize, &Artifact)> {
         let key = slot.key();
         let lower = self.floors.get(&key).copied().unwrap_or(0);
@@ -125,11 +184,12 @@ impl Route {
             .items
             .get(&key)
             .filter(|_| matches!(slot, Slot::Mesh(..)) && self.completed == slot.phase());
+        let current = usize::from(self.get(slot).is_some());
         items.into_iter().flat_map(move |versions| {
             versions
                 .iter()
                 .enumerate()
-                .take(versions.len().saturating_sub(1))
+                .take(versions.len().saturating_sub(current))
                 .skip(lower)
                 .rev()
         })
@@ -185,6 +245,54 @@ pub(crate) fn restore_mesh_revision(
         slot: key,
         version,
         restored_from: index,
+    });
+    next.save(&scoped.folder)?;
+    Ok(next)
+}
+
+/// Reject only the exact current candidate. A rejected slot remains empty
+/// until the user imports or restores a candidate; never fall back silently.
+pub(crate) fn reject_mesh_revision(
+    root: &Path,
+    active_project: &str,
+    active_card: &str,
+    refs: &[String],
+    selected: &MeshHistory,
+    index: usize,
+    hash: &str,
+) -> R<Route> {
+    if active_card != selected.character {
+        return Err("The selected character changed. Reopen this stage.".into());
+    }
+    let scoped = Scope::new(
+        root,
+        active_project,
+        &selected.project,
+        &selected.character,
+        selected.revision,
+        refs,
+    )?;
+    let route = scoped.load()?;
+    route.check_stage(selected.slot)?;
+    if route.revision == u64::MAX {
+        return Err("Production reached its revision limit.".into());
+    }
+    let (version, artifact) = route
+        .rejectable_mesh(selected.slot)
+        .ok_or("Only the current mesh can be rejected, with room for a replacement version.")?;
+    if version != index || !valid_digest(hash) || artifact.sha256 != hash {
+        return Err("The selected mesh version changed. Reopen this stage.".into());
+    }
+    let key = selected.slot.key();
+    let originals = route.mesh_originals(&key, index)?;
+    let _locks = scoped.lock_for_commit(&route)?;
+    verify(&scoped.folder, artifact)?;
+    originals.check(&scoped.folder)?;
+    let mut next = route.clone();
+    next.mesh_rejections.push(RejectRecord {
+        slot: key,
+        version: index,
+        sha256: hash.into(),
     });
     next.save(&scoped.folder)?;
     Ok(next)
@@ -341,6 +449,192 @@ mod tests {
         assert!(invalidated.mesh_history(head).next().is_none());
         assert!(restore(&p, &card, &refs, &newest, 0, &a.sha256).is_err());
         assert_eq!(Route::open(&dir).unwrap(), invalidated);
+    }
+
+    #[test]
+    fn rejecting_exact_current_mesh_keeps_history_blocks_advance_and_allows_same_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (lib, p, card, refs, r) = base(d.path());
+        let dir = p.root.join("characters").join(&card);
+        let head = Slot::Mesh(Part::Head, false);
+        let body = Slot::Mesh(Part::Body, false);
+        let r = import(&dir, d.path(), head, &r, "first.glb", 1);
+        let r = import(&dir, d.path(), head, &r, "second.glb", 2);
+        let r = import(&dir, d.path(), body, &r, "body.glb", 0);
+        let a = r.get(head).unwrap().clone();
+        let side = r.get(body).unwrap().clone();
+        let menu = menu(&p, &card, head, &r);
+        let reject = |m: &MeshHistory, idx, hash: &str| {
+            reject_mesh_revision(&p.root, &p.info.id, &card, &refs, m, idx, hash)
+        };
+        let mut stale = menu.clone();
+        stale.revision -= 1;
+        assert!(reject(&stale, 1, &a.sha256).is_err());
+        assert!(reject(&menu, 0, &r.items[&head.key()][0].sha256).is_err());
+        assert!(reject(&menu, 1, &side.sha256).is_err());
+        assert!(
+            reject(
+                &MeshHistory {
+                    slot: Slot::Mesh(Part::Head, true),
+                    ..menu.clone()
+                },
+                1,
+                &a.sha256
+            )
+            .is_err()
+        );
+
+        let data = fs::read(a.path(&dir)).unwrap();
+        fs::write(a.path(&dir), vec![0; data.len()]).unwrap();
+        assert!(
+            reject(&menu, 1, &a.sha256)
+                .unwrap_err()
+                .contains("checksum")
+        );
+        assert_eq!(Route::open(&dir).unwrap(), r);
+        fs::write(a.path(&dir), data).unwrap();
+
+        let inventory = Route::backup_paths(&dir).unwrap();
+        let rejected = reject(&menu, 1, &a.sha256).unwrap();
+        assert!(rejected.get(head).is_none());
+        assert_eq!(rejected.rejected_mesh(head), Some(&a));
+        assert_eq!(rejected.get(body), Some(&side));
+        assert_eq!(rejected.items, r.items);
+        assert_eq!(rejected.completed, 4);
+        assert_eq!(rejected.revision, r.revision + 1);
+        assert_eq!(inventory, Route::backup_paths(&dir).unwrap());
+        assert_eq!(Route::open(&dir).unwrap(), rejected);
+        assert!(
+            rejected
+                .advance(&dir, &refs)
+                .unwrap_err()
+                .contains("mesh-head was rejected")
+        );
+        assert_eq!(Route::open(&dir).unwrap(), rejected);
+        assert_eq!(
+            rejected
+                .mesh_history(head)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            vec![1, 0]
+        );
+        assert!(reject(&menu, 1, &a.sha256).is_err());
+        let backup = lib.backup(&p, None).unwrap();
+        let restored_project = lib.restore(&backup).unwrap();
+        assert_eq!(
+            Route::open(&restored_project.root.join("characters").join(&card)).unwrap(),
+            rejected
+        );
+
+        // Reimport of byte-identical input creates a new pending revision, not a no-op.
+        let again = import(&dir, d.path(), head, &rejected, "second.glb", 2);
+        assert_eq!(again.revision, rejected.revision + 1);
+        assert_eq!(again.get(head), Some(&a));
+        assert!(again.rejected_mesh(head).is_none());
+        assert!(again.mesh_version_rejected(head, 1));
+        let menu = MeshHistory {
+            revision: again.revision,
+            ..menu
+        };
+        let rejected = reject(&menu, 2, &a.sha256).unwrap();
+        let menu = MeshHistory {
+            revision: rejected.revision,
+            ..menu
+        };
+        let next = restore(&p, &card, &refs, &menu, 2, &a.sha256).unwrap();
+        assert_eq!(next.get(head), Some(&a));
+        assert_eq!(next.completed, 4);
+        assert_eq!(next.mesh_restores[0].restored_from, 2);
+        assert!(!next.mesh_version_rejected(head, 3));
+    }
+
+    #[test]
+    fn reject_preserves_a_viable_replacement_at_the_revision_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let (_lib, p, card, refs, mut r) = base(d.path());
+        let dir = p.root.join("characters").join(&card);
+        let slot = Slot::Mesh(Part::Head, false);
+        for i in 0..8 {
+            r = import(
+                &dir,
+                d.path(),
+                slot,
+                &r,
+                &format!("mesh-{i}.glb"),
+                if i % 2 == 0 { 1 } else { 2 },
+            );
+        }
+        let active = r.get(slot).unwrap();
+        assert!(r.rejectable_mesh(slot).is_none());
+        assert!(
+            reject_mesh_revision(
+                &p.root,
+                &p.info.id,
+                &card,
+                &refs,
+                &menu(&p, &card, slot, &r),
+                7,
+                &active.sha256
+            )
+            .is_err()
+        );
+        assert_eq!(Route::open(&dir).unwrap(), r);
+    }
+
+    #[test]
+    #[ignore = "Requires the actual Atelier package and an imported manual-slot project"]
+    fn real_mesh_reject_preserves_gltf_originals_and_identical_reimport() {
+        let project_path = PathBuf::from(std::env::var_os("AETHERFLOW_QA_REJECT_PROJECT").unwrap());
+        let source = PathBuf::from(std::env::var_os("AETHERFLOW_QA_MESH_GLTF").unwrap());
+        let project = Project::open(&project_path).unwrap();
+        let card = Catalog::open(&project.root)
+            .unwrap()
+            .get("character-AABBCC")
+            .unwrap()
+            .clone();
+        let refs = card
+            .references
+            .iter()
+            .map(|r| r.digest().to_owned())
+            .collect::<Vec<_>>();
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::at(tmp.path().join("app"));
+        let backup = project.backup(tmp.path()).unwrap();
+        let restored = lib.restore(&backup).unwrap();
+        let dir = card.path(&restored.root);
+        let route = Route::open(&dir).unwrap();
+        let slot = Slot::Mesh(Part::Body, true);
+        let asset = route.get(slot).unwrap();
+        let prior = route.mesh_originals(&slot.key(), 2).unwrap();
+        let Originals::Gltf(pkg) = &prior else {
+            panic!("expected saved glTF")
+        };
+        let history = menu(&restored, &card.id, slot, &route);
+        let original = &pkg.originals[0];
+        let raw = fs::read(original.path(&dir)).unwrap();
+        fs::write(original.path(&dir), vec![0; raw.len()]).unwrap();
+        let reject = || {
+            reject_mesh_revision(
+                &restored.root,
+                &restored.info.id,
+                &card.id,
+                &refs,
+                &history,
+                2,
+                &asset.sha256,
+            )
+        };
+        assert!(reject().unwrap_err().contains("checksum"));
+        assert_eq!(Route::open(&dir).unwrap(), route);
+        fs::write(original.path(&dir), raw).unwrap();
+        let rejected = reject().unwrap();
+        assert_eq!(rejected.completed, 6);
+        assert!(rejected.get(slot).is_none());
+        let same = rejected.ingest_mesh_gltf(&dir, slot, &source).unwrap();
+        assert_eq!(same.get(slot), Some(asset));
+        assert_eq!(same.revision, rejected.revision + 1);
+        assert!(same.mesh_originals(&slot.key(), 3).unwrap() == prior.at(3));
+        assert_eq!(Route::open(&card.path(&project.root)).unwrap().revision, 24);
     }
 
     #[test]

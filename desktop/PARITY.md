@@ -144,6 +144,12 @@ which stays usable until its replacement has passed the acceptance scenarios.
   without copying model bytes; the chosen history entry is recorded. Reopening
   a prior stage still invalidates later versions outside the active lineage.
   The same eight-revision limit applies. This is separate from Review Archive.
+- **Reject an active manual mesh candidate:** use **Reject model** on
+  its head/body row. The rejected version and original files stay in
+  Versions and backup, but the row has no active candidate and the stage
+  cannot be confirmed until a model is imported or restored. There is no
+  automatic fallback. Reject is unavailable on the eighth revision so
+  the stage cannot be stranded without room for a replacement.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
   **Import** on the exact head or body row, or drop one file on that row.

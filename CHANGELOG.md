@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored rejection of an exact active manual mesh candidate without removing it from version history or advancing the stage.
+
 - Restored version history and recovery of a former unapproved candidate within an active manual mesh slot.
 
 - Restored direct glTF 2.0 mesh-slot import with local BIN/PNG/JPEG files, repackaging the same mesh and texture bytes without Blender.
