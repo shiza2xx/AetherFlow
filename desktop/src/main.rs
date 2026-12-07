@@ -34,6 +34,7 @@ mod review_mcp;
 mod unity_report;
 mod unity_ui;
 mod workbench;
+mod workbench_marks;
 mod workbench_ui;
 mod workspace;
 
@@ -115,6 +116,7 @@ enum PathAction {
     AssetSceneGlbExport,
     WorkbenchSource,
     WorkbenchFrame(usize),
+    WorkbenchMark,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -853,6 +855,7 @@ impl Studio {
                 "Open self-contained BLEND or binary FBX for read-only inspection"
             }
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
+            PathAction::WorkbenchMark => "Describe this surface defect",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -881,6 +884,7 @@ impl Studio {
         );
         let fit = entry.action == PathAction::ProductionFit;
         let is_frame = matches!(entry.action, PathAction::WorkbenchFrame(_));
+        let is_mark = entry.action == PathAction::WorkbenchMark;
         let is_folder = matches!(
             entry.action,
             PathAction::OpenProject
@@ -895,6 +899,8 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if is_mark {
+                    "Enter a short, single-line note. Enter saves; Esc cancels."
                 } else if is_frame {
                     "Enter a whole frame number from the selected clip. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetBatchPaths {
@@ -929,6 +935,8 @@ impl Studio {
                         .child(if entry.value.is_empty() {
                             if is_name {
                                 "Name…".to_string()
+                            } else if is_mark {
+                                "Defect note…".to_string()
                             } else if is_frame {
                                 "Frame number…".to_string()
                             } else {
@@ -951,8 +959,7 @@ impl Studio {
                                 return;
                             }
                             if e.keystroke.key == "escape" {
-                                s.entry = None;
-                                cx.notify();
+                                s.cancel_path_entry(cx);
                                 return;
                             }
                             let Some(entry) = s.entry.as_mut() else {
@@ -983,7 +990,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
+                            if is_mark { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
                             false,
                             cx,
                             |s, cx| {
@@ -1010,11 +1017,21 @@ impl Studio {
                             s.submit_path(cx)
                         }))
                         .child(button("cancel-path", "Cancel", false, cx, |s, cx| {
-                            s.entry = None;
-                            cx.notify();
+                            s.cancel_path_entry(cx);
                         })),
                 ),
         )
+    }
+
+    fn cancel_path_entry(&mut self, cx: &mut Context<Self>) {
+        if self
+            .entry
+            .take()
+            .is_some_and(|entry| entry.action == PathAction::WorkbenchMark)
+        {
+            self.cancel_pending_workbench_mark(cx);
+        }
+        cx.notify();
     }
 
     fn submit_path(&mut self, cx: &mut Context<Self>) {
@@ -1031,6 +1048,10 @@ impl Studio {
         }
         if let PathAction::AssetLayoutTransform(id) = entry.action {
             self.write_layout_transform(id, &entry.value, cx);
+            return;
+        }
+        if entry.action == PathAction::WorkbenchMark {
+            self.save_workbench_mark(&entry.value, cx);
             return;
         }
         if let PathAction::WorkbenchFrame(index) = entry.action {
@@ -1100,6 +1121,7 @@ impl Studio {
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::WorkbenchFrame(_)
+            | PathAction::WorkbenchMark
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
             | PathAction::AssetLayoutTransform(_) => unreachable!(),

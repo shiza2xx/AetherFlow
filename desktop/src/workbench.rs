@@ -24,6 +24,8 @@ pub struct Inspection {
     schema: u8,
     pub source_format: String,
     pub source_sha256: String,
+    #[serde(skip)]
+    pub geometry_sha256: String,
     preview_sha256: String,
     pub triangles: usize,
     pub object_count: usize,
@@ -413,7 +415,7 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
         return Err(format!("{name} not opened for preview: {text}"));
     }
     run_result?;
-    let inspection: Inspection = serde_json::from_value(response).map_err(err)?;
+    let mut inspection: Inspection = serde_json::from_value(response).map_err(err)?;
     if !inspection.hash_shape(&original_hash, format, original_len) {
         return Err("Inspection report does not match the read-only request.".into());
     }
@@ -459,7 +461,34 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
     if len != original_len || stream(file, io::sink(), len)?.1 != original_hash {
         return Err("Selected source changed while it was inspected. Open it again.".into());
     }
+    inspection.geometry_sha256 = geometry_digest(&scene);
     Ok((inspection, scene))
+}
+
+fn geometry_digest(scene: &Scene) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"AetherFlow Workbench world triangles v1\0");
+    hash.update((scene.parts.len() as u64).to_le_bytes());
+    for name in &scene.nodes {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+    }
+    for p in &scene.parts {
+        hash.update((p.verts.len() as u64).to_le_bytes());
+        for v in &p.verts {
+            for x in v.pos.to_array() {
+                hash.update(x.to_le_bytes());
+            }
+        }
+        hash.update((p.tris.len() as u64).to_le_bytes());
+        for tri in &p.tris {
+            for i in tri {
+                hash.update(i.to_le_bytes());
+            }
+        }
+    }
+    format!("{:x}", hash.finalize())
 }
 
 #[cfg(test)]

@@ -194,8 +194,18 @@ previous preview on failure. The original, drivers and review revisions
 are not modified. Driver-based corrective shapes are not evaluated.
 Fixture generator: `desktop/tools/fixture_workbench_pose.py`.
 
+**Mark defect** adds a short note to the visible surface of the displayed
+3D snapshot. The saved anchor records the exact source SHA, triangle
+geometry digest, clip/frame (or rest), primitive, triangle, barycentric
+coordinates, and resulting world position. It follows the surface across
+camera views and is hidden when occluded or when viewing another pose.
+Project-local marks reopen with the model and are included in backup.
+Background clicks do not create marks and changing projects resets the
+inspection context. Marks neither write the source nor alter review slots.
+
 No real-time playback, FBX frame sampling, Windows run, OBJ Workbench
-route, annotation UI, or new MCP tools are claimed.
+route, legacy UV paint/masks, automated texture repair, or new MCP tools
+are claimed.
 
 ## Remaining dependencies
 

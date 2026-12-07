@@ -1,5 +1,7 @@
 use crate::{glb, raster};
-use gpui::{Context, Render, RenderImage, Window, canvas, div, prelude::*, px, rgb};
+use gpui::{
+    Bounds, Context, Pixels, Point, Render, RenderImage, Window, canvas, div, prelude::*, px, rgb,
+};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -7,6 +9,7 @@ struct Request {
     view: raster::View,
     size: (u32, u32),
     interactive: bool,
+    marks_version: u64,
 }
 
 pub struct ModelSurface {
@@ -16,6 +19,9 @@ pub struct ModelSurface {
     running: bool,
     completed: Option<(Request, Arc<RenderImage>)>,
     painted: Rc<RefCell<Option<Arc<RenderImage>>>>,
+    bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pins: Vec<(raster::Anchor, bool)>,
+    marks_version: u64,
 }
 
 impl ModelSurface {
@@ -27,6 +33,9 @@ impl ModelSurface {
             running: false,
             completed: None,
             painted: Default::default(),
+            bounds: Default::default(),
+            pins: vec![],
+            marks_version: 0,
         }
     }
 
@@ -42,25 +51,69 @@ impl ModelSurface {
         }
     }
 
+    pub fn set_pins(&mut self, pins: Vec<(raster::Anchor, bool)>, cx: &mut Context<Self>) {
+        if self.pins != pins {
+            self.pins = pins;
+            self.marks_version = self.marks_version.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    pub fn accepts_pin(&self, anchor: raster::Anchor) -> bool {
+        anchor.resolve(&self.model).is_some()
+    }
+
+    pub fn pick_at(&self, position: Point<Pixels>) -> Result<Option<raster::Anchor>, &'static str> {
+        let bounds = self.bounds.borrow();
+        let bounds = bounds
+            .as_ref()
+            .ok_or("Wait until the viewport is rendered.")?;
+        let (req, _) = self
+            .completed
+            .as_ref()
+            .ok_or("Wait until the viewport is rendered.")?;
+        if self.running
+            || req.view != self.requested_view
+            || req.marks_version != self.marks_version
+        {
+            return Err("Wait until the current viewport is rendered.");
+        }
+        let point = position - bounds.origin;
+        let x = f32::from(point.x) / f32::from(bounds.size.width) * req.size.0 as f32;
+        let y = f32::from(point.y) / f32::from(bounds.size.height) * req.size.1 as f32;
+        Ok(raster::pick(
+            &self.model,
+            req.view,
+            req.size.0,
+            req.size.1,
+            glam::Vec2::new(x, y),
+        ))
+    }
+
     fn request(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.running
             || self.completed.as_ref().is_some_and(|(r, _)| *r == req)
             || req.view != self.requested_view
             || req.interactive != self.interactive
+            || req.marks_version != self.marks_version
         {
             return;
         }
         self.running = true;
         let model = self.model.clone();
+        let pins = self.pins.clone();
         let task = cx.background_executor().spawn(async move {
             let (w, h) = req.size;
-            let frame = if req.interactive || w.max(h) > 1200 || req.view.look == raster::Look::Wire
+            let mut frame = if req.interactive
+                || w.max(h) > 1200
+                || req.view.look == raster::Look::Wire
             {
                 raster::render(&model, req.view, w, h)
             } else {
                 let supersample = raster::render(&model, req.view, w * 3 / 2, h * 3 / 2);
                 image::imageops::resize(&supersample, w, h, image::imageops::FilterType::Triangle)
             };
+            raster::draw_pins(&mut frame, &model, req.view, &pins);
             Arc::new(RenderImage::new([image::Frame::new(frame)]))
         });
         cx.spawn(async move |this, cx| {
@@ -90,6 +143,8 @@ impl Render for ModelSurface {
         let complete = self.completed.as_ref().map(|(r, _)| *r);
         let busy = self.running;
         let painted = self.painted.clone();
+        let painted_bounds = self.bounds.clone();
+        let marks_version = self.marks_version;
         div()
             .relative()
             .size_full()
@@ -108,6 +163,7 @@ impl Render for ModelSurface {
                             let req = Request {
                                 view,
                                 interactive,
+                                marks_version,
                                 size: ((w * scale).round() as u32, (h * scale).round() as u32),
                             };
                             if complete != Some(req) {
@@ -122,6 +178,7 @@ impl Render for ModelSurface {
                         let Some(image) = &image else {
                             return;
                         };
+                        painted_bounds.replace(Some(bounds));
                         let mut last = painted.borrow_mut();
                         if last.as_ref().is_none_or(|old| !Arc::ptr_eq(old, image)) {
                             if let Some(old) = last.replace(image.clone()) {

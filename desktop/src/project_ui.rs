@@ -48,6 +48,7 @@ impl Studio {
         let asset_reviews = assets.summaries(&root);
         let review = Review::open(&root)?;
         self.reset_card_review(root.clone(), review);
+        self.reset_workbench_for_project();
         self.model = std::sync::Arc::new(crate::mesh::demo_arch());
         self.catalog_root = Some(root);
         self.catalog = catalog;

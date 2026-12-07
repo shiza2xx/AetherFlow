@@ -281,19 +281,179 @@ impl Frame<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Projection {
+    right: Vec3,
+    up: Vec3,
+    face: Vec3,
+    center: Vec3,
+    scale: f32,
+    offset: Vec2,
+}
+
+impl Projection {
+    fn new(scene: &Scene, view: View, w: u32, h: u32) -> Self {
+        let (sy, cy) = view.yaw.sin_cos();
+        let (sp, cp) = view.pitch.sin_cos();
+        let right = Vec3::new(cy, 0., -sy);
+        let up = Vec3::new(-sy * sp, cp, -cy * sp);
+        let (min, max) = view.frame.unwrap_or((scene.min, scene.max));
+        let extent = max - min;
+        Self {
+            right,
+            up,
+            face: right.cross(up).normalize_or_zero(),
+            center: (min + max) * 0.5,
+            scale: (h as f32 * 0.91 / extent.y.max(1e-7))
+                .min(w as f32 * 0.92 / Vec2::new(extent.x, extent.z).length().max(1e-7))
+                * view.zoom,
+            offset: Vec2::new(w as f32, h as f32) * 0.5 + view.pan * h as f32,
+        }
+    }
+
+    fn pos(self, pos: Vec3) -> (Vec2, f32) {
+        let p = pos - self.center;
+        (
+            self.offset + Vec2::new(p.dot(self.right), -p.dot(self.up)) * self.scale,
+            -p.dot(self.face),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    pub primitive: usize,
+    pub triangle: usize,
+    pub barycentric: [f32; 3],
+    pub world: [f32; 3],
+}
+
+impl Anchor {
+    pub fn shape(self) -> bool {
+        self.primitive < 750_000
+            && self.triangle < 750_000
+            && self
+                .barycentric
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            && (self.barycentric.iter().sum::<f32>() - 1.0).abs() <= 2e-5
+            && Vec3::from_array(self.world).is_finite()
+    }
+
+    pub fn resolve(self, scene: &Scene) -> Option<Vec3> {
+        if !self.shape() {
+            return None;
+        }
+        let part = scene.parts.get(self.primitive)?;
+        let tri = part.tris.get(self.triangle)?;
+        let [a, b, c] = tri.map(|i| part.verts[i as usize].pos);
+        let [u, v, w] = self.barycentric;
+        let pos = a * u + b * v + c * w;
+        (pos.distance(Vec3::from_array(self.world)) <= 1e-5).then_some(pos)
+    }
+}
+
+/// Closest visible surface at a viewport pixel, using the same orthographic
+/// projection, one-sided material rules and alpha masks as the renderer.
+pub fn pick(scene: &Scene, view: View, w: u32, h: u32, p: Vec2) -> Option<Anchor> {
+    if !p.is_finite() || p.min_element() < 0. || p.x >= w as f32 || p.y >= h as f32 {
+        return None;
+    }
+    let proj = Projection::new(scene, view, w, h);
+    let mut best = None;
+    let mut nearest = f32::INFINITY;
+    for (pi, part) in scene.parts.iter().enumerate() {
+        let m = &scene.materials[part.mat];
+        let verts: Vec<_> = part.verts.iter().map(|v| proj.pos(v.pos)).collect();
+        for (ti, tri) in part.tris.iter().enumerate() {
+            let [(a, z0), (b, z1), (c, z2)] = tri.map(|i| verts[i as usize]);
+            if p.cmplt(a.min(b).min(c) - Vec2::splat(1e-5)).any()
+                || p.cmpgt(a.max(b).max(c) + Vec2::splat(1e-5)).any()
+            {
+                continue;
+            }
+            let area = orient(a, b, c);
+            if area.abs() < 0.0001 || (area > 0. && !m.two_sided) {
+                continue;
+            }
+            let bc = Vec3::new(orient(b, c, p), orient(c, a, p), orient(a, b, p)) / area;
+            if bc.min_element() < -1e-5 {
+                continue;
+            }
+            let bc = bc.max(Vec3::ZERO);
+            let bc = bc / bc.element_sum();
+            let z = Vec3::new(z0, z1, z2).dot(bc);
+            if z >= nearest {
+                continue;
+            }
+            let [v0, v1, v2] = tri.map(|i| part.verts[i as usize]);
+            if view.look == Look::Material && m.alpha != Alpha::Opaque {
+                let uv = v0.uv * bc.x + v1.uv * bc.y + v2.uv * bc.z;
+                let mut a = m.base.w * (v0.color.w * bc.x + v1.color.w * bc.y + v2.color.w * bc.z);
+                if let Some(t) = m.albedo {
+                    a *= sample(scene, t, uv, true).w;
+                }
+                if (m.alpha == Alpha::Mask && a < m.cutoff)
+                    || (m.alpha == Alpha::Blend && a <= 0.003)
+                {
+                    continue;
+                }
+            }
+            nearest = z;
+            best = Some(Anchor {
+                primitive: pi,
+                triangle: ti,
+                barycentric: bc.to_array(),
+                world: (v0.pos * bc.x + v1.pos * bc.y + v2.pos * bc.z).to_array(),
+            });
+        }
+    }
+    best
+}
+
+pub fn pin_pixel(scene: &Scene, view: View, w: u32, h: u32, anchor: Anchor) -> Option<Vec2> {
+    let pos = anchor.resolve(scene)?;
+    let proj = Projection::new(scene, view, w, h);
+    let (p, _z) = proj.pos(pos);
+    let hit = pick(scene, view, w, h, p)?;
+    ((hit.primitive == anchor.primitive && hit.triangle == anchor.triangle)
+        || (hit.primitive == anchor.primitive && Vec3::from_array(hit.world).distance(pos) <= 1e-5))
+        .then_some(p)
+}
+
+pub fn draw_pins(img: &mut image::RgbaImage, scene: &Scene, view: View, marks: &[(Anchor, bool)]) {
+    let (w, h) = img.dimensions();
+    for &(anchor, pending) in marks {
+        let Some(p) = pin_pixel(scene, view, w, h, anchor) else {
+            continue;
+        };
+        let (x, y) = (p.x.round() as i32, p.y.round() as i32);
+        for dy in -8..=8 {
+            for dx in -8..=8 {
+                let (u, v) = (x + dx, y + dy);
+                let r = dx * dx + dy * dy;
+                if u < 0 || v < 0 || u >= w as i32 || v >= h as i32 || r > 64 {
+                    continue;
+                }
+                let bgra = if r > 36 {
+                    [15, 15, 15, 255]
+                } else if pending {
+                    [60, 220, 255, 255]
+                } else {
+                    [235, 193, 78, 255]
+                };
+                img.put_pixel(u as u32, v as u32, image::Rgba(bgra));
+            }
+        }
+    }
+}
+
 pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
-    let (sy, cy) = view.yaw.sin_cos();
-    let (sp, cp) = view.pitch.sin_cos();
-    let right = Vec3::new(cy, 0., -sy);
-    let up = Vec3::new(-sy * sp, cp, -cy * sp);
-    let face = right.cross(up).normalize_or_zero();
-    let (min, max) = view.frame.unwrap_or((scene.min, scene.max));
-    let center = (min + max) * 0.5;
-    let extent = max - min;
-    let scale = (h as f32 * 0.91 / extent.y.max(1e-7))
-        .min(w as f32 * 0.92 / Vec2::new(extent.x, extent.z).length().max(1e-7))
-        * view.zoom;
-    let offset = Vec2::new(w as f32, h as f32) * 0.5 + view.pan * h as f32;
+    let proj = Projection::new(scene, view, w, h);
+    let Projection {
+        right, up, face, ..
+    } = proj;
     let studio = |p: Vec3| (right * p.x + up * p.y + face * p.z).normalize_or_zero();
     let mut surface = Frame {
         scene,
@@ -319,12 +479,8 @@ pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
             .verts
             .iter()
             .map(|&v| {
-                let p = v.pos - center;
-                Projected {
-                    p: offset + Vec2::new(p.dot(right), -p.dot(up)) * scale,
-                    z: -p.dot(face),
-                    src: v,
-                }
+                let (p, z) = proj.pos(v.pos);
+                Projected { p, z, src: v }
             })
             .collect();
         for tri in &primitive.tris {
@@ -419,8 +575,31 @@ mod tests {
         };
         let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
         assert!(col[2] > col[0]);
+        let center = Vec2::new(32., 32.);
+        let front = pick(&scene, view, 64, 64, center).unwrap();
+        assert_eq!(front.primitive, 0);
+        assert!(pin_pixel(&scene, view, 64, 64, front).is_some());
+        assert!(pick(&scene, view, 64, 64, Vec2::ZERO).is_none());
+        let back = View {
+            yaw: std::f32::consts::PI,
+            ..view
+        };
+        assert!(pin_pixel(&scene, back, 64, 64, front).is_none());
+        assert!(pick(&scene, back, 64, 64, center).is_none());
+        scene.materials[0].two_sided = true;
+        scene.materials[1].two_sided = true;
+        let rear = pick(&scene, back, 64, 64, center).unwrap();
+        assert_eq!(rear.primitive, 1);
+        assert!(pin_pixel(&scene, back, 64, 64, front).is_none());
+        assert!(pin_pixel(&scene, back, 64, 64, rear).is_some());
         scene.materials[0].alpha = Alpha::Mask;
         let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
         assert!(col[0] > col[2]);
+        assert_eq!(pick(&scene, view, 64, 64, center).unwrap().primitive, 1);
+        assert!(pin_pixel(&scene, view, 64, 64, front).is_none());
+        assert!(pin_pixel(&scene, view, 64, 64, rear).is_some());
+        let mut malformed = rear;
+        malformed.world[0] += 1.0;
+        assert!(pin_pixel(&scene, view, 64, 64, malformed).is_none());
     }
 }

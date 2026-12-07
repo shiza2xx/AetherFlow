@@ -16,6 +16,7 @@
 - Added a read-only BLEND Workbench with dependency preflight, a derived rest-pose GLB and source object, material, bone and action inventories. It does not update review revisions or the original file.
 - Added binary FBX Workbench preview with embedded PNG/JPEG materials, a visible rig/clip inventory and no FBX path reads for texture sidecars.
 - Sample an exact animation frame for a supported single-rig packed BLEND, without changing source or review revisions. Driver-based pose correctives remain disabled.
+- Added project-local Workbench defect pins that follow the exact visible mesh surface and remain tied to the source version and preview pose.
 
 ## 1.0.18
 

@@ -1,8 +1,12 @@
 use crate::{
-    Page, PathAction, Studio, button, model_surface::ModelSurface, panel, raster, small, title,
-    workbench,
+    Page, PathAction, Studio, button,
+    model_surface::ModelSurface,
+    panel, raster, small, title, workbench,
+    workbench_marks::{Book, Target},
 };
-use gpui::{Context, Div, Entity, PathPromptOptions, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, MouseButton, MouseDownEvent, PathPromptOptions, div, prelude::*, px, rgb,
+};
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -12,6 +16,7 @@ enum Details {
     Materials,
     Bones,
     Actions,
+    Marks,
 }
 
 #[derive(Default)]
@@ -22,6 +27,23 @@ pub struct WorkbenchUi {
     preview: Option<Entity<ModelSurface>>,
     name: String,
     details: Details,
+    marks_root: Option<PathBuf>,
+    book: Option<Book>,
+    marks_issue: Option<String>,
+    marking: bool,
+    pending: Option<raster::Anchor>,
+    focused_pin: Option<u64>,
+}
+
+impl WorkbenchUi {
+    fn target(&self) -> Option<Target> {
+        let p = self.inspection.as_ref()?;
+        Some(Target {
+            source: p.source_sha256.clone(),
+            geometry: p.geometry_sha256.clone(),
+            frame: p.sampled.as_ref().map(|p| (p.action_index, p.frame)),
+        })
+    }
 }
 
 impl Studio {
@@ -92,6 +114,7 @@ impl Studio {
                         s.workbench_ui.source = Some(opened);
                         s.workbench_ui.details = Details::Objects;
                         s.status = None;
+                        s.reload_workbench_marks(cx);
                     }
                     Err(e) => {
                         s.status = Some(if s.workbench_ui.inspection.is_some() {
@@ -170,6 +193,7 @@ impl Studio {
                         s.workbench_ui.preview = Some(cx.new(|_| ModelSurface::new(model, view)));
                         s.workbench_ui.inspection = Some(inspection);
                         s.status = None;
+                        s.reload_workbench_marks(cx);
                     }
                     Err(e) => s.status = Some(format!("{e} Previous preview unchanged.")),
                 }
@@ -177,6 +201,163 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    pub fn reset_workbench_for_project(&mut self) {
+        if let Some(old) = self.workbench_ui.preview.take() {
+            self.retired = Some(old);
+        }
+        self.workbench_ui = Default::default();
+    }
+
+    fn reload_workbench_marks(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.workbench_ui;
+        ui.marks_root = self.catalog_root.clone();
+        ui.pending = None;
+        ui.marking = false;
+        ui.focused_pin = None;
+        ui.marks_issue = None;
+        ui.book = None;
+        if let Some(root) = ui.marks_root.as_ref() {
+            match Book::load(root) {
+                Ok(book) => ui.book = Some(book),
+                Err(e) => ui.marks_issue = Some(e),
+            }
+        }
+        self.sync_workbench_pins(cx);
+    }
+
+    fn sync_workbench_pins(&self, cx: &mut Context<Self>) {
+        let ui = &self.workbench_ui;
+        let (Some(target), Some(surface)) = (ui.target(), ui.preview.as_ref()) else {
+            return;
+        };
+        let mut pins: Vec<_> = ui
+            .book
+            .as_ref()
+            .map(|b| {
+                b.matching(&target)
+                    .map(|p| (p.anchor, ui.focused_pin == Some(p.id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(anchor) = ui.pending {
+            pins.push((anchor, true));
+        }
+        surface.update(cx, |p, cx| p.set_pins(pins, cx));
+    }
+
+    fn toggle_workbench_mark(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.workbench_ui;
+        if ui.book.is_none()
+            || ui.marks_root != self.catalog_root
+            || self.import_busy
+            || self.chat.busy()
+        {
+            return;
+        }
+        ui.marking = !ui.marking;
+        ui.pending = None;
+        ui.details = Details::Marks;
+        self.status = None;
+        self.entry = None;
+        self.sync_workbench_pins(cx);
+        cx.notify();
+    }
+
+    fn pick_workbench_mark(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let ui = &mut self.workbench_ui;
+        if !ui.marking
+            || ui.marks_root != self.catalog_root
+            || ui.book.is_none()
+            || self.entry.is_some()
+            || self.import_busy
+            || self.chat.busy()
+        {
+            return;
+        }
+        let Some(surface) = &ui.preview else { return };
+        match surface.read(cx).pick_at(e.position) {
+            Ok(Some(anchor)) => {
+                ui.pending = Some(anchor);
+                ui.focused_pin = None;
+                ui.marks_issue = None;
+                self.show_path(PathAction::WorkbenchMark, cx);
+                self.sync_workbench_pins(cx);
+            }
+            Ok(None) => {
+                // Keep the viewport geometry fixed; a top banner would move the model under the mouse.
+                ui.marks_issue =
+                    Some("Click a visible part of the model, not the background.".into());
+            }
+            Err(e) => ui.marks_issue = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_pending_workbench_mark(&mut self, cx: &mut Context<Self>) {
+        self.workbench_ui.pending = None;
+        self.workbench_ui.marks_issue = None;
+        self.sync_workbench_pins(cx);
+    }
+
+    pub fn save_workbench_mark(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let ui = &mut self.workbench_ui;
+        let (Some(root), Some(target), Some(book), Some(anchor), Some(surface)) = (
+            &ui.marks_root,
+            ui.target(),
+            &ui.book,
+            ui.pending,
+            &ui.preview,
+        ) else {
+            return;
+        };
+        if self.catalog_root.as_ref() != Some(root) || !surface.read(cx).accepts_pin(anchor) {
+            return;
+        }
+        match book.add(root, target, anchor, text) {
+            Ok(book) => {
+                ui.book = Some(book);
+                ui.pending = None;
+                ui.marking = false;
+                ui.marks_issue = None;
+            }
+            Err(e) => {
+                ui.marks_issue = Some(e);
+                self.show_path(PathAction::WorkbenchMark, cx);
+                if let Some(entry) = &mut self.entry {
+                    entry.value = text.to_owned();
+                }
+            }
+        }
+        self.sync_workbench_pins(cx);
+        cx.notify();
+    }
+
+    fn remove_workbench_mark(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let ui = &mut self.workbench_ui;
+        let (Some(root), Some(book), Some(target)) = (&ui.marks_root, &ui.book, ui.target()) else {
+            return;
+        };
+        if self.catalog_root.as_ref() != Some(root) {
+            return;
+        }
+        match book.remove(root, &target, id) {
+            Ok(book) => {
+                ui.book = Some(book);
+                ui.focused_pin = None;
+                ui.marks_issue = None;
+            }
+            Err(e) => ui.marks_issue = Some(e),
+        }
+        self.sync_workbench_pins(cx);
+        cx.notify();
     }
 
     pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
@@ -211,6 +392,19 @@ impl Studio {
                     surface.update(cx, |p, cx| p.set_view(guide(yaw, pitch), false, cx));
                 }
             }));
+        }
+        if ui.marks_root.is_some() && ui.book.is_some() {
+            views = views.child(button(
+                "mark-surface",
+                if ui.marking {
+                    "Cancel mark"
+                } else {
+                    "Mark defect"
+                },
+                ui.marking,
+                cx,
+                |s, cx| s.toggle_workbench_mark(cx),
+            ));
         }
         let mut pose_tools = div().flex().flex_wrap().gap_1();
         if let Some(sample) = &proof.sampled {
@@ -263,9 +457,17 @@ impl Studio {
             .child(views)
             .children(proof.sampled.is_some().then_some(pose_tools))
             .children((proof.sampled.is_some() && proof.preflight.driver_lists_disabled > 0).then(|| small("Drivers are disabled. Driver-based pose correctives are not included.")))
-            .child(div().flex_1().min_h_0().child(surface.clone()))
+            .child(div().flex_1().min_h_0().child(surface.clone())
+                .on_mouse_down(MouseButton::Left, cx.listener(|s,e,_w,cx| s.pick_workbench_mark(e,cx))))
             .child(small("Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."));
 
+        let target = ui.target();
+        let marks: Vec<_> = ui
+            .book
+            .as_ref()
+            .zip(target.as_ref())
+            .map(|(book, target)| book.matching(target).collect())
+            .unwrap_or_default();
         let mut tabs = div().flex().flex_wrap().gap_1();
         for (mode, caption) in [
             (Details::Objects, format!("Objects {}", proof.object_count)),
@@ -275,12 +477,14 @@ impl Studio {
             ),
             (Details::Bones, format!("Bones {}", proof.bone_count)),
             (Details::Actions, format!("Actions {}", proof.action_count)),
+            (Details::Marks, format!("Marks {}", marks.len())),
         ] {
             let id = match mode {
                 Details::Objects => "objects",
                 Details::Materials => "materials",
                 Details::Bones => "bones",
                 Details::Actions => "actions",
+                Details::Marks => "marks",
             };
             tabs = tabs.child(button(id, caption, ui.details == mode, cx, move |s, cx| {
                 s.workbench_ui.details = mode;
@@ -375,6 +579,57 @@ impl Studio {
                     ));
                 }
                 proof.action_count
+            }
+            Details::Marks => {
+                let info = if ui.marks_root.is_none() {
+                    "Open a project to save marks."
+                } else if ui.marking {
+                    "Click the surface to place a mark. Hidden surfaces cannot be selected."
+                } else {
+                    "Marks are local to this exact source and pose."
+                };
+                rows = rows.child(small(info));
+                if let Some(issue) = &ui.marks_issue {
+                    rows = rows.child(small(issue.clone()));
+                }
+                for m in &marks {
+                    let id = m.id;
+                    let coord = m.anchor.world;
+                    rows = rows.child(
+                        row(
+                            m.text.clone(),
+                            format!(
+                                "Surface · {:.3}, {:.3}, {:.3}",
+                                coord[0], coord[1], coord[2]
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(button(
+                                    ("focus-mark", id),
+                                    "Highlight",
+                                    ui.focused_pin == Some(id),
+                                    cx,
+                                    move |s, cx| {
+                                        s.workbench_ui.focused_pin = Some(id);
+                                        s.sync_workbench_pins(cx);
+                                        cx.notify();
+                                    },
+                                ))
+                                .child(button(
+                                    ("remove-mark", id),
+                                    "Remove",
+                                    false,
+                                    cx,
+                                    move |s, cx| s.remove_workbench_mark(id, cx),
+                                )),
+                        ),
+                    );
+                }
+                marks.len()
             }
         };
         if total == 0 {

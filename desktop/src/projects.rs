@@ -121,7 +121,7 @@ fn rel(path: &Path) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && !part.ends_with(['.', ' ']))
 }
 
-fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
+pub(crate) fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
     if !rel(path) {
         return Err("Invalid relative project path.".into());
     }
@@ -140,7 +140,7 @@ fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
     Err("Empty project path.".into())
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let m = fs::symlink_metadata(path).map_err(err)?;
     if !ordinary(&m) || !m.is_file() || m.len() > INDEX_BYTES {
         return Err(format!("Invalid or oversized manifest: {}", path.display()));
@@ -161,7 +161,7 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
-fn write_json(root: &Path, name: &str, data: &impl Serialize, new: bool) -> Result<()> {
+pub(crate) fn write_json(root: &Path, name: &str, data: &impl Serialize, new: bool) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(data).map_err(err)?;
     if bytes.len() as u64 > INDEX_BYTES {
         return Err("Manifest too large.".into());
@@ -180,7 +180,7 @@ fn write_json(root: &Path, name: &str, data: &impl Serialize, new: bool) -> Resu
     Ok(())
 }
 
-fn lease(root: &Path, name: &str) -> Result<File> {
+pub(crate) fn lease(root: &Path, name: &str) -> Result<File> {
     if checked(root, Path::new(name))?.is_some_and(|m| !m.is_file()) {
         return Err("Project lock is not a regular file.".into());
     }
@@ -574,7 +574,8 @@ fn allowed_payload(path: &Path) -> bool {
             | "plan.json"
             | "unity-reports.json"
             | "private-notebook.json"
-            | "gallery.json",
+            | "gallery.json"
+            | crate::workbench_marks::INDEX,
         ] => true,
         ["unity-report-media", file] => [".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webp"]
             .iter()
@@ -694,11 +695,16 @@ fn plan(root: &Path) -> Result<Plan> {
     ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
-    for file in ["plan.json", "private-notebook.json"] {
+    for file in [
+        "plan.json",
+        "private-notebook.json",
+        crate::workbench_marks::INDEX,
+    ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     crate::plan::Board::load(root)?;
     crate::notebook::validate(root).map_err(err)?;
+    crate::workbench_marks::Book::load(root)?;
     for folder in ["unity-report-media", "gallery-media"] {
         safe_storage_dir(root, &root.join(folder))?;
     }
@@ -983,6 +989,24 @@ mod tests {
             .unwrap()
             .import(&project.root, None, &[image], Some("North Gate"), None)
             .unwrap();
+        crate::workbench_marks::Book::load(&project.root)
+            .unwrap()
+            .add(
+                &project.root,
+                crate::workbench_marks::Target {
+                    source: "a".repeat(64),
+                    geometry: "b".repeat(64),
+                    frame: None,
+                },
+                crate::raster::Anchor {
+                    primitive: 0,
+                    triangle: 0,
+                    barycentric: [1.0, 0.0, 0.0],
+                    world: [0.0; 3],
+                },
+                "Local surface proof",
+            )
+            .unwrap();
         let snapshot = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snapshot).unwrap();
         for file in [
@@ -990,6 +1014,7 @@ mod tests {
             "private-notebook.json",
             "gallery.json",
             "unity-reports.json",
+            crate::workbench_marks::INDEX,
         ] {
             assert_eq!(
                 fs::read(project.root.join(file)).unwrap(),
