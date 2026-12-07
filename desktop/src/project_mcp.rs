@@ -401,6 +401,9 @@ impl Scope {
                         "textureSlots":route.texture_targets().map(|t|t.len()),
                         "textureCandidate":route.texture_candidate().map(|c|json!({"modelSha256":c.model.sha256,
                            "auditSha256":c.report.sha256,"replacedMap":c.target.is_some(),"approved":route.completed>13})),
+                        "weightCandidate":route.weight_candidate().map(|w|json!({"modelSha256":w.model.sha256,
+                           "auditSha256":w.report.sha256,"changedVertices":w.changed_vertices,"maxInfluences":w.after_max,
+                           "approved":route.completed>14,"deformationQualityVerified":false})),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });

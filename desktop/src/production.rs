@@ -12,10 +12,11 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 14;
+pub const IMPLEMENTED: usize = 15;
 mod assembly;
 mod polish;
 mod rig;
+mod weights;
 pub use assembly::FitTransform;
 mod groups;
 
@@ -54,7 +55,11 @@ pub const STEPS: [(&str, &str, &str); 16] = [
         "Repair textures",
         "Local Blender / manual PNG",
     ),
-    ("weight-cleanup", "Clean weights", "Codex"),
+    (
+        "weight-cleanup",
+        "Clean weights",
+        "Local Blender / manual review",
+    ),
     ("finish", "Verify and export", "You"),
 ];
 
@@ -228,6 +233,8 @@ pub struct Route {
     rig: rig::RigState,
     #[serde(default)]
     polish: polish::PolishState,
+    #[serde(default)]
+    weights: weights::WeightState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -242,6 +249,7 @@ impl Default for Route {
             assembly: assembly::AssemblyState::default(),
             rig: rig::RigState::default(),
             polish: polish::PolishState::default(),
+            weights: weights::WeightState::default(),
         }
     }
 }
@@ -365,6 +373,7 @@ impl Route {
         self.validate_assembly()?;
         self.validate_rig()?;
         self.validate_polish()?;
+        self.validate_weights()?;
         let expected = self.stage_slots(8);
         if self
             .items
@@ -442,6 +451,7 @@ impl Route {
             || r.assembly_artifacts().next().is_some()
             || r.rig_artifacts().next().is_some()
             || r.polish_artifacts().next().is_some()
+            || r.weight_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
         }
@@ -453,6 +463,7 @@ impl Route {
             .chain(r.assembly_artifacts())
             .chain(r.rig_artifacts())
             .chain(r.polish_artifacts())
+            .chain(r.weight_artifacts())
         {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
@@ -635,6 +646,7 @@ impl Route {
             9 => self.verify_fitted(dir)?,
             12 => self.verify_returned(dir)?,
             13 => self.verify_texture(dir)?,
+            14 => self.verify_weights(dir)?,
             8 => {
                 return Err(
                     "Create the Tripo texture packages after reviewing the front/back pairs."
@@ -669,6 +681,7 @@ impl Route {
         next.reopen_groups(phase);
         next.reopen_rig(phase);
         next.reopen_polish(phase);
+        next.reopen_weights(phase);
         if phase < 9 {
             next.invalidate_assembly();
         }

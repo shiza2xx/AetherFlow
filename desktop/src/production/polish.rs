@@ -84,7 +84,7 @@ impl TextureCandidate {
         .chain(self.png.iter())
     }
 }
-fn request(work: &Path, mode: &str, v: &Value) -> R<Value> {
+pub(super) fn polish_request(work: &Path, script: &str, mode: &str, v: &Value) -> R<Value> {
     let path = work.join(format!("{mode}.json"));
     let report = work.join(format!("{mode}-report.json"));
     let mut v = v.clone();
@@ -101,7 +101,7 @@ fn request(work: &Path, mode: &str, v: &Value) -> R<Value> {
         "--python-exit-code",
         "2",
         "--python",
-        "stage14_texture.py",
+        script,
         "--",
     ]
     .map(std::ffi::OsStr::new)
@@ -117,13 +117,11 @@ fn request(work: &Path, mode: &str, v: &Value) -> R<Value> {
         Ok(v) => v,
         Err(e) => {
             status?;
-            return Err(format!(
-                "Texture operation did not return verification: {e}"
-            ));
+            return Err(format!("Polish operation did not return verification: {e}"));
         }
     };
     if let Some(e) = proof["error"].as_str() {
-        return Err(format!("Texture operation rejected: {e}"));
+        return Err(format!("Polish operation rejected: {e}"));
     }
     status?;
     if proof["format"] != 1
@@ -135,11 +133,11 @@ fn request(work: &Path, mode: &str, v: &Value) -> R<Value> {
             .and_then(|v| v.split_whitespace().next())
             .is_some_and(ok_version)
     {
-        return Err("Texture tool response did not match the live job.".into());
+        return Err("Polish tool response did not match the live job.".into());
     }
     Ok(proof)
 }
-fn setup(work: &Path) -> R<()> {
+pub(super) fn setup_polish(work: &Path) -> R<()> {
     blender_version(work)?;
     for (name, content) in [
         ("stage14_texture.py", TEXTURE),
@@ -302,11 +300,12 @@ impl Route {
             .tempdir()
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
-        setup(&work)?;
+        setup_polish(&work)?;
         let input = work.join("input.blend");
         copy_checked(&source.path(dir), &input, source)?;
-        let response = request(
+        let response = polish_request(
             &work,
+            "stage14_texture.py",
             "scan",
             &json!({"input":input,"inputHash":source.sha256}),
         )?;
@@ -344,7 +343,7 @@ impl Route {
             .tempdir()
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
-        setup(&work)?;
+        setup_polish(&work)?;
         let input = work.join("approved-rig.blend");
         copy_checked(&source.path(dir), &input, source)?;
         let mut req = json!({"input":input,"inputHash":source.sha256});
@@ -369,7 +368,7 @@ impl Route {
             req["png"] = json!(capture);
             req["pngHash"] = json!(png.sha256);
             req["output"] = json!(model);
-            let proof = request(&work, "apply", &req)?;
+            let proof = polish_request(&work, "stage14_texture.py", "apply", &req)?;
             let sha = text(&proof, "outputHash")?;
             if !valid_digest(sha) || sha == source.sha256 || proof["target"] != json!(target) {
                 return Err("Texture replacement did not produce the requested candidate.".into());
@@ -383,7 +382,7 @@ impl Route {
         }
         let preview_path = work.join("outputs").join("texture-preview.glb");
         req["preview"] = json!(preview_path);
-        let audit = request(&work, "audit", &req)?;
+        let audit = polish_request(&work, "stage14_texture.py", "audit", &req)?;
         if audit["outputHash"] != req["outputHash"]
             || audit["selected"] != req["target"]
             || audit["mapSha256"] != req["pngHash"]

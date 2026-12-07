@@ -34,7 +34,7 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
-## Native character production, stages 1–14
+## Native character production, stages 1–15
 
 The sixteen legacy keys are retained in the native **Production route**.
 Steps 1–7 cover source references, color views and grayscale depth maps,
@@ -74,8 +74,12 @@ standalone Base Color or tangent Normal map, or an audited keep-original
 decision. A separate reopen audit checks the exact packed image, the other
 materials and geometry/UV/skin/action preservation. Before and after use
 separate rest-pose previews and human acceptance. Mask painting and
-procedural or shared-slot repair are not native here. Steps 15–16 remain
-gated; legacy Blender write MCPs are not exposed.
+procedural or shared-slot repair are not native here. Step 15 audits an
+unchanged four-influence-compliant source or produces a distinct capped
+candidate. Independent reopening verifies every expected row and all
+unrelated mesh, PBR, rig and animation data. Approval is manual and the
+preview is rest-pose only. The final engine export (step 16) remains gated;
+legacy Blender write MCPs are not exposed.
 
 ## Remaining dependencies
 
@@ -179,7 +183,7 @@ count as ports of old tool names.
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Not yet |
-| `guided_workflow_get` | Native endpoint: first fourteen guided stages |
+| `guided_workflow_get` | Native endpoint: first fifteen guided stages |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |
 | `guided_candidate_restore` | Not yet |

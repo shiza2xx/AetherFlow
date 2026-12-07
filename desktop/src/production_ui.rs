@@ -18,6 +18,7 @@ pub struct ProductionUi {
     assembly_view: Option<bool>,
     rig_view: bool,
     texture_view: Option<bool>,
+    weights_view: bool,
     confirm: bool,
     group: usize,
     overview: usize,
@@ -40,6 +41,9 @@ enum Job {
     RepairTexture(Option<(usize, PathBuf)>),
     PreviewTexture(bool),
     ExportTexture(PathBuf),
+    CleanupWeights(bool),
+    PreviewWeights,
+    ExportWeights(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
@@ -52,6 +56,7 @@ enum Output {
     AssemblyPreview(bool, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
+    WeightsPreview(Box<glb::Scene>),
 }
 
 impl Studio {
@@ -84,6 +89,7 @@ impl Studio {
             self.production_ui.assembly_view = None;
             self.production_ui.rig_view = false;
             self.production_ui.texture_view = None;
+            self.production_ui.weights_view = false;
             self.production_ui.confirm = false;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
@@ -180,6 +186,20 @@ impl Studio {
                 }
                 Job::ExportTexture(path) => initial.export_texture_evidence(&root,&path).map(|p|
                     Output::State(initial,format!("Texture BLEND, audit and preview copies saved: {}",p.display()))),
+                Job::CleanupWeights(cap) => initial.cleanup_weights(&root,cap).map(|state|{
+                    let c=state.weight_candidate().unwrap();
+                    let note=if cap {format!("{} over-limit vertices were normalized; all other rows matched exactly.",c.changed_vertices)}
+                       else {"Existing weights passed the independent four-influence audit. No rows were edited.".into()};
+                    Output::State(state,note)
+                }),
+                Job::PreviewWeights => {
+                    let file=&initial.weight_candidate().ok_or("No audited weight candidate.")?.preview;
+                    let scene=glb::load_reusing(&file.path(&root),None)?;
+                    if !file.matches(&scene.bytes) {return Err("Saved weight preview checksum mismatch.".into());}
+                    Ok(Output::WeightsPreview(Box::new(scene)))
+                }
+                Job::ExportWeights(path) => initial.export_weight_evidence(&root,&path).map(|p|
+                    Output::State(initial,format!("BLEND and weight audit saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -242,6 +262,7 @@ impl Studio {
                             s.production_ui.assembly_view = None;
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
+                            s.production_ui.weights_view = false;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
                             }
@@ -302,6 +323,19 @@ impl Studio {
                         s.production_ui.assembly_view = None;
                         s.production_ui.review = None;
                         s.production_ui.preview = Some(cx.new(|_| ModelSurface::new(scene, view)));
+                    }
+                    Ok(Output::WeightsPreview(scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.review = None;
+                        s.production_ui.assembly_view = None;
+                        s.production_ui.rig_view = false;
+                        s.production_ui.texture_view = None;
+                        s.production_ui.weights_view = true;
+                        s.production_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
                     Err(e) => s.production_ui.note = Some(e),
                 }
@@ -401,6 +435,9 @@ impl Studio {
             cx,
         )
     }
+    pub fn production_weights_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.production_job(Job::ExportWeights(path), cx);
+    }
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -461,6 +498,7 @@ impl Studio {
         self.production_ui.assembly_view = None;
         self.production_ui.rig_view = false;
         self.production_ui.texture_view = None;
+        self.production_ui.weights_view = false;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -575,6 +613,8 @@ impl Studio {
             stage_view = stage_view.child(self.returned_rig_stage(active, cx));
         } else if phase == 13 {
             stage_view = stage_view.child(self.texture_repair_stage(active, cx));
+        } else if phase == 14 {
+            stage_view = stage_view.child(self.weight_cleanup_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -678,7 +718,7 @@ impl Studio {
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
         let can_advance = active
-            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13)
+            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14)
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
@@ -696,6 +736,12 @@ impl Studio {
             && phase == 13
             && ui.route.texture_candidate().is_some()
             && ui.texture_view == Some(true)
+            && ui.preview.is_some()
+            && !self.import_busy;
+        let weights_review_ready = active
+            && phase == 14
+            && ui.route.weight_candidate().is_some()
+            && ui.weights_view
             && ui.preview.is_some()
             && !self.import_busy;
         div()
@@ -742,7 +788,8 @@ impl Studio {
                     || texture_ready
                     || fit_review_ready
                     || rig_review_ready
-                    || texture_review_ready)
+                    || texture_review_ready
+                    || weights_review_ready)
                     .then(|| {
                         div()
                             .flex()
@@ -832,6 +879,26 @@ impl Studio {
                                         "Confirm this texture decision"
                                     } else {
                                         "Approve texture candidate"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Advance, cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                            .children(weights_review_ready.then(|| {
+                                button(
+                                    "approve-weight-candidate",
+                                    if ui.confirm {
+                                        "Confirm this weight decision"
+                                    } else {
+                                        "Approve weight candidate"
                                     },
                                     true,
                                     cx,
@@ -1396,6 +1463,67 @@ impl Studio {
                 }
                 view = view.child(row);
             }
+        }
+        view
+    }
+    fn weight_cleanup_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
+            .child(small("Four-influence target. Keep the highest weights only on over-limit vertices, normalize those rows, and verify all other vertices, materials, UVs and bones remained unchanged."));
+        if let Some(original) = ui.route.returned_rig() {
+            view = view.child(small(format!(
+                "Input maximum: {} bone influences · {} bound vertices",
+                original.max_influences, original.weighted_vertices
+            )));
+            if active {
+                let cap = original.max_influences > 4;
+                view = view.child(div().flex().flex_wrap().gap_2().child(button(
+                    "make-weight-candidate",
+                    if cap {
+                        "Create four-influence candidate"
+                    } else {
+                        "Audit weights without edits"
+                    },
+                    true,
+                    cx,
+                    move |s, cx| s.production_job(Job::CleanupWeights(cap), cx),
+                )));
+            }
+        }
+        let Some(w) = ui.route.weight_candidate() else {
+            return view.child(small("No weight decision yet."));
+        };
+        view=view.child(panel().p_3().gap_2()
+            .child(title(if ui.route.completed>14 {"Approved weights"} else {"Audited weight candidate"}))
+            .child(small(format!("Maximum {} → {} · {} of {} vertices edited",w.before_max,w.after_max,w.changed_vertices,w.vertices)))
+            .child(small("Reopened audit verified exact rows and unchanged mesh, materials, skeleton and actions. Rest-pose preview does not certify deformation quality."))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("show-weights-preview","Preview rest pose",ui.weights_view,cx,|s,cx|s.production_job(Job::PreviewWeights,cx)))
+                .child(button("export-weights-evidence","Export BLEND + weight audit",false,cx,
+                   |s,cx|s.show_path(PathAction::ProductionWeightsEvidence,cx)))));
+        if ui.weights_view
+            && let Some(surface) = &ui.preview
+        {
+            let mut cameras = div().flex().flex_wrap().gap_2();
+            for (id, label, yaw) in [
+                ("weights-front", "Front", 0.),
+                ("weights-left", "Left", -std::f32::consts::FRAC_PI_2),
+                ("weights-right", "Right", std::f32::consts::FRAC_PI_2),
+                ("weights-back", "Back", std::f32::consts::PI),
+            ] {
+                cameras = cameras.child(button(id, label, false, cx, move |s, cx| {
+                    if let Some(surface) = &s.production_ui.preview {
+                        surface.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                    }
+                }));
+            }
+            view = view.child(
+                panel()
+                    .p_2()
+                    .gap_2()
+                    .child(cameras)
+                    .child(div().h(px(350.)).bg(rgb(0x171717)).child(surface.clone())),
+            );
         }
         view
     }

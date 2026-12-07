@@ -108,6 +108,7 @@ enum PathAction {
     ProductionRigEvidence,
     ProductionTexture(usize),
     ProductionTextureEvidence,
+    ProductionWeightsEvidence,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -825,6 +826,7 @@ impl Studio {
             PathAction::ProductionRigEvidence => "Choose rig evidence destination folder",
             PathAction::ProductionTexture(_) => "Replace the selected texture with a PNG",
             PathAction::ProductionTextureEvidence => "Choose texture evidence destination folder",
+            PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -855,7 +857,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1012,6 +1014,7 @@ impl Studio {
                 self.production_texture_path(Some(index), path, cx)
             }
             PathAction::ProductionTextureEvidence => self.production_texture_path(None, path, cx),
+            PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),

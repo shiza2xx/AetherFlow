@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Blender 5.3 with working background rendering"]
-    fn blender_round_trip_repairs_textures_without_changing_rig() {
+    fn blender_round_trip_repairs_textures_and_caps_only_over_limit_weights() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let lib = crate::projects::Library::at(base.join("app"));
@@ -1304,8 +1304,70 @@ mod tests {
             updated.texture_candidate().unwrap().before_preview.sha256,
             first.preview.sha256
         );
-        let ready = updated.advance(&dir, &src).unwrap();
-        assert_eq!(ready.completed, 14);
+        let texture_ready = updated.advance(&dir, &src).unwrap();
+        assert_eq!(texture_ready.completed, 14);
+        assert!(texture_ready.advance(&dir, &src).is_err());
+        assert!(
+            texture_ready.cleanup_weights(&dir, true).is_err(),
+            "an already compliant skin does not need edits"
+        );
+        let keep = texture_ready.cleanup_weights(&dir, false).unwrap();
+        let k = keep.weight_candidate().unwrap();
+        assert_eq!(k.changed_vertices, 0);
+        assert_eq!(
+            k.model.sha256,
+            texture_ready.texture_candidate().unwrap().model.sha256
+        );
+        let compliant = keep.advance(&dir, &src).unwrap();
+        assert_eq!(compliant.completed, 15);
+
+        let multi = base.join("multi-rig");
+        fs::create_dir(&multi).unwrap();
+        let mut args = static_args.to_vec();
+        args.extend([source_file.as_os_str(), multi.as_os_str(), "multi".as_ref()]);
+        run_blender(
+            &base,
+            &args,
+            "multibone-fixture.log",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let earlier = compliant.reopen(&dir, 12).unwrap();
+        assert!(earlier.weight_candidate().is_none());
+        let return_multi = earlier
+            .receive_rig(&dir, &multi.join("offline-rig-return.fbx"))
+            .unwrap();
+        assert_eq!(return_multi.returned_rig().unwrap().max_influences, 6);
+        let accepted = return_multi.advance(&dir, &src).unwrap();
+        let tex = accepted
+            .repair_texture(&dir, None)
+            .unwrap()
+            .advance(&dir, &src)
+            .unwrap();
+        assert!(
+            tex.cleanup_weights(&dir, false).is_err(),
+            "The keep path must not bypass the four-influence limit."
+        );
+        assert_eq!(Route::open(&dir).unwrap(), tex);
+        let capped = tex.cleanup_weights(&dir, true).unwrap();
+        let c = capped.weight_candidate().unwrap();
+        assert_eq!((c.before_max, c.after_max), (6, 4));
+        assert_eq!(c.changed_vertices, 4);
+        assert_eq!(c.vertices, 12);
+        assert_ne!(
+            c.model.sha256,
+            tex.texture_candidate().unwrap().model.sha256
+        );
+        let evidence = capped.export_weight_evidence(&dir, &base).unwrap();
+        let proof = json_read(&evidence.join("weight-audit.json"), 1 << 20).unwrap();
+        assert_eq!(proof["choice"], "cap");
+        assert_eq!(proof["changedVertices"], 4);
+        assert_eq!(proof["untouchedRowsPreserved"], true);
+        assert_eq!(proof["exactWeightRowsVerified"], true);
+        assert_eq!(proof["nonWeightStatePreserved"], true);
+        assert_eq!(proof["deformationQualityVerified"], false);
+        let ready = capped.advance(&dir, &src).unwrap();
+        assert_eq!(ready.completed, 15);
         assert!(!dir.join("review.json").exists());
 
         let snap = lib.backup(&project, None).unwrap();
@@ -1325,6 +1387,12 @@ mod tests {
         assert!(reopened.rig_handoff_receipt().is_none());
         assert!(reopened.returned_rig().is_none());
         assert!(reopened.texture_candidate().is_none());
+        assert!(reopened.weight_candidate().is_none());
+        assert!(
+            reopened
+                .weight_artifacts()
+                .any(|a| a.original == "weight-audit.json")
+        );
         assert!(!reopened.polish_artifacts().collect::<Vec<_>>().is_empty());
         assert!(
             reopened
