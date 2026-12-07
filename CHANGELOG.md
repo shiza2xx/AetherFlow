@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added a read-only 2D preview of exact packed Base Color and Tangent Normal bindings, with source and image hash revalidation and bounded PNG/JPEG decoding.
+
 - Added read-only packed BLEND material evidence with exact Base Color and Tangent Normal image digests, separate per-mesh sampling/tangent UVs, and visible mismatch or unsupported states.
 
 - Added local Planner task packets scoped to a verified Workbench source and pose, with just that task's live notes, three PNGs, HTML and checksums. No model or external session is included.

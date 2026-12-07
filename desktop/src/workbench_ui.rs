@@ -5,7 +5,8 @@ use crate::{
     workbench_marks::{Book, Target},
 };
 use gpui::{
-    Context, Div, Entity, MouseButton, MouseDownEvent, PathPromptOptions, div, prelude::*, px, rgb,
+    Context, Div, Entity, MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, RenderImage,
+    div, img, prelude::*, px, rgb,
 };
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
@@ -27,6 +28,23 @@ struct Motion {
     blend: Option<workbench::MotionProof>,
 }
 
+struct MapSelection {
+    request: workbench::MapRequest,
+    source: PathBuf,
+    target: Target,
+    project: Option<PathBuf>,
+}
+
+struct MapPixels {
+    image: Arc<RenderImage>,
+    thumbnail: Option<(u32, u32)>,
+}
+
+struct MapView {
+    selection: Arc<MapSelection>,
+    result: Option<Result<MapPixels, String>>,
+}
+
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
@@ -45,6 +63,9 @@ pub struct WorkbenchUi {
     packet_task: Option<crate::workbench_packet::TaskScope>,
     motion: Option<Motion>,
     parked_preview: Option<Entity<ModelSurface>>,
+    map_view: Option<MapView>,
+    map_running: bool,
+    retired_map_images: Vec<Arc<RenderImage>>,
 }
 
 impl WorkbenchUi {
@@ -59,6 +80,161 @@ impl WorkbenchUi {
 }
 
 impl Studio {
+    pub(crate) fn close_workbench_map(&mut self) {
+        let ui = &mut self.workbench_ui;
+        if let Some(Ok(pixels)) = ui.map_view.take().and_then(|view| view.result) {
+            ui.retired_map_images.push(pixels.image);
+        }
+    }
+
+    pub(crate) fn release_workbench_map_images(&mut self, window: &mut gpui::Window) {
+        for image in self.workbench_ui.retired_map_images.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
+
+    fn select_workbench_map(&mut self, material: usize, binding: usize, cx: &mut Context<Self>) {
+        let ui = &self.workbench_ui;
+        if self.page != Page::Workbench
+            || ui.details != Details::Materials
+            || self.import_busy
+            || self.chat.busy()
+            || ui.motion.is_some()
+        {
+            return;
+        }
+        let (Some(proof), Some(source), Some(target)) = (&ui.inspection, &ui.source, ui.target())
+        else {
+            return;
+        };
+        let Some(request) = workbench::MapRequest::from_inspection(proof, material, binding) else {
+            return;
+        };
+        let source = source.clone();
+        self.close_workbench_map();
+        self.workbench_ui.map_view = Some(MapView {
+            selection: Arc::new(MapSelection {
+                request,
+                source,
+                target,
+                project: self.catalog_root.clone(),
+            }),
+            result: None,
+        });
+        self.start_workbench_map(cx);
+        cx.notify();
+    }
+
+    fn start_workbench_map(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.workbench_ui;
+        let Some(view) = &ui.map_view else { return };
+        if ui.map_running || view.result.is_some() {
+            return;
+        }
+        ui.map_running = true;
+        let selection = view.selection.clone();
+        let job = selection.clone();
+        let task = cx.background_executor().spawn(async move {
+            workbench::preview_map(&job.source, &job.request).map(|p: workbench::MapPreview| {
+                let mut pixels = p.pixels;
+                let thumbnail = p.downsampled.then(|| pixels.dimensions());
+                // GPUI's direct RenderImage path expects BGRA bytes.
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                MapPixels {
+                    image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                    thumbnail,
+                }
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let ui = &mut s.workbench_ui;
+                ui.map_running = false;
+                if let Some(view) = &mut ui.map_view
+                    && Arc::ptr_eq(&view.selection, &selection)
+                {
+                    view.result = Some(result);
+                }
+                // A superseded or closed job can never supply pixels to the
+                // current selection. Run only the newest still-open request.
+                s.start_workbench_map(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn workbench_map_panel(&self, view: &MapView, cx: &mut Context<Self>) -> Div {
+        let req = &view.selection.request;
+        let base = panel()
+            .p_3()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(title("Packed map preview"))
+                    .child(button(
+                        "close-packed-map",
+                        "Back to model",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.close_workbench_map();
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(small(format!(
+                "{} / {} / {}",
+                req.material,
+                req.channel_label(),
+                req.image
+            )))
+            .child(small(format!(
+                "Original {}×{} · {} · SHA-256 {}",
+                req.width,
+                req.height,
+                req.color_space,
+                &req.payload_sha256[..12]
+            )))
+            .child(small(
+                "Decoded image pixels only. No UVs, shading or Blender color management.",
+            ));
+        match &view.result {
+            None => base.child(small("Rechecking original source and selected packed map…")),
+            Some(Err(message)) => base.child(small(format!("Map not opened: {message}"))),
+            Some(Ok(p)) => base
+                .child(small(match p.thumbnail {
+                    Some((w, h)) => format!("Downsampled preview: {w}×{h} (8-bit display)"),
+                    None => "Original resolution (8-bit display; fits the pane)".into(),
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .bg(rgb(0x161616))
+                        .overflow_hidden()
+                        .child(
+                            img(p.image.clone())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                ),
+        }
+    }
+
     fn choose_workbench_source(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -91,6 +267,7 @@ impl Studio {
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
             return;
         }
+        self.close_workbench_map();
         if path
             .extension()
             .and_then(|e| e.to_str())
@@ -190,6 +367,7 @@ impl Studio {
         }
         let path = path.clone();
         let hash = proof.source_sha256.clone();
+        self.close_workbench_map();
         self.import_busy = true;
         self.status = Some(format!("Sampling frame {frame} from the inspected source…"));
         cx.notify();
@@ -229,7 +407,12 @@ impl Studio {
         if let Some(old) = self.workbench_ui.preview.take() {
             self.retired = Some(old);
         }
-        self.workbench_ui = Default::default();
+        self.close_workbench_map();
+        self.workbench_ui = WorkbenchUi {
+            map_running: self.workbench_ui.map_running,
+            retired_map_images: std::mem::take(&mut self.workbench_ui.retired_map_images),
+            ..Default::default()
+        };
     }
 
     fn reload_workbench_marks(&mut self, cx: &mut Context<Self>) {
@@ -689,6 +872,7 @@ impl Studio {
         let path = path.clone();
         let origin = surface.clone();
         let action = proof.actions[index].name.clone();
+        self.close_workbench_map();
         self.import_busy = true;
         self.status = Some(format!("Preparing a temporary playback copy of {action}…"));
         cx.notify();
@@ -1065,7 +1249,7 @@ impl Studio {
                 )
             })
             .unwrap_or_else(|| "rest pose".into());
-        let viewer=panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
+        let model_panel = panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
             .child(small(format!("{} visible meshes · {} triangles · {pose_label}",proof.visible_meshes,proof.triangles)))
             .children(proof.neutral_preview.then(|| small("Neutral preview: this renderer cannot sample the model’s additional UV set. The Materials inspector still reads the original packed bindings.")))
@@ -1080,6 +1264,18 @@ impl Studio {
                 "Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."
             }));
 
+        let viewer = ui
+            .map_view
+            .as_ref()
+            .filter(|view| {
+                ui.details == Details::Materials
+                    && !self.import_busy
+                    && ui.source.as_ref() == Some(&view.selection.source)
+                    && self.catalog_root == view.selection.project
+                    && ui.target().as_ref() == Some(&view.selection.target)
+            })
+            .map(|view| self.workbench_map_panel(view, cx))
+            .unwrap_or(model_panel);
         let target = ui.target();
         let marks: Vec<_> = ui
             .book
@@ -1106,6 +1302,9 @@ impl Studio {
                 Details::Marks => "marks",
             };
             tabs = tabs.child(button(id, caption, ui.details == mode, cx, move |s, cx| {
+                if mode != Details::Materials {
+                    s.close_workbench_map();
+                }
                 s.workbench_ui.details = mode;
                 cx.notify();
             }));
@@ -1199,6 +1398,18 @@ impl Studio {
                                         ))
                                     },
                                 ));
+                        }
+                        if !self.import_busy
+                            && !self.chat.busy()
+                            && workbench::MapRequest::from_inspection(proof, i, j).is_some()
+                        {
+                            info = info.child(button(
+                                ("open-packed-map", i * 2 + j),
+                                "View packed map",
+                                false,
+                                cx,
+                                move |s, cx| s.select_workbench_map(i, j, cx),
+                            ));
                         }
                         for uv in &b.uv {
                             let sample = uv.sampling.as_deref().unwrap_or("unresolved");

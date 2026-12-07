@@ -1254,6 +1254,7 @@ impl Studio {
         }
         if self.page == Page::Workbench && page != Page::Workbench {
             self.clear_workbench_packet_task();
+            self.close_workbench_map();
         }
         if self.page == Page::Tasks && page != Page::Tasks {
             self.clear_workbench_task_draft();
@@ -2098,6 +2099,7 @@ impl Studio {
 }
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.release_workbench_map_images(window);
         if let Some(old) = self.retired.take() {
             old.read(cx).clear_gpu_cache(window);
         }

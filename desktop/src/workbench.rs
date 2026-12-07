@@ -5,6 +5,9 @@ use crate::{
     projects::{ordinary, stream},
 };
 use serde::Deserialize;
+
+mod map_preview;
+pub use map_preview::{MapPreview, MapRequest, preview_map};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -79,7 +82,7 @@ pub struct MaterialRow {
     pub binding_note: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MapRole {
     BaseColor,
@@ -275,6 +278,10 @@ fn copy_source(path: &Path, work: &Path) -> R<(u64, String)> {
 }
 
 fn run(work: &Path, hash: &str) -> R<()> {
+    run_script(work, hash, "preview.py")
+}
+
+fn run_script(work: &Path, hash: &str, script: &str) -> R<()> {
     let exe = match std::env::var_os("AETHERFLOW_BLENDER") {
         Some(exe) if Path::new(&exe).is_absolute() => exe,
         Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
@@ -294,7 +301,7 @@ fn run(work: &Path, hash: &str) -> R<()> {
             "--python-exit-code",
             "2",
             "--python",
-            "preview.py",
+            script,
             "--",
             hash,
         ])

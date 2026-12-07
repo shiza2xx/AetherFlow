@@ -314,6 +314,17 @@ and resolves sampling and tangent UVs separately for each used mesh.
 It flags a mismatch, unsupported node graph, ambiguous UV or unused slot
 without claiming that the binding caused a visual defect. No texture is
 written or unpacked, and Stage 14 retains its independent replacement filter.
+
+**Materials → View packed map** opens the selected direct Base Color or
+Tangent Normal as a 2D image, including bindings with unresolved or
+mismatched UVs. The separate job rechecks the inspected BLEND SHA-256,
+closed preflight, exact material/channel/node and packed-byte SHA-256,
+then decodes only PNG/JPEG within byte and pixel limits. The panel names the
+source map, gives its original dimensions and color space, and marks a
+downsampled 8-bit display. It does not evaluate UVs, shading or Blender
+color management. A replaced same-name source requires reinspection.
+Closing the panel or changing the context discards its pending result.
+No original, Review slot, project file or external texture is written.
 If the exported pose references a UV set beyond the viewer's UV0 support,
 the preview shows neutral geometry with an explicit notice while the inspector
 still reports the source bindings. Exported review HTML also labels this case.

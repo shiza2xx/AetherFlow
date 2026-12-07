@@ -52,28 +52,33 @@ def ready_link(slot):
     return link if link.is_valid and not link.is_muted and not link.from_node.mute else None
 
 
+def channel_node(shader, role):
+    """Resolve the same direct, active channel for evidence and pixel preview."""
+    name = {"base-color": "Base Color", "normal": "Normal"}[role]
+    slot = shader.inputs.get(name)
+    if not slot or not slot.is_linked:
+        return None, None, "No linked map"
+    link = ready_link(slot)
+    normal = tangent_map(link) if role == "normal" and link else None
+    if role == "normal":
+        link = ready_link(normal.inputs.get("Color")) if normal else None
+        if not link:
+            return None, None, "Normal input is not a direct Tangent Normal Map"
+    node = color_image(link) if link else None
+    return (node, normal, None) if node else (None, None, "Not a direct Image Texture Color link")
+
+
 def material_channels(material, users, get_image, label):
     shader = surface_shader(material)
     if not shader or shader.mute:
         return [], "No unambiguous active Principled Surface"
     channels = []
-    for role, name in (("base-color", "Base Color"), ("normal", "Normal")):
+    for role in ("base-color", "normal"):
         row = {"channel": role}
         channels.append(row)
-        slot = shader.inputs.get(name)
-        if not slot or not slot.is_linked:
-            row.update(status="none", note="No linked map")
-            continue
-        link = ready_link(slot)
-        normal = tangent_map(link) if role == "normal" and link else None
-        if role == "normal":
-            if not normal or not ready_link(normal.inputs.get("Color")):
-                row.update(status="unsupported", note="Normal input is not a direct Tangent Normal Map")
-                continue
-            link = ready_link(normal.inputs.get("Color"))
-        node = color_image(link) if link else None
-        if not node:
-            row.update(status="unsupported", note="Not a direct Image Texture Color link")
+        node, normal, issue = channel_node(shader, role)
+        if issue:
+            row.update(status="none" if issue == "No linked map" else "unsupported", note=issue)
             continue
         row["node"] = label(node.name)
         if not node.image:
