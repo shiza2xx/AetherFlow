@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod asset_job_queries;
 mod asset_jobs;
 mod asset_layout;
 mod asset_layout_ui;

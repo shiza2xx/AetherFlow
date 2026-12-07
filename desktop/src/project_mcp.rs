@@ -92,6 +92,35 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"id":{"type":"string"}}), &["id"]),
         ),
         tool(
+            "asset_job_list",
+            "Find saved native manual Prop jobs in the explicit project. Results are paginated metadata, not legacy composite/prop-set workflows.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
+                "query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":100},
+                "offset":{"type":"integer","minimum":0}}),
+                &["projectId"],
+            ),
+        ),
+        tool(
+            "asset_job_get",
+            "Read a native manual Prop job by exact project, card and job IDs; returns stored slots and possible UI actions. Does not read model or reference bytes.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
+                &["projectId", "assetId", "id"],
+            ),
+        ),
+        tool(
+            "asset_job_validate",
+            "Verify exact stored image, preview and populated Review slot hashes for a native manual Prop job. Checks local data only; never opens an app or runs an asset job.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
+                &["projectId", "assetId", "id"],
+            ),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -424,6 +453,33 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "asset_job_list" | "asset_job_get" | "asset_job_validate" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                return if name == "asset_job_list" {
+                    let (query, offset, limit) = page(args)?;
+                    if limit > 100 {
+                        return Err("limit must be 1–100 for manual jobs.".into());
+                    }
+                    crate::asset_job_queries::list(
+                        &self.root,
+                        &self.id,
+                        str_arg(args, "assetId")?,
+                        &query,
+                        offset,
+                        limit,
+                    )
+                } else {
+                    crate::asset_job_queries::get(
+                        &self.root,
+                        &self.id,
+                        required(args, "assetId")?,
+                        required(args, "id")?,
+                        name == "asset_job_validate",
+                    )
+                };
+            }
             "viewer_inspect" => {
                 if required(args, "projectId")? != self.id {
                     return Err("The requested project does not match this session.".into());

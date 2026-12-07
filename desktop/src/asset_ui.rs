@@ -1087,14 +1087,7 @@ impl Studio {
                     })),
             );
         }
-        let matches_job = |r: &crate::workspace::Revision| {
-            r.prop_return.as_ref().is_some_and(|o| {
-                o.asset_id == a.id
-                    && o.job_id == job.id
-                    && o.source_sha256 == job.reference.image.sha256
-                    && o.baseline_sha256 == job.baseline_sha256
-            })
-        };
+        let matches_job = |r: &crate::workspace::Revision| job.matches_revision(&a.id, r);
         if state.candidate.as_ref().is_some_and(matches_job) {
             section = section
                 .child(small("Candidate linked to this job. Awaiting your review."))

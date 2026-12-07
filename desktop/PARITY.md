@@ -65,6 +65,19 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
+### Native manual Prop jobs over MCP
+
+The three asset-job reads return contract `native_manual_prop_v1`, not the
+Electron job/item graph. Use `asset_job_list(projectId, assetId?, query?,
+offset?, limit?)` to discover exact card and job IDs. Then
+`asset_job_get(projectId, assetId, id)` returns saved review metadata and
+possible UI actions; it does not read media or GLB bytes.
+`asset_job_validate(projectId, assetId, id)` additionally verifies the
+original, preview, and all populated Review slots by SHA-256. It separates
+integrity from readiness (e.g. a valid Candidate still needs review), and
+suppresses suggested actions when files do not match. These calls do not
+accept file paths, change review, or run the manual workflow for the user.
+
 ## Native character production, stages 1–16
 
 The sixteen legacy keys are retained in the native **Production route**.
@@ -380,7 +393,7 @@ count as ports of old tool names.
 | `unity_report_list` | Native endpoint (see scope below) |
 | `asset_job_return_map` | Not yet |
 | `asset_job_return_submit` | Not yet |
-| `asset_job_validate` | Not yet |
+| `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Not yet |
 | `asset_job_surface_run` | Not yet |
@@ -392,8 +405,8 @@ count as ports of old tool names.
 | `asset_job_shared_import` | Not yet |
 | `asset_job_shared_submit` | Not yet |
 | `asset_job_create` | Not yet |
-| `asset_job_list` | Not yet |
-| `asset_job_get` | Not yet |
+| `asset_job_list` | Native read-only search of saved manual Prop jobs (not composite/prop-set) |
+| `asset_job_get` | Native exact job and Review slot metadata, no file verification |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Not yet |
 | `asset_job_submit_outputs` | Not yet |

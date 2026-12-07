@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped MCP list, metadata and checksum/readiness queries for saved native manual Prop jobs. The tools do not write data or launch production and do not implement legacy composite/prop-set jobs.
+
 - Added explicit local GLB returns for manual prop jobs. Validated static models become separate Candidates with the project/card/job/source/baseline binding in the review manifest. Existing Candidate, Current and Previous are never replaced automatically.
 
 - Added local manual prop jobs tied to an existing Prop card, an exact Gallery image and the target Current revision. Reopen jobs from the card and export a checksum-verified source image and identity manifest without running generation or touching model review.

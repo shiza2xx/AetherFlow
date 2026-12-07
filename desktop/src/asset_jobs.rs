@@ -48,6 +48,15 @@ impl Job {
             && valid_digest(&self.baseline_sha256)
     }
 
+    pub(crate) fn matches_revision(&self, asset_id: &str, revision: &workspace::Revision) -> bool {
+        revision.prop_return.as_ref().is_some_and(|o| {
+            o.asset_id == asset_id
+                && o.job_id == self.id
+                && o.source_sha256 == self.reference.image.sha256
+                && o.baseline_sha256 == self.baseline_sha256
+        })
+    }
+
     pub(crate) fn create(
         root: &Path,
         title: &str,
@@ -120,17 +129,27 @@ pub(crate) fn verify_target_bytes(root: &Path, asset: &str, digest: &str) -> Res
 
 pub(crate) fn check_reference(root: &Path, reference: &AssetReference) -> Result<(), String> {
     for (index, (file, expected)) in reference.backup_files(root).into_iter().enumerate() {
-        let path = file.strip_prefix(root).map_err(|e| e.to_string())?;
-        let f = projects::open_regular_member(root, path)?;
-        let len = f.metadata().map_err(|e| e.to_string())?.len();
-        let limit = if index == 0 {
-            MAX_ORIGINAL
-        } else {
-            8 * 1024 * 1024
-        };
-        if len == 0 || len > limit || projects::stream(f, std::io::sink(), len)?.1 != expected {
-            return Err("The job reference no longer matches its saved checksum.".into());
-        }
+        check_reference_member(root, &file, expected, index == 0)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_reference_member(
+    root: &Path,
+    file: &Path,
+    expected: &str,
+    original: bool,
+) -> Result<(), String> {
+    let path = file.strip_prefix(root).map_err(|e| e.to_string())?;
+    let f = projects::open_regular_member(root, path)?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let limit = if original {
+        MAX_ORIGINAL
+    } else {
+        8 * 1024 * 1024
+    };
+    if len == 0 || len > limit || projects::stream(f, std::io::sink(), len)?.1 != expected {
+        return Err("The job reference no longer matches its saved checksum.".into());
     }
     Ok(())
 }
