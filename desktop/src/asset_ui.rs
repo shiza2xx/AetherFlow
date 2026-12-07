@@ -159,7 +159,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Select GLB, binary FBX or OBJ files to queue".into()),
+            prompt: Some("Select GLB, binary FBX, OBJ or ZIP files to queue".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
@@ -188,7 +188,7 @@ impl Studio {
         let result = (|| {
             if paths.is_empty() || paths.len() + self.asset_batch_queue.len() > MAX_BATCH {
                 return Err(format!(
-                    "Queue 1–{MAX_BATCH} GLB, binary FBX or OBJ files at a time."
+                    "Queue 1–{MAX_BATCH} GLB, binary FBX, OBJ or ZIP files at a time."
                 ));
             }
             let kind = self.asset_filter.unwrap_or_default();
@@ -686,7 +686,7 @@ impl Studio {
         if shown.is_empty() {
             rows = rows.child(panel().p_4().gap_2().child(small(
                 if self.assets.entries.is_empty() {
-                    "Import a GLB, binary FBX or OBJ to add your first prop or modular asset."
+                    "Import a GLB, binary FBX, OBJ or ZIP to add your first prop or modular asset."
                 } else {
                     "No assets match this filter."
                 },
@@ -1341,6 +1341,9 @@ impl Studio {
         }
         if let Some(origin) = &a.obj_import {
             detail = detail.child(small(format!("Original OBJ: {}", origin.original)));
+        }
+        if let Some(origin) = &a.zip_import {
+            detail = detail.child(small(format!("Original ZIP entry: {}", origin.entry)));
         }
         if self.asset_workflow_open {
             for (name, complete) in [

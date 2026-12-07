@@ -97,19 +97,88 @@ impl ObjImport {
             .join(format!("{}.glb", self.model_sha256))
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ZipImport {
+    pub entry: String,
+    pub archive_sha256: String,
+    pub archive_bytes: u64,
+    pub member_sha256: String,
+    pub member_bytes: u64,
+    pub model_sha256: String,
+    pub model_bytes: u64,
+}
+
+impl ZipImport {
+    fn valid(&self) -> bool {
+        (22..=crate::production::ASSET_ZIP_BYTES).contains(&self.archive_bytes)
+            && (1..=384 * 1024 * 1024).contains(&self.model_bytes)
+            && [
+                &self.archive_sha256,
+                &self.member_sha256,
+                &self.model_sha256,
+            ]
+            .iter()
+            .all(|sha| valid_digest(sha))
+            && match crate::production::asset_zip_model_format(&self.entry) {
+                Some("FBX") => {
+                    (40..=crate::production::STATIC_FBX_BYTES).contains(&self.member_bytes)
+                }
+                Some("GLB") => {
+                    self.member_bytes == self.model_bytes
+                        && self.member_bytes <= crate::production::ASSET_ZIP_BYTES
+                        && self.member_sha256 == self.model_sha256
+                }
+                _ => false,
+            }
+    }
+
+    pub fn archive_path(&self, card: &Path) -> PathBuf {
+        card.join(SOURCES)
+            .join(format!("{}.zip", self.archive_sha256))
+    }
+
+    pub fn fbx_path(&self, card: &Path) -> Option<PathBuf> {
+        (crate::production::asset_zip_model_format(&self.entry) == Some("FBX")).then(|| {
+            card.join(SOURCES)
+                .join(format!("{}.fbx", self.member_sha256))
+        })
+    }
+
+    pub fn model_path(&self, card: &Path) -> PathBuf {
+        card.join("objects")
+            .join(format!("{}.glb", self.model_sha256))
+    }
+}
+
+fn save_source(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .map_err(|e| e.to_string())
+}
+
 enum SourceSnapshot {
     Fbx(crate::production::FbxSourceSnapshot),
     Obj(crate::production::ObjSourceSnapshot),
+    Zip(crate::production::AssetZipSnapshot),
 }
 enum SourceCheck {
     Fbx(crate::production::FbxSourceSnapshot),
     Obj(String, crate::production::ObjSourceCheck),
+    Zip(String, crate::production::AssetZipCheck),
 }
 impl SourceCheck {
     fn check(&self) -> Result<(), String> {
         let (original, result) = match self {
             Self::Fbx(s) => (&s.original.original, s.check_source()),
             Self::Obj(name, s) => (name, s.check()),
+            Self::Zip(name, s) => (name, s.check()),
         };
         result.map_err(|e| format!("{original}: {e} Nothing was imported."))
     }
@@ -126,6 +195,8 @@ pub struct Asset {
     pub(crate) fbx_import: Option<FbxImport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) obj_import: Option<ObjImport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) zip_import: Option<ZipImport>,
     approved: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gallery_references: Vec<AssetReference>,
@@ -168,14 +239,12 @@ impl PendingAsset {
     pub fn from_path(path: PathBuf, kind: Kind) -> Result<Self, String> {
         if !path.is_absolute()
             || !path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                ["glb", "fbx", "obj"]
+                ["glb", "fbx", "obj", "zip"]
                     .iter()
                     .any(|ext| e.eq_ignore_ascii_case(ext))
             })
         {
-            return Err(
-                "Choose absolute paths to self-contained GLB, binary FBX or OBJ files.".into(),
-            );
+            return Err("Choose absolute paths to GLB, binary FBX, OBJ or ZIP files.".into());
         }
         let name: String = path
             .file_stem()
@@ -274,7 +343,16 @@ impl Catalog {
                     || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.fbx_import.as_ref().is_some_and(|origin| !origin.valid())
                     || a.obj_import.as_ref().is_some_and(|origin| !origin.valid())
-                    || a.fbx_import.is_some() && a.obj_import.is_some()
+                    || a.zip_import.as_ref().is_some_and(|origin| !origin.valid())
+                    || [
+                        a.fbx_import.is_some(),
+                        a.obj_import.is_some(),
+                        a.zip_import.is_some(),
+                    ]
+                    .into_iter()
+                    .filter(|x| *x)
+                    .count()
+                        > 1
                     || a.approved.as_ref().is_some_and(|id| !valid_digest(id))
                     || a.prop_jobs.len() > crate::asset_jobs::MAX_JOBS
                     || {
@@ -420,6 +498,7 @@ impl Catalog {
             import_batch: None,
             fbx_import: None,
             obj_import: None,
+            zip_import: None,
             approved: None,
             gallery_references: Vec::new(),
             prop_jobs: Vec::new(),
@@ -491,6 +570,14 @@ impl Catalog {
                     let model = source.scene()?;
                     total += source.encoded_size();
                     (model, Some(SourceSnapshot::Obj(source)))
+                } else if entry.has_extension("zip") {
+                    let (source, model) = crate::production::AssetZipSnapshot::from_path(
+                        &entry.path,
+                        MAX_BATCH_BYTES - total,
+                    )?;
+                    total += source.bytes().len() as u64
+                        + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64);
+                    (model, Some(SourceSnapshot::Zip(source)))
                 } else {
                     let m = fs::symlink_metadata(&entry.path).map_err(|e| e.to_string())?;
                     if !m.is_file() || !crate::projects::ordinary(&m) {
@@ -537,6 +624,7 @@ impl Catalog {
                 let sources = dir.path().join(SOURCES);
                 let mut fbx_import = None;
                 let mut obj_import = None;
+                let mut zip_import = None;
                 if snapshot.is_some() {
                     fs::create_dir(&sources).map_err(|e| e.to_string())?;
                 }
@@ -587,10 +675,34 @@ impl Catalog {
                         ));
                         obj_import = Some(origin);
                     }
+                    Some(SourceSnapshot::Zip(source)) => {
+                        let origin = ZipImport {
+                            entry: source.entry.clone(),
+                            archive_sha256: source.archive_sha256.clone(),
+                            archive_bytes: source.bytes().len() as u64,
+                            member_sha256: source.member_sha256.clone(),
+                            member_bytes: source.member_bytes,
+                            model_sha256: current.id().into(),
+                            model_bytes: model.bytes.len() as u64,
+                        };
+                        if !origin.valid() {
+                            return Err("Invalid asset ZIP provenance.".into());
+                        }
+                        save_source(&origin.archive_path(dir.path()), source.bytes())?;
+                        if let Some(raw) = source.fbx.as_ref() {
+                            save_source(
+                                &origin.fbx_path(dir.path()).ok_or("Missing FBX entry.")?,
+                                raw,
+                            )?;
+                        }
+                        sources_checks
+                            .push(SourceCheck::Zip(entry.name.clone(), source.into_check()));
+                        zip_import = Some(origin);
+                    }
                     None => (),
                 }
                 #[cfg(unix)]
-                if fbx_import.is_some() || obj_import.is_some() {
+                if fbx_import.is_some() || obj_import.is_some() || zip_import.is_some() {
                     File::open(&sources)
                         .and_then(|f| f.sync_all())
                         .map_err(|e| e.to_string())?;
@@ -599,10 +711,10 @@ impl Catalog {
                 File::open(dir.path())
                     .and_then(|f| f.sync_all())
                     .map_err(|e| e.to_string())?;
-                Ok((id, dir, review, fbx_import, obj_import))
+                Ok((id, dir, review, fbx_import, obj_import, zip_import))
             })()
             .map_err(|e: String| format!("{name}: {e} Nothing was imported."))?;
-            let (id, dir, review, fbx_import, obj_import) = file;
+            let (id, dir, review, fbx_import, obj_import, zip_import) = file;
             if entries.len() > 1 && batch.is_none() {
                 batch = Some(id.clone());
             }
@@ -616,6 +728,7 @@ impl Catalog {
                 import_batch: batch.clone(),
                 fbx_import,
                 obj_import,
+                zip_import,
                 approved: None,
                 gallery_references: Vec::new(),
                 prop_jobs: Vec::new(),
@@ -987,6 +1100,171 @@ bar"
                 0
             );
         }
+    }
+
+    fn make_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        futures_lite::future::block_on(async {
+            let mut writer = async_zip::base::write::ZipFileWriter::new(Vec::new());
+            for (name, bytes) in files {
+                writer
+                    .write_entry_whole(
+                        async_zip::ZipEntryBuilder::new(
+                            (*name).into(),
+                            async_zip::Compression::Stored,
+                        ),
+                        bytes,
+                    )
+                    .await
+                    .unwrap();
+            }
+            writer.close().await.unwrap()
+        })
+    }
+
+    #[test]
+    fn asset_zip_single_model_and_crc_failures_are_atomic() {
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Assets ZIP checks").unwrap();
+        let valid = input(t.path(), "direct.glb", &triangle(1.), Kind::Modular);
+        let glb = triangle(2.);
+        let crc_zip = make_zip(&[("model.glb", &glb), ("License.txt", b"UNIQUE-LICENSE")]);
+        let mut bad_crc = crc_zip.clone();
+        let offset = bad_crc
+            .windows(b"UNIQUE-LICENSE".len())
+            .position(|v| v == b"UNIQUE-LICENSE")
+            .unwrap();
+        bad_crc[offset] ^= 1;
+        let mut bad_glb_crc = crc_zip.clone();
+        let offset = bad_glb_crc.windows(4).position(|v| v == b"glTF").unwrap();
+        bad_glb_crc[offset] ^= 1;
+        for (bytes, why) in [
+            (make_zip(&[("A.glb", &glb), ("empty.OBJ", b"")]), "found 2"),
+            (
+                make_zip(&[("Models/model.obj", b"v 0 0 0")]),
+                "OBJ inside ZIP",
+            ),
+            (make_zip(&[("../outside.GLb", &glb)]), "unsafe"),
+            (make_zip(&[("License.txt", b"hello")]), "found 0"),
+            (make_zip(&[("Empty.glb", b"")]), "empty"),
+            (make_zip(&[("Bad.glb", b"bad")]), "self-contained GLB"),
+            (b"not a zip".to_vec(), "archive limit"),
+            (bad_crc, "CRC"),
+            (bad_glb_crc, "CRC"),
+        ] {
+            let pending = input(t.path(), "choice.zip", &bytes, Kind::Prop);
+            let error = Catalog::default()
+                .import_batch(&project.root, &[valid.clone(), pending])
+                .unwrap_err();
+            assert!(
+                error.contains(why) && error.contains("Nothing was imported."),
+                "{error}"
+            );
+            assert_eq!(Catalog::open(&project.root).unwrap(), Catalog::default());
+            assert_eq!(
+                fs::read_dir(project.root.join("assets")).unwrap().count(),
+                0
+            );
+        }
+        let bytes = make_zip(&[
+            ("Models/Exact Name.GLB", &glb),
+            ("docs/", b""),
+            ("docs/License.txt", b"ok"),
+        ]);
+        let zipped = input(t.path(), "good.zip", &bytes, Kind::Prop);
+        let (catalog, _) = Catalog::default()
+            .import_batch(&project.root, &[valid, zipped])
+            .unwrap();
+        let card = &catalog.entries[1];
+        let origin = card.zip_import.as_ref().unwrap();
+        assert_eq!(origin.entry, "Models/Exact Name.GLB");
+        assert_eq!(origin.member_sha256, origin.model_sha256);
+        assert!(origin.fbx_path(&card.path(&project.root)).is_none());
+        assert_eq!(
+            fs::read(origin.archive_path(&card.path(&project.root))).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            fs::read(origin.model_path(&card.path(&project.root))).unwrap(),
+            glb
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires Blender 5.3 and real embedded FBX and GLB fixtures"]
+    fn real_asset_zip_retains_exact_archives_and_members_on_restore() {
+        use crate::projects::Project;
+        let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_QA_ASSET_ZIP").unwrap());
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Actual ZIP packages").unwrap();
+        let root = project.root.clone();
+        let files = ["Lantern pack.zip", "Arch pack.zip"]
+            .map(|file| PendingAsset::from_path(fixture.join(file), Kind::Modular).unwrap());
+        let (catalog, reviews) = Catalog::default().import_batch(&root, &files).unwrap();
+        let a = &catalog.entries[0];
+        let b = &catalog.entries[1];
+        let first = a.zip_import.as_ref().unwrap();
+        let second = b.zip_import.as_ref().unwrap();
+        assert_eq!(first.entry, "Asset/Mesh/Lantern model.FBX");
+        assert_eq!(second.entry, "Model Files/Ruined Arch.glb");
+        assert_eq!(
+            glb::load(&first.model_path(&a.path(&root)))
+                .unwrap()
+                .triangles,
+            1748
+        );
+        assert_eq!(
+            glb::load(&first.model_path(&a.path(&root)))
+                .unwrap()
+                .images
+                .len(),
+            2
+        );
+        for (card, origin) in [(a, first), (b, second)] {
+            let review = &reviews[&card.id];
+            assert_eq!(review.current.as_ref().unwrap().id(), origin.model_sha256);
+            assert!(card.preview_path(&root, &origin.model_sha256).is_file());
+            assert!(!card.export_ready(review));
+        }
+        let (new, _) = reviews[&a.id]
+            .stage(&a.path(&root), "Replacement.glb", &triangle(3.))
+            .unwrap();
+        let newer = new.accept(&a.path(&root)).unwrap();
+        drop(project);
+        let project = Project::open(&root).unwrap();
+        let backup = lib.backup(&project, None).unwrap();
+        let portable = t.path().join("portable");
+        fs::rename(backup, &portable).unwrap();
+        let restored = lib.restore(&portable).unwrap();
+        let restored_catalog = Catalog::open(&restored.root).unwrap();
+        assert_eq!(catalog, restored_catalog);
+        assert_eq!(Review::open(&a.path(&restored.root)).unwrap(), newer);
+        for (i, (card, origin)) in [(a, first), (b, second)].into_iter().enumerate() {
+            let archived = origin.archive_path(&card.path(&restored.root));
+            assert_eq!(
+                fs::read(archived).unwrap(),
+                fs::read(&files[i].path).unwrap()
+            );
+            assert_eq!(
+                fs::read(origin.model_path(&card.path(&restored.root))).unwrap(),
+                fs::read(origin.model_path(&card.path(&root))).unwrap()
+            );
+        }
+        let restored_fbx = first.fbx_path(&a.path(&restored.root)).unwrap();
+        assert_eq!(
+            fs::read(restored_fbx).unwrap(),
+            fs::read(fixture.join("Lantern model.fbx")).unwrap()
+        );
+        assert_eq!(
+            fs::read(second.model_path(&b.path(&restored.root))).unwrap(),
+            fs::read(fixture.join("Ruined Arch.glb")).unwrap()
+        );
+        let archive = first.archive_path(&a.path(&root));
+        let mut raw = fs::read(&archive).unwrap();
+        raw[0] ^= 1;
+        fs::write(archive, raw).unwrap();
+        assert!(lib.backup(&project, None).is_err());
     }
 
     #[test]

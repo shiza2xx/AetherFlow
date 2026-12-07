@@ -481,6 +481,146 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
     Ok(result)
 }
 
+pub(crate) const ASSET_ZIP_BYTES: u64 = MAX_ARCHIVE;
+
+pub(crate) fn asset_zip_model_format(name: &str) -> Option<&'static str> {
+    manual_member_format(name).or_else(|| {
+        (safe_entry(name, false)
+            && Path::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("obj")))
+        .then_some("OBJ")
+    })
+}
+
+pub(crate) struct AssetZipCheck {
+    path: PathBuf,
+    stamp: Metadata,
+}
+
+impl AssetZipCheck {
+    pub fn check(&self) -> R<()> {
+        let after = open_user_file(&self.path)?
+            .metadata()
+            .map_err(|_| "Cannot recheck the selected ZIP.")?;
+        if !same_object(&self.stamp, &after) {
+            return Err("The selected ZIP changed. Choose it again.".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct AssetZipSnapshot {
+    archive: CheckedArchive,
+    pub entry: String,
+    pub archive_sha256: String,
+    pub member_sha256: String,
+    pub member_bytes: u64,
+    pub fbx: Option<Vec<u8>>,
+}
+
+impl AssetZipSnapshot {
+    pub fn from_path(path: &Path, budget: u64) -> R<(Self, glb::Scene)> {
+        let filename = path.file_name().ok_or("Select a local ZIP file.")?;
+        let parent = projects::directory(path.parent().ok_or("Missing ZIP directory.")?)?;
+        let path = parent.join(filename);
+        let file = open_user_file(&path)?;
+        if file.metadata().map_err(|e| e.to_string())?.len() > budget {
+            return Err("The combined imported and derived asset files exceed 1 GiB.".into());
+        }
+        let archive = read_archive(file, path, None)?;
+        let entries = archive.reader.file().entries();
+        let models = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let name = std::str::from_utf8(e.filename().as_bytes()).ok()?;
+                Some((
+                    i,
+                    name,
+                    asset_zip_model_format(name)?,
+                    e.uncompressed_size(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let &[(index, name, format, size)] = models.as_slice() else {
+            return Err(format!(
+                "ZIP must contain exactly one FBX, GLB or OBJ model; found {}.",
+                models.len()
+            ));
+        };
+        if format == "OBJ" {
+            return Err("OBJ inside ZIP is not supported yet. Extract the OBJ with its MTL and textures, then queue the OBJ directly.".into());
+        }
+        if size == 0 {
+            return Err("The model inside this ZIP is empty.".into());
+        }
+        if (archive.reader.data().len() as u64).saturating_add(size) > budget {
+            return Err("The combined imported and derived asset files exceed 1 GiB.".into());
+        }
+        // Check the CRC of ignored members without allocating buffers or ever
+        // writing them to disk. The shared scanner already caps their total.
+        for (i, e) in entries.iter().enumerate().filter(|(i, _)| *i != index) {
+            block_on(async {
+                let mut reader = archive
+                    .reader
+                    .reader_with_entry(i)
+                    .await
+                    .map_err(|_| "Cannot open ZIP member.")?;
+                let count = futures_lite::io::copy(
+                    (&mut reader).take(e.uncompressed_size() + 1),
+                    futures_lite::io::sink(),
+                )
+                .await
+                .map_err(|_| "Cannot decode ZIP member.")?;
+                if count != e.uncompressed_size() || reader.compute_hash() != e.crc32() {
+                    return Err("ZIP member length or CRC does not match.");
+                }
+                Ok(())
+            })?;
+        }
+        let bytes = archive.decompress(index, size, None)?;
+        let member_sha256 = digest(&bytes);
+        let archive_sha256 = digest(archive.reader.data());
+        let label = name.rsplit('/').next().unwrap_or(name);
+        let (scene, fbx) = if format == "FBX" {
+            (
+                super::mesh_fbx::asset_zip_fbx_scene(label, &bytes, &member_sha256)?,
+                Some(bytes),
+            )
+        } else {
+            (
+                glb::parse_staged_bytes(label.into(), bytes)
+                    .map_err(|_| "The ZIP model is not a readable self-contained GLB.")?,
+                None,
+            )
+        };
+        Ok((
+            Self {
+                entry: name.into(),
+                archive_sha256,
+                member_sha256,
+                member_bytes: size,
+                fbx,
+                archive,
+            },
+            scene,
+        ))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.archive.reader.data()
+    }
+
+    pub fn into_check(self) -> AssetZipCheck {
+        AssetZipCheck {
+            path: self.archive.path,
+            stamp: self.archive.stamp,
+        }
+    }
+}
+
 /// User-selected ZIP outside the managed inbox. Keep the exact inspected
 /// buffer while offering an explicit choice; do not extract sidecars.
 pub(crate) struct UserMeshZip {

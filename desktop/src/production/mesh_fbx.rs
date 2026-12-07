@@ -142,6 +142,17 @@ impl FbxSourceSnapshot {
         output.sync_all().map_err(err)
     }
 }
+pub(super) fn asset_zip_fbx_scene(name: &str, bytes: &[u8], sha: &str) -> R<glb::Scene> {
+    check_header(bytes, bytes.len() as u64)?;
+    let temp = scratch()?;
+    let work = temp.path().canonicalize().map_err(err)?;
+    let input = work.join("source.fbx");
+    fs::write(&input, bytes).map_err(err)?;
+    let (mut scene, _) = convert_snapshot(&work, &input, sha)?;
+    scene.name = name.into();
+    Ok(scene)
+}
+
 pub(super) fn prepare_zip_mesh_fbx(name: &str, bytes: Vec<u8>) -> R<PreparedMeshFbx> {
     check_header(&bytes, bytes.len() as u64)?;
     let temp = scratch()?;

@@ -714,7 +714,7 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["assets", id, crate::assets_catalog::SOURCES, file] => {
             named(id, "asset-")
-                && [".fbx", ".obj", ".mtl", ".png", ".jpg"]
+                && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip"]
                     .iter()
                     .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
@@ -868,7 +868,7 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
         let review = Review::open(&a.path(root))?;
-        if a.fbx_import.is_some() || a.obj_import.is_some() {
+        if a.fbx_import.is_some() || a.obj_import.is_some() || a.zip_import.is_some() {
             let dir = a.path(root);
             safe_storage_dir(root, &dir.join(crate::assets_catalog::SOURCES))?;
             let mut add_original = |file: PathBuf, hash: &str, bytes: u64| -> Result<()> {
@@ -898,6 +898,21 @@ fn plan(root: &Path) -> Result<Plan> {
                         &file.sha256,
                         file.bytes,
                     )?;
+                }
+                add_original(
+                    origin.model_path(&dir),
+                    &origin.model_sha256,
+                    origin.model_bytes,
+                )?;
+            }
+            if let Some(origin) = &a.zip_import {
+                add_original(
+                    origin.archive_path(&dir),
+                    &origin.archive_sha256,
+                    origin.archive_bytes,
+                )?;
+                if let Some(fbx) = origin.fbx_path(&dir) {
+                    add_original(fbx, &origin.member_sha256, origin.member_bytes)?;
                 }
                 add_original(
                     origin.model_path(&dir),
