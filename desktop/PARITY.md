@@ -50,6 +50,17 @@ which stays usable until its replacement has passed the acceptance scenarios.
   The process is scoped to the explicit project. The tool list is generated
   exclusively from registered handlers. The separate Review endpoint still
   provides selection, checkout and candidate submission; acceptance stays manual.
+- **Native Review read-only MCP:** `review_list_versions(projectId, id)`
+  returns up to three saved slot bindings, in Current/Candidate/Previous order,
+  from exactly one native asset or character card. Its digests are recorded,
+  not verified. `review_get_manifest(projectId, id, slot, expectedSha256)`
+  streams the managed object's SHA-256 (up to 384 MiB), then rechecks the
+  project, card, slot and file. It returns the verified digest, byte count and
+  recorded GLB format, not a parse/geometry check, paths, or provenance.
+  Only one Previous can be rolled back; an older blob's presence on disk
+  does not grant access. Both calls ignore the active project/card and never
+  change selections or write files. The query requires a connection bound to
+  the explicitly named project.
 - **Unity MCP evidence:** place inputs in that project's
   `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
   report evidence is copied to managed media and backed up. For an external
@@ -457,7 +468,9 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names.
+count as ports of old tool names. The native project endpoint lists 33
+registered tools (including the two native Review queries); the separate
+Review endpoint is not included in that count.
 
 | Electron tool | Rust status |
 |---|---|
@@ -478,8 +491,8 @@ count as ports of old tool names.
 | `task_link` | Native endpoint (see scope below) |
 | `task_update_progress` | Native endpoint (see scope below) |
 | `artifact_register_version` | Not yet |
-| `artifact_list_versions` | Not yet |
-| `artifact_get_manifest` | Not yet |
+| `artifact_list_versions` | Limited native equivalent `review_list_versions`; only live Review bindings, not Electron artifact lineage, searches or pagination |
+| `artifact_get_manifest` | Limited native equivalent `review_get_manifest`; scoped GLB byte verification, not Electron artifact entities, links or dependencies |
 | `operation_begin` | Not yet |
 | `operation_finish` | Not yet |
 | `blender_export` | Not yet |

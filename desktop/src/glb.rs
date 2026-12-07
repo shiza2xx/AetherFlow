@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-const MAX_FILE: u64 = 384 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 384 * 1024 * 1024;
 const MAX_VERTICES: usize = 1_500_000;
 const MAX_TRIANGLES: usize = 750_000;
 const MAX_TEXELS: u64 = 430_000_000;

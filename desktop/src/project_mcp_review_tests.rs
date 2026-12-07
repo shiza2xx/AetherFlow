@@ -1,0 +1,311 @@
+use super::*;
+use crate::workspace::{Review, Slot};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    process::{Command, Stdio},
+};
+
+const CARD: &str = "asset-AABBCC";
+const DECOY: &str = "asset-DDEEFF";
+const CHAR: &str = "character-AABBCC";
+
+fn fixture(root: &Path, id: &str) -> Scope {
+    fs::create_dir_all(root).unwrap();
+    let write = |name: &str, data: J| fs::write(root.join(name), data.to_string()).unwrap();
+    write(
+        "aetherflow-project.json",
+        json!({"format":1,"id":id,"name":"Same title"}),
+    );
+    write(
+        "assets.json",
+        json!({"format":1,"catalog":{"active":DECOY,"entries":[
+            {"id":CARD,"name":"Same title","kind":"modular"},
+            {"id":DECOY,"name":"Same title","kind":"modular"}
+        ]}}),
+    );
+    write(
+        "characters.json",
+        json!({"format":1,"catalog":{"active":CHAR,"entries":[
+            {"id":CHAR,"name":"Same title","stage":"review","references":[],"exported":null}
+        ]}}),
+    );
+    let (root, info) = projects::inspect_project(root).unwrap();
+    Scope { root, id: info.id }
+}
+
+fn object(root: &Path, bytes: &[u8]) -> String {
+    let (state, slot) = Review::open(root)
+        .unwrap()
+        .stage(root, "/never/expose/this/file.glb", bytes)
+        .unwrap();
+    let hash = state.get(slot).unwrap().id().to_owned();
+    hash
+}
+
+fn hashes(root: &Path) -> BTreeMap<PathBuf, Option<String>> {
+    fn walk(root: &Path, folder: &Path, out: &mut BTreeMap<PathBuf, Option<String>>) {
+        for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if kind.is_dir() {
+                out.insert(relative, None);
+                walk(root, &path, out);
+            } else {
+                let value = if kind.is_symlink() {
+                    format!("link:{:?}", fs::read_link(path).unwrap())
+                } else {
+                    let mut sha = Sha256::new();
+                    std::io::copy(&mut fs::File::open(path).unwrap(), &mut sha).unwrap();
+                    format!("{:x}", sha.finalize())
+                };
+                out.insert(relative, Some(value));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn rpc(scope: &Scope, method: &str, params: J) -> J {
+    let input = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})
+    );
+    let out = if let Some(binary) = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
+        let mut child = Command::new(binary)
+            .arg("--project-mcp")
+            .arg(&scope.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let reply = child.wait_with_output().unwrap();
+        assert!(
+            reply.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        reply.stdout
+    } else {
+        let mut out = Vec::new();
+        run(
+            Scope {
+                root: scope.root.clone(),
+                id: scope.id.clone(),
+            },
+            input.as_bytes(),
+            &mut out,
+        )
+        .unwrap();
+        out
+    };
+    let reply: J = serde_json::from_slice(out.split(|&c| c == b'\n').nth(1).unwrap()).unwrap();
+    assert_eq!(reply["id"], 2);
+    reply["result"].clone()
+}
+
+fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
+    let result = rpc(scope, "tools/call", json!({"name":name,"arguments":args}));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("never/expose"), "{text}");
+    assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
+    let payload: J = serde_json::from_str(text).unwrap();
+    assert_eq!(result["isError"], error.is_some(), "{payload}");
+    if let Some(error) = error {
+        assert!(text.contains(error), "{text}");
+    }
+    payload["data"].clone()
+}
+
+#[test]
+fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let a = fixture(&d.path().join("alpha"), "project-ReviewAlphaa");
+    let b = fixture(&d.path().join("beta"), "project-ReviewBetaaa");
+    // Opaque test bytes prove this endpoint does not decode GLBs. For binary
+    // QA the same scenario can use three distinct self-contained model files.
+    let models = ["A", "B", "C"].map(|v| {
+        std::env::var_os(format!("AETHERFLOW_QA_REVIEW_GLB_{v}"))
+            .map(|p| fs::read(p).unwrap())
+            .unwrap_or_else(|| format!("opaque test object {v}").into_bytes())
+    });
+    let target = a.root.join("assets").join(CARD);
+    let foreign = b.root.join("assets").join(CARD);
+    let decoy = a.root.join("assets").join(DECOY);
+    let character = a.root.join("characters").join(CHAR);
+    let first = object(&target, &models[0]);
+    let second = object(&target, &models[1]);
+    let last = object(&foreign, &models[2]);
+    object(&decoy, &models[0]);
+    object(&character, &models[0]);
+    crate::workspace::remember_selection(&target, None).unwrap();
+
+    let list = |scope: &Scope, id: &str| {
+        call(
+            scope,
+            "review_list_versions",
+            json!({"projectId":scope.id,"id":id}),
+            None,
+        )
+    };
+    let query = |p: &Scope, id: &str, slot: &str, sha: &str| json!({"projectId":p.id,"id":id,"slot":slot,"expectedSha256":sha});
+    let exact = |p: &Scope, id: &str, slot: &str, sha: &str, err: Option<&str>| {
+        call(p, "review_get_manifest", query(p, id, slot, sha), err)
+    };
+    let slots = |result: &J| {
+        result["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["slot"].as_str().unwrap().to_owned(),
+                    s["sha256"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let pair = |s: &str, h: &str| (s.to_owned(), h.to_owned());
+    let state = || Review::open(&target).unwrap();
+    let first_file = state().get(Slot::Current).unwrap().path(&target);
+    let b_start = hashes(&b.root);
+    let before = hashes(&a.root);
+
+    let catalog = rpc(&a, "tools/list", json!({}));
+    let items = catalog["tools"].as_array().unwrap();
+    println!("Native project MCP tools: {}", items.len());
+    for name in ["review_list_versions", "review_get_manifest"] {
+        let tool = items.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
+    let current = list(&a, CARD);
+    assert_eq!(current["history"], "currentCandidateAndOnePrevious");
+    assert_eq!(current["byteVerification"], "notChecked");
+    assert_eq!(
+        slots(&current),
+        [pair("current", &first), pair("candidate", &second)]
+    );
+    let verified = exact(&a, CARD, "candidate", &second, None);
+    assert_eq!(
+        verified["object"],
+        json!({
+            "sizeBytes":models[1].len(), "format":"glb", "byteVerification":"sha256Matched"
+        })
+    );
+    assert_eq!(
+        verified["revision"],
+        json!({"slot":"candidate","sha256":second,"name":"Model.glb"})
+    );
+    assert_eq!(
+        list(&a, CHAR)["card"],
+        json!({"id":CHAR,"kind":"character"})
+    );
+    exact(&a, CHAR, "current", &first, None);
+    assert_eq!(hashes(&a.root), before);
+
+    state().accept(&target).unwrap();
+    assert_eq!(object(&target, &models[2]), last);
+    state().accept(&target).unwrap();
+    assert!(first_file.is_file());
+    assert_eq!(fs::read(&first_file).unwrap(), models[0]);
+    let before = hashes(&a.root);
+    assert_eq!(
+        slots(&list(&a, CARD)),
+        [pair("current", &last), pair("previous", &second)]
+    );
+    assert_eq!(slots(&list(&b, CARD)), [pair("current", &last)]);
+    for slot in ["current", "candidate", "previous"] {
+        exact(
+            &a,
+            CARD,
+            slot,
+            &first,
+            Some(if slot == "candidate" {
+                "slot is empty"
+            } else {
+                "does not match"
+            }),
+        );
+    }
+    exact(&a, DECOY, "current", &last, Some("does not match"));
+    exact(&a, "asset-ZZZZZZ", "current", &last, Some("not found"));
+    exact(&a, CARD, "history", &last, Some("Choose current"));
+    exact(&a, CARD, "current", "../file", Some("64-character"));
+    call(
+        &b,
+        "review_get_manifest",
+        query(&a, CARD, "current", &last),
+        Some("project does not match"),
+    );
+    assert_eq!(hashes(&a.root), before);
+    assert_eq!(hashes(&b.root), b_start);
+
+    state().restore(&target).unwrap();
+    let restored = hashes(&a.root);
+    exact(&a, CARD, "current", &last, Some("does not match"));
+    exact(&a, CARD, "current", &second, None);
+    exact(&a, CARD, "previous", &last, None);
+    assert_eq!(hashes(&a.root), restored);
+
+    let file = state().get(Slot::Current).unwrap().path(&target);
+    let mut changed = models[1].clone();
+    changed[0] ^= 0x80; // same length, distinct content
+    fs::write(&file, changed).unwrap();
+    let damaged = hashes(&a.root);
+    assert_eq!(list(&a, CARD)["byteVerification"], "notChecked");
+    exact(
+        &a,
+        CARD,
+        "current",
+        &second,
+        Some("does not match its SHA-256"),
+    );
+    assert_eq!(hashes(&a.root), damaged);
+    #[cfg(unix)]
+    {
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&first_file, &file).unwrap();
+        exact(&a, CARD, "current", &second, Some("regular project file"));
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&first_file, &file).unwrap();
+        exact(&a, CARD, "current", &second, Some("regular project file"));
+        fs::remove_file(&file).unwrap();
+    }
+    fs::write(&file, &models[1]).unwrap();
+    assert_eq!(hashes(&a.root), restored);
+    assert_eq!(hashes(&b.root), b_start);
+    let index = target.join("review.json");
+    let saved = fs::read(&index).unwrap();
+    fs::write(&index, "{\"/never/expose/this/file.glb\":42}").unwrap();
+    let broken = hashes(&a.root);
+    call(
+        &a,
+        "review_list_versions",
+        json!({"projectId":a.id,"id":CARD}),
+        Some("Cannot read the saved Review index"),
+    );
+    exact(
+        &a,
+        CARD,
+        "current",
+        &second,
+        Some("Cannot read the saved Review index"),
+    );
+    assert_eq!(hashes(&a.root), broken);
+    fs::write(index, saved).unwrap();
+    assert_eq!(hashes(&a.root), restored);
+}

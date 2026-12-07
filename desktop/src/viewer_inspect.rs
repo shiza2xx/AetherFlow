@@ -1,12 +1,14 @@
-//! Metadata for an exact, saved review revision. No live viewer command is sent.
+//! Scoped reads of saved Review slots. No live viewer command is sent.
 use crate::{
     assets_catalog, characters, glb, projects,
-    workspace::{Review, Slot},
+    workspace::{Review, Revision, Slot},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fs::Metadata,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -29,10 +31,9 @@ enum Card {
 impl Card {
     fn open(root: &Path, id: &str) -> Result<Self, String> {
         if assets_catalog::valid_id(id) {
-            let catalog = assets_catalog::Catalog::from_stream(projects::open_regular_member(
-                root,
-                Path::new(assets_catalog::INDEX),
-            )?)?;
+            let catalog = projects::open_regular_member(root, Path::new(assets_catalog::INDEX))
+                .and_then(assets_catalog::Catalog::from_stream)
+                .map_err(|_| "Cannot read the saved asset catalog.")?;
             let a = catalog
                 .get(id)
                 .ok_or("Asset card not found in this project.")?;
@@ -42,10 +43,9 @@ impl Card {
                 path: a.path(root),
             })
         } else if characters::valid_id(id) {
-            let catalog = characters::Catalog::from_stream(projects::open_regular_member(
-                root,
-                Path::new(characters::INDEX),
-            )?)?;
+            let catalog = projects::open_regular_member(root, Path::new(characters::INDEX))
+                .and_then(characters::Catalog::from_stream)
+                .map_err(|_| "Cannot read the saved character catalog.")?;
             let c = catalog
                 .get(id)
                 .ok_or("Character card not found in this project.")?;
@@ -84,6 +84,126 @@ pub(crate) fn review(root: &Path, card: &Path) -> Result<Review, String> {
     }
 }
 
+fn is_current_project(root: &Path, project_id: &str) -> bool {
+    projects::inspect_project(root)
+        .is_ok_and(|(active_root, info)| active_root == root && info.id == project_id)
+}
+
+fn recorded(root: &Path, card: &Card) -> Result<Review, String> {
+    review(root, &root.join(card.relative(root)?))
+        .map_err(|_| "Cannot read the saved Review index.".into())
+}
+
+fn card_binding(card: &Card) -> Value {
+    // IDs and the card kind are enough to identify this binding. Do not copy
+    // mutable freeform card labels or unrelated provenance fields.
+    let (id, _, kind) = card.label();
+    json!({"id":id,"kind":kind})
+}
+
+fn revision_metadata(slot: Slot, rev: &Revision) -> Value {
+    let name = if rev.name.contains(['/', '\\', ':']) || matches!(rev.name.as_str(), "." | "..") {
+        "Model.glb"
+    } else {
+        &rev.name
+    };
+    json!({"slot":slot.label(),"sha256":rev.id(),"name":name})
+}
+
+pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<Value, String> {
+    let card = Card::open(root, id)?;
+    let saved = recorded(root, &card)?;
+    if !is_current_project(root, project_id)
+        || Card::open(root, id)? != card
+        || recorded(root, &card)? != saved
+    {
+        return Err("The project, card, or Review slots changed during the read.".into());
+    }
+    let slots: Vec<_> = [Slot::Current, Slot::Candidate, Slot::Previous]
+        .into_iter()
+        .filter_map(|slot| saved.get(slot).map(|rev| revision_metadata(slot, rev)))
+        .collect();
+    Ok(json!({
+        "scope":"savedReviewSlots","projectId":project_id,"card":card_binding(&card),
+        "history":"currentCandidateAndOnePrevious","slots":slots,"byteVerification":"notChecked",
+    }))
+}
+
+fn same_object(before: &Metadata, after: &Metadata) -> bool {
+    #[cfg(unix)]
+    let same_identity = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            before.dev(),
+            before.ino(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) == (after.dev(), after.ino(), after.ctime(), after.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let same_identity = before
+        .created()
+        .is_ok_and(|t| after.created().is_ok_and(|u| t == u));
+    same_identity
+        && before.len() == after.len()
+        && before
+            .modified()
+            .is_ok_and(|t| after.modified().is_ok_and(|u| t == u))
+}
+
+pub(crate) fn get_manifest(
+    root: &Path,
+    project_id: &str,
+    id: &str,
+    slot: Slot,
+    digest: &str,
+) -> Result<Value, String> {
+    if !characters::valid_digest(digest) {
+        return Err("Pass the exact 64-character revision SHA-256.".into());
+    }
+    let card = Card::open(root, id)?;
+    let saved = recorded(root, &card)?;
+    let revision = saved.get(slot).ok_or("That review slot is empty.")?;
+    if revision.id() != digest {
+        return Err("The requested slot does not match this revision SHA-256.".into());
+    }
+    let relative = revision.path(card.relative(root)?);
+    let open = || {
+        projects::open_regular_member(root, &relative)
+            .map_err(|_| "Cannot open the saved Review object as a regular project file.")
+    };
+    let stream = open()?;
+    let old = stream
+        .metadata()
+        .map_err(|_| "Cannot read Review object metadata.")?;
+    if old.len() == 0 || old.len() > glb::MAX_FILE {
+        return Err("Review object size is outside the supported range.".into());
+    }
+    let (bytes, verified) = projects::stream(stream, io::sink(), old.len())
+        .map_err(|_| "Cannot verify the saved Review object bytes.")?;
+    if verified != digest {
+        return Err("The saved Review object does not match its SHA-256.".into());
+    }
+    if !is_current_project(root, project_id)
+        || Card::open(root, id)? != card
+        || recorded(root, &card)?.get(slot) != Some(revision)
+        || !same_object(
+            &old,
+            &open()?
+                .metadata()
+                .map_err(|_| "Cannot recheck Review object metadata.")?,
+        )
+    {
+        return Err("The card, slot, or object changed during verification.".into());
+    }
+
+    Ok(json!({
+        "scope":"savedReviewRevision","projectId":project_id,"card":card_binding(&card),
+        "revision":revision_metadata(slot,revision),
+        "object":{"format":"glb","sizeBytes":bytes,"byteVerification":"sha256Matched"},
+    }))
+}
+
 pub(crate) fn inspect(
     root: &Path,
     project_id: &str,
@@ -107,9 +227,7 @@ pub(crate) fn inspect(
     let rel_model = revision.path(relative);
     let stream = projects::open_regular_member(root, &rel_model)?;
     let scene = glb::load_verified_stream(PathBuf::from(&revision.name), stream, digest)?;
-    let (active_root, active_info) = projects::inspect_project(root)?;
-    if active_root != root
-        || active_info.id != project_id
+    if !is_current_project(root, project_id)
         || Card::open(root, id)? != card
         || review(root, &root.join(relative))?.get(slot) != Some(revision)
     {

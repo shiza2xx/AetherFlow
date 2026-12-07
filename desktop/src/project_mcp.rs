@@ -121,6 +121,26 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "review_list_versions",
+            "List Current, Candidate and up to one Previous saved slot on an exact native card in this project. Digests are recorded values; bytes are not checked. Not a version archive.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"}}),
+                &["projectId", "id"],
+            ),
+        ),
+        tool(
+            "review_get_manifest",
+            "Verify the bytes of one exact native Review slot by project, card, slot and SHA-256. Returns metadata only, without GLB decoding, paths or mutation.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "slot":{"enum":["current","candidate","previous"]},
+                "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId", "id", "slot", "expectedSha256"],
+            ),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -500,6 +520,30 @@ impl Scope {
                 let root = self.root.to_string_lossy();
                 error.replace(root.as_ref(), "<project>")
             });
+        }
+        if matches!(name, "review_list_versions" | "review_get_manifest") {
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            let (real, info) = projects::inspect_project(&self.root)
+                .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
+            if real != self.root || info.id != self.id {
+                return Err("The MCP project has changed. Reconnect.".into());
+            }
+            let id = required(args, "id")?;
+            return if name == "review_list_versions" {
+                crate::viewer_inspect::list_versions(&self.root, &self.id, id)
+            } else {
+                let slot = crate::workspace::Slot::parse(required(args, "slot")?)
+                    .ok_or("Choose current, candidate, or previous.")?;
+                crate::viewer_inspect::get_manifest(
+                    &self.root,
+                    &self.id,
+                    id,
+                    slot,
+                    required(args, "expectedSha256")?,
+                )
+            };
         }
         // Re-check the marker on every call; never route a stale connection to
         // a different project that later appeared at the same path.
@@ -1592,6 +1636,10 @@ mod tests {
         assert!(names.contains(&"unity_report_create"));
         assert!(names.contains(&"unity_report_attach"));
         assert!(names.contains(&"viewer_inspect"));
+        assert!(names.contains(&"review_list_versions"));
+        assert!(names.contains(&"review_get_manifest"));
+        assert!(!names.contains(&"artifact_list_versions"));
+        assert!(!names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
@@ -1622,3 +1670,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "project_mcp_review_tests.rs"]
+mod review_tests;

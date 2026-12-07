@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added read-only project MCP queries for the three saved Review slots and an exact model byte manifest. The manifest checks SHA-256 without decoding the model or returning file paths; older unbound objects remain inaccessible.
+
 - Added source-resolution texture inspection around a saved map note. Bounded crops retain original pixel coordinates and offer exact 1×/2×/3× display.
 
 - Added project-local point notes on exact packed texture maps, with shared image-fit coordinates, checksum revalidation and backup/restore.
