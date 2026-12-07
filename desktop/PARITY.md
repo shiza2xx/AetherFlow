@@ -213,9 +213,21 @@ is exported. The original source and unrelated notes are not copied.
 The export validates its files before publishing and refuses stale
 notes. It does not send anything to a third party.
 
-No real-time playback, FBX frame sampling, Windows run, OBJ Workbench
-route, legacy UV paint/masks, automated texture repair, or new MCP tools
-are claimed.
+A separate **Open BLEND / FBX / GLB** route plays a self-contained
+animated GLB with one scene, one skin, and one clip. It supports STEP
+and LINEAR translation, rotation, and scale channels, with four
+weights per vertex and no morph targets. Play/Pause, ±0.25 s, Reset,
+and fixed camera views use a monotonic clock and reuse the decoded
+materials/textures while evaluating the rig in Rust. This is a bounded
+native CPU preview, not Blender's full animation pipeline. GLB motion
+does not reuse marks from the static or sampled BLEND views. Controlled
+Blender fixture and independent comparison scripts:
+`desktop/tools/fixture_workbench_motion.py` and
+`desktop/tools/verify_workbench_motion.py`.
+
+No direct BLEND/FBX real-time playback, FBX frame sampling, Windows run,
+OBJ Workbench route, legacy UV paint/masks, automated texture repair,
+or new MCP tools are claimed.
 
 ## Remaining dependencies
 

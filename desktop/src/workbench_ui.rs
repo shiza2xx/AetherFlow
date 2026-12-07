@@ -19,6 +19,13 @@ enum Details {
     Marks,
 }
 
+struct Motion {
+    clip: Arc<crate::glb_animation::Clip>,
+    anchor_ms: u32,
+    start: Option<std::time::Instant>,
+    token: u64,
+}
+
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
@@ -33,6 +40,7 @@ pub struct WorkbenchUi {
     marking: bool,
     pending: Option<raster::Anchor>,
     focused_pin: Option<u64>,
+    motion: Option<Motion>,
 }
 
 impl WorkbenchUi {
@@ -55,7 +63,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a self-contained BLEND or binary FBX".into()),
+            prompt: Some("Open a packed BLEND, binary FBX or animated GLB".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
@@ -79,6 +87,15 @@ impl Studio {
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
             return;
         }
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            self.open_workbench_motion(path, cx);
+            return;
+        }
+        self.stop_workbench_motion(cx);
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -109,6 +126,7 @@ impl Studio {
                         let scene = Arc::new(model);
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
+                        s.workbench_ui.motion = None;
                         s.workbench_ui.inspection = Some(inspection);
                         s.workbench_ui.name = name;
                         s.workbench_ui.source = Some(opened);
@@ -458,24 +476,271 @@ impl Studio {
         .detach();
     }
 
+    fn open_workbench_motion(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.stop_workbench_motion(cx);
+        self.entry = None;
+        self.workbench_ui.last = Some(path.clone());
+        self.import_busy = true;
+        self.status = Some("Loading and verifying the local GLB clip…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::glb_animation::load(&path) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                match res {
+                    Ok(clip) => {
+                        if let Some(old) = s.workbench_ui.preview.take() {
+                            s.retired = Some(old);
+                        }
+                        let clip = Arc::new(clip);
+                        let playback = clip.clone();
+                        s.workbench_ui.name = clip
+                            .base
+                            .name
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(120)
+                            .collect();
+                        s.workbench_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new_motion(playback, guide(0., 0.))));
+                        s.workbench_ui.motion = Some(Motion {
+                            clip,
+                            anchor_ms: 0,
+                            start: None,
+                            token: 0,
+                        });
+                        s.workbench_ui.inspection = None;
+                        s.workbench_ui.source = None;
+                        s.reload_workbench_marks(cx);
+                        s.status = None;
+                    }
+                    Err(e) => {
+                        s.status = Some(if s.workbench_ui.preview.is_some() {
+                            format!("{e} Previous preview unchanged.")
+                        } else {
+                            e
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn stop_workbench_motion(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.workbench_ui;
+        if let (Some(m), Some(surface)) = (&mut ui.motion, &ui.preview) {
+            if m.start.take().is_some() {
+                m.token = m.token.wrapping_add(1);
+                m.anchor_ms = surface.read(cx).presented_time_ms();
+                surface.update(cx, |p, cx| p.set_motion(m.anchor_ms, false, cx));
+            }
+        }
+    }
+
+    fn toggle_workbench_motion(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        if self
+            .workbench_ui
+            .motion
+            .as_ref()
+            .is_some_and(|m| m.start.is_some())
+        {
+            self.stop_workbench_motion(cx);
+            cx.notify();
+            return;
+        }
+        let ui = &mut self.workbench_ui;
+        let (Some(m), Some(surface)) = (&mut ui.motion, &ui.preview) else {
+            return;
+        };
+        if m.anchor_ms >= m.clip.length_ms {
+            m.anchor_ms = 0;
+        }
+        m.start = Some(std::time::Instant::now());
+        m.token = m.token.wrapping_add(1);
+        let token = m.token;
+        surface.update(cx, |p, cx| p.set_motion(m.anchor_ms, true, cx));
+        let timer = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                timer.timer(std::time::Duration::from_millis(50)).await;
+                let active = this.update(cx, |s, cx| {
+                    let ui = &mut s.workbench_ui;
+                    let (Some(m), Some(surface)) = (&mut ui.motion, &ui.preview) else {
+                        return false;
+                    };
+                    if m.token != token {
+                        return false;
+                    }
+                    if s.page != Page::Workbench || surface.read(cx).motion_error() {
+                        s.stop_workbench_motion(cx);
+                        cx.notify();
+                        return false;
+                    }
+                    let Some(start) = m.start else { return false };
+                    let t = (m.anchor_ms as u128 + start.elapsed().as_millis())
+                        .min(m.clip.length_ms as u128) as u32;
+                    let active = t < m.clip.length_ms;
+                    if !active {
+                        m.start = None;
+                        m.anchor_ms = t;
+                    }
+                    surface.update(cx, |p, cx| p.set_motion(t, active, cx));
+                    if !active {
+                        cx.notify();
+                    }
+                    active
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn seek_workbench_motion(&mut self, delta: i32, reset: bool, cx: &mut Context<Self>) {
+        self.stop_workbench_motion(cx);
+        if let (Some(m), Some(surface)) =
+            (&mut self.workbench_ui.motion, &self.workbench_ui.preview)
+        {
+            m.anchor_ms = if reset {
+                0
+            } else {
+                (m.anchor_ms as i64 + i64::from(delta)).clamp(0, i64::from(m.clip.length_ms)) as u32
+            };
+            surface.update(cx, |p, cx| p.set_motion(m.anchor_ms, false, cx));
+        }
+        cx.notify();
+    }
+
+    fn workbench_motion_panel(
+        &self,
+        m: &Motion,
+        surface: Entity<ModelSurface>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut views = div().flex().flex_wrap().gap_1();
+        for (id, label, yaw, pitch) in [
+            ("motion-front", "Front", 0., 0.),
+            ("motion-side", "Side", std::f32::consts::FRAC_PI_2, 0.),
+            ("motion-back", "Back", std::f32::consts::PI, 0.),
+            ("motion-orbit", "Oblique", 0.48, 0.15),
+        ] {
+            views = views.child(button(id, label, false, cx, move |s, cx| {
+                if let (Some(surface), Some(m)) = (&s.workbench_ui.preview, &s.workbench_ui.motion)
+                {
+                    let mut view = guide(yaw, pitch);
+                    view.frame = Some(m.clip.bounds);
+                    surface.update(cx, |p, cx| p.set_view(view, false, cx));
+                }
+            }));
+        }
+        let playing = m.start.is_some();
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .child(button(
+                "motion-toggle",
+                if playing { "Pause" } else { "Play" },
+                true,
+                cx,
+                |s, cx| s.toggle_workbench_motion(cx),
+            ))
+            .child(button("motion-rewind", "Reset", false, cx, |s, cx| {
+                s.seek_workbench_motion(0, true, cx)
+            }))
+            .child(button("motion-prev", "−0.25 s", false, cx, |s, cx| {
+                s.seek_workbench_motion(-250, false, cx)
+            }))
+            .child(button("motion-next", "+0.25 s", false, cx, |s, cx| {
+                s.seek_workbench_motion(250, false, cx)
+            }));
+        panel()
+            .p_2()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .child(title(m.clip.name.clone()))
+            .child(small(format!(
+                "{} · {} bones · {} triangles · GLB motion",
+                self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles
+            )))
+            .child(controls)
+            .child(views)
+            .child(div().flex_1().min_h_0().child(surface))
+            .child(small(format!(
+                "Read-only playback · SHA-256 {} · BLEND frame marks are separate",
+                &m.clip.source_sha256[..12]
+            )))
+    }
+
     pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
         let ui = &self.workbench_ui;
-        let heading=panel().p_3().gap_2().flex_shrink_0()
-            .child(div().flex().flex_wrap().justify_between().gap_2()
-                .child(title("3D Workbench"))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("workbench-open","Open BLEND / FBX",true,cx,|s,cx|s.choose_workbench_source(cx)))
-                    .child(button("workbench-open-path","Open path",false,cx,|s,cx|{
-                        if !s.import_busy {s.show_path(PathAction::WorkbenchSource,cx);}
-                    }))
-                    .children(ui.last.is_some().then(||button("workbench-retry","Reinspect",false,cx,|s,cx|{
-                        if let Some(p)=s.workbench_ui.last.clone(){s.inspect_workbench_source(p,cx);}
-                    })))))
-            .child(small("Read-only · Blender 5.3 · Separate static preview · Original and review slots untouched"));
+        let heading = panel()
+            .p_3()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .child(title("3D Workbench"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(
+                                "workbench-open",
+                                "Open BLEND / FBX / GLB",
+                                true,
+                                cx,
+                                |s, cx| s.choose_workbench_source(cx),
+                            ))
+                            .child(button(
+                                "workbench-open-path",
+                                "Open path",
+                                false,
+                                cx,
+                                |s, cx| {
+                                    if !s.import_busy {
+                                        s.show_path(PathAction::WorkbenchSource, cx);
+                                    }
+                                },
+                            ))
+                            .children(ui.last.is_some().then(|| {
+                                button("workbench-retry", "Reinspect", false, cx, |s, cx| {
+                                    if let Some(p) = s.workbench_ui.last.clone() {
+                                        s.inspect_workbench_source(p, cx);
+                                    }
+                                })
+                            })),
+                    ),
+            )
+            .child(small(if ui.motion.is_some() {
+                "Read-only · Local GLB motion · Original and review slots untouched"
+            } else {
+                "Read-only · Blender 5.3 · Separate preview · Original and review slots untouched"
+            }));
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
+        if let (Some(m), Some(surface)) = (&ui.motion, &ui.preview) {
+            return outer.child(self.workbench_motion_panel(m, surface.clone(), cx));
+        }
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
             return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
-                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. External files are never loaded.")));
+                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. For motion, open a self-contained animation GLB. External files are never loaded.")));
         };
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, name, yaw, pitch) in [

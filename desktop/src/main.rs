@@ -16,6 +16,7 @@ mod codex_bridge;
 mod gallery;
 mod gallery_ui;
 mod glb;
+mod glb_animation;
 mod layout_glb;
 mod mesh;
 mod model_surface;
@@ -853,9 +854,7 @@ impl Studio {
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
             PathAction::AssetLayoutExport => "Choose layout package destination folder",
             PathAction::AssetSceneGlbExport => "Choose combined GLB destination folder",
-            PathAction::WorkbenchSource => {
-                "Open self-contained BLEND or binary FBX for read-only inspection"
-            }
+            PathAction::WorkbenchSource => "Open packed BLEND, binary FBX or animated GLB",
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",

@@ -18,6 +18,7 @@
 - Sample an exact animation frame for a supported single-rig packed BLEND, without changing source or review revisions. Driver-based pose correctives remain disabled.
 - Added project-local Workbench defect pins that follow the exact visible mesh surface and remain tied to the source version and preview pose.
 - Export a local Workbench review with three occlusion-aware numbered views, a portable HTML index, and a checked JSON manifest; the source model is not copied.
+- Added native Play/Pause and time controls for one-rig, one-clip self-contained GLB animation previews with bounded STEP/LINEAR TRS evaluation.
 
 ## 1.0.18
 
