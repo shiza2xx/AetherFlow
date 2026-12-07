@@ -1,0 +1,277 @@
+use crate::{
+    Page, PathAction, Studio, button, model_surface::ModelSurface, panel, raster, small, title,
+    workbench,
+};
+use gpui::{Context, Div, Entity, PathPromptOptions, div, prelude::*, px, rgb};
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Details {
+    #[default]
+    Objects,
+    Materials,
+    Bones,
+    Actions,
+}
+
+#[derive(Default)]
+pub struct WorkbenchUi {
+    last: Option<PathBuf>,
+    inspection: Option<workbench::Inspection>,
+    preview: Option<Entity<ModelSurface>>,
+    name: String,
+    details: Details,
+}
+
+impl Studio {
+    fn choose_workbench_blend(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open a self-contained .blend for inspection".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let choice = reply.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.page != Page::Workbench || s.import_busy || s.chat.busy() {
+                    return;
+                }
+                match choice {
+                    Ok(Ok(Some(mut p))) if p.len() == 1 => s.inspect_blend(p.remove(0), cx),
+                    Ok(Ok(_)) => (),
+                    _ => s.show_path(PathAction::WorkbenchBlend, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn inspect_blend(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect::<String>();
+        self.entry = None;
+        self.workbench_ui.last = Some(path.clone());
+        self.status =
+            Some("Checking BLEND dependencies and building a read-only rest preview…".into());
+        self.import_busy = true;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { workbench::inspect(&path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                match result {
+                    Ok((inspection, model)) => {
+                        if let Some(old) = s.workbench_ui.preview.take() {
+                            s.retired = Some(old);
+                        }
+                        let scene = Arc::new(model);
+                        s.workbench_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
+                        s.workbench_ui.inspection = Some(inspection);
+                        s.workbench_ui.name = name;
+                        s.workbench_ui.details = Details::Objects;
+                        s.status = None;
+                    }
+                    Err(e) => {
+                        s.status = Some(if s.workbench_ui.inspection.is_some() {
+                            format!("{e} Previous preview unchanged.")
+                        } else {
+                            e
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
+        let ui = &self.workbench_ui;
+        let heading=panel().p_3().gap_2().flex_shrink_0()
+            .child(div().flex().flex_wrap().justify_between().gap_2()
+                .child(title("3D Workbench"))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("workbench-open","Open packed BLEND",true,cx,|s,cx|s.choose_workbench_blend(cx)))
+                    .child(button("workbench-open-path","Open path",false,cx,|s,cx|{
+                        if !s.import_busy {s.show_path(PathAction::WorkbenchBlend,cx);}
+                    }))
+                    .children(ui.last.is_some().then(||button("workbench-retry","Reinspect",false,cx,|s,cx|{
+                        if let Some(p)=s.workbench_ui.last.clone(){s.inspect_blend(p,cx);}
+                    })))))
+            .child(small("Read-only · Blender 5.3 · Separate static preview · Original and review slots untouched"));
+        let outer = div().flex().flex_col().size_full().gap_2().child(heading);
+        let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
+            return outer.child(panel().p_3().gap_2().child(title("No BLEND inspected"))
+                .child(small("Open a self-contained BLEND saved by Blender 5.0–5.3. Linked libraries, unpacked maps and external caches are not loaded.")));
+        };
+        let mut views = div().flex().flex_wrap().gap_1();
+        for (id, name, yaw, pitch) in [
+            ("front", "Front", 0., 0.),
+            ("left", "Left", -std::f32::consts::FRAC_PI_2, 0.),
+            ("right", "Right", std::f32::consts::FRAC_PI_2, 0.),
+            ("back", "Back", std::f32::consts::PI, 0.),
+            ("oblique", "Oblique", 0.48, 0.15),
+        ] {
+            views = views.child(button(id, name, false, cx, move |s, cx| {
+                if let Some(surface) = &s.workbench_ui.preview {
+                    surface.update(cx, |p, cx| p.set_view(guide(yaw, pitch), false, cx));
+                }
+            }));
+        }
+        let viewer=panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
+            .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
+            .child(small(format!("{} visible meshes · {} triangles · rest pose",proof.visible_meshes,proof.triangles)))
+            .child(views)
+            .child(div().flex_1().min_h_0().child(surface.clone()))
+            .child(small("Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."));
+
+        let mut tabs = div().flex().flex_wrap().gap_1();
+        for (mode, caption) in [
+            (Details::Objects, format!("Objects {}", proof.object_count)),
+            (
+                Details::Materials,
+                format!("Materials {}", proof.material_count),
+            ),
+            (Details::Bones, format!("Bones {}", proof.bone_count)),
+            (Details::Actions, format!("Actions {}", proof.action_count)),
+        ] {
+            let id = match mode {
+                Details::Objects => "objects",
+                Details::Materials => "materials",
+                Details::Bones => "bones",
+                Details::Actions => "actions",
+            };
+            tabs = tabs.child(button(id, caption, ui.details == mode, cx, move |s, cx| {
+                s.workbench_ui.details = mode;
+                cx.notify();
+            }));
+        }
+        let mut rows = div()
+            .id("blend-inspection-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        let row = |name: String, detail: String| {
+            div()
+                .p_2()
+                .flex_shrink_0()
+                .bg(rgb(0x171717))
+                .min_w_0()
+                .overflow_hidden()
+                .child(div().min_w_0().overflow_hidden().child(name))
+                .child(div().min_w_0().overflow_hidden().child(small(detail)))
+        };
+        let total = match ui.details {
+            Details::Objects => {
+                for o in &proof.objects {
+                    let facts = if o.triangles > 0 {
+                        format!("{} · {} preview triangles", o.kind, o.triangles)
+                    } else {
+                        o.kind.clone()
+                    };
+                    rows = rows.child(row(o.name.clone(), facts));
+                }
+                proof.object_count
+            }
+            Details::Materials => {
+                for m in &proof.materials {
+                    rows = rows.child(row(
+                        m.name.clone(),
+                        if m.images.is_empty() {
+                            "No direct image nodes".into()
+                        } else {
+                            m.images.join(", ")
+                        },
+                    ));
+                }
+                proof.material_count
+            }
+            Details::Bones => {
+                for b in &proof.bones {
+                    rows = rows.child(row(
+                        b.name.clone(),
+                        format!("{} · {}", b.rig, b.parent.as_deref().unwrap_or("root")),
+                    ));
+                }
+                proof.bone_count
+            }
+            Details::Actions => {
+                rows = rows.child(small(
+                    "Source action inventory only. No motion is played in this preview.",
+                ));
+                for a in &proof.actions {
+                    rows = rows.child(row(
+                        a.name.clone(),
+                        format!("Frames {:.1}–{:.1}", a.first, a.last),
+                    ));
+                }
+                proof.action_count
+            }
+        };
+        if total == 0 {
+            rows = rows.child(small("None in the inspected source."));
+        }
+        if total > 512 {
+            rows = rows.child(small(format!(
+                "Showing the first 512 of {total} source records."
+            )));
+        }
+        let inspector = panel()
+            .p_2()
+            .gap_2()
+            .w(px(288.))
+            .min_h_0()
+            .flex_shrink_0()
+            .child(title("Source inspector"))
+            .child(small(format!(
+                "Blender {} · SHA-256 {}",
+                proof.blender_version,
+                &proof.source_sha256[..12]
+            )))
+            .child(small(format!(
+                "{} packed image files · {} driver lists disabled",
+                proof.preflight.packed_file_images, proof.preflight.driver_lists_disabled
+            )))
+            .child(tabs)
+            .child(rows);
+        outer.child(
+            div()
+                .flex()
+                .gap_2()
+                .flex_1()
+                .min_h_0()
+                .child(viewer)
+                .child(inspector),
+        )
+    }
+}
+fn guide(yaw: f32, pitch: f32) -> raster::View {
+    raster::View {
+        yaw,
+        pitch,
+        zoom: 1.,
+        pan: glam::Vec2::ZERO,
+        look: raster::Look::Material,
+        frame: None,
+    }
+}

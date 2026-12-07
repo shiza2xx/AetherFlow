@@ -13,6 +13,8 @@
 
 - Added separate combined static scene GLB export. Exact embedded source payloads are reused across placements, and reopened transforms, geometry and material channels are checked before publication.
 
+- Added a read-only BLEND Workbench with dependency preflight, a derived rest-pose GLB and source object, material, bone and action inventories. It does not update review revisions or the original file.
+
 ## 1.0.18
 
 ### Unity reports

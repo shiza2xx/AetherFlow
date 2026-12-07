@@ -153,6 +153,30 @@ This is not a combined BLEND/FBX or an import test in Unity.
 The layout work does not yet include mouse gizmos or material/geometry
 production tools from Electron.
 
+## Native read-only BLEND Workbench
+
+**3D Workbench → Open packed BLEND** inspects an explicit source in a
+background Blender 5.3 job. The original and Current/Candidate review slots
+are never written. The Workbench hashes a disposable copy, checks closed
+BLEND dependencies from file blocks before opening it, and clears driver
+list references on the disposable decoded copy. Blender runs with factory
+settings and autoexec off. This supports regular self-contained BLENDs saved
+by Blender 5.0–5.3, uncompressed or Zstandard, with packed single-file
+textures and approved local mesh modifiers. Linked libraries, unpacked
+images, external text, media/cache/simulation blocks and unsupported modifier
+stacks fail closed. This is a conservative input profile, not a general
+sandbox for untrusted Blender binaries.
+
+Only visible evaluated meshes in the active view layer are rendered as a
+separate verified static rest-pose GLB. The native inspector inventories
+source objects, materials, bones and actions, including a count when the
+list is truncated. Source actions are not played, and procedural Blender
+shaders are not guaranteed to match a glTF preview. The local Workbench
+fixture tests require Blender 5.3 and can be created with
+`desktop/tools/fixture_workbench_blend.py`; they cover driver suppression
+and rejecting unpacked or linked sources. No Windows run, new FBX/OBJ
+Workbench route, annotation UI, or new MCP tools are claimed.
+
 ## Remaining dependencies
 
 1. **Production:** remaining character parity (source/angle/depth planning,

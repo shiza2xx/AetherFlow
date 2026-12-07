@@ -33,6 +33,8 @@ mod raster;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
+mod workbench;
+mod workbench_ui;
 mod workspace;
 
 use gpui::{
@@ -62,6 +64,7 @@ enum Page {
     Tasks,
     Unity,
     Settings,
+    Workbench,
     Review,
 }
 impl Page {
@@ -78,6 +81,7 @@ impl Page {
             Self::Unity => "Unity Activity",
             Self::Settings => "Settings",
             Self::Review => "Model Review",
+            Self::Workbench => "3D Workbench",
         }
     }
 }
@@ -109,6 +113,7 @@ enum PathAction {
     AssetLayoutTransform(u32),
     AssetLayoutExport,
     AssetSceneGlbExport,
+    WorkbenchBlend,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -190,6 +195,7 @@ struct Studio {
     asset_batch_filter: Option<String>,
     sets_ui: asset_set_ui::SetsUi,
     layout_ui: asset_layout_ui::LayoutUi,
+    workbench_ui: workbench_ui::WorkbenchUi,
 }
 impl Studio {
     fn new(
@@ -309,6 +315,7 @@ impl Studio {
             asset_batch_filter: None,
             sets_ui: Default::default(),
             layout_ui: Default::default(),
+            workbench_ui: Default::default(),
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -841,6 +848,7 @@ impl Studio {
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
             PathAction::AssetLayoutExport => "Choose layout package destination folder",
             PathAction::AssetSceneGlbExport => "Choose combined GLB destination folder",
+            PathAction::WorkbenchBlend => "Open self-contained BLEND for read-only inspection",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -1076,6 +1084,7 @@ impl Studio {
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
+            PathAction::WorkbenchBlend => self.inspect_blend(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
@@ -1177,6 +1186,7 @@ impl Studio {
             (Page::Projects, "[▣]"),
             (Page::Characters, "[◇]"),
             (Page::Assets, "[□]"),
+            (Page::Workbench, "[⊞]"),
             (Page::References, "[▤]"),
             (Page::Notebook, "[≡]"),
             (Page::Tasks, "[✓]"),
@@ -1954,6 +1964,7 @@ impl Render for Studio {
             Page::References => self.gallery_page(window, cx),
 
             Page::Review => self.review(cx),
+            Page::Workbench => self.workbench_page(cx),
             Page::Characters => self.characters_page(cx),
             Page::Production => self.production_page(cx),
             Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
@@ -1988,6 +1999,7 @@ impl Render for Studio {
                             }
                         }
                         Page::Review => s.load_path(path.clone(), cx),
+                        Page::Workbench => s.inspect_blend(path.clone(), cx),
                         _ => {}
                     }
                 }
