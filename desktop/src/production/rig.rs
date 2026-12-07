@@ -58,40 +58,57 @@ pub struct RigHandoff {
     pub receipt: Artifact,
 }
 
-/// The scope is the registered recipe and managed upload bytes, not a local
-/// export directory, an upload to a provider, or a rig-quality check.
-pub(crate) fn verify_saved_handoff(
-    root: &Path,
-    project_id: &str,
-    character_id: &str,
+struct RigMcpScope<'a> {
+    root: &'a Path,
+    project_id: &'a str,
+    character_id: &'a str,
     expected_revision: u64,
-    expected_receipt_sha: &str,
-) -> R<Value> {
-    use crate::{characters, projects, viewer_inspect::same_object};
-    if !characters::valid_id(character_id) {
-        return Err("Use an exact native character card ID.".into());
+    folder: PathBuf,
+}
+impl<'a> RigMcpScope<'a> {
+    fn new(
+        root: &'a Path,
+        project_id: &'a str,
+        character_id: &'a str,
+        expected_revision: u64,
+    ) -> R<Self> {
+        if !crate::characters::valid_id(character_id) {
+            return Err("Use an exact native character card ID.".into());
+        }
+        let folder = Path::new("characters").join(character_id);
+        Ok(Self {
+            root,
+            project_id,
+            character_id,
+            expected_revision,
+            folder,
+        })
     }
-    if !valid_digest(expected_receipt_sha) {
-        return Err("Use the exact 64-character receipt SHA-256.".into());
-    }
-    let folder = Path::new("characters").join(character_id);
-    let load = || {
-        let (actual, info) = projects::inspect_project(root)
+    fn load(&self) -> R<(Vec<String>, Route)> {
+        let Self {
+            root,
+            project_id,
+            character_id,
+            expected_revision,
+            folder,
+        } = self;
+        let (actual, info) = crate::projects::inspect_project(root)
             .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
-        if actual != root || info.id != project_id {
+        if actual != *root || info.id != *project_id {
             return Err("The MCP project has changed. Reconnect.".to_owned());
         }
-        let catalog = projects::open_regular_member(root, Path::new(characters::INDEX))
-            .and_then(characters::Catalog::from_stream)
-            .map_err(|_| "Cannot read the saved character catalog.")?;
+        let catalog =
+            crate::projects::open_regular_member(root, Path::new(crate::characters::INDEX))
+                .and_then(crate::characters::Catalog::from_stream)
+                .map_err(|_| "Cannot read the saved character catalog.")?;
         let card = catalog
             .get(character_id)
             .ok_or("Character not found in this project.")?;
-        let route = match projects::checked(root, &folder.join(INDEX))
+        let route = match crate::projects::checked(root, &folder.join(INDEX))
             .map_err(|_| "Cannot inspect the production index.")?
         {
             None => Route::default(),
-            Some(_) => projects::open_regular_member(root, &folder.join(INDEX))
+            Some(_) => crate::projects::open_regular_member(root, &folder.join(INDEX))
                 .and_then(Route::from_stream)
                 .map_err(|_| "Cannot read the saved production index.")?,
         };
@@ -101,12 +118,90 @@ pub(crate) fn verify_saved_handoff(
             .map(|r| r.digest().to_owned())
             .collect::<Vec<_>>();
         route.check_source(&references)?;
-        if route.revision != expected_revision {
+        if route.revision != *expected_revision {
             return Err("The production revision changed; read guided_workflow_get again.".into());
         }
         Ok((references, route))
-    };
-    let (references, route) = load()?;
+    }
+
+    fn open(&self, a: &Artifact) -> R<File> {
+        crate::projects::open_regular_member(self.root, &a.path(&self.folder))
+            .map_err(|_| "Cannot open the registered rig handoff file or return evidence.".into())
+    }
+
+    fn verify(&self, a: &Artifact, sink: impl Write, label: &str) -> R<fs::Metadata> {
+        let file = self.open(a)?;
+        let stamp = file
+            .metadata()
+            .map_err(|_| format!("Cannot read {label} metadata."))?;
+        if stamp.len() != a.bytes
+            || crate::projects::stream(file, sink, a.bytes)
+                .map_err(|_| format!("Cannot verify {label} bytes."))?
+                .1
+                != a.sha256
+        {
+            return Err(format!("Saved {label} failed its SHA-256 check."));
+        }
+        Ok(stamp)
+    }
+
+    fn receipt(&self, a: &Artifact, source: &RigSource) -> R<fs::Metadata> {
+        if a.bytes > 32 * 1024 {
+            return Err("Saved rig handoff receipt is too large.".into());
+        }
+        let mut recipe = Vec::new();
+        let stamp = self.verify(a, &mut recipe, "rig handoff receipt")?;
+        if serde_json::from_slice::<Value>(&recipe).ok().as_ref()
+            != Some(&source.handoff_document())
+        {
+            return Err(
+                "Saved rig receipt does not match the active FBX and its source binding.".into(),
+            );
+        }
+        Ok(stamp)
+    }
+
+    fn recheck(
+        &self,
+        references: &[String],
+        route: &Route,
+        files: &[(&Artifact, fs::Metadata)],
+    ) -> R<()> {
+        let (after_references, after_route) = self.load()?;
+        if after_references != references || after_route != *route {
+            return Err("The rig binding changed during verification.".into());
+        }
+        for (file, before) in files {
+            let after = self
+                .open(file)?
+                .metadata()
+                .map_err(|_| "Cannot recheck a verified rig file.")?;
+            if !crate::viewer_inspect::same_object(before, &after) {
+                return Err("A rig file changed during verification.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn verified_rig_file(a: &Artifact) -> Value {
+    json!({"sha256":a.sha256,"sizeBytes":a.bytes,"byteVerification":"sha256Matched"})
+}
+
+/// The scope is the registered recipe and managed upload bytes, not a local
+/// export directory, an upload to a provider, or a rig-quality check.
+pub(crate) fn verify_saved_handoff(
+    root: &Path,
+    project_id: &str,
+    character_id: &str,
+    expected_revision: u64,
+    expected_receipt_sha: &str,
+) -> R<Value> {
+    if !valid_digest(expected_receipt_sha) {
+        return Err("Use the exact 64-character receipt SHA-256.".into());
+    }
+    let scope = RigMcpScope::new(root, project_id, character_id, expected_revision)?;
+    let (references, route) = scope.load()?;
     let receipt = route
         .rig_handoff_receipt()
         .ok_or("No active saved rig handoff.")?;
@@ -115,73 +210,23 @@ pub(crate) fn verify_saved_handoff(
     }
     let source = route.rig_source().ok_or("No active saved rig source.")?;
     let fbx = &source.mesh;
-    // The production index validates artifact names, extensions and digests.
-    // Read exactly these two registered files through anchored handles.
-    let open = |a: &Artifact| {
-        projects::open_regular_member(root, &a.path(&folder))
-            .map_err(|_| "Cannot open the registered rig handoff file.")
-    };
-    let mut recipe = Vec::new();
-    if receipt.bytes > 32 * 1024 {
-        return Err("Saved rig handoff receipt is too large.".into());
-    }
-    let recipe_file = open(receipt)?;
-    let recipe_stamp = recipe_file
-        .metadata()
-        .map_err(|_| "Cannot read rig receipt metadata.")?;
-    if recipe_stamp.len() != receipt.bytes
-        || projects::stream(recipe_file, &mut recipe, receipt.bytes)
-            .map_err(|_| "Cannot verify rig receipt bytes.")?
-            .1
-            != receipt.sha256
-    {
-        return Err("Saved rig handoff receipt failed its SHA-256 check.".into());
-    }
-    if serde_json::from_slice::<Value>(&recipe).ok().as_ref() != Some(&source.handoff_document()) {
-        return Err(
-            "Saved rig receipt does not match the active FBX and its source binding.".into(),
-        );
-    }
-    let mesh = open(fbx)?;
-    let mesh_stamp = mesh
-        .metadata()
-        .map_err(|_| "Cannot read rig-source FBX metadata.")?;
-    if mesh_stamp.len() != fbx.bytes
-        || projects::stream(mesh, io::sink(), fbx.bytes)
-            .map_err(|_| "Cannot verify rig-source FBX bytes.")?
-            .1
-            != fbx.sha256
-    {
-        return Err("Saved rig-source FBX failed its SHA-256 check.".into());
-    }
-    let (after_references, after_route) = load()?;
-    if after_references != references
-        || after_route != route
-        || !same_object(
-            &recipe_stamp,
-            &open(receipt)?
-                .metadata()
-                .map_err(|_| "Cannot recheck rig receipt.")?,
-        )
-        || !same_object(
-            &mesh_stamp,
-            &open(fbx)?
-                .metadata()
-                .map_err(|_| "Cannot recheck rig FBX.")?,
-        )
-    {
-        return Err("The rig handoff binding or a file changed during verification.".into());
-    }
+    let recipe_stamp = scope.receipt(receipt, source)?;
+    let mesh_stamp = scope.verify(fbx, io::sink(), "rig-source FBX")?;
+    scope.recheck(
+        &references,
+        &route,
+        &[(receipt, recipe_stamp), (fbx, mesh_stamp)],
+    )?;
     Ok(json!({
         "scope":"savedLocalRigHandoff","projectId":project_id,"characterId":character_id,
         "revision":route.revision,"handoffStep":"rig-manual",
-        "receipt":{"sha256":receipt.sha256,"sizeBytes":receipt.bytes,"byteVerification":"sha256Matched"},
-        "fbx":{"sha256":fbx.sha256,"sizeBytes":fbx.bytes,"byteVerification":"sha256Matched"},
+        "receipt":verified_rig_file(receipt), "fbx":verified_rig_file(fbx),
         "binding":{"fittedModelSha256":source.fit,"partitionSha256":source.partition,
           "recordedTriangles":source.triangles,"recordedGroups":source.groups},
         "exportDirectoryChecked":false,"providerSubmissionVerified":false,"returnedRigVerified":false,
     }))
 }
+pub(crate) use returned::verify_saved_return;
 
 fn validated_counts(
     proof: &Value,

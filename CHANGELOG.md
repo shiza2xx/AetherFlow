@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added read-only MCP verification for the active returned-rig audit and its linked handoff receipt, FBX and restored BLEND. Valid historical audits cannot stand in for the current candidate.
+
 - Added read-only MCP verification for the active manual Rig handoff receipt and mesh-only FBX. The verifier is pinned to the exact character and route revision, and does not check or launch remote rigging.
 
 - Added an Archive panel to card Review. Confirm an exact archived model to view it as Candidate without copying the GLB or changing Current, Previous, or production approval.

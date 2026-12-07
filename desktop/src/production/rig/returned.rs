@@ -31,6 +31,83 @@ impl ReturnedRig {
     }
 }
 
+pub(crate) fn verify_saved_return(
+    root: &Path,
+    project_id: &str,
+    character_id: &str,
+    expected_revision: u64,
+    expected_audit_sha: &str,
+) -> R<Value> {
+    if !valid_digest(expected_audit_sha) {
+        return Err("Use the exact 64-character returned-rig audit SHA-256.".into());
+    }
+    let scope = RigMcpScope::new(root, project_id, character_id, expected_revision)?;
+    let (ref_ids, route) = scope.load()?;
+    let returned = route
+        .returned_rig()
+        .ok_or("No active saved returned rig.")?;
+    if returned.proof.sha256 != expected_audit_sha {
+        return Err("The requested SHA-256 is not the active returned-rig audit.".into());
+    }
+    let source = route.rig_source().ok_or("No active saved rig source.")?;
+    let receipt = route
+        .rig_handoff_receipt()
+        .ok_or("No active saved rig handoff.")?;
+    let receipt_stamp = scope.receipt(receipt, source)?;
+    let mut buffer = Vec::new();
+    if returned.proof.bytes > 256 * 1024 {
+        return Err("Saved returned-rig audit is too large.".into());
+    }
+    let audit_stamp = scope.verify(&returned.proof, &mut buffer, "returned-rig audit")?;
+    let audit: Value =
+        serde_json::from_slice(&buffer).map_err(|_| "Malformed saved returned-rig audit.")?;
+    if audit["schemaVersion"] != 1
+        || audit["autoexec"] != "disabled"
+        || audit["handoffSha256"] != receipt.sha256
+        || audit["geometryBaselineSha256"] != source.geometry.sha256
+        || audit["surfaceBaselineSha256"] != source.surface.sha256
+        || audit["hashes"]
+            != json!({"return":returned.input.sha256,
+             "baseline":source.baseline.sha256,"restored":returned.model.sha256})
+        || audit["previewHash"] != returned.preview.sha256
+        || audit["bones"] != returned.bones
+        || audit["vertices"] != returned.weighted_vertices
+        || audit["triangles"] != returned.triangles
+        || audit["maxInfluences"] != returned.max_influences
+        || audit["actions"] != returned.actions
+        || audit["previewIsRestPose"] != true
+        || audit["deformationQualityVerified"] != false
+    {
+        return Err(
+            "Saved audit does not match the active returned rig, its handoff or recorded checks."
+                .into(),
+        );
+    }
+    let fbx_stamp = scope.verify(&returned.input, io::sink(), "returned rig FBX")?;
+    let model_stamp = scope.verify(&returned.model, io::sink(), "restored rig BLEND")?;
+    scope.recheck(
+        &ref_ids,
+        &route,
+        &[
+            (receipt, receipt_stamp),
+            (&returned.proof, audit_stamp),
+            (&returned.input, fbx_stamp),
+            (&returned.model, model_stamp),
+        ],
+    )?;
+    Ok(json!({
+        "scope":"savedLocalReturnedRig","projectId":project_id,"characterId":character_id,
+        "revision":route.revision,"reviewApproved":route.completed > 12,
+        "handoffReceipt":verified_rig_file(receipt),"audit":verified_rig_file(&returned.proof),
+        "returnedFbx":verified_rig_file(&returned.input),"restoredBlend":verified_rig_file(&returned.model),
+        "preview":{"sha256":returned.preview.sha256,"byteVerification":"notChecked",
+            "recordedRestPose":true},
+        "recorded":{"bones":returned.bones,"weightedVertices":returned.weighted_vertices,
+            "triangles":returned.triangles,"maxInfluences":returned.max_influences,"actions":returned.actions},
+        "deformationQualityVerified":false,"providerSubmissionVerified":false,"unityImportVerified":false,
+    }))
+}
+
 fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
     if !path
         .extension()

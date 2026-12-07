@@ -89,6 +89,18 @@ which stays usable until its replacement has passed the acceptance scenarios.
   rig. The receipt is still discoverable after the last stage; it is not
   usable after a new revision or a source-reference change. Reopening an
   earlier stage does not make an older on-disk receipt active again.
+- **Verify an active saved rig return:** use `guided_workflow_get(id)` for
+  the route `revision` and recorded `savedRigReturn.auditSha256`. Call
+  `guided_rig_return_verify(projectId, characterId, expectedRevision,
+  expectedAuditSha256)`. This requires the active returned-rig selector,
+  not just an earlier genuine digest. It verifies the managed handoff
+  receipt, returned FBX, restored BLEND and audit bytes, then checks the
+  audit's exact relationship to the return, fit baselines and preview
+  digest. The preview is recorded as rest pose; its bytes are not checked
+  by this tool. Saved approval and recorded counters are reported
+  separately from unverified deformation quality. Neither provider nor
+  Blender/Unity is contacted. This does not replace the legacy independent
+  validation runner or cover other workflow stages.
 - **Unity MCP evidence:** place inputs in that project's
   `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
   report evidence is copied to managed media and backed up. For an external
@@ -496,7 +508,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 34
+count as ports of old tool names. The native project endpoint lists 35
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -594,7 +606,7 @@ Review endpoint is not included in that count.
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Not yet |
 | `guided_head_fit_run` | Not yet |
-| `guided_validate` | Not yet |
+| `guided_validate` | Legacy independent runner not ported. Separate read-only `guided_rig_return_verify` verifies one saved returned-rig record and its managed files. |
 | `guided_correction_submit` | Not yet |
 | `guided_export_prepare` | Not yet |
 | `guided_session_binding_get` | Not yet |

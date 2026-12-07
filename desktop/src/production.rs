@@ -18,7 +18,7 @@ mod final_export;
 mod final_fbx;
 mod polish;
 mod rig;
-pub(crate) use rig::verify_saved_handoff;
+pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod weights;
 pub use assembly::FitTransform;
 mod groups;

@@ -157,6 +157,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_rig_return_verify",
+            "Verify the current returned-rig FBX, restored BLEND, and audit tied to one saved handoff. Get the exact audit SHA from guided_workflow_get. Read only; does not run deformation checks.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "characterId",
+                    "expectedRevision",
+                    "expectedAuditSha256",
+                ],
+            ),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -553,6 +569,18 @@ impl Scope {
                 required(args, "expectedReceiptSha256")?,
             );
         }
+        if name == "guided_rig_return_verify" {
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            return crate::production::verify_saved_return(
+                &self.root,
+                &self.id,
+                required(args, "characterId")?,
+                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
+                required(args, "expectedAuditSha256")?,
+            );
+        }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -671,6 +699,12 @@ impl Scope {
                 out["savedRigHandoff"] = route.rig_handoff_receipt().map_or(J::Null, |r| {
                     json!({
                         "receiptSha256":r.sha256, "byteVerification":"notChecked",
+                    })
+                });
+                out["savedRigReturn"] = route.returned_rig().map_or(J::Null, |r| {
+                    json!({
+                        "auditSha256":r.proof.sha256, "byteVerification":"notChecked",
+                        "reviewApproved":route.completed > 12, "deformationQualityVerified":false,
                     })
                 });
                 out["finalCandidate"] = json!(route.final_candidate().map(|c| json!({
@@ -1680,6 +1714,8 @@ mod tests {
         assert!(!names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"guided_rig_handoff_verify"));
         assert!(!names.contains(&"guided_handoff_inspect"));
+        assert!(names.contains(&"guided_rig_return_verify"));
+        assert!(!names.contains(&"guided_validate"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
