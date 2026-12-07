@@ -1268,6 +1268,9 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if self.page == Page::Production && page != Page::Production {
+            self.production_ui.zip = None;
+        }
         if self.page == Page::Review && page != Page::Review {
             self.archive_ui = Default::default();
         }

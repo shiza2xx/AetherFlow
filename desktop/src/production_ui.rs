@@ -2,10 +2,12 @@ use crate::{
     LINE, Page, PathAction, Studio, button, glb,
     model_surface::ModelSurface,
     panel,
-    production::{self, Route, Slot},
+    production::{self, Route, Slot, UserMeshZip},
     raster, small, title,
 };
-use gpui::{Context, Div, Entity, PathPromptOptions, SharedString, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, div, prelude::*, px, rgb,
+};
 use std::{path::PathBuf, sync::Arc};
 
 #[derive(Default)]
@@ -25,10 +27,13 @@ pub struct ProductionUi {
     group: usize,
     overview: usize,
     note: Option<String>,
+    pub(crate) zip: Option<Arc<UserMeshZip>>,
 }
 
 enum Job {
     Ingest(Slot, PathBuf),
+    OpenMeshZip(Slot, PathBuf),
+    ChooseMeshZip(Arc<UserMeshZip>, String),
     Handoff(PathBuf),
     Inventory,
     GroupAssignment(PathBuf),
@@ -58,6 +63,7 @@ enum Job {
 }
 enum Output {
     State(Route, String),
+    ChooseZip(Arc<UserMeshZip>),
     Preview(Slot, Box<glb::Scene>),
     AssemblyPreview(bool, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
@@ -99,6 +105,7 @@ impl Studio {
             self.production_ui.weights_view = false;
             self.production_ui.final_view = false;
             self.production_ui.confirm = false;
+            self.production_ui.zip = None;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
@@ -134,6 +141,12 @@ impl Studio {
         let Some((scope, _, source)) = self.production_scope() else {
             return;
         };
+        let managed = self
+            .project
+            .as_ref()
+            .zip(self.catalog.selected())
+            .map(|(p, ch)| (p.root.clone(), p.info.id.clone(), ch.id.clone()));
+        self.production_ui.zip = None;
         let root = scope.clone();
         let initial = if from_card {
             Route::open(&scope)
@@ -154,6 +167,21 @@ impl Studio {
                 Job::Ingest(slot, path) => initial.ingest(&root, slot, &path).map(|s| {
                     Output::State(s, format!("Saved {} as an immutable version.", slot.key()))
                 }),
+                Job::OpenMeshZip(slot, path) => {
+                    let zip = production::open_user_mesh_zip(&initial, slot, &path)?;
+                    if zip.names.len() == 1 {
+                        let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                        let r = zip.import(project, pid, cid, &source, &zip.names[0])?;
+                        Ok(Output::State(r, format!("Imported GLB from ZIP into {}. Review it before confirming the stage.",slot.key())))
+                    } else {
+                        Ok(Output::ChooseZip(Arc::new(zip)))
+                    }
+                }
+                Job::ChooseMeshZip(zip, name) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let r = zip.import(project, pid, cid, &source, &name)?;
+                    Ok(Output::State(r, format!("Imported GLB from ZIP into {}. Review it before confirming the stage.",zip.slot.key())))
+                }
                 Job::Handoff(path) => initial.handoff(&root, &path).map(|(s, p)| {
                     Output::State(s, format!("Tripo handoff saved: {}", p.display()))
                 }),
@@ -317,6 +345,10 @@ impl Studio {
                         s.production_ui.route = r;
                         s.production_ui.note = Some(note);
                     }
+                    Ok(Output::ChooseZip(zip)) => {
+                        s.production_ui.note = None;
+                        s.production_ui.zip = Some(zip);
+                    }
                     Ok(Output::Preview(slot, scene)) => {
                         if let Some(surface) = s.production_ui.preview.take() {
                             s.retired = Some(surface);
@@ -402,7 +434,19 @@ impl Studio {
     }
 
     pub fn production_input(&mut self, slot: Slot, path: PathBuf, cx: &mut Context<Self>) {
-        self.production_job(Job::Ingest(slot, path), cx);
+        let zip = matches!(slot, Slot::Mesh(..))
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        self.production_job(
+            if zip {
+                Job::OpenMeshZip(slot, path)
+            } else {
+                Job::Ingest(slot, path)
+            },
+            cx,
+        );
     }
     pub fn production_handoff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::Handoff(path), cx);
@@ -563,6 +607,7 @@ impl Studio {
         self.production_ui.texture_view = None;
         self.production_ui.weights_view = false;
         self.production_ui.final_view = false;
+        self.production_ui.zip = None;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -683,7 +728,43 @@ impl Studio {
             stage_view = stage_view.child(self.final_export_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
-                stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
+                stage_view=stage_view.child(small("Choose a GLB or ZIP, or drop it on its slot. If a ZIP contains several GLBs, choose the one for that slot. Confirm the stage separately."));
+                if let Some(zip) = ui.zip.as_ref().filter(|_| active) {
+                    let mut selector = panel()
+                        .p_2()
+                        .flex_col()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(title(format!("Choose a GLB for {}", zip.slot.key())))
+                        .child(small(zip.label.clone()))
+                        .child(button(
+                            "guided-zip-cancel",
+                            "Cancel ZIP import",
+                            false,
+                            cx,
+                            |s, cx| {
+                                s.production_ui.zip = None;
+                                cx.notify();
+                            },
+                        ));
+                    for (i, name) in zip.names.iter().cloned().enumerate() {
+                        let picked = name.clone();
+                        let archive = zip.clone();
+                        selector = selector.child(button(
+                            ("guided-zip-entry", i),
+                            name,
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.production_job(
+                                    Job::ChooseMeshZip(archive.clone(), picked.clone()),
+                                    cx,
+                                )
+                            },
+                        ));
+                    }
+                    stage_view = stage_view.child(selector);
+                }
             }
             for slot in production::slots(phase) {
                 let file = ui.route.get(slot);
@@ -742,7 +823,28 @@ impl Studio {
                             move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
                         ));
                 }
-                stage_view = stage_view.child(row);
+                if active && matches!(slot, Slot::Mesh(..)) {
+                    stage_view = stage_view.child(
+                        row.id(SharedString::from(format!(
+                            "production-mesh-drop-{}",
+                            slot.key()
+                        )))
+                        .on_drop(cx.listener(
+                            move |s, paths: &ExternalPaths, _, cx| {
+                                cx.stop_propagation();
+                                if let [path] = paths.paths() {
+                                    s.production_input(slot, path.clone(), cx);
+                                } else {
+                                    s.production_ui.note =
+                                        Some("Drop one GLB or ZIP onto the intended slot.".into());
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    );
+                } else {
+                    stage_view = stage_view.child(row);
+                }
             }
             if let Some(current) = ui.review
                 && let Some(file) = ui.route.get(current)

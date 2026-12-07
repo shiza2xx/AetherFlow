@@ -110,6 +110,18 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and objects unchanged. Interrupted disk I/O may leave unbound
   content-addressed blobs, not partial slot assignments. No replacement,
   acceptance, stage advancement, or legacy asset registry is involved.
+- **Import a manually downloaded ZIP in the character window:** in
+  **Receive head and body** or **Review segmented models**, select
+  **Import** on the exact head or body row, or drop one file
+  on that row. **By path** uses the same importer. If the ZIP contains
+  one eligible GLB, it is imported into that row; if there are several,
+  choose the exact entry by name or cancel. Each row still imports one
+  self-contained GLB; the other row and the stage approval stay unchanged.
+  The ZIP can be in Downloads or another selected local folder, not
+  the MCP inbox. No MCP connection, Tripo account or extracted folder is
+  required. This is the manual import path from Electron, with a narrower
+  supported archive/format subset (ordinary Stored/Deflate ZIP with
+  self-contained GLBs only; no FBX/OBJ sidecars, encryption, or ZIP64).
 - **Stage the initial mesh pair:** for active `receive-mesh`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
   Put two distinct self-contained binary glTFs in `production-model-inbox`.

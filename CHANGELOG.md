@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored direct import of a downloaded ZIP in the native character-stage window. The user picks the target slot and, when needed, the GLB entry; no MCP or Tripo login is required.
+
 - Added scoped ZIP listing and initial head/body GLB return over MCP. The two explicitly selected entries are verified and staged without extracting archive paths to disk.
 
 - Added atomic MCP staging for an initial head/body GLB pair. Both original files must validate and both production slots must be empty; the stage still requires human review.

@@ -2,13 +2,13 @@
 use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty, publish_pair};
 use super::staged_return::{Scope, plain_basename};
 use super::{Artifact, Part, R, Slot, digest, valid_digest};
-use crate::{glb, viewer_inspect::same_object};
+use crate::{glb, projects, viewer_inspect::same_object};
 use async_zip::{Compression, base::read::mem::ZipFileReader};
 use futures_lite::{future::block_on, io::AsyncReadExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -219,6 +219,10 @@ fn load_archive(scope: &Scope<'_>, archive: &Archive) -> R<CheckedArchive> {
     }
     let path = Path::new(INBOX).join(name);
     let file = scope.open_inbox(&path)?;
+    read_archive(file, path, Some(&archive.expected_sha256))
+}
+
+fn read_archive(file: File, path: PathBuf, expected: Option<&str>) -> R<CheckedArchive> {
     let stamp = file.metadata().map_err(|_| "Cannot inspect inbox ZIP.")?;
     let size = stamp.len();
     if !(22..=MAX_ARCHIVE).contains(&size) {
@@ -228,7 +232,7 @@ fn load_archive(scope: &Scope<'_>, archive: &Archive) -> R<CheckedArchive> {
     file.take(size + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Cannot read inbox ZIP.")?;
-    if bytes.len() as u64 != size || digest(&bytes) != archive.expected_sha256 {
+    if bytes.len() as u64 != size || expected.is_some_and(|sha| digest(&bytes) != sha) {
         return Err("Inbox ZIP SHA-256 or size does not match.".into());
     }
     let members = guarded_directory(&bytes)?;
@@ -455,4 +459,105 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
     let mut result = publish_pair(&binding, &route, session, &req.character_id, &records)?;
     result["archiveSha256"] = json!(req.archive.expected_sha256);
     Ok(result)
+}
+
+/// User-selected ZIP outside the managed inbox. Keep the exact inspected
+/// buffer while offering an explicit choice; do not extract sidecars.
+pub(crate) struct UserMeshZip {
+    checked: CheckedArchive,
+    pub names: Vec<String>,
+    pub label: String,
+    pub slot: Slot,
+    revision: u64,
+}
+
+fn open_user_file(path: &Path) -> R<File> {
+    let name = path.file_name().ok_or("Select a local ZIP file.")?;
+    let parent = path.parent().ok_or("Select a local ZIP file.")?;
+    projects::open_regular_member(parent, Path::new(name))
+        .map_err(|_| "Cannot open the selected ZIP as a regular local file.".into())
+}
+
+pub(crate) fn open_user_mesh_zip(route: &super::Route, slot: Slot, path: &Path) -> R<UserMeshZip> {
+    route.check_stage(slot)?;
+    if !matches!(slot, Slot::Mesh(..))
+        || !path.is_absolute()
+        || !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return Err("Choose a local ZIP containing a self-contained GLB.".into());
+    }
+    let file_name = path.file_name().ok_or("Choose a local ZIP file.")?;
+    let parent = path
+        .parent()
+        .ok_or("Cannot locate the selected ZIP folder.")?
+        .canonicalize()
+        .map_err(|_| "Cannot locate the selected ZIP folder.")?;
+    let path = parent.join(file_name);
+    let checked = read_archive(open_user_file(&path)?, path.clone(), None)?;
+    let names = checked
+        .reader
+        .file()
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let name = std::str::from_utf8(entry.filename().as_bytes()).ok()?;
+            (member_glb(name) && entry.uncompressed_size() > 0).then(|| name.to_owned())
+        })
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Err(
+            "This ZIP contains no self-contained GLB to import. Export GLB from Tripo.".into(),
+        );
+    }
+    Ok(UserMeshZip {
+        checked,
+        names,
+        label: file_name
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect(),
+        slot,
+        revision: route.revision,
+    })
+}
+
+impl UserMeshZip {
+    pub fn import(
+        &self,
+        root: &Path,
+        project: &str,
+        character: &str,
+        refs: &[String],
+        name: &str,
+    ) -> R<super::Route> {
+        let binding = Scope::new(root, project, project, character, self.revision, refs)?;
+        let route = binding.load()?;
+        route.check_stage(self.slot)?;
+        let (index, size) = self.checked.exact(name)?;
+        let bytes = self.checked.decompress(index, size, None)?;
+        let sha256 = digest(&bytes);
+        let label = name.rsplit('/').next().unwrap_or(name);
+        let scene = glb::parse_staged_bytes(label.into(), bytes)
+            .map_err(|_| "The selected ZIP entry is not a readable self-contained GLB.")?;
+        let artifact = Artifact {
+            sha256,
+            original: label.into(),
+            extension: "glb".into(),
+            bytes: scene.bytes.len() as u64,
+            triangles: Some(scene.triangles),
+        };
+        let _locks = binding.lock_for_commit(&route)?;
+        let after = open_user_file(&self.checked.path)?
+            .metadata()
+            .map_err(|_| "Cannot recheck the selected ZIP.")?;
+        if !same_object(&self.checked.stamp, &after) {
+            return Err("The selected ZIP changed. Choose it again.".into());
+        }
+        route.record_ingest_set(&binding.folder, &[(self.slot, &artifact, &scene.bytes)])
+    }
 }

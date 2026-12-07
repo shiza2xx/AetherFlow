@@ -22,7 +22,7 @@ pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod mesh_pair_return;
 mod mesh_zip_return;
 pub(crate) use mesh_pair_return::{MESH_PAIR_BYTES, stage_mesh_pair};
-pub(crate) use mesh_zip_return::{list_mesh_zip, stage_mesh_zip};
+pub(crate) use mesh_zip_return::{UserMeshZip, list_mesh_zip, open_user_mesh_zip, stage_mesh_zip};
 mod staged_return;
 mod view_return;
 pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
