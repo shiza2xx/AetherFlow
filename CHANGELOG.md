@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added local manual prop jobs tied to an existing Prop card, an exact Gallery image and the target Current revision. Reopen jobs from the card and export a checksum-verified source image and identity manifest without running generation or touching model review.
+
 - Added explicit Gallery-image links to existing asset cards, with per-card reference previews, checksum-verified storage, deduplication and backup coverage after the source image is detached from its concept. Model revisions are not changed.
 
 - Added exact links from Planner tasks to existing character cards and a direct Production route action. Scoped MCP can set or clear the link without opening the UI, starting a session, or changing the task status or character stages.

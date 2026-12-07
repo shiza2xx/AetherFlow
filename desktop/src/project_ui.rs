@@ -64,6 +64,10 @@ impl Studio {
         self.asset_filter = None;
         self.asset_details_open = true;
         self.asset_reference_index = 0;
+        self.asset_job_open = false;
+        self.asset_job_index = usize::MAX;
+        self.asset_job_draft = None;
+        self.asset_job_export = None;
         self.asset_workflow_open = false;
         self.project = Some(project);
         self.refresh_character_final();

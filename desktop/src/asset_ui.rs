@@ -1,5 +1,5 @@
 use crate::{
-    LINE, MUTED, Page, PathAction, Studio, Tab, WHITE, ansi,
+    LINE, MUTED, Page, PathAction, PathEntry, Studio, Tab, WHITE, ansi, asset_jobs,
     assets_catalog::{Asset, Kind, MAX_BATCH, PendingAsset},
     button, panel, small,
     workspace::{Review, Slot},
@@ -9,6 +9,23 @@ use gpui::{
     rgba,
 };
 use std::path::PathBuf;
+
+#[derive(Clone)]
+pub(crate) struct PropDraft {
+    root: PathBuf,
+    asset: String,
+    asset_name: String,
+    reference: crate::gallery::AssetReference,
+    baseline: String,
+    title: String,
+}
+
+pub(crate) struct PropExport {
+    root: PathBuf,
+    project: String,
+    asset: String,
+    job: asset_jobs::Job,
+}
 
 impl Studio {
     pub fn in_asset_scope(&self) -> bool {
@@ -52,6 +69,10 @@ impl Studio {
                     self.reset_card_review(path, state);
                     self.asset_workflow_open = false;
                     self.asset_reference_index = 0;
+                    self.asset_job_open = false;
+                    self.asset_job_index = usize::MAX;
+                    self.asset_job_draft = None;
+                    self.asset_job_export = None;
                 } else if self.review_state != state {
                     self.consume_workspace_update(state, cx);
                 }
@@ -704,6 +725,281 @@ impl Studio {
             )
     }
 
+    pub(crate) fn asset_job_brief_hint(&self, action: PathAction) -> Option<Div> {
+        if !matches!(action, PathAction::AssetJobTitle | PathAction::AssetJobGoal) {
+            return None;
+        }
+        let d = self.asset_job_draft.as_ref()?;
+        Some(small(format!(
+            "{} · {} | {}",
+            d.asset_name, d.asset, d.reference.image.name
+        )))
+    }
+
+    fn begin_asset_job(
+        &mut self,
+        id: &str,
+        reference: &crate::gallery::AssetReference,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+            return;
+        }
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let Some(asset) = self
+            .assets
+            .selected()
+            .filter(|a| a.id == id && a.kind == Kind::Prop)
+        else {
+            return;
+        };
+        if !asset.gallery_references.contains(reference) {
+            return;
+        }
+        let Some(review) = self.asset_reviews.get(id).filter(|r| r.candidate.is_none()) else {
+            self.status =
+                Some("Resolve the pending Candidate before starting a manual prop job.".into());
+            cx.notify();
+            return;
+        };
+        let Some(current) = &review.current else {
+            self.status = Some("The prop card needs a saved Current model.".into());
+            cx.notify();
+            return;
+        };
+        self.asset_job_draft = Some(PropDraft {
+            root,
+            asset: id.into(),
+            asset_name: asset.name.clone(),
+            reference: reference.clone(),
+            baseline: current.id().into(),
+            title: String::new(),
+        });
+        self.show_path(PathAction::AssetJobTitle, cx);
+    }
+
+    pub(crate) fn submit_asset_job_brief(&mut self, entry: PathEntry, cx: &mut Context<Self>) {
+        let Some(mut draft) = self.asset_job_draft.clone() else {
+            return;
+        };
+        if self.page != Page::Assets
+            || self.import_busy
+            || self.chat.busy()
+            || self.catalog_root.as_ref() != Some(&draft.root)
+            || self.assets.active.as_deref() != Some(&draft.asset)
+        {
+            self.asset_job_draft = None;
+            return;
+        }
+        let value = entry.value.trim();
+        if entry.action == PathAction::AssetJobTitle {
+            if let Err(msg) = asset_jobs::validate_brief(value, "next") {
+                self.entry = Some(entry);
+                self.status = Some(msg);
+                cx.notify();
+                return;
+            }
+            draft.title = value.to_owned();
+            self.asset_job_draft = Some(draft);
+            self.show_path(PathAction::AssetJobGoal, cx);
+            return;
+        }
+        if let Err(msg) = asset_jobs::validate_brief(&draft.title, value) {
+            self.entry = Some(entry);
+            self.status = Some(msg);
+            cx.notify();
+            return;
+        }
+        let goal = value.to_owned();
+        let root = draft.root.clone();
+        let asset = draft.asset.clone();
+        let catalog = self.assets.clone();
+        self.asset_job_draft = None;
+        self.import_busy = true;
+        self.status = Some("Saving the exact reference and target revision…".into());
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            catalog.start_prop_job(
+                &draft.root,
+                &draft.asset,
+                &draft.reference,
+                &draft.baseline,
+                &draft.title,
+                &goal,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |studio, cx| {
+                studio.import_busy = false;
+                if studio.catalog_root.as_ref() == Some(&root) {
+                    match result {
+                        Ok((catalog, id)) => {
+                            studio.assets = catalog;
+                            studio.asset_job_index = studio
+                                .assets
+                                .get(&asset)
+                                .and_then(|a| a.prop_jobs.iter().position(|j| j.id == id))
+                                .unwrap_or(usize::MAX);
+                            studio.asset_job_open = true;
+                            studio.status =
+                                Some("Prop job saved. Export a handoff for manual work.".into());
+                        }
+                        Err(err) => studio.status = Some(err),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_asset_job_export(&mut self, id: &str, job: &asset_jobs::Job, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        if !self
+            .assets
+            .selected()
+            .is_some_and(|a| a.id == id && a.prop_jobs.contains(job))
+        {
+            return;
+        }
+        self.asset_job_export = Some(PropExport {
+            root: project.root.clone(),
+            project: project.info.id.clone(),
+            asset: id.into(),
+            job: job.clone(),
+        });
+        self.show_path(PathAction::AssetJobExport, cx);
+    }
+
+    pub(crate) fn export_asset_job(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(pending) = self.asset_job_export.take() else {
+            return;
+        };
+        if self.import_busy || self.chat.busy() || self.page != Page::Assets || !self.asset_job_open
+        {
+            return;
+        }
+        if self.catalog_root.as_ref() != Some(&pending.root)
+            || !self.assets.selected().is_some_and(|a| {
+                a.id == pending.asset
+                    && a.prop_jobs.get(
+                        self.asset_job_index
+                            .min(a.prop_jobs.len().saturating_sub(1)),
+                    ) == Some(&pending.job)
+            })
+        {
+            self.status = Some("The selected prop job changed. Start the export again.".into());
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Verifying and exporting the pinned Gallery original…".into());
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            asset_jobs::export(
+                &pending.root,
+                &pending.project,
+                &pending.asset,
+                &pending.job,
+                &path,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok(dir) => format!("Manual handoff exported to {}", dir.display()),
+                    Err(err) => err,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn prop_jobs(&self, a: &Asset, state: &Review, cx: &mut Context<Self>) -> Option<Div> {
+        let count = a.prop_jobs.len();
+        let index = self.asset_job_index.min(count.saturating_sub(1));
+        let job = a.prop_jobs.get(index)?;
+        let mut section = panel().p_2().gap_1().flex_shrink_0().child(button(
+            "show-prop-jobs",
+            format!(
+                "{} Manual prop jobs · {count}",
+                if self.asset_job_open { "⌄" } else { "›" }
+            ),
+            self.asset_job_open,
+            cx,
+            |s, cx| {
+                s.asset_job_open = !s.asset_job_open;
+                cx.notify();
+            },
+        ));
+        if !self.asset_job_open {
+            return Some(section);
+        }
+        let path = self
+            .catalog_root
+            .as_deref()
+            .and_then(|root| job.reference.preview(root));
+        section = section
+            .child(small(job.title.clone()))
+            .child(small(job.goal.clone()))
+            .child(small(format!(
+                "{} · {} | {}",
+                a.name, a.id, job.reference.image.name
+            )))
+            .child(
+                div()
+                    .h(px(100.))
+                    .child(Self::photo(path, "Pinned preview unavailable", false)),
+            )
+            .child(small(format!(
+                "Current SHA-256: {}…",
+                &job.baseline_sha256[..12]
+            )));
+        if count > 1 {
+            section = section.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button("prop-job-prev", "←", false, cx, move |s, cx| {
+                        s.asset_job_index = (index + count - 1) % count;
+                        cx.notify();
+                    }))
+                    .child(small(format!("{} / {count}", index + 1)))
+                    .child(button("prop-job-next", "→", false, cx, move |s, cx| {
+                        s.asset_job_index = (index + 1) % count;
+                        cx.notify();
+                    })),
+            );
+        }
+        if a.kind != Kind::Prop || asset_jobs::check_baseline(state, &job.baseline_sha256).is_err()
+        {
+            section = section.child(small("Handoff blocked: Current changed, Candidate is pending, or this is no longer a prop."));
+        } else {
+            let id = a.id.clone();
+            let saved = job.clone();
+            section = section.child(button(
+                "export-prop-handoff",
+                "Export manual handoff",
+                true,
+                cx,
+                move |s, cx| s.begin_asset_job_export(&id, &saved, cx),
+            ));
+        }
+        Some(section.child(small(
+            "Manual only. No generator or model return is connected.",
+        )))
+    }
+
     fn asset_references(&self, a: &Asset, cx: &mut Context<Self>) -> Option<Div> {
         let count = a.gallery_references.len();
         let index = self.asset_reference_index.min(count.saturating_sub(1));
@@ -717,13 +1013,19 @@ impl Studio {
             .gap_1()
             .flex_shrink_0()
             .child(small(format!("GALLERY REFERENCES · {count}")))
-            .child(div().h(px(155.)).child(Self::photo(
-                path,
-                "Reference preview unavailable",
-                false,
-            )))
             .child(small(reference.image.name.clone()))
             .child(small(format!("From: {}", reference.concept_name)));
+        if a.kind == Kind::Prop && self.project.is_some() {
+            let id = a.id.clone();
+            let selected = reference.clone();
+            out = out.child(button(
+                "start-manual-prop-job",
+                "Start manual job from this image",
+                false,
+                cx,
+                move |s, cx| s.begin_asset_job(&id, &selected, cx),
+            ));
+        }
         if count > 1 {
             out = out.child(
                 div()
@@ -753,7 +1055,11 @@ impl Studio {
                     )),
             );
         }
-        Some(out)
+        Some(out.child(div().h(px(130.)).child(Self::photo(
+            path,
+            "Reference preview unavailable",
+            false,
+        ))))
     }
 
     fn asset_details(
@@ -826,6 +1132,7 @@ impl Studio {
                     },
                 ))
             }))
+            .children(self.prop_jobs(a, state, cx))
             .child(
                 div()
                     .h(px(if compact { 150. } else { 245. }))

@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod asset_jobs;
 mod asset_layout;
 mod asset_layout_ui;
 mod asset_set_ui;
@@ -114,6 +115,9 @@ enum PathAction {
     NewCharacter,
     AssetBatchPaths,
     AssetBatchName(usize),
+    AssetJobTitle,
+    AssetJobGoal,
+    AssetJobExport,
     NewAssetSet,
     AssetSetExport,
     AssetLayoutTransform(u32),
@@ -202,6 +206,10 @@ struct Studio {
     asset_workflow_open: bool,
     asset_details_open: bool,
     asset_reference_index: usize,
+    asset_job_open: bool,
+    asset_job_index: usize,
+    asset_job_draft: Option<asset_ui::PropDraft>,
+    asset_job_export: Option<asset_ui::PropExport>,
     asset_batch_queue: Vec<assets_catalog::PendingAsset>,
     asset_batch_filter: Option<String>,
     sets_ui: asset_set_ui::SetsUi,
@@ -323,6 +331,10 @@ impl Studio {
             asset_workflow_open: false,
             asset_details_open: true,
             asset_reference_index: 0,
+            asset_job_open: false,
+            asset_job_index: usize::MAX,
+            asset_job_draft: None,
+            asset_job_export: None,
             asset_batch_queue: Vec::new(),
             asset_batch_filter: None,
             sets_ui: Default::default(),
@@ -855,6 +867,9 @@ impl Studio {
             PathAction::NewCharacter => "New character",
             PathAction::AssetBatchPaths => "Queue GLB paths",
             PathAction::AssetBatchName(_) => "Rename queued asset",
+            PathAction::AssetJobTitle => "Manual prop job · Name",
+            PathAction::AssetJobGoal => "Manual prop job · Goal",
+            PathAction::AssetJobExport => "Choose manual prop handoff folder",
             PathAction::NewAssetSet => "New asset set",
             PathAction::AssetSetExport => "Choose asset set export folder",
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
@@ -889,6 +904,7 @@ impl Studio {
             PathAction::NewCharacter
                 | PathAction::NewProject
                 | PathAction::AssetBatchName(_)
+                | PathAction::AssetJobTitle
                 | PathAction::NewAssetSet
         );
         let fit = entry.action == PathAction::ProductionFit;
@@ -908,6 +924,8 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if entry.action == PathAction::AssetJobGoal {
+                    "Describe the expected prop or change. Enter saves the pinned job; Esc cancels."
                 } else if is_mark {
                     "Enter a short, single-line note. Enter saves; Esc cancels."
                 } else if is_frame {
@@ -921,13 +939,14 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
+                        PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
                 } else {
                     "Paste a full file path. Enter confirms; Esc cancels."
                 }))
+                .children(self.asset_job_brief_hint(entry.action))
                 .child(
                     div()
                         .id("path-entry")
@@ -944,6 +963,8 @@ impl Studio {
                         .child(if entry.value.is_empty() {
                             if is_name {
                                 "Name…".to_string()
+                            } else if entry.action == PathAction::AssetJobGoal {
+                                "What should the returned prop accomplish?".to_string()
                             } else if is_mark {
                                 "Defect note…".to_string()
                             } else if is_frame {
@@ -1033,12 +1054,17 @@ impl Studio {
     }
 
     fn cancel_path_entry(&mut self, cx: &mut Context<Self>) {
-        if self
-            .entry
-            .take()
-            .is_some_and(|entry| entry.action == PathAction::WorkbenchMark)
-        {
-            self.cancel_pending_workbench_mark(cx);
+        if let Some(entry) = self.entry.take() {
+            if entry.action == PathAction::WorkbenchMark {
+                self.cancel_pending_workbench_mark(cx);
+            } else if matches!(
+                entry.action,
+                PathAction::AssetJobTitle | PathAction::AssetJobGoal
+            ) {
+                self.asset_job_draft = None;
+            } else if entry.action == PathAction::AssetJobExport {
+                self.asset_job_export = None;
+            }
         }
         cx.notify();
     }
@@ -1069,6 +1095,13 @@ impl Studio {
         }
         if entry.action == PathAction::NewAssetSet {
             self.create_asset_set(entry.value, cx);
+            return;
+        }
+        if matches!(
+            entry.action,
+            PathAction::AssetJobTitle | PathAction::AssetJobGoal
+        ) {
+            self.submit_asset_job_brief(entry, cx);
             return;
         }
         if entry.action == PathAction::AssetBatchPaths {
@@ -1125,12 +1158,15 @@ impl Studio {
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
+            PathAction::AssetJobExport => self.export_asset_job(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, cx),
             PathAction::AssetBatchPaths
+            | PathAction::AssetJobTitle
+            | PathAction::AssetJobGoal
             | PathAction::WorkbenchFrame(_)
             | PathAction::WorkbenchMark
             | PathAction::AssetBatchName(_)

@@ -47,6 +47,8 @@ pub struct Asset {
     approved: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gallery_references: Vec<AssetReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prop_jobs: Vec<crate::asset_jobs::Job>,
 }
 
 impl Asset {
@@ -170,6 +172,15 @@ impl Catalog {
                     || !valid_name(&a.name)
                     || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.approved.as_ref().is_some_and(|id| !valid_digest(id))
+                    || a.prop_jobs.len() > crate::asset_jobs::MAX_JOBS
+                    || {
+                        let mut seen = HashSet::new();
+                        a.prop_jobs.iter().any(|j| {
+                            !j.valid()
+                                || !seen.insert(&j.id)
+                                || !a.gallery_references.contains(&j.reference)
+                        })
+                    }
                     || a.gallery_references.len() > MAX_REFERENCES
                     || {
                         let mut seen = HashSet::new();
@@ -305,6 +316,7 @@ impl Catalog {
             import_batch: None,
             approved: None,
             gallery_references: Vec::new(),
+            prop_jobs: Vec::new(),
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -414,6 +426,7 @@ impl Catalog {
                 import_batch: batch.clone(),
                 approved: None,
                 gallery_references: Vec::new(),
+                prop_jobs: Vec::new(),
             });
             reviews.insert(id, review);
             dirs.push(dir);
@@ -474,6 +487,55 @@ impl Catalog {
         card.gallery_references.push(reference);
         next.write(root)?;
         Ok((next, true))
+    }
+
+    pub(crate) fn start_prop_job(
+        &self,
+        root: &Path,
+        asset: &str,
+        reference: &AssetReference,
+        baseline: &str,
+        title: &str,
+        goal: &str,
+    ) -> Result<(Self, String), String> {
+        use crate::asset_jobs::{self, Job};
+        let _lock = self.lock(root)?;
+        let a = self.get(asset).ok_or("Target asset no longer exists.")?;
+        if a.kind != Kind::Prop || !a.gallery_references.contains(reference) {
+            return Err("Choose an existing prop with the selected Gallery reference.".into());
+        }
+        let review = asset_jobs::load_review(root, asset)?;
+        let _review_lock = review.lock(&a.path(root))?;
+        asset_jobs::check_baseline(&review, baseline)?;
+        asset_jobs::verify_target_bytes(root, asset, baseline)?;
+        asset_jobs::check_reference(root, reference)?;
+        let title = title.trim();
+        let goal = goal.trim();
+        if let Some(job) = a.prop_jobs.iter().find(|j| {
+            j.title == title
+                && j.goal == goal
+                && j.reference == *reference
+                && j.baseline_sha256 == baseline
+        }) {
+            return Ok((self.clone(), job.id.clone()));
+        }
+        if a.prop_jobs.len() >= asset_jobs::MAX_JOBS {
+            return Err("This prop card has reached the 16-job limit.".into());
+        }
+        let job = Job::create(root, title, goal, reference.clone(), baseline.into())?;
+        if a.prop_jobs.iter().any(|j| j.id == job.id) {
+            return Err("Could not allocate a unique job ID. Try again.".into());
+        }
+        let id = job.id.clone();
+        let mut next = self.clone();
+        next.entries
+            .iter_mut()
+            .find(|a| a.id == asset)
+            .ok_or("Target asset no longer exists.")?
+            .prop_jobs
+            .push(job);
+        next.write(root)?;
+        Ok((next, id))
     }
 
     pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {

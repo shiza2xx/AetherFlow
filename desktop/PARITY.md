@@ -32,6 +32,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   concept. Model review and stages are unchanged. `asset_get` exposes the
   stored reference metadata, not an upload path or a write action.
   Legacy Gallery → new AssetStudio job (composite/prop-set) is still open.
+- **Native manual prop job:** start from an attached Gallery image on an
+  existing Prop card, enter a title and goal, and reopen it under **Manual
+  prop jobs**. The job pins the exact image and target Current SHA-256;
+  selecting another image or an identically named card does not rebind it.
+  **Export manual handoff** creates a new local folder with the byte-exact
+  image and `handoff.json` (project, card, job and baseline IDs). A changed
+  Current, pending Candidate or mismatched file blocks export. No
+  generation, model return, approval, or legacy asset-job tool runs.
 - **Native project MCP:** use **Projects → Copy Project MCP config** or
   `aetherflow-desktop --project-mcp /absolute/path/to/native-project`.
   The process is scoped to the explicit project. The tool list is generated
