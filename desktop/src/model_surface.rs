@@ -39,6 +39,10 @@ impl ModelSurface {
         }
     }
 
+    pub fn snapshot(&self) -> Arc<glb::Scene> {
+        self.model.clone()
+    }
+
     pub fn camera_view(&self) -> raster::View {
         self.requested_view
     }

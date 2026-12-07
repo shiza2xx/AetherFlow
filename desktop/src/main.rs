@@ -35,6 +35,7 @@ mod unity_report;
 mod unity_ui;
 mod workbench;
 mod workbench_marks;
+mod workbench_packet;
 mod workbench_ui;
 mod workspace;
 
@@ -117,6 +118,7 @@ enum PathAction {
     WorkbenchSource,
     WorkbenchFrame(usize),
     WorkbenchMark,
+    WorkbenchReviewExport,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -856,6 +858,7 @@ impl Studio {
             }
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
+            PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -912,7 +915,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1119,6 +1122,7 @@ impl Studio {
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
+            PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::WorkbenchFrame(_)
             | PathAction::WorkbenchMark

@@ -388,6 +388,12 @@ pub fn pick(scene: &Scene, view: View, w: u32, h: u32, p: Vec2) -> Option<Anchor
                 continue;
             }
             let [v0, v1, v2] = tri.map(|i| part.verts[i as usize]);
+            // A mathematical side view through a front-facing plane is an
+            // edge, not a clickable patch. Float sin/cos leaves a thin sliver.
+            let normal = (v1.pos - v0.pos).cross(v2.pos - v0.pos).normalize_or_zero();
+            if normal.dot(proj.face).abs() <= 1e-5 {
+                continue;
+            }
             if view.look == Look::Material && m.alpha != Alpha::Opaque {
                 let uv = v0.uv * bc.x + v1.uv * bc.y + v2.uv * bc.z;
                 let mut a = m.base.w * (v0.color.w * bc.x + v1.color.w * bc.y + v2.color.w * bc.z);

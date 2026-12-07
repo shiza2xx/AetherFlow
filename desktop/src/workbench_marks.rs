@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const INDEX: &str = "workbench-marks.json";
-const LOCK: &str = ".workbench-marks.lock";
+pub(crate) const LOCK: &str = ".workbench-marks.lock";
 const MAX_NOTES: usize = 512;
 const MAX_PER_POSE: usize = 16;
 
@@ -24,7 +24,7 @@ impl Target {
             })
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mark {
     pub id: u64,

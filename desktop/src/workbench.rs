@@ -26,7 +26,7 @@ pub struct Inspection {
     pub source_sha256: String,
     #[serde(skip)]
     pub geometry_sha256: String,
-    preview_sha256: String,
+    pub preview_sha256: String,
     pub triangles: usize,
     pub object_count: usize,
     pub visible_meshes: usize,
@@ -465,7 +465,7 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
     Ok((inspection, scene))
 }
 
-fn geometry_digest(scene: &Scene) -> String {
+pub(crate) fn geometry_digest(scene: &Scene) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"AetherFlow Workbench world triangles v1\0");

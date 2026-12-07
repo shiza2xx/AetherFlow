@@ -360,6 +360,104 @@ impl Studio {
         cx.notify();
     }
 
+    fn choose_workbench_packet_destination(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let result = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose a folder for the Workbench review".into()),
+        });
+        let origin = self.catalog_root.clone();
+        let target = self.workbench_ui.target();
+        cx.spawn(async move |entity, cx| {
+            let result = result.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.page != Page::Workbench
+                    || s.import_busy
+                    || s.chat.busy()
+                    || s.catalog_root != origin
+                    || s.workbench_ui.target() != target
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut p))) if p.len() == 1 => {
+                        s.export_workbench_packet(p.remove(0), cx)
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => s.show_path(PathAction::WorkbenchReviewExport, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_workbench_packet(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let ui = &self.workbench_ui;
+        let (Some(root), Some(target), Some(proof), Some(book), Some(surface)) = (
+            &ui.marks_root,
+            ui.target(),
+            &ui.inspection,
+            &ui.book,
+            &ui.preview,
+        ) else {
+            return;
+        };
+        if self.catalog_root.as_ref() != Some(root) {
+            return;
+        }
+        let marks: Vec<_> = book.matching(&target).cloned().collect();
+        if marks.is_empty() {
+            return;
+        }
+        let scene = surface.read(cx).snapshot();
+        let source = crate::workbench_packet::Source {
+            name: ui.name.clone(),
+            format: proof.source_format.clone(),
+            target,
+            preview_sha256: proof.preview_sha256.clone(),
+            clip: proof
+                .sampled
+                .as_ref()
+                .map(|p| proof.actions[p.action_index].name.clone()),
+            driver_lists_disabled: proof.preflight.driver_lists_disabled,
+        };
+        let root = root.clone();
+        let origin = root.clone();
+        self.entry = None;
+        self.import_busy = true;
+        self.status = Some("Rendering and verifying three views for the review package…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            crate::workbench_packet::export(&root, &destination, source, &scene, marks)
+        });
+        cx.spawn(async move |e, cx| {
+            let result = task.await;
+            let _ = e.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() != Some(&origin) {
+                    cx.notify();
+                    return;
+                }
+                s.status = Some(match result {
+                    Ok(path) => format!(
+                        "Review package exported: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => e,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
         let ui = &self.workbench_ui;
         let heading=panel().p_3().gap_2().flex_shrink_0()
@@ -591,6 +689,32 @@ impl Studio {
                 rows = rows.child(small(info));
                 if let Some(issue) = &ui.marks_issue {
                     rows = rows.child(small(issue.clone()));
+                }
+                if !marks.is_empty() && !self.import_busy && !self.chat.busy() {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(button(
+                                "export-mark-packet",
+                                "Export review",
+                                true,
+                                cx,
+                                |s, cx| {
+                                    s.choose_workbench_packet_destination(cx);
+                                },
+                            ))
+                            .child(button(
+                                "export-mark-path",
+                                "Folder path",
+                                false,
+                                cx,
+                                |s, cx| {
+                                    s.show_path(PathAction::WorkbenchReviewExport, cx);
+                                },
+                            )),
+                    );
                 }
                 for m in &marks {
                     let id = m.id;

@@ -203,6 +203,16 @@ Project-local marks reopen with the model and are included in backup.
 Background clicks do not create marks and changing projects resets the
 inspection context. Marks neither write the source nor alter review slots.
 
+**Marks → Export review** creates a local folder with separate Front,
+Right side and Back PNGs, a standalone HTML index, and JSON. Numbered
+callouts correspond to the saved notes; hidden surfaces are not marked
+in a view. The manifest includes the exact source SHA, preview and
+geometry digests, optional clip and frame, image checksums, and
+surface/label coordinates for each visible mark. Only the displayed pose
+is exported. The original source and unrelated notes are not copied.
+The export validates its files before publishing and refuses stale
+notes. It does not send anything to a third party.
+
 No real-time playback, FBX frame sampling, Windows run, OBJ Workbench
 route, legacy UV paint/masks, automated texture repair, or new MCP tools
 are claimed.

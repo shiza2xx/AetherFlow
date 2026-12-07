@@ -573,7 +573,7 @@ impl Layouts {
     }
 }
 
-fn publish_package(staged: tempfile::TempDir, target: &Path) -> R<PathBuf> {
+pub(crate) fn publish_package(staged: tempfile::TempDir, target: &Path) -> R<PathBuf> {
     sync_dir(staged.path());
     let name = staged
         .path()

@@ -17,6 +17,7 @@
 - Added binary FBX Workbench preview with embedded PNG/JPEG materials, a visible rig/clip inventory and no FBX path reads for texture sidecars.
 - Sample an exact animation frame for a supported single-rig packed BLEND, without changing source or review revisions. Driver-based pose correctives remain disabled.
 - Added project-local Workbench defect pins that follow the exact visible mesh surface and remain tied to the source version and preview pose.
+- Export a local Workbench review with three occlusion-aware numbered views, a portable HTML index, and a checked JSON manifest; the source model is not copied.
 
 ## 1.0.18
 
