@@ -101,6 +101,7 @@ enum PathAction {
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
+    ProductionGroups(bool),
     NewProject,
     OpenProject,
     ProjectHome,
@@ -810,6 +811,8 @@ impl Studio {
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
+            PathAction::ProductionGroups(true) => "Choose component inventory export folder",
+            PathAction::ProductionGroups(false) => "Import component assignments.json",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -834,7 +837,12 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
-                } else if is_folder || matches!(entry.action, PathAction::ProductionHandoff) {
+                } else if is_folder
+                    || matches!(
+                        entry.action,
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true)
+                    )
+                {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
                 } else {
                     "Paste a full file path. Enter confirms; Esc cancels."
@@ -970,6 +978,7 @@ impl Studio {
             PathAction::Reference => self.import_character_reference(path, cx),
             PathAction::ProductionInput(slot) => self.production_input(slot, path, cx),
             PathAction::ProductionHandoff => self.production_handoff(path, cx),
+            PathAction::ProductionGroups(export) => self.production_group_file(path, export, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),

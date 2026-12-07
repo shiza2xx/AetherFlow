@@ -1,4 +1,4 @@
-//! First native portion of the guided workflow. Legacy stage keys remain stable;
+//! Native portions of the guided workflow. Legacy stage keys remain stable;
 //! unsupported steps are never marked complete merely because a file was picked.
 use crate::{characters::valid_digest, glb};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 7;
+pub const IMPLEMENTED: usize = 9;
+mod groups;
 
 pub const STEPS: [(&str, &str, &str); 16] = [
     ("source", "Source artwork", "You"),
@@ -26,8 +27,16 @@ pub const STEPS: [(&str, &str, &str); 16] = [
         "Tripo Studio",
     ),
     ("receive-segments", "Review segmented models", "You"),
-    ("prepare-groups", "Prepare component groups", "Codex"),
-    ("texture-references", "Prepare texture references", "Codex"),
+    (
+        "prepare-groups",
+        "Prepare component groups",
+        "Local Blender / manual assignment",
+    ),
+    (
+        "texture-references",
+        "Prepare texture references",
+        "Manual color references",
+    ),
     ("receive-materials", "Assembly and head fit", "You"),
     ("export-rig-source", "Export rig source baseline", "Codex"),
     ("rig-manual", "Rig in Tripo Studio", "Tripo Studio"),
@@ -80,6 +89,7 @@ impl Face {
 pub enum Slot {
     View(Part, Face, bool),
     Mesh(Part, bool),
+    Texture(u8, Face),
 }
 impl Slot {
     pub fn key(self) -> String {
@@ -90,6 +100,7 @@ impl Slot {
                 part.key(),
                 face.key()
             ),
+            Self::Texture(index, face) => format!("texture-reference-{index}-{}", face.key()),
             Self::Mesh(part, seg) => {
                 format!("{}-{}", if seg { "segmented" } else { "mesh" }, part.key())
             }
@@ -100,6 +111,7 @@ impl Slot {
             Self::View(..) => 1,
             Self::Mesh(_, false) => 4,
             Self::Mesh(_, true) => 6,
+            Self::Texture(..) => 8,
         }
     }
     pub fn model(self) -> bool {
@@ -126,6 +138,21 @@ pub fn slots(phase: usize) -> Vec<Slot> {
     }
 }
 fn slot_for(key: &str) -> Option<Slot> {
+    if let Some((index, face)) = key
+        .strip_prefix("texture-reference-")
+        .and_then(|s| s.split_once('-'))
+    {
+        let index = index.parse::<u8>().ok()?;
+        let slot = Slot::Texture(
+            index,
+            match face {
+                "front" => Face::Front,
+                "back" => Face::Back,
+                _ => return None,
+            },
+        );
+        return (index < 48 && slot.key() == key).then_some(slot);
+    }
     [1, 4, 6]
         .into_iter()
         .flat_map(slots)
@@ -174,6 +201,8 @@ pub struct Route {
     pub items: BTreeMap<String, Vec<Artifact>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
+    #[serde(default)]
+    groups: groups::GroupState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -184,6 +213,7 @@ impl Default for Route {
             items: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
+            groups: groups::GroupState::default(),
         }
     }
 }
@@ -236,6 +266,20 @@ fn check_artifact(dir: &Path, a: &Artifact) -> R<()> {
     }
     Ok(())
 }
+fn store_bytes(dir: &Path, a: &Artifact, bytes: &[u8]) -> R<()> {
+    let output = owned_dir(&dir.join(FILES), true)?;
+    let target = a.path(dir);
+    if fs::symlink_metadata(&target).is_ok() {
+        return check_artifact(dir, a);
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(&output).map_err(err)?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(err)?;
+    tmp.persist_noclobber(target).map_err(err)?;
+    sync_dir(&output);
+    Ok(())
+}
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     {
@@ -266,7 +310,7 @@ impl Route {
         }
     }
     fn validate(&self) -> R<()> {
-        if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 20 {
+        if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 116 {
             return Err("Invalid production state.".into());
         }
         for (key, versions) in &self.items {
@@ -289,7 +333,46 @@ impl Route {
                 return Err("Completed production stage is missing input files.".into());
             }
         }
+        self.validate_groups()?;
+        let expected = self.stage_slots(8);
+        if self
+            .items
+            .keys()
+            .filter_map(|key| slot_for(key))
+            .any(|slot| {
+                matches!(slot, Slot::Texture(..))
+                    && self.get(slot).is_some()
+                    && (self.completed < 8 || !expected.contains(&slot))
+            })
+        {
+            return Err("Texture references do not belong to the current partition.".into());
+        }
+
+        if self.completed > 8
+            && self
+                .stage_slots(8)
+                .iter()
+                .any(|slot| self.get(*slot).is_none())
+        {
+            return Err("Completed texture stage has missing reference pairs.".into());
+        }
         Ok(())
+    }
+    pub fn stage_slots(&self, phase: usize) -> Vec<Slot> {
+        if phase != 8 {
+            return slots(phase);
+        }
+        (0..self.group_run().map_or(0, |run| run.groups.len()) as u8)
+            .flat_map(|i| [Slot::Texture(i, Face::Front), Slot::Texture(i, Face::Back)])
+            .collect()
+    }
+    pub fn slot_label(&self, slot: Slot) -> String {
+        if let Slot::Texture(i, face) = slot
+            && let Some(group) = self.group_run().and_then(|r| r.groups.get(i as usize))
+        {
+            return format!("{} · {}", group.name, face.key());
+        }
+        slot.key()
     }
     pub fn get(&self, slot: Slot) -> Option<&Artifact> {
         let key = slot.key();
@@ -314,10 +397,10 @@ impl Route {
             return Ok(Vec::new());
         }
         let mut files = std::collections::BTreeSet::from([dir.join(INDEX)]);
-        if !r.items.is_empty() {
+        if !r.items.is_empty() || r.group_artifacts().next().is_some() {
             owned_dir(&dir.join(FILES), false)?;
         }
-        for a in r.items.values().flatten() {
+        for a in r.items.values().flatten().chain(r.group_artifacts()) {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
                 return Err("Production file size changed.".into());
@@ -364,7 +447,7 @@ impl Route {
         Ok(())
     }
     fn check_stage(&self, slot: Slot) -> R<()> {
-        if self.completed == slot.phase() {
+        if self.completed == slot.phase() && self.stage_slots(self.completed).contains(&slot) {
             Ok(())
         } else {
             Err("Open the input's active production stage before changing it.".into())
@@ -458,18 +541,7 @@ impl Route {
         if versions.len() >= 8 {
             return Err("This slot already has eight immutable revisions.".into());
         }
-        let output = owned_dir(&dir.join(FILES), true)?;
-        let target = a.path(dir);
-        if target.exists() {
-            check_artifact(dir, &a)?;
-        } else {
-            let mut tmp = tempfile::NamedTempFile::new_in(&output).map_err(err)?;
-            tmp.write_all(&bytes)
-                .and_then(|_| tmp.as_file().sync_all())
-                .map_err(err)?;
-            tmp.persist_noclobber(target).map_err(err)?;
-            sync_dir(&output);
-        }
+        store_bytes(dir, &a, &bytes)?;
         versions.push(a);
         next.save(dir)?;
         drop(lock);
@@ -489,6 +561,13 @@ impl Route {
                         .ok_or_else(|| format!("Missing {}.", slot.key()))?;
                     check_artifact(dir, a)?;
                 }
+            }
+            7 => self.verify_partition(dir)?,
+            8 => {
+                return Err(
+                    "Create the Tripo texture packages after reviewing the front/back pairs."
+                        .into(),
+                );
             }
             0 => (),
             3 | 5 => return Err("Generate the actual Tripo handoff folder first.".into()),
@@ -515,6 +594,7 @@ impl Route {
         let _lock = self.guard(dir)?;
         let mut next = self.clone();
         next.completed = phase;
+        next.reopen_groups(phase);
         for (key, records) in &next.items {
             if slot_for(key).is_some_and(|slot| slot.phase() > phase) {
                 next.floors.insert(key.clone(), records.len());
@@ -525,6 +605,9 @@ impl Route {
     }
     pub fn handoff(&self, dir: &Path, destination: &Path) -> R<(Self, PathBuf)> {
         let phase = self.completed;
+        if phase == 8 {
+            return self.texture_handoff(dir, destination);
+        }
         let inputs = match phase {
             3 => slots(1),
             5 => slots(4),
@@ -598,19 +681,29 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn triangle() -> Vec<u8> {
-        let mut j=br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}"#.to_vec();
+    pub(super) fn triangles(n: usize) -> Vec<u8> {
+        let size = 36 * n;
+        let mut j=serde_json::to_vec(&serde_json::json!({
+            "asset":{"version":"2.0"},"buffers":[{"byteLength":size}],
+            "bufferViews":[{"buffer":0,"byteLength":size}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3*n,"type":"VEC3","min":[0,0,0],"max":[1,1+2*(n-1),0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+        })).unwrap();
         j.resize(j.len().next_multiple_of(4), b' ');
         let mut out = b"glTF".to_vec();
-        for n in [2, (28 + j.len() + 36) as u32, j.len() as u32] {
-            out.extend(n.to_le_bytes());
+        for m in [2, (28 + j.len() + size) as u32, j.len() as u32] {
+            out.extend(m.to_le_bytes());
         }
         out.extend(b"JSON");
         out.extend(j);
-        out.extend(36u32.to_le_bytes());
+        out.extend((size as u32).to_le_bytes());
         out.extend(b"BIN\0");
-        for x in [0_f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
-            out.extend(x.to_le_bytes());
+        for i in 0..n {
+            let y = 2.0 * i as f32;
+            for x in [0_f32, y, 0., 1., y, 0., 0., y + 1., 0.] {
+                out.extend(x.to_le_bytes());
+            }
         }
         out
     }
@@ -671,7 +764,7 @@ mod tests {
         assert_eq!(fs::read_dir(&mesh).unwrap().count(), 17);
         r = next;
         let model = t.path().join("tripo.glb");
-        fs::write(&model, triangle()).unwrap();
+        fs::write(&model, triangles(1)).unwrap();
         for slot in slots(4) {
             r = r.ingest(&dir, slot, &model).unwrap();
         }

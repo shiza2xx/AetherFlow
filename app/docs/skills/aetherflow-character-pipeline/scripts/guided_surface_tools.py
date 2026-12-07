@@ -83,7 +83,7 @@ def components(mesh):
         yield sorted(faces)
 
 
-def split_component(bpy, obj, face_indices, name):
+def split_component(bpy, obj, face_indices, name, corner_normals, edge_lookup):
     original = obj.data
     vertex_indices = sorted({v for i in face_indices for v in original.polygons[i].vertices})
     index_map = {v: i for i, v in enumerate(vertex_indices)}
@@ -100,9 +100,8 @@ def split_component(bpy, obj, face_indices, name):
     for target, source in zip(mesh.polygons, face_indices):
         target.material_index = original.polygons[source].material_index
         target.use_smooth = original.polygons[source].use_smooth
-    if len(original.corner_normals) == len(original.loops):
-        mesh.normals_split_custom_set([tuple(original.corner_normals[i].vector) for i in old_loops])
-    edge_lookup = {tuple(sorted(edge.vertices)): edge.index for edge in original.edges}
+    if corner_normals is not None:
+        mesh.normals_split_custom_set([corner_normals[i] for i in old_loops])
     edge_sources = [edge_lookup[tuple(sorted(vertex_indices[v] for v in edge.vertices))] for edge in mesh.edges]
     domains = {"POINT": vertex_indices, "FACE": face_indices, "CORNER": old_loops, "EDGE": edge_sources}
     uv_names = {layer.name for layer in original.uv_layers}
@@ -167,10 +166,16 @@ def inventory(bpy, inputs):
             if obj.data.attributes.get("aetherflow_source_face"):
                 raise ValueError("Source uses a reserved component provenance attribute.")
             original_name = obj.name
-            for number, faces in enumerate(components(obj.data)):
+            # Reuse unchanged source tables for every island. Re-fetching Blender
+            # normals and rebuilding the full edge map per island is quadratic
+            # on a segmented character with many UV/mesh splits.
+            normals = tuple(tuple(n.vector) for n in obj.data.corner_normals)
+            corner_normals = normals if len(normals) == len(obj.data.loops) else None
+            edge_lookup = {tuple(sorted(edge.vertices)): edge.index for edge in obj.data.edges}
+            for faces in components(obj.data):
                 identity = json.dumps([role, source["hash"], original_name, faces], separators=(",", ":"))
                 component_id = hashlib.sha256(identity.encode()).hexdigest()[:24]
-                copied, vertices = split_component(bpy, obj, faces, role + "_" + component_id)
+                copied, vertices = split_component(bpy, obj, faces, role + "_" + component_id, corner_normals, edge_lookup)
                 points = [copied.matrix_world @ vertex.co for vertex in copied.data.vertices]
                 bounds = {"min": [min(point[i] for point in points) for i in range(3)], "max": [max(point[i] for point in points) for i in range(3)]}
                 rows.append({"bounds": bounds, "sourceHash": source["hash"], "matrixWorld": [list(row) for row in copied.matrix_world], "materials": [material.name if material else None for material in copied.data.materials], "componentId": component_id, "source": role, "object": original_name,
@@ -332,14 +337,19 @@ def guides(bpy, obj, directory, group, resolution, companions=(), object_colors=
                      "scale": scale, "resolution": resolution, "style": "actual-mesh-guide"}
 
 
-def face_surface(obj, face, uv_names):
-    normals = obj.data.corner_normals
-    normal_matrix = obj.matrix_world.to_3x3().inverted().transposed()
+def surface_context(obj):
+    world = obj.matrix_world.copy()
+    normals = tuple(n.vector.copy() for n in obj.data.corner_normals)
+    return world, world.to_3x3().inverted().transposed(), normals
+
+
+def face_surface(obj, face, uv_names, context):
+    world, normal_matrix, normals = context
     corners = []
     for loop in face.loop_indices:
         vertex = obj.data.vertices[obj.data.loops[loop].vertex_index]
-        position = obj.matrix_world @ vertex.co
-        normal = (normal_matrix @ normals[loop].vector).normalized()
+        position = world @ vertex.co
+        normal = (normal_matrix @ normals[loop]).normalized()
         corners.append((list(position), list(normal), [list(obj.data.uv_layers[name].data[loop].uv) for name in uv_names]))
     material = obj.data.materials[face.material_index] if face.material_index < len(obj.data.materials) else None
     return {"corners": corners, "material": material.name if material else None}
@@ -352,6 +362,7 @@ def verify_group_surface(obj, expected, component_order):
         raise ValueError("Joined group lost component/face provenance.")
     by_index = {value: key for key, value in component_order.items()}
     seen, maximum = set(), 0.0
+    context = surface_context(obj)
     for face in obj.data.polygons:
         component_id = by_index.get(int(component.data[face.index].value))
         original_face = int(origin.data[face.index].value)
@@ -362,7 +373,7 @@ def verify_group_surface(obj, expected, component_order):
         if any(not obj.data.uv_layers.get(name) for name in wanted["uvNames"]):
             raise ValueError("Group join lost an existing UV layer.")
         before = wanted["faces"][original_face]
-        after = face_surface(obj, face, wanted["uvNames"])
+        after = face_surface(obj, face, wanted["uvNames"], context)
         if before["material"] != after["material"] or len(before["corners"]) != len(after["corners"]):
             raise ValueError("Group join changed surface/material construction.")
         # Cyclic corner rotation is harmless; reversing winding is not.
@@ -386,8 +397,9 @@ def group_surface_signature(obj):
     """Order-independent directed surface signature for safe carry-forward."""
     uv_names = sorted(layer.name for layer in obj.data.uv_layers)
     faces = []
+    context = surface_context(obj)
     for face in obj.data.polygons:
-        sample = face_surface(obj, face, uv_names)
+        sample = face_surface(obj, face, uv_names, context)
         corners = []
         for position, normal, coordinates in sample["corners"]:
             corners.append(tuple(round(float(value), 6) for value in position + normal + [value for uv in coordinates for value in uv]))
@@ -465,7 +477,9 @@ def prepare_groups(bpy, cfg, directory, rows, objects):
         attribute_types = {}
         for key, item in zip(ids, items):
             uv_names = [layer.name for layer in item.data.uv_layers]
-            expected[key] = {"uvNames": uv_names, "faces": {int(item.data.attributes["aetherflow_source_face"].data[face.index].value): face_surface(item, face, uv_names) for face in item.data.polygons}}
+            context = surface_context(item)
+            origin = item.data.attributes["aetherflow_source_face"]
+            expected[key] = {"uvNames": uv_names, "faces": {int(origin.data[face.index].value): face_surface(item, face, uv_names, context) for face in item.data.polygons}}
             for attribute in item.data.attributes:
                 if getattr(attribute, "is_internal", False):
                     continue

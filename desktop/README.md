@@ -74,14 +74,30 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 ## Native character production
 
 Open a native project and select **Characters → Production route** on a card.
-The first seven legacy stages are backed by saved files and explicit approvals:
-source, color/depth views, image review, mesh handoff, head/body GLB intake,
-segmentation handoff and review of returned parts. Use **By path** if the system
-picker is unavailable. Handoff outputs are copies for manual Tripo Studio use;
-the app does not submit jobs or charge anything. Unpack a Tripo ZIP first and
-select the self-contained GLBs individually. Previewing a part never changes
-the regular Model Review Current/Candidate slots. Production files and history
-are included in portable project backups. The later stages are labeled pending.
+Nine legacy stages have file-backed gates. The first seven cover source and
+color/depth review, mesh and segmentation handoffs, and separate GLB intake.
+Unpack a Tripo ZIP first and select its self-contained GLBs individually.
+Previewing a part never changes the regular Model Review Current/Candidate.
+
+At **Prepare component groups**, put Blender 5.3 on your PATH or set
+`AETHERFLOW_BLENDER` to its absolute executable path before launching the app.
+Run **Inventory components** and export the inventory/template to a folder
+outside the project. Compare the named objects in `inventory.blend`, then fill
+each `group` in `assignments.json` exactly once. Required group IDs are
+`head`, `upper_body`, and `lower_body`; use `hair` / `accessories` or name
+additional groups in `groupDefinitions` (e.g. `{"key":"ornaments","name":"Ornaments"}`).
+Head and body components cannot share a group. Import the assignment file,
+inspect both views of each source, and approve the partition. The bundled
+Blender job writes a new packed baseline, FBX groups, and orthographic mesh
+guides without overwriting the imports.
+
+At **Prepare texture references**, add and inspect one front/back color pair
+for every group. The approved handoff contains separate FBX/guide/reference
+packages and a SHA-256 manifest. Uploads and image generation are manual.
+Production history is included in portable project backups. The remainder
+of the pipeline is listed but not yet executable; texture returns, assembly
+and head-fit remain pending. Component regrouping after approval requires
+reopening the partition, which retains files but invalidates later inputs.
 
 ## Preview scope
 

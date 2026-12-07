@@ -1,0 +1,1012 @@
+//! Bridge to the bundled, audited Electron Blender helper. Only GLB source
+//! copies and bounded JSON assignments enter the subprocess. No external
+//! scripts, package installs, or approval are provided by the runner.
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const MAX_REPORT: u64 = 128 * 1024 * 1024;
+const MAX_COMPONENTS: usize = 8192;
+const MAX_RUNS: usize = 8;
+const HELPER: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/guided_surface_tools.py"
+);
+const CONTRACT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/group_contract.py"
+);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GroupState {
+    inventory: Vec<Inventory>,
+    runs: Vec<GroupRun>,
+    inventory_current: Option<usize>,
+    run_current: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    sources: [String; 2],
+    count: usize,
+    model: Artifact,
+    report: Artifact,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub source: Part,
+    pub components: usize,
+    pub swatch: [u8; 3],
+    pub model: Artifact,
+    pub front: Artifact,
+    pub back: Artifact,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupRun {
+    inventory: usize,
+    pub baseline: Artifact,
+    pub manifest: Artifact,
+    pub groups: Vec<Group>,
+    pub overview: [Artifact; 4],
+}
+impl GroupRun {
+    fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        [&self.baseline, &self.manifest]
+            .into_iter()
+            .chain(&self.overview)
+            .chain(
+                self.groups
+                    .iter()
+                    .flat_map(|g| [&g.model, &g.front, &g.back]),
+            )
+    }
+}
+
+fn group_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 48
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        && ![
+            "body",
+            "assembled",
+            "rig",
+            "constructor",
+            "prototype",
+            "con",
+            "prn",
+            "aux",
+            "nul",
+        ]
+        .contains(&s)
+        && !(s.len() == 4
+            && (s.starts_with("com") || s.starts_with("lpt"))
+            && matches!(s.as_bytes()[3], b'1'..=b'9'))
+}
+fn artifact_shape(a: &Artifact, ext: &str) -> bool {
+    a.extension == ext
+        && valid_digest(&a.sha256)
+        && !a.original.is_empty()
+        && a.original.len() <= 160
+        && !a.original.chars().any(char::is_control)
+        && a.triangles.is_none()
+        && (1..=if ext == "json" {
+            MAX_REPORT
+        } else if ext == "png" {
+            MAX_IMAGE
+        } else {
+            MAX_MODEL
+        })
+            .contains(&a.bytes)
+}
+fn label(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control)
+}
+fn dir_for_export(path: &Path) -> R<PathBuf> {
+    let canonical = path.canonicalize().map_err(err)?;
+    if !path.is_absolute() || !canonical.is_dir() || crate::projects::reserved_storage(&canonical) {
+        return Err("Choose an existing folder outside the project or backup.".into());
+    }
+    Ok(canonical)
+}
+fn json_read(path: &Path, limit: u64) -> R<Value> {
+    let file = marked(path)?;
+    if file.metadata().map_err(err)?.len() > limit {
+        return Err("Grouping JSON is too large.".into());
+    }
+    let mut bytes = vec![];
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > limit {
+        return Err("Grouping JSON is too large.".into());
+    }
+    serde_json::from_slice(&bytes).map_err(err)
+}
+fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
+    v[key]
+        .as_str()
+        .ok_or_else(|| format!("Missing {key} in grouping report."))
+}
+fn rows<'a>(v: &'a Value, key: &str) -> R<&'a [Value]> {
+    v[key]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("Missing {key} in grouping report."))
+}
+
+fn copy_checked(from: &Path, to: &Path, a: &Artifact) -> R<()> {
+    let mut input = marked(from)?;
+    let mut output = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(to)
+        .map_err(err)?;
+    if io::copy(&mut input, &mut output).map_err(err)? != a.bytes {
+        return Err("Copy size mismatch.".into());
+    }
+    output.sync_all().map_err(err)?;
+    let mut h = Sha256::new();
+    if io::copy(&mut marked(to)?, &mut h).map_err(err)? != a.bytes
+        || format!("{:x}", h.finalize()) != a.sha256
+    {
+        return Err("Copy digest mismatch.".into());
+    }
+    Ok(())
+}
+fn write_json(path: &Path, value: &Value) -> R<()> {
+    let out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(err)?;
+    serde_json::to_writer_pretty(&out, value).map_err(err)?;
+    out.sync_all().map_err(err)
+}
+fn run_blender(work: &Path, args: &[&std::ffi::OsStr], log: &str, timeout: Duration) -> R<()> {
+    let exe = match std::env::var_os("AETHERFLOW_BLENDER") {
+        Some(exe) if Path::new(&exe).is_absolute() => exe,
+        Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
+        None => "blender".into(),
+    };
+    let log_file = File::create(work.join(log)).map_err(err)?;
+    let mut command = Command::new(exe);
+    command
+        .current_dir(work)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log_file.try_clone().map_err(err)?)
+        .stderr(log_file);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().map_err(|e| {
+        format!("Could not start Blender 5.3: {e}. Set AETHERFLOW_BLENDER to its executable.")
+    })?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(err)? {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(format!("Blender stopped with {status}."));
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Blender exceeded the local operation time limit.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]) -> R<Value> {
+    let version_args = ["--version".as_ref()];
+    run_blender(work, &version_args, "version.log", Duration::from_secs(15))?;
+    let mut version = String::new();
+    marked(&work.join("version.log"))?
+        .take(4096)
+        .read_to_string(&mut version)
+        .map_err(err)?;
+    let ok_version = |v: &str| v == "5.3" || v.starts_with("5.3.") || v.starts_with("5.3-");
+    if !version
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("Blender "))
+        .and_then(|s| s.split_whitespace().next())
+        .is_some_and(ok_version)
+    {
+        return Err(
+            "Component operations require Blender 5.3. Set AETHERFLOW_BLENDER to its executable."
+                .into(),
+        );
+    }
+    fs::write(work.join("guided_surface_tools.py"), HELPER).map_err(err)?;
+    fs::write(work.join("group_contract.py"), CONTRACT).map_err(err)?;
+    write_json(&work.join("request.json"), config)?;
+    let args = [
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--threads",
+        "1",
+        "--python-exit-code",
+        "2",
+        "--python",
+        "guided_surface_tools.py",
+        "--",
+        "request.json",
+    ]
+    .map(std::ffi::OsStr::new);
+    let status = run_blender(work, &args, "runner.log", Duration::from_secs(300));
+    let report = match json_read(&work.join("report.json"), MAX_REPORT) {
+        Ok(r) => r,
+        Err(e) => {
+            status?;
+            return Err(format!("Blender did not return a readable report: {e}"));
+        }
+    };
+    if report["ok"] != true {
+        return Err(report["failure"]["message"]
+            .as_str()
+            .unwrap_or("Blender rejected the component operation.")
+            .to_owned());
+    }
+    status?;
+    if report["schemaVersion"] != 1
+        || report["mode"] != mode
+        || report["autoexec"] != "disabled"
+        || report["inputHashes"] != json!(sources)
+        || report["sourceHashes"] != json!({"head":sources[0],"body":sources[1]})
+        || !report["blenderVersion"]
+            .as_str()
+            .and_then(|s| s.split_whitespace().next())
+            .is_some_and(ok_version)
+    {
+        return Err("Blender report does not match the current split inputs.".into());
+    }
+    Ok(report)
+}
+
+fn store_output(dir: &Path, work: &Path, output: &Value, ext: &str) -> R<Artifact> {
+    let path = PathBuf::from(text(output, "path")?);
+    let verified = path.canonicalize().map_err(err)?;
+    if !verified.starts_with(work.join("outputs")) || !path.extension().is_some_and(|s| s == ext) {
+        return Err("Unexpected path in Blender output.".into());
+    }
+    let a = Artifact {
+        sha256: text(output, "hash")?.to_owned(),
+        original: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Missing result filename.")?
+            .to_owned(),
+        extension: ext.into(),
+        bytes: marked(&path)?.metadata().map_err(err)?.len(),
+        triangles: None,
+    };
+    if !artifact_shape(&a, ext) {
+        return Err("Malformed Blender output.".into());
+    }
+    let output_dir = owned_dir(&dir.join(FILES), true)?;
+    let target = a.path(dir);
+    if fs::symlink_metadata(&target).is_ok() {
+        check_artifact(dir, &a)?;
+    } else {
+        let staging = tempfile::Builder::new()
+            .prefix("surface-")
+            .tempdir_in(&output_dir)
+            .map_err(err)?;
+        let file = staging.path().join("copy");
+        copy_checked(&path, &file, &a)?;
+        fs::rename(file, target).map_err(err)?;
+        sync_dir(&output_dir);
+    }
+    Ok(a)
+}
+fn store_json(dir: &Path, name: &str, v: &Value) -> R<Artifact> {
+    let bytes = serde_json::to_vec_pretty(v).map_err(err)?;
+    let a = Artifact {
+        original: name.to_owned(),
+        extension: "json".into(),
+        bytes: bytes.len() as u64,
+        sha256: digest(&bytes),
+        triangles: None,
+    };
+    if !artifact_shape(&a, "json") {
+        return Err("Grouping report exceeds the storage limit.".into());
+    }
+    store_bytes(dir, &a, &bytes)?;
+    Ok(a)
+}
+
+fn component_map<'a>(inv: &'a [Value], source: &[String; 2]) -> R<BTreeMap<&'a str, &'a str>> {
+    let mut items = BTreeMap::new();
+    for row in inv {
+        let id = text(row, "componentId")?;
+        let part = text(row, "source")?;
+        let input = match part {
+            "head" => 0,
+            "body" => 1,
+            _ => return Err("Unknown component origin.".into()),
+        };
+        if id.len() != 24
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            || row["sourceHash"] != source[input]
+            || row["vertexCount"].as_u64().unwrap_or(0) < 3
+            || row["faceCount"].as_u64().unwrap_or(0) < 1
+            || items.insert(id, part).is_some()
+        {
+            return Err("Component inventory is ambiguous or invalid.".into());
+        }
+    }
+    if items.is_empty() || items.len() > MAX_COMPONENTS {
+        return Err("Component count outside supported bounds.".into());
+    }
+    Ok(items)
+}
+#[derive(Default)]
+struct Partition<'a> {
+    members: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    names: BTreeMap<&'a str, &'a str>,
+    sources: BTreeMap<&'a str, &'a str>,
+}
+impl<'a> Partition<'a> {
+    fn read(value: &'a Value, components: &BTreeMap<&'a str, &'a str>) -> R<Self> {
+        let mut p = Self::default();
+        let mut seen = BTreeSet::new();
+        const BASE: [&str; 5] = ["head", "hair", "upper_body", "lower_body", "accessories"];
+        for row in rows(value, "assignments")? {
+            let id = text(row, "componentId")?;
+            let group = text(row, "group")?;
+            let source = *components
+                .get(id)
+                .ok_or("Assignment references an unknown component.")?;
+            if !group_id(group) || !seen.insert(id) {
+                return Err("Every component needs exactly one valid group ID.".into());
+            }
+            if (matches!(group, "head" | "hair") && source != "head")
+                || (matches!(group, "upper_body" | "lower_body") && source != "body")
+                || p.sources.insert(group, source).is_some_and(|s| s != source)
+            {
+                return Err("One texture group cannot mix head and body source frames.".into());
+            }
+            p.members.entry(group).or_default().insert(id);
+        }
+        if seen.len() != components.len()
+            || p.members.len() > 48
+            || !["head", "upper_body", "lower_body"]
+                .iter()
+                .all(|k| p.members.contains_key(k))
+        {
+            return Err(
+                "Cover every component exactly once; head, upper_body and lower_body are required."
+                    .into(),
+            );
+        }
+        for row in rows(value, "groupDefinitions")? {
+            let id = text(row, "key")?;
+            let name = text(row, "name")?;
+            if !label(name)
+                || !p.members.contains_key(id)
+                || p.names.insert(id, name.trim()).is_some()
+            {
+                return Err("Custom group names must be nonempty and unique by ID.".into());
+            }
+        }
+        if p.members
+            .keys()
+            .any(|k| !BASE.contains(k) && !p.names.contains_key(k))
+        {
+            return Err("Give every custom group a display name.".into());
+        }
+        Ok(p)
+    }
+}
+
+fn swatch(report: &Value, id: &str) -> R<[u8; 3]> {
+    let entry = rows(report, "partitionLegend")?
+        .iter()
+        .find(|r| r["key"] == id)
+        .ok_or("Missing group swatch.")?;
+    let colors = rows(entry, "color")?;
+    if colors.len() != 4 {
+        return Err("Invalid group swatch.".into());
+    }
+    let mut result = [0; 3];
+    for (dst, src) in result.iter_mut().zip(colors) {
+        let v = src
+            .as_f64()
+            .filter(|v| (0.0..=1.0).contains(v))
+            .ok_or("Invalid group color.")?;
+        // Blender's flat preview uses a display transform; this is a hue key,
+        // not an attempt to sample its display color.
+        *dst = (v * 255.).round() as u8;
+    }
+    Ok(result)
+}
+
+impl Route {
+    pub fn component_count(&self) -> Option<usize> {
+        self.groups
+            .inventory_current
+            .map(|i| self.groups.inventory[i].count)
+    }
+    pub fn group_run(&self) -> Option<&GroupRun> {
+        self.groups.run_current.map(|i| &self.groups.runs[i])
+    }
+    pub(super) fn group_artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        self.groups
+            .inventory
+            .iter()
+            .flat_map(|i| [&i.report, &i.model])
+            .chain(self.groups.runs.iter().flat_map(GroupRun::artifacts))
+    }
+    fn group_sources(&self) -> R<[&Artifact; 2]> {
+        [Part::Head, Part::Body]
+            .map(|p| self.get(Slot::Mesh(p, true)))
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| "Missing a segmented GLB.".into())
+    }
+    pub(super) fn validate_groups(&self) -> R<()> {
+        let state = &self.groups;
+        let current = state.inventory_current.and_then(|i| state.inventory.get(i));
+        if state.inventory.len() > MAX_RUNS
+            || state.runs.len() > MAX_RUNS
+            || state.inventory_current.is_some() && (current.is_none() || self.completed < 7)
+            || state
+                .run_current
+                .is_some_and(|i| state.runs.get(i).is_none())
+            || self.completed > 7 && self.group_run().is_none()
+        {
+            return Err("Invalid component operation history.".into());
+        }
+        for i in &state.inventory {
+            if !i.sources.iter().all(|s| valid_digest(s))
+                || !(1..=MAX_COMPONENTS).contains(&i.count)
+                || !artifact_shape(&i.model, "blend")
+                || !artifact_shape(&i.report, "json")
+            {
+                return Err("Invalid saved component inventory.".into());
+            }
+        }
+        if let Some(i) = current
+            && i.sources != self.group_sources()?.map(|a| a.sha256.clone())
+        {
+            return Err("Saved inventory no longer matches the segmented head and body.".into());
+        }
+        if let Some(r) = self.group_run()
+            && Some(r.inventory) != state.inventory_current
+        {
+            return Err("Saved group partition belongs to another inventory.".into());
+        }
+        for r in &state.runs {
+            let ids = r
+                .groups
+                .iter()
+                .map(|g| g.id.as_str())
+                .collect::<BTreeSet<_>>();
+            if state.inventory.get(r.inventory).is_none_or(|i| {
+                r.groups
+                    .iter()
+                    .try_fold(0usize, |n, g| n.checked_add(g.components))
+                    != Some(i.count)
+            }) || r.groups.len() > 48
+                || ids.len() != r.groups.len()
+                || !["head", "upper_body", "lower_body"]
+                    .iter()
+                    .all(|k| ids.contains(k))
+                || !artifact_shape(&r.baseline, "blend")
+                || !artifact_shape(&r.manifest, "json")
+                || r.overview.iter().any(|a| !artifact_shape(a, "png"))
+                || r.groups.iter().any(|g| {
+                    !group_id(&g.id)
+                        || !label(&g.name)
+                        || g.components == 0
+                        || g.components > MAX_COMPONENTS
+                        || matches!(g.id.as_str(), "head" | "hair") && g.source != Part::Head
+                        || matches!(g.id.as_str(), "upper_body" | "lower_body")
+                            && g.source != Part::Body
+                        || !artifact_shape(&g.model, "fbx")
+                        || !artifact_shape(&g.front, "png")
+                        || !artifact_shape(&g.back, "png")
+                })
+            {
+                return Err("Invalid saved group partition.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn reopen_groups(&mut self, phase: usize) {
+        if phase < 7 {
+            self.groups.inventory_current = None;
+        }
+        if phase <= 7 {
+            self.groups.run_current = None;
+        }
+    }
+
+    pub fn compute_groups(&self, dir: &Path, assignment_file: Option<&Path>) -> R<Self> {
+        if self.completed != 7 {
+            return Err("Open Prepare component groups first.".into());
+        }
+        let source = self.group_sources()?;
+        let source_hashes = source.map(|a| a.sha256.clone());
+        let inventory_index = self.groups.inventory_current;
+        if assignment_file.is_none() && inventory_index.is_some() {
+            return Err(
+                "This segmented pair already has an inventory. Export its assignment template."
+                    .into(),
+            );
+        }
+        if (assignment_file.is_some() && self.groups.runs.len() >= MAX_RUNS)
+            || (assignment_file.is_none() && self.groups.inventory.len() >= MAX_RUNS)
+        {
+            return Err("Grouping history is full; create a fresh character to continue.".into());
+        }
+        let assignment = assignment_file
+            .map(|p| json_read(p, 3 * 1024 * 1024))
+            .transpose()?;
+        let saved = if assignment.is_some() {
+            let inventory =
+                &self.groups.inventory[inventory_index.ok_or("Build the inventory first.")?];
+            check_artifact(dir, &inventory.report)?;
+            Some(json_read(&inventory.report.path(dir), MAX_REPORT)?)
+        } else {
+            None
+        };
+        let partition = if let (Some(a), Some(i)) = (&assignment, &saved) {
+            if a["format"] != 1 || a["sourceHashes"] != i["sourceHashes"] {
+                return Err("Assignment template is for a different segmented pair.".into());
+            }
+            Some(Partition::read(
+                a,
+                &component_map(rows(i, "inventory")?, &source_hashes)?,
+            )?)
+        } else {
+            None
+        };
+        let work = tempfile::Builder::new()
+            .prefix("aetherflow-surface-")
+            .tempdir()
+            .map_err(err)?;
+        let workpath = work.path().canonicalize().map_err(err)?;
+        let mut inputs = vec![];
+        for (i, key) in ["head", "body"].into_iter().enumerate() {
+            check_artifact(dir, source[i])?;
+            let path = workpath.join(format!("segmented-{key}.glb"));
+            copy_checked(&source[i].path(dir), &path, source[i])?;
+            inputs.push(json!({"path":path,"source":key,"hash":source_hashes[i]}));
+        }
+        let mode = if assignment.is_some() {
+            "prepare-groups"
+        } else {
+            "inventory"
+        };
+        let mut config = json!({"mode":mode,"inputs":inputs,"outputDirectory":workpath.join("outputs"),
+            "report":workpath.join("report.json"),"resolution":512});
+        if let Some(a) = &assignment {
+            config["assignments"] = a["assignments"].clone();
+            config["groupDefinitions"] = a["groupDefinitions"].clone();
+        }
+        let report = blender_report(&workpath, &config, mode, &source_hashes)?;
+        let components = rows(&report, "inventory")?;
+        component_map(components, &source_hashes)?;
+        let outputs = rows(&report, "outputs")?;
+        let find = |role: &str, key: Option<(&str, &str)>, view: Option<&str>, ext: &str| {
+            let matches = outputs
+                .iter()
+                .filter(|o| {
+                    o["role"] == role
+                        && key.is_none_or(|(field, name)| o[field] == name)
+                        && view.is_none_or(|v| o["view"] == v)
+                })
+                .collect::<Vec<_>>();
+            if matches.len() != 1 {
+                return Err(format!(
+                    "Missing or duplicate Blender output: {role} {key:?} {view:?}"
+                ));
+            }
+            store_output(dir, &workpath, matches[0], ext)
+        };
+        let _lock = self.guard(dir)?;
+        for a in source {
+            check_artifact(dir, a)?;
+        }
+        let mut next = self.clone();
+        if let Some(partition) = partition {
+            if report["inventory"] != saved.as_ref().unwrap()["inventory"]
+                || report["coverageComplete"] != true
+                || report["verticesWelded"] != false
+                || report["worldSurfacePreserved"] != true
+                || report["uvAndMaterialPreserved"] != true
+            {
+                return Err(
+                    "Computed groups did not preserve the checked source partition.".into(),
+                );
+            }
+            let mut groups = Vec::new();
+            let mut used = BTreeSet::new();
+            let mut verified_rows = Vec::new();
+            for row in rows(&report, "groups")? {
+                let id = text(row, "id")?;
+                let src = text(row, "source")?;
+                let members = rows(row, "componentIds")?
+                    .iter()
+                    .map(|v| v.as_str().ok_or("Malformed group member."))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let set = members.iter().copied().collect::<BTreeSet<_>>();
+                if partition.members.get(id) != Some(&set)
+                    || set.len() != members.len()
+                    || !used.insert(id)
+                    || partition.sources.get(id) != Some(&src)
+                    || row["preservation"]["worldSurfacePreserved"] != true
+                    || !row["surfaceSignature"].as_str().is_some_and(valid_digest)
+                {
+                    return Err("Group output does not match the saved explicit assignment.".into());
+                }
+                let name = partition.names.get(id).copied().unwrap_or(id).to_owned();
+                let model = find("texture-group-model", Some(("group", id)), None, "fbx")?;
+                let front = find("mesh-guide", Some(("group", id)), Some("front"), "png")?;
+                let back = find("mesh-guide", Some(("group", id)), Some("back"), "png")?;
+                verified_rows.push(json!({"id":id,"name":name,"source":src,"componentIds":members,
+                    "surfaceSignature":row["surfaceSignature"],"preservation":row["preservation"],"guideProjection":row["guideProjection"],
+                    "modelHash":model.sha256,"frontHash":front.sha256,"backHash":back.sha256}));
+                groups.push(Group {
+                    id: id.to_owned(),
+                    name,
+                    source: if src == "head" {
+                        Part::Head
+                    } else {
+                        Part::Body
+                    },
+                    components: members.len(),
+                    swatch: swatch(&report, id)?,
+                    model,
+                    front,
+                    back,
+                });
+            }
+            if groups.len() != partition.members.len() {
+                return Err("Missing declared texture group.".into());
+            }
+            let baseline = find("group-baseline", None, None, "blend")?;
+            let overview = [
+                find(
+                    "partition-overview",
+                    Some(("source", "head")),
+                    Some("front"),
+                    "png",
+                )?,
+                find(
+                    "partition-overview",
+                    Some(("source", "head")),
+                    Some("back"),
+                    "png",
+                )?,
+                find(
+                    "partition-overview",
+                    Some(("source", "body")),
+                    Some("front"),
+                    "png",
+                )?,
+                find(
+                    "partition-overview",
+                    Some(("source", "body")),
+                    Some("back"),
+                    "png",
+                )?,
+            ];
+            let manifest = store_json(
+                dir,
+                "groups-manifest.json",
+                &json!({
+                    "format":1,"sourceHashes":report["sourceHashes"],"inventoryHash":next.groups.inventory[inventory_index.unwrap()].report.sha256,
+                    "groups":verified_rows,"baselineHash":baseline.sha256,"legend":report["partitionLegend"],
+                    "overviewHashes":overview.iter().map(|a|&a.sha256).collect::<Vec<_>>(),
+                    "autoexec":"disabled","blenderVersion":report["blenderVersion"]
+                }),
+            )?;
+            next.groups.run_current = Some(next.groups.runs.len());
+            next.groups.runs.push(GroupRun {
+                inventory: inventory_index.unwrap(),
+                baseline,
+                manifest,
+                groups,
+                overview,
+            });
+        } else {
+            let model = find("component-inventory", None, None, "blend")?;
+            let a = store_json(
+                dir,
+                "component-inventory.json",
+                &json!({"format":1,"sourceHashes":report["sourceHashes"],
+                "inventory":components,"modelHash":model.sha256,"autoexec":"disabled","blenderVersion":report["blenderVersion"]}),
+            )?;
+            next.groups.inventory_current = Some(next.groups.inventory.len());
+            next.groups.inventory.push(Inventory {
+                sources: source_hashes,
+                count: components.len(),
+                model,
+                report: a,
+            });
+        }
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub(super) fn verify_partition(&self, dir: &Path) -> R<()> {
+        let run = self
+            .group_run()
+            .ok_or("Generate and review a complete partition first.")?;
+        let inventory = &self.groups.inventory[run.inventory];
+        for a in self
+            .group_sources()?
+            .into_iter()
+            .chain([&inventory.model, &inventory.report])
+            .chain(run.artifacts())
+        {
+            check_artifact(dir, a)?;
+        }
+        Ok(())
+    }
+    pub fn export_inventory(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        if self.completed != 7 {
+            return Err("Inventory export is available at Prepare component groups.".into());
+        }
+        let i = &self.groups.inventory[self
+            .groups
+            .inventory_current
+            .ok_or("Build the inventory first.")?];
+        let dest = dir_for_export(destination)?;
+        let _lock = self.guard(dir)?;
+        check_artifact(dir, &i.report)?;
+        let report = json_read(&i.report.path(dir), MAX_REPORT)?;
+        let inv = rows(&report, "inventory")?;
+        let out = tempfile::Builder::new()
+            .prefix("Component-Inventory-")
+            .tempdir_in(dest)
+            .map_err(err)?;
+        copy_checked(
+            &i.model.path(dir),
+            &out.path().join("inventory.blend"),
+            &i.model,
+        )?;
+        copy_checked(
+            &i.report.path(dir),
+            &out.path().join("component-inventory.json"),
+            &i.report,
+        )?;
+        let blank = inv
+            .iter()
+            .map(|row| {
+                json!({"componentId":row["componentId"],"object":row["meshObject"],
+            "source":row["source"],"group":""})
+            })
+            .collect::<Vec<_>>();
+        write_json(
+            &out.path().join("assignments.json"),
+            &json!({"format":1,"sourceHashes":report["sourceHashes"],
+            "assignments":blank,"groupDefinitions":[]}),
+        )?;
+        Ok(out.keep())
+    }
+    fn texture_files(&self, dir: &Path, dest: &Path, i: u8, g: &Group) -> R<Value> {
+        fs::create_dir(dest).map_err(err)?;
+        let front = self
+            .get(Slot::Texture(i, Face::Front))
+            .ok_or_else(|| format!("Missing {} front texture reference.", g.name))?;
+        let back = self
+            .get(Slot::Texture(i, Face::Back))
+            .ok_or_else(|| format!("Missing {} back texture reference.", g.name))?;
+        let files = [
+            ("group", &g.model),
+            ("guide-front", &g.front),
+            ("guide-back", &g.back),
+            ("reference-front", front),
+            ("reference-back", back),
+        ];
+        let mut entries = Vec::new();
+        for (role, file) in files {
+            let name = format!("{role}.{}", file.extension);
+            copy_checked(&file.path(dir), &dest.join(&name), file)?;
+            entries.push(json!({"role":role,"path":name,"sha256":file.sha256,"bytes":file.bytes}));
+        }
+        sync_dir(dest);
+        Ok(json!({"group":g.id,"name":g.name,"source":g.source,"files":entries}))
+    }
+    pub(super) fn texture_handoff(&self, dir: &Path, destination: &Path) -> R<(Self, PathBuf)> {
+        let target = dir_for_export(destination)?;
+        let _lock = self.guard(dir)?;
+        self.verify_partition(dir)?;
+        let run = self.group_run().ok_or("No prepared texture groups.")?;
+        let package = tempfile::Builder::new()
+            .prefix("Tripo-Textures-")
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let mut contents = Vec::new();
+        for (num, g) in run.groups.iter().enumerate() {
+            contents.push(self.texture_files(dir, &package.path().join(&g.id), num as u8, g)?);
+        }
+        write_json(
+            &package.path().join("handoff.json"),
+            &json!({
+                "format":1,"step":"texture-references","manifestSha256":run.manifest.sha256,"groups":contents
+            }),
+        )?;
+        sync_dir(package.path());
+        let mut next = self.clone();
+        next.completed += 1;
+        next.save(dir)?;
+        let path = package.keep();
+        sync_dir(&target);
+        Ok((next, path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partition_rejects_duplicate_missing_cross_source_and_unlabelled_custom_groups() {
+        let map = BTreeMap::from([("h", "head"), ("t", "body"), ("l", "body"), ("a", "body")]);
+        let valid = json!({"assignments":[
+            {"componentId":"h","group":"head"},{"componentId":"t","group":"upper_body"},
+            {"componentId":"l","group":"lower_body"},{"componentId":"a","group":"ornaments"}],
+            "groupDefinitions":[{"key":"ornaments","name":"Small ornaments"}]});
+        assert!(Partition::read(&valid, &map).is_ok());
+        let mut v = valid.clone();
+        v["assignments"][3]["componentId"] = json!("h");
+        assert!(Partition::read(&v, &map).is_err());
+        let mut v = valid.clone();
+        v["assignments"][3]["group"] = json!("head");
+        assert!(Partition::read(&v, &map).is_err());
+        let mut v = valid.clone();
+        v["groupDefinitions"] = json!([]);
+        assert!(Partition::read(&v, &map).is_err());
+        let mut v = valid.clone();
+        v["assignments"].as_array_mut().unwrap().pop();
+        assert!(Partition::read(&v, &map).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires local Blender 5.3 with working background rendering"]
+    fn blender_grouping_preserves_inputs_and_packages_approved_texture_pairs() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let lib = crate::projects::Library::at(base.join("app"));
+        let project = lib.create("Grouped fixture").unwrap();
+        let cat = crate::characters::Catalog::default()
+            .create(&project.root, "Grouped test character")
+            .unwrap();
+        let dir = cat.selected().unwrap().path(&project.root);
+        let reference = base.join("colors.png");
+        let depth = base.join("depth.png");
+        image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, 95]))
+            .save(&reference)
+            .unwrap();
+        image::GrayImage::from_fn(64, 64, |x, y| image::Luma([(x * 2 + y * 2) as u8]))
+            .save(&depth)
+            .unwrap();
+        let cat = cat
+            .import_reference(&project.root, &cat.selected().unwrap().id, &reference)
+            .unwrap();
+        let src = cat
+            .selected()
+            .unwrap()
+            .references
+            .iter()
+            .map(|r| r.digest().to_owned())
+            .collect::<Vec<_>>();
+        let mut route = Route::open(&dir).unwrap().advance(&dir, &src).unwrap();
+        for s in slots(1) {
+            route = route
+                .ingest(
+                    &dir,
+                    s,
+                    if matches!(s, Slot::View(_, _, true)) {
+                        &depth
+                    } else {
+                        &reference
+                    },
+                )
+                .unwrap();
+        }
+        route = route
+            .advance(&dir, &src)
+            .unwrap()
+            .advance(&dir, &src)
+            .unwrap()
+            .handoff(&dir, &base)
+            .unwrap()
+            .0;
+        let head = base.join("head.glb");
+        let body = base.join("body.glb");
+        fs::write(&head, super::super::tests::triangles(1)).unwrap();
+        fs::write(&body, super::super::tests::triangles(3)).unwrap();
+        for segmented in [false, true] {
+            route = route
+                .ingest(&dir, Slot::Mesh(Part::Head, segmented), &head)
+                .unwrap()
+                .ingest(&dir, Slot::Mesh(Part::Body, segmented), &body)
+                .unwrap()
+                .advance(&dir, &src)
+                .unwrap();
+            if !segmented {
+                route = route.handoff(&dir, &base).unwrap().0;
+            }
+        }
+        route = route.compute_groups(&dir, None).unwrap();
+        assert_eq!(route.component_count(), Some(4));
+        let out = route.export_inventory(&dir, &base).unwrap();
+        assert!(out.join("inventory.blend").is_file());
+        let mut job = json_read(&out.join("assignments.json"), 1 << 20).unwrap();
+        job["groupDefinitions"] = json!([{"key":"trim","name":"Decorative trim"}]);
+        let mut names = ["upper_body", "lower_body", "trim"].into_iter();
+        for a in job["assignments"].as_array_mut().unwrap() {
+            a["group"] = if a["source"] == "head" {
+                json!("head")
+            } else {
+                json!(names.next().unwrap())
+            };
+        }
+        let assignment = base.join("groups.json");
+        write_json(&assignment, &job).unwrap();
+        let mut wrong = job.clone();
+        wrong["sourceHashes"]["body"] = json!("f".repeat(64));
+        let wrong_file = base.join("wrong.json");
+        write_json(&wrong_file, &wrong).unwrap();
+        assert!(route.compute_groups(&dir, Some(&wrong_file)).is_err());
+        assert_eq!(Route::open(&dir).unwrap(), route);
+        route = route.compute_groups(&dir, Some(&assignment)).unwrap();
+        let groups = route.group_run().unwrap();
+        assert_eq!(groups.groups.len(), 4);
+        for a in &groups.overview {
+            let im = image::open(a.path(&dir)).unwrap().into_rgba8();
+            assert_eq!(im.dimensions(), (512, 512));
+            assert!(im.pixels().any(|p| p.0[3] != 0));
+        }
+        route = route.advance(&dir, &src).unwrap();
+        assert!(route.handoff(&dir, &base).is_err());
+        for slot in route.stage_slots(8) {
+            route = route.ingest(&dir, slot, &reference).unwrap();
+        }
+        let (ready, package) = route.handoff(&dir, &base).unwrap();
+        assert_eq!(ready.completed, 9);
+        assert!(ready.advance(&dir, &src).is_err());
+        let manifest = json_read(&package.join("handoff.json"), 1 << 20).unwrap();
+        let gs = manifest["groups"].as_array().unwrap();
+        assert_eq!(gs.len(), 4);
+        for g in gs {
+            let path = package.join(g["group"].as_str().unwrap());
+            for f in g["files"].as_array().unwrap() {
+                let b = fs::read(path.join(f["path"].as_str().unwrap())).unwrap();
+                assert_eq!(f["sha256"], digest(&b));
+            }
+        }
+        assert_eq!(fs::read(head).unwrap(), super::super::tests::triangles(1));
+        assert_eq!(fs::read(body).unwrap(), super::super::tests::triangles(3));
+        assert!(!dir.join("review.json").exists());
+        let snap = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&snap).unwrap();
+        assert_eq!(
+            Route::open(&cat.selected().unwrap().path(&restored.root)).unwrap(),
+            ready
+        );
+        let reopened = ready.reopen(&dir, 7).unwrap();
+        assert!(reopened.group_run().is_none());
+        assert!(reopened.get(Slot::Texture(0, Face::Front)).is_none());
+        assert_eq!(reopened.component_count(), Some(4));
+        assert_eq!(reopened.groups.runs.len(), 1);
+    }
+}

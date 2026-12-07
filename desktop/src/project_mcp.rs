@@ -384,7 +384,10 @@ impl Scope {
                     "next":pending.map(|(key,label,owner)|json!({
                         "key":key,"label":label,"owner":owner,
                         "available":route.completed<crate::production::IMPLEMENTED,
-                        "missingSlots":crate::production::slots(route.completed).iter().filter(|s|route.get(**s).is_none()).map(|s|s.key()).collect::<Vec<_>>(),
+                        "missingSlots":route.stage_slots(route.completed).iter().filter(|s|route.get(**s).is_none()).map(|s|s.key()).collect::<Vec<_>>(),
+                        "missingSlotLabels":route.stage_slots(route.completed).iter().filter(|s|route.get(**s).is_none()).map(|s|route.slot_label(*s)).collect::<Vec<_>>(),
+                        "componentCount":route.component_count(),
+                        "partitionReady":route.group_run().is_some(),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });
@@ -393,6 +396,10 @@ impl Scope {
                         json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))
                         .collect::<Vec<_>>());
                     out["fileVersions"] = as_json(&route.items)?;
+                    out["textureGroups"] = json!(route.group_run().map(|r|r.groups.iter().enumerate()
+                        .map(|(i,g)|json!({"index":i,"id":g.id,"name":g.name,"source":g.source,"components":g.components,
+                            "slots":[crate::production::Slot::Texture(i as u8,crate::production::Face::Front).key(),
+                                     crate::production::Slot::Texture(i as u8,crate::production::Face::Back).key()]})).collect::<Vec<_>>()).unwrap_or_default());
                 }
                 return Ok(out);
             }

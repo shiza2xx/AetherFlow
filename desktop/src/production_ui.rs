@@ -16,12 +16,17 @@ pub struct ProductionUi {
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
     confirm: bool,
+    group: usize,
+    overview: usize,
     note: Option<String>,
 }
 
 enum Job {
     Ingest(Slot, PathBuf),
     Handoff(PathBuf),
+    Inventory,
+    GroupAssignment(PathBuf),
+    ExportInventory(PathBuf),
     Advance,
     Reopen(usize),
     Preview(Slot),
@@ -100,6 +105,26 @@ impl Studio {
                 Job::Handoff(path) => initial.handoff(&root, &path).map(|(s, p)| {
                     Output::State(s, format!("Tripo handoff saved: {}", p.display()))
                 }),
+                Job::Inventory => initial.compute_groups(&root, None).map(|r| {
+                    Output::State(
+                        r,
+                        "Component inventory saved. Export a template to classify the parts."
+                            .into(),
+                    )
+                }),
+                Job::GroupAssignment(path) => initial.compute_groups(&root, Some(&path)).map(|r| {
+                    Output::State(
+                        r,
+                        "Group partition saved. Inspect the front and back before approving."
+                            .into(),
+                    )
+                }),
+                Job::ExportInventory(path) => initial.export_inventory(&root, &path).map(|p| {
+                    Output::State(
+                        initial,
+                        format!("Inventory and assignment template saved: {}", p.display()),
+                    )
+                }),
                 Job::Advance => initial
                     .advance(&root, &source)
                     .map(|s| Output::State(s, "Stage approved.".into())),
@@ -133,6 +158,16 @@ impl Studio {
                     Ok(Output::State(r, note)) => {
                         if r.completed != s.production_ui.route.completed {
                             s.production_ui.chosen = r.completed;
+                            s.production_ui.group = 0;
+                            s.production_ui.overview = 0;
+                        } else if r.group_run().map(|g| &g.manifest.sha256)
+                            != s.production_ui
+                                .route
+                                .group_run()
+                                .map(|g| &g.manifest.sha256)
+                        {
+                            s.production_ui.group = 0;
+                            s.production_ui.overview = 0;
                         }
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
@@ -167,6 +202,16 @@ impl Studio {
         self.production_job(Job::Handoff(path), cx);
     }
 
+    pub fn production_group_file(&mut self, path: PathBuf, export: bool, cx: &mut Context<Self>) {
+        self.production_job(
+            if export {
+                Job::ExportInventory(path)
+            } else {
+                Job::GroupAssignment(path)
+            },
+            cx,
+        )
+    }
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -326,6 +371,10 @@ impl Studio {
             .children(active.then(|| div().flex().gap_2()
                 .child(button("guided-handoff","Create Tripo handoff",true,cx,|s,cx|s.production_picker(None,cx)))
                 .child(button("guided-handoff-path","Choose folder by path",false,cx,|s,cx|s.show_path(PathAction::ProductionHandoff,cx)))));
+        } else if phase == 7 {
+            stage_view = stage_view.child(self.partition_stage(&root, active, cx));
+        } else if phase == 8 {
+            stage_view = stage_view.child(self.texture_stage(&root, active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -420,7 +469,16 @@ impl Studio {
                 stage_view = stage_view.child(pane.flex_shrink_0());
             }
         }
-        let can_advance = active && !matches!(phase, 3 | 5);
+        let texture_ready = active
+            && phase == 8
+            && ui.route.group_run().is_some()
+            && ui
+                .route
+                .stage_slots(8)
+                .iter()
+                .all(|slot| ui.route.get(*slot).is_some());
+        let can_advance =
+            active && !matches!(phase, 3 | 5 | 8) && (phase != 7 || ui.route.group_run().is_some());
         div()
             .flex()
             .flex_col()
@@ -459,7 +517,7 @@ impl Studio {
                     .child(panel().w(px(250.)).flex_shrink_0().min_h_0().child(steps))
                     .child(panel().flex_1().min_w_0().min_h_0().p_2().child(stage_view)),
             )
-            .children((earlier || can_advance).then(|| {
+            .children((earlier || can_advance || texture_ready).then(|| {
                 div()
                     .flex()
                     .gap_2()
@@ -480,6 +538,26 @@ impl Studio {
                             cx,
                             |s, cx| s.production_job(Job::Advance, cx),
                         )
+                    }))
+                    .children(texture_ready.then(|| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(
+                                "textures-handoff",
+                                "Approve pairs and create Tripo packages",
+                                true,
+                                cx,
+                                |s, cx| s.production_picker(None, cx),
+                            ))
+                            .child(button(
+                                "textures-handoff-path",
+                                "Destination by path",
+                                false,
+                                cx,
+                                |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
+                            ))
                     }))
                     .children(earlier.then(|| {
                         button(
@@ -502,6 +580,171 @@ impl Studio {
                         )
                     }))
             }))
+    }
+    fn partition_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
+            .child(small("Analyze the exact segmented head and body in local Blender 5.3. Source files are never replaced."));
+        if let Some(n) = ui.route.component_count() {
+            view = view.child(small(format!("{n} components in the saved inventory.")));
+            if active {
+                view=view.child(small("Open the exported inventory.blend to identify each component. Fill the group field in assignments.json, then import it. Use head, upper_body, lower_body, optional hair and accessories, or give custom groups a name in groupDefinitions."))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(button("group-template","Export inventory + template",false,cx,|s,cx|s.show_path(PathAction::ProductionGroups(true),cx)))
+                        .child(button("group-apply","Apply assignments.json",false,cx,|s,cx|s.show_path(PathAction::ProductionGroups(false),cx))));
+            }
+        } else if active {
+            view = view.child(button(
+                "group-scan",
+                "Inventory components",
+                true,
+                cx,
+                |s, cx| s.production_job(Job::Inventory, cx),
+            ));
+        }
+        if let Some(run) = ui.route.group_run() {
+            let mut tabs = div().flex().flex_wrap().gap_2();
+            for (i, key) in ["Head front", "Head back", "Body front", "Body back"]
+                .into_iter()
+                .enumerate()
+            {
+                tabs = tabs.child(button(
+                    ("group-overview", i),
+                    key,
+                    ui.overview == i,
+                    cx,
+                    move |s, cx| {
+                        s.production_ui.overview = i;
+                        cx.notify();
+                    },
+                ));
+            }
+            view = view.child(tabs);
+            view = view.child(panel().p_2().child(div().h(px(310.)).child(Self::photo(
+                Some(run.overview[ui.overview.min(3)].path(root)),
+                "Partition preview unavailable",
+                false,
+            ))));
+            for g in &run.groups {
+                view = view.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().size(px(9.)).bg(rgb(u32::from_be_bytes([
+                            0,
+                            g.swatch[0],
+                            g.swatch[1],
+                            g.swatch[2],
+                        ]))))
+                        .child(small(format!(
+                            "{} · {:?} · {} components",
+                            g.name, g.source, g.components
+                        ))),
+                );
+            }
+        }
+        view
+    }
+
+    fn texture_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view = div().flex().flex_col().gap_2().flex_shrink_0();
+        let Some(run) = ui.route.group_run() else {
+            return view.child(small("Complete the component partition first."));
+        };
+        let group_index = ui.group.min(run.groups.len() - 1);
+        let mut tabs = div().flex().flex_wrap().gap_2();
+        for (i, g) in run.groups.iter().enumerate() {
+            tabs = tabs.child(button(
+                ("texture-group", i),
+                g.name.clone(),
+                group_index == i,
+                cx,
+                move |s, cx| {
+                    if !s.import_busy {
+                        s.production_ui.group = i;
+                        s.entry = None;
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        view=view.child(tabs).child(small("Each group gets a front/back color pair. Compare to the mesh guides, then approve and package all groups for manual Tripo upload."));
+        let g = &run.groups[group_index];
+        for (label, face, guide) in [
+            ("Front", production::Face::Front, &g.front),
+            ("Back", production::Face::Back, &g.back),
+        ] {
+            let slot = Slot::Texture(group_index as u8, face);
+            let image = ui.route.get(slot);
+            let mut row = panel().p_2().gap_2().child(title(label)).child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(small("Mesh guide"))
+                            .child(div().h(px(190.)).child(Self::photo(
+                                Some(guide.path(root)),
+                                "Mesh guide unavailable",
+                                false,
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(small(image.map_or_else(
+                                || "Color reference".to_owned(),
+                                |a| a.original.clone(),
+                            )))
+                            .child(div().h(px(190.)).child(Self::photo(
+                                image.map(|a| a.path(root)),
+                                "No color reference",
+                                false,
+                            ))),
+                    ),
+            );
+            if active {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            SharedString::from(format!("choose-texture-{label}")),
+                            "Import reference",
+                            false,
+                            cx,
+                            move |s, cx| s.production_picker(Some(slot), cx),
+                        ))
+                        .child(button(
+                            SharedString::from(format!("path-texture-{label}")),
+                            "By path",
+                            false,
+                            cx,
+                            move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
+                        )),
+                );
+            }
+            view = view.child(row);
+        }
+        if active {
+            let all = ui.route.stage_slots(8);
+            let have = all.iter().filter(|s| ui.route.get(**s).is_some()).count();
+            view = view.child(small(format!(
+                "{have} of {} color references saved.",
+                all.len()
+            )));
+        }
+        view
     }
 }
 

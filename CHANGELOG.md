@@ -1,5 +1,10 @@
 # Changelog
 
+## Rust desktop (development branch)
+
+- Added character component inventory and verified head/body group partitioning in Blender 5.3, with immutable baselines, per-group FBX and orthographic previews.
+- Added per-group front/back color references and checksum-verified local texturing handoff packages. Textured-return assembly and anatomical fitting are not included yet.
+
 ## 1.0.18
 
 ### Unity reports

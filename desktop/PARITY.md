@@ -34,17 +34,25 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
-## Native character production, first seven stages
+## Native character production, stages 1–9
 
-Open a character in a managed project and select **Production route**.
-Its sixteen step labels retain the legacy keys. The first seven are usable:
-approve source references, add head/body color views and grayscale depth maps,
-review each view, create a local Tripo mesh handoff, receive separate local
-GLBs, create the manual segmentation handoff, and review both returned GLBs.
-Tripo remains manual; this path accepts GLB files, not ZIP/FBX/OBJ bundles.
-The preview renders stored copies independently of the approved Current model.
-Reopening a stage marks later inputs stale while retaining previous bytes in
-the project backup. Steps 8–16 are visible but cannot be advanced yet.
+The sixteen legacy keys are retained in the native **Production route**.
+Steps 1–7 cover source references, color views and grayscale depth maps,
+manual Tripo mesh and segmentation handoffs, and separate head/body GLBs.
+Tripo remains manual; unpack ZIP before intake, and use self-contained GLBs.
+
+Step 8 runs the existing Blender 5.3 surface helper on byte-verified copies.
+It inventories connected components from both sources, requires an explicit
+non-overlapping partition, verifies unchanged source surfaces including UVs,
+and saves a packed BLEND baseline, group FBXs, and mesh/partition guides.
+Assign components through exported JSON and inspect the color-coded overview
+before approving. No legacy Blender write MCP, component inspection tool, or
+automatic reassignment/partial carry-forward is advertised. Reopen level 8
+to repartition explicitly; old groups and references remain in history.
+Step 9 saves separate front/back reference pairs per verified group and
+packages them with that group's FBX and guide PNGs. Reference generation is
+manual. Backups preserve originals and derived files with byte checks.
+Steps 10–16 (including textured-return mapping and head fitting) remain gated.
 
 ## Remaining dependencies
 
@@ -148,7 +156,7 @@ count as ports of old tool names.
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Not yet |
-| `guided_workflow_get` | Native endpoint: first seven guided stages |
+| `guided_workflow_get` | Native endpoint: first nine guided stages |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |
 | `guided_candidate_restore` | Not yet |
