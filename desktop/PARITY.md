@@ -436,6 +436,14 @@ existing preview unchanged. This opens a static inspection snapshot and its
 declared material channels. Asset-linked marks, correction jobs and import
 back into a card are separate, unported parts of the old Assets Workbench.
 
+In the Materials pane, **View Base Color** and **View Tangent Normal**
+open the exact embedded PNG/JPEG selected by the glTF material index and
+channel. The viewer reports source dimensions, image digest, and the declared
+UV set. Clicking the image opens the original decoded raster crop at integer
+physical-pixel scales. A changed card, slot, object or superseded selection
+cannot deliver pixels into another view. Managed images have no note writes
+or correction actions; standalone BLEND map inspection/notes are unchanged.
+
 ## Native static asset FBX delivery
 
 Once a single Props/Modular Current is approved and there is no Candidate,

@@ -7,6 +7,7 @@ use crate::{
 use std::{
     fs::{File, Metadata},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ pub(crate) struct Opened {
     pub title: String,
     pub revision: Revision,
     stamp: Metadata,
+    encoded: Arc<Vec<u8>>,
 }
 
 impl Request {
@@ -83,6 +85,7 @@ impl Request {
             title,
             revision,
             stamp,
+            encoded: scene.bytes.clone(),
         };
         opened.recheck()?;
         Ok((opened, scene))
@@ -90,6 +93,10 @@ impl Request {
 }
 
 impl Opened {
+    pub(crate) fn encoded(&self) -> &[u8] {
+        &self.encoded
+    }
+
     // At delivery and on returning to review, check identity and slot again
     // without substituting whatever model is now in the slot.
     pub fn recheck(&self) -> Result<(), String> {

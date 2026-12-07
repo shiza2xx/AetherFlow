@@ -35,6 +35,7 @@ struct MapSelection {
     source: PathBuf,
     target: Target,
     project: Option<PathBuf>,
+    managed: Option<(Arc<crate::workbench_asset::Opened>, workbench::ManagedMap)>,
 }
 
 struct MapPixels {
@@ -52,7 +53,8 @@ struct MapView {
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
-    asset_origin: Option<crate::workbench_asset::Opened>,
+    asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
+    asset_maps: Vec<workbench::ManagedMap>,
     source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
     preview: Option<Entity<ModelSurface>>,
@@ -135,12 +137,66 @@ impl Studio {
                 source,
                 target,
                 project: self.catalog_root.clone(),
+                managed: None,
             }),
             result: None,
             notes: Default::default(),
         });
         self.start_workbench_map(cx);
         cx.notify();
+    }
+
+    fn show_managed_map(&mut self, index: usize, cx: &mut Context<Self>) {
+        let ui = &self.workbench_ui;
+        if self.page != Page::Workbench
+            || ui.details != Details::Materials
+            || self.import_busy
+            || self.chat.busy()
+        {
+            return;
+        }
+        let (Some(origin), Some(map), Some(target)) =
+            (&ui.asset_origin, ui.asset_maps.get(index), ui.target())
+        else {
+            return;
+        };
+        let selection = MapSelection {
+            request: map.request.clone(),
+            source: PathBuf::new(),
+            target,
+            project: None, // This scope must never load or save standalone notes.
+            managed: Some((origin.clone(), map.clone())),
+        };
+        self.close_workbench_map();
+        self.workbench_ui.map_view = Some(MapView {
+            selection: Arc::new(selection),
+            result: None,
+            notes: Default::default(),
+        });
+        self.start_workbench_map(cx);
+        cx.notify();
+    }
+
+    fn map_source_matches(&self, selection: &MapSelection) -> bool {
+        let ui = &self.workbench_ui;
+        if let Some((origin, _)) = &selection.managed {
+            ui.asset_origin
+                .as_ref()
+                .is_some_and(|o| Arc::ptr_eq(o, origin))
+                && self.catalog_root.as_ref() == Some(&origin.request.root)
+        } else {
+            ui.source.as_ref() == Some(&selection.source) && self.catalog_root == selection.project
+        }
+    }
+
+    fn map_delivery_check(&self, selection: &MapSelection) -> Result<(), String> {
+        if self.page != Page::Workbench || !self.map_source_matches(selection) {
+            return Err("The selected map view changed.".into());
+        }
+        if let Some((origin, _)) = &selection.managed {
+            origin.recheck()?;
+        }
+        Ok(())
     }
 
     fn start_workbench_map(&mut self, cx: &mut Context<Self>) {
@@ -157,7 +213,11 @@ impl Studio {
         let selection = view.selection.clone();
         let job = selection.clone();
         let task = cx.background_executor().spawn(async move {
-            workbench::preview_map(&job.source, &job.request).map(|p: workbench::MapPreview| {
+            let pixels = match &job.managed {
+                Some((origin, map)) => map.preview(origin),
+                None => workbench::preview_map(&job.source, &job.request),
+            };
+            pixels.map(|p: workbench::MapPreview| {
                 let mut pixels = p.pixels;
                 let dimensions = pixels.dimensions();
                 let thumbnail = p.downsampled.then_some(dimensions);
@@ -175,6 +235,11 @@ impl Studio {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
+                let result = if selection.managed.is_some() {
+                    result.and_then(|pixels| s.map_delivery_check(&selection).map(|_| pixels))
+                } else {
+                    result
+                };
                 let ui = &mut s.workbench_ui;
                 ui.map_running = false;
                 if let Some(view) = &mut ui.map_view
@@ -234,7 +299,29 @@ impl Studio {
             )))
             .child(small(
                 "Decoded image pixels only. No UVs, shading or Blender color management.",
-            ));
+            ))
+            .children(view.selection.managed.as_ref().map(|(_, map)| {
+                let sha = req.payload_sha256.clone();
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(small(format!(
+                        "Read-only · glTF material #{} / image #{} · declares TEXCOORD_{}",
+                        map.material_index + 1,
+                        map.image_index + 1,
+                        map.tex_coord
+                    )))
+                    .child(button(
+                        "copy-managed-image-sha",
+                        "Copy image SHA-256",
+                        false,
+                        cx,
+                        move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(sha.clone()))
+                        },
+                    ))
+            }));
         match &view.result {
             None => base.child(small("Rechecking original source and selected packed map…")),
             Some(Err(message)) => base.child(small(format!("Map not opened: {message}"))),
@@ -308,13 +395,14 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             let (opened, scene) = req.open()?;
             let proof = workbench::describe_managed_glb(&scene, &opened.request.digest)?;
-            Ok::<_, String>((opened, scene, proof))
+            let maps = workbench::managed_maps(&opened)?;
+            Ok::<_, String>((opened, scene, proof, maps))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
-                let result = result.and_then(|(opened, scene, proof)| {
+                let result = result.and_then(|(opened, scene, proof, maps)| {
                     let req = &opened.request;
                     if s.page != Page::Review
                         || s.catalog_root.as_ref() != Some(&req.root)
@@ -325,10 +413,10 @@ impl Studio {
                         return Err("The selected asset revision is no longer open.".into());
                     }
                     opened.recheck()?;
-                    Ok((opened, scene, proof))
+                    Ok((opened, scene, proof, maps))
                 });
                 match result {
-                    Ok((opened, scene, proof)) => {
+                    Ok((opened, scene, proof, maps)) => {
                         s.stop_workbench_motion(cx);
                         s.close_workbench_map();
                         if let Some(old) = s.workbench_ui.preview.take() {
@@ -343,7 +431,8 @@ impl Studio {
                         s.workbench_ui.name = opened.revision.display_name().to_owned();
                         s.workbench_ui.inspection = Some(proof);
                         s.workbench_ui.details = Details::Objects;
-                        s.workbench_ui.asset_origin = Some(opened);
+                        s.workbench_ui.asset_origin = Some(Arc::new(opened));
+                        s.workbench_ui.asset_maps = maps;
                         s.reload_workbench_marks(cx);
                         s.navigate(Page::Workbench, cx);
                         s.status = None;
@@ -429,6 +518,7 @@ impl Studio {
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
                         s.workbench_ui.asset_origin = None;
+                        s.workbench_ui.asset_maps.clear();
                         s.workbench_ui.motion = None;
                         s.workbench_ui.parked_preview = None;
                         s.workbench_ui.inspection = Some(inspection);
@@ -939,6 +1029,7 @@ impl Studio {
                 match res {
                     Ok(clip) => {
                         s.workbench_ui.asset_origin = None;
+                        s.workbench_ui.asset_maps.clear();
                         if let Some(old) = s.workbench_ui.preview.take() {
                             s.retired = Some(old);
                         }
@@ -1434,8 +1525,7 @@ impl Studio {
             .filter(|view| {
                 ui.details == Details::Materials
                     && !self.import_busy
-                    && ui.source.as_ref() == Some(&view.selection.source)
-                    && self.catalog_root == view.selection.project
+                    && self.map_source_matches(&view.selection)
                     && ui.target().as_ref() == Some(&view.selection.target)
             })
             .map(|view| self.workbench_map_panel(view, cx))
@@ -1601,6 +1691,20 @@ impl Studio {
                             )));
                         }
                         entry = entry.child(info);
+                    }
+                    for (map_index, map) in ui
+                        .asset_maps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| row.material_index == i)
+                    {
+                        entry = entry.child(button(
+                            ("inspect-asset-map", map_index),
+                            format!("View {}", map.request.channel_label()),
+                            false,
+                            cx,
+                            move |s, cx| s.show_managed_map(map_index, cx),
+                        ));
                     }
                     rows = rows.child(entry);
                 }

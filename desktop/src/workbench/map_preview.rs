@@ -576,3 +576,265 @@ mod tests {
         );
     }
 }
+
+/// A channel from an exact, already verified managed GLB. The enclosing
+/// Workbench selection also pins its project/card/slot with an Opened token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManagedMap {
+    pub material_index: usize,
+    pub image_index: usize,
+    pub tex_coord: u32,
+    pub request: MapRequest,
+}
+
+fn embedded<'a>(bin: &'a [u8], image: gltf::Image<'_>) -> R<(&'a [u8], ImageFormat)> {
+    let gltf::image::Source::View { view, mime_type } = image.source() else {
+        return Err("Only embedded GLB PNG/JPEG maps are supported.".into());
+    };
+    if !matches!(view.buffer().source(), gltf::buffer::Source::Bin)
+        || view.buffer().index() != 0
+        || view.length() == 0
+        || view.length() as u64 > MAX_BYTES
+    {
+        return Err("Embedded GLB image is not in the bounded binary buffer.".into());
+    }
+    let end = view
+        .offset()
+        .checked_add(view.length())
+        .ok_or("Invalid embedded image range.")?;
+    let data = bin
+        .get(view.offset()..end)
+        .ok_or("Invalid embedded image range.")?;
+    let format = match mime_type {
+        "image/png" if data.starts_with(b"\x89PNG\r\n\x1a\n") => ImageFormat::Png,
+        "image/jpeg" if data.starts_with(b"\xff\xd8") => ImageFormat::Jpeg,
+        _ => return Err("Embedded GLB image is not a supported PNG/JPEG.".into()),
+    };
+    Ok((data, format))
+}
+
+fn channel_texture<'a>(
+    mat: &gltf::Material<'a>,
+    channel: MapRole,
+) -> Option<(gltf::image::Image<'a>, u32)> {
+    match channel {
+        MapRole::BaseColor => mat
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .map(|t| (t.texture().source(), t.tex_coord())),
+        MapRole::Normal => mat
+            .normal_texture()
+            .map(|t| (t.texture().source(), t.tex_coord())),
+    }
+}
+
+pub(crate) fn managed_maps(origin: &crate::workbench_asset::Opened) -> R<Vec<ManagedMap>> {
+    let raw = gltf::binary::Glb::from_slice(origin.encoded()).map_err(err)?;
+    let gltf = gltf::Gltf::from_slice(&raw.json).map_err(err)?;
+    let bin = raw.bin.as_deref().ok_or("Missing GLB image buffer.")?;
+    let safe_label = |name: Option<&str>, fallback: String| {
+        name.map(|n| {
+            n.chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect::<String>()
+        })
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(fallback)
+    };
+    // Images shared by several materials should be hashed and probed once.
+    let mut images = std::collections::BTreeMap::new();
+    let mut rows = Vec::new();
+    for mat in gltf.materials().take(MAX_ROWS) {
+        let Some(material_index) = mat.index() else {
+            continue;
+        };
+        for channel in [MapRole::BaseColor, MapRole::Normal] {
+            let Some((image, tex_coord)) = channel_texture(&mat, channel) else {
+                continue;
+            };
+            let image_index = image.index();
+            let name = safe_label(image.name(), format!("Image {}", image_index + 1));
+            let info = images.entry(image_index).or_insert_with(|| {
+                let (data, format) = embedded(bin, image).ok()?;
+                let (w, h) = ImageReader::with_format(Cursor::new(data), format)
+                    .into_dimensions()
+                    .ok()?;
+                Some((w, h, format!("{:x}", Sha256::digest(data))))
+            });
+            let Some((width, height, digest)) = info else {
+                continue;
+            };
+            let request = MapRequest {
+                source_sha256: origin.request.digest.clone(),
+                material: safe_label(mat.name(), format!("Material {}", material_index + 1)),
+                channel,
+                node: format!("glTF texture {}", image_index + 1),
+                image: name,
+                width: *width,
+                height: *height,
+                color_space: (if channel == MapRole::BaseColor {
+                    "sRGB (glTF)"
+                } else {
+                    "Linear data (glTF)"
+                })
+                .into(),
+                payload_sha256: digest.clone(),
+            };
+            if request.bounded() {
+                rows.push(ManagedMap {
+                    material_index,
+                    image_index,
+                    tex_coord,
+                    request,
+                });
+            }
+        }
+    }
+    Ok(rows)
+}
+
+impl ManagedMap {
+    fn with_bytes<T>(
+        &self,
+        origin: &crate::workbench_asset::Opened,
+        use_bytes: impl FnOnce(&[u8]) -> R<T>,
+    ) -> R<T> {
+        origin.recheck()?;
+        if self.request.source_sha256 != origin.request.digest {
+            return Err("This map belongs to a different GLB revision.".into());
+        }
+        let raw = gltf::binary::Glb::from_slice(origin.encoded()).map_err(err)?;
+        let doc = gltf::Gltf::from_slice(&raw.json).map_err(err)?;
+        let mat = doc
+            .materials()
+            .nth(self.material_index)
+            .ok_or("Missing exact GLB material.")?;
+        let (image, tex_coord) = channel_texture(&mat, self.request.channel)
+            .ok_or("Missing exact GLB material channel.")?;
+        if image.index() != self.image_index || tex_coord != self.tex_coord {
+            return Err("GLB material binding does not match the pinned image.".into());
+        }
+        let (bytes, _) = embedded(
+            raw.bin.as_deref().ok_or("Missing GLB image buffer.")?,
+            image,
+        )?;
+        let result = use_bytes(bytes)?;
+        origin.recheck()?;
+        Ok(result)
+    }
+
+    pub(crate) fn preview(&self, origin: &crate::workbench_asset::Opened) -> R<MapPreview> {
+        self.with_bytes(origin, |bytes| decode(bytes, &self.request))
+    }
+
+    pub(crate) fn crop(
+        &self,
+        origin: &crate::workbench_asset::Opened,
+        point: crate::workbench_map_notes::ImagePoint,
+    ) -> R<MapCrop> {
+        self.with_bytes(origin, |bytes| {
+            crop_pixels(decode_original(bytes, &self.request)?, point)
+        })
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    use crate::{
+        assets_catalog::{Catalog, Kind, PendingAsset},
+        projects,
+        workbench_asset::Request,
+        workspace::Slot,
+    };
+    use std::path::PathBuf;
+
+    #[test]
+    #[ignore = "requires a textured lantern GLB with distinct Base Color and Normal maps"]
+    fn real_managed_maps_pin_channel_bytes_pixels_and_live_slot() {
+        let path = PathBuf::from(std::env::var_os("AETHERFLOW_QA_ASSET_MAP_GLB").unwrap());
+        let t = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(t.path().join("app"));
+        let project = lib.create("Managed texture QA").unwrap();
+        let entry = PendingAsset::from_path(path, Kind::Prop).unwrap();
+        let (catalog, reviews) = Catalog::default()
+            .import_batch(&project.root, &[entry])
+            .unwrap();
+        let card = &catalog.entries[0];
+        let folder = card.path(&project.root);
+        let current = reviews[&card.id].current.as_ref().unwrap();
+        let req = Request {
+            root: project.root.clone(),
+            asset: card.id.clone(),
+            slot: Slot::Current,
+            digest: current.id().into(),
+        };
+        let (origin, _) = req.clone().open().unwrap();
+        let maps = managed_maps(&origin).unwrap();
+        assert_eq!(maps.len(), 3);
+        let normal = maps
+            .iter()
+            .find(|m| m.request.channel == MapRole::Normal)
+            .unwrap();
+        let color = maps
+            .iter()
+            .find(|m| {
+                m.material_index == normal.material_index && m.request.channel == MapRole::BaseColor
+            })
+            .unwrap();
+        assert_ne!(color.request.payload_sha256, normal.request.payload_sha256);
+        assert!(normal.request.color_space.starts_with("Linear"));
+        assert!(color.request.color_space.starts_with("sRGB"));
+        let img = normal.preview(&origin).unwrap();
+        assert_eq!(img.pixels.dimensions(), (4, 4));
+        assert_eq!(img.pixels.get_pixel(0, 0).0, [110, 130, 253, 255]);
+        let crop = normal
+            .crop(
+                &origin,
+                crate::workbench_map_notes::ImagePoint { u: 0.3, v: 0.5 },
+            )
+            .unwrap();
+        assert_eq!((crop.bounds.anchor_x, crop.bounds.anchor_y), (1, 2));
+        assert_eq!(crop.pixels.get_pixel(1, 2).0, [122, 130, 253, 255]);
+        assert_ne!(color.preview(&origin).unwrap().pixels.dimensions(), (4, 4));
+        let bad = ManagedMap {
+            image_index: color.image_index,
+            ..normal.clone()
+        };
+        assert!(matches!(bad.preview(&origin), Err(e) if e.contains("pinned image")));
+        let next = crate::assets_catalog::tests::triangle(1.);
+        let (staged, _) = reviews[&card.id]
+            .stage(&folder, "Other.glb", &next)
+            .unwrap();
+        assert!(
+            color.preview(&origin).is_ok(),
+            "an unrelated candidate does not change Current"
+        );
+        let during_read = color.with_bytes(&origin, |data| {
+            let pixels = decode(data, &color.request)?;
+            staged.accept(&folder).unwrap();
+            Ok(pixels)
+        });
+        assert!(
+            during_read.is_err(),
+            "a live slot replaced mid-read must not deliver old pixels"
+        );
+        assert!(color.preview(&origin).is_err());
+        assert!(
+            normal
+                .crop(
+                    &origin,
+                    crate::workbench_map_notes::ImagePoint { u: 0.3, v: 0.5 }
+                )
+                .is_err()
+        );
+        assert!(req.open().is_err());
+        assert!(
+            !project
+                .root
+                .join(crate::workbench_map_notes::INDEX)
+                .exists()
+        );
+    }
+}

@@ -69,6 +69,10 @@ impl Studio {
         if self.entry.is_some() {
             return;
         }
+        if selected.managed.is_some() {
+            self.pick_managed_pixel(selected, click, cx);
+            return;
+        }
         let Some(view) = self.active_map_notes() else {
             return;
         };
@@ -280,6 +284,11 @@ impl Studio {
     pub(super) fn workbench_map_controls(&self, v: &MapView, cx: &mut Context<Self>) -> Div {
         let n = &v.notes;
         let mut controls = div().flex().flex_none().flex_col().gap_1();
+        if v.selection.managed.is_some() {
+            return controls.child(small(
+                "Click the image to inspect original pixels. No notes are recorded.",
+            ));
+        }
         if v.selection.project.is_none() {
             return controls.child(small("Open a project to save texture notes."));
         }

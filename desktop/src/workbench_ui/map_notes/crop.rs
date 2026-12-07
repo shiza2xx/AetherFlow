@@ -73,7 +73,71 @@ fn expand_rgba(pixels: &image::RgbaImage, scale: u32) -> image::RgbaImage {
     })
 }
 
+fn crop_frames(bounds: workbench::CropBounds, pixels: &image::RgbaImage) -> CropFrames {
+    let images = [1, 2, 3].map(|scale| {
+        Arc::new(RenderImage::new([image::Frame::new(expand_rgba(
+            pixels, scale,
+        ))]))
+    });
+    CropFrames { bounds, images }
+}
+
 impl Studio {
+    fn active_crop_view(&mut self) -> Option<&mut MapView> {
+        if let Some(v) = self.workbench_ui.map_view.as_ref()
+            && v.selection.managed.is_some()
+        {
+            if self.page != Page::Workbench
+                || self.import_busy
+                || self.chat.busy()
+                || self.workbench_ui.details != Details::Materials
+                || !matches!(v.result, Some(Ok(_)))
+                || !self.map_source_matches(&v.selection)
+            {
+                return None;
+            }
+            return self.workbench_ui.map_view.as_mut();
+        }
+        self.active_map_notes()
+    }
+
+    pub(in crate::workbench_ui::map_notes) fn pick_managed_pixel(
+        &mut self,
+        selected: &Arc<MapSelection>,
+        click: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.active_crop_view() else {
+            return;
+        };
+        if !Arc::ptr_eq(selected, &view.selection) {
+            return;
+        }
+        let Some(point) = view
+            .notes
+            .fitted
+            .get()
+            .and_then(|fit| fit.pick(click.position.x.into(), click.position.y.into()))
+        else {
+            return;
+        };
+        self.close_map_crop();
+        if let Some(view) = self.active_crop_view() {
+            view.notes.fitted.set(None);
+            view.notes.crop = Some(CropView {
+                key: Arc::new(CropKey {
+                    id: 0,
+                    point,
+                    text: "Read-only pixel inspection".into(),
+                }),
+                result: None,
+                scale: 2,
+            });
+        }
+        self.start_workbench_map(cx);
+        cx.notify();
+    }
+
     pub(super) fn open_map_crop(&mut self, cx: &mut Context<Self>) {
         if self.entry.is_some() {
             return;
@@ -123,7 +187,7 @@ impl Studio {
         if self.workbench_ui.map_running {
             return;
         }
-        let Some(view) = self.active_map_notes() else {
+        let Some(view) = self.active_crop_view() else {
             return;
         };
         let Some(crop) = view.notes.crop.as_ref() else {
@@ -138,6 +202,10 @@ impl Studio {
         let k_job = key.clone();
         self.workbench_ui.map_running = true;
         let task = cx.background_executor().spawn(async move {
+            if let Some((origin, map)) = &s_job.managed {
+                let workbench::MapCrop { bounds, pixels } = map.crop(origin, k_job.point)?;
+                return Ok((crop_frames(bounds, &pixels), None));
+            }
             let root = s_job
                 .project
                 .as_deref()
@@ -155,27 +223,29 @@ impl Studio {
             current()?;
             let (workbench::MapCrop { bounds, pixels }, stamp) =
                 workbench::crop_map(&s_job.source, &s_job.request, k_job.point)?;
-            // Three tiny, exact integer replicates. The renderer never sees the thumbnail here.
-            let images = [1, 2, 3].map(|scale| {
-                Arc::new(RenderImage::new([image::Frame::new(expand_rgba(
-                    &pixels, scale,
-                ))]))
-            });
             current()?;
-            Ok::<_, String>((CropFrames { bounds, images }, stamp))
+            Ok::<_, String>((crop_frames(bounds, &pixels), Some(stamp)))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.workbench_ui.map_running = false;
-                if let Some(view) = s.active_map_notes()
+                let managed_check = if selection.managed.is_some() {
+                    s.map_delivery_check(&selection)
+                } else {
+                    Ok(())
+                };
+                if let Some(view) = s.active_crop_view()
                     && Arc::ptr_eq(&view.selection, &selection)
-                    && view.notes.focused == Some(key.id)
+                    && (selection.managed.is_some() || view.notes.focused == Some(key.id))
                     && let Some(live) = &mut view.notes.crop
                     && Arc::ptr_eq(&key, &live.key)
                 {
                     live.result = Some(result.and_then(|(frames, stamp)| {
-                        stamp.check(&selection.source)?;
+                        managed_check?;
+                        if let Some(stamp) = stamp {
+                            stamp.check(&selection.source)?;
+                        }
                         Ok(frames)
                     }));
                 }
@@ -187,7 +257,7 @@ impl Studio {
     }
 
     fn set_crop_scale(&mut self, value: u8, cx: &mut Context<Self>) {
-        if let Some(v) = self.active_map_notes()
+        if let Some(v) = self.active_crop_view()
             && let Some(crop) = &mut v.notes.crop
             && (1..=3).contains(&value)
         {
@@ -224,7 +294,11 @@ impl Studio {
             )
             .child(div().overflow_hidden().child(small(crop.key.text.clone())));
         Some(match &crop.result {
-            None => pane.child(small("Verifying original map and texture note…")),
+            None => pane.child(small(if view.selection.managed.is_some() {
+                "Verifying the source image and pinned asset revision…"
+            } else {
+                "Verifying original map and texture note…"
+            })),
             Some(Err(e)) => pane.child(small(format!("Detail not opened: {e}"))),
             Some(Ok(p)) => {
                 let b = p.bounds;
@@ -241,8 +315,18 @@ impl Studio {
                     ));
                 }
                 pane.child(small(format!(
-                    "Origin ({}, {}) · {}×{} px · Note pixel ({}, {})",
-                    b.x, b.y, b.width, b.height, b.anchor_x, b.anchor_y
+                    "Origin ({}, {}) · {}×{} px · {} pixel ({}, {})",
+                    b.x,
+                    b.y,
+                    b.width,
+                    b.height,
+                    if view.selection.managed.is_some() {
+                        "Selected"
+                    } else {
+                        "Note"
+                    },
+                    b.anchor_x,
+                    b.anchor_y
                 )))
                 .child(small(
                     "Top-left origin · decoded 8-bit RGBA · no resampling",
