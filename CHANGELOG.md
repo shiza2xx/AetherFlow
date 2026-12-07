@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added exact task-to-Gallery concept links and navigation, with revision-checked native MCP and explicit archived/missing states. Does not launch production.
+
 - Added explicit single-row Prop batch submission with exact SHA-256 confirmation and drift checks. Opens only the saved Candidate in 3D for manual review; no bulk submission or automatic approval.
 
 - Added read-only return-folder preflight for manual Prop batches. It checks exact project/card/job bindings, verified originals and fixed GLB slots, and opens an exact manual job without importing or altering review state.

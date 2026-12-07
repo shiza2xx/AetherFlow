@@ -1,3 +1,4 @@
+use crate::gallery::Gallery;
 use crate::{
     BG, LINE, MUTED, PANEL, Page, Studio, WHITE, button, panel,
     plan::{Board, Id, Milestone, Plan, Priority, Status, Step, Task, View},
@@ -85,6 +86,7 @@ enum Choose {
     TaskParent(Id),
     TaskDependencies(Id),
     TaskCharacter(Id, u64),
+    TaskConcept(Id, u64),
     MilestoneDependencies(Id, Id),
 }
 #[derive(Default)]
@@ -92,6 +94,7 @@ pub struct PlannerUi {
     watching: bool,
     root: Option<PathBuf>,
     board: Option<Board>,
+    concepts: Option<Result<Gallery, String>>,
     plan: Option<Id>,
     view: View,
     query: String,
@@ -133,22 +136,37 @@ impl Studio {
                         (
                             studio.planner.root.clone(),
                             studio.planner.board.as_ref().map(Board::revision),
+                            matches!(studio.planner.inspected, Some(Inspect::Task(_))),
                         )
                     })
                 });
                 let Ok(query) = query else { break };
-                let Some((Some(root), revision)) = query else {
+                let Some((Some(root), revision, read_gallery)) = query else {
                     continue;
                 };
                 let read = root.clone();
-                let result = worker.spawn(async move { Board::load(&read) }).await;
+                let (result, gallery) = worker
+                    .spawn(async move {
+                        (
+                            Board::load(&read),
+                            read_gallery.then(|| Gallery::open(&read)),
+                        )
+                    })
+                    .await;
                 if entity
                     .update(cx, |studio, cx| {
                         let state = &mut studio.planner;
-                        if state.editor.is_none()
+                        if studio.page == Page::Tasks
+                            && state.editor.is_none()
                             && state.root.as_ref() == Some(&root)
                             && state.board.as_ref().map(Board::revision) == revision
                         {
+                            if let Some(gallery) = gallery
+                                && state.concepts.as_ref() != Some(&gallery)
+                            {
+                                state.concepts = Some(gallery);
+                                cx.notify();
+                            }
                             match result {
                                 Ok(board) if state.board.as_ref() != Some(&board) => {
                                     state.plan = state.plan.filter(|id| board.plan(*id).is_some());
@@ -924,6 +942,131 @@ impl Studio {
         cx.notify();
     }
 
+    fn concept_link_panel(&self, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
+        let task_id = task.id;
+        let revision = b.revision();
+        let gallery = self.planner.concepts.as_ref();
+        let linked = task.concept_id.as_deref();
+        let mut active = false;
+        let label = match (linked, gallery) {
+            (None, _) => "No Gallery concept linked".into(),
+            (Some(id), Some(Ok(book))) => match book.get(id) {
+                Some(c) if c.archived => format!("Archived concept: {} · {id}", clip(&c.name, 40)),
+                Some(c) => {
+                    active = true;
+                    format!("{} · {id}", clip(&c.name, 40))
+                }
+                None => format!("Linked concept missing · {id}"),
+            },
+            (Some(id), Some(Err(_))) => format!("Gallery unavailable · {id}"),
+            (Some(id), None) => format!("Checking linked concept · {id}"),
+        };
+        let mut actions = div().flex().gap_1().flex_wrap();
+        if let Some(key) = linked.filter(|_| active).map(str::to_owned) {
+            actions = actions.child(button(
+                "open-task-concept",
+                "Open in Gallery",
+                true,
+                cx,
+                move |s, cx| s.open_task_concept(task_id, revision, &key, cx),
+            ));
+        }
+        if self.project.is_some()
+            && !task.archived
+            && !matches!(task.status, Status::Done | Status::Cancelled)
+        {
+            actions = actions.child(choose_button(
+                "choose-task-concept",
+                if linked.is_some() {
+                    "Change concept…"
+                } else {
+                    "Link concept…"
+                },
+                Choose::TaskConcept(task_id, revision),
+                cx,
+            ));
+        }
+        panel()
+            .p_2()
+            .gap_1()
+            .child(small("GALLERY CONCEPT"))
+            .child(small(label))
+            .child(actions)
+    }
+
+    fn set_task_concept(
+        &mut self,
+        task: Id,
+        revision: u64,
+        concept: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.page != Page::Tasks
+            || self.import_busy
+            || self.chat.busy()
+            || self.planner.root.as_ref() != Some(&root)
+            || self.planner.inspected != Some(Inspect::Task(task))
+            || self.planner.choose != Some(Choose::TaskConcept(task, revision))
+        {
+            return;
+        }
+        let Some(board) = &self.planner.board else {
+            return;
+        };
+        match board.update_concept_link(&root, revision, task, concept) {
+            Ok(next) => {
+                self.planner.board = Some(next);
+                self.planner.note = None;
+                self.planner.choose = None;
+            }
+            Err(error) => self.planner.note = Some(error),
+        }
+        self.planner.concepts = Some(Gallery::open(&root));
+        cx.notify();
+    }
+
+    fn open_task_concept(&mut self, task: Id, revision: u64, id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.page != Page::Tasks
+            || self.import_busy
+            || self.chat.busy()
+            || self.planner.root.as_ref() != Some(&root)
+            || self.planner.inspected != Some(Inspect::Task(task))
+        {
+            return;
+        }
+        let result = (|| {
+            let board = Board::load(&root)?;
+            if board.revision() != revision
+                || board.task(task).and_then(|t| t.concept_id.as_deref()) != Some(id)
+            {
+                return Err("Plan changed. Reload the task before opening Gallery.".into());
+            }
+            let book = Gallery::open(&root)?;
+            match book.get(id) {
+                Some(c) if !c.archived => Ok(book),
+                Some(_) => Err("The linked concept is archived.".into()),
+                None => Err("The linked concept is missing.".into()),
+            }
+        })();
+        match result {
+            Ok(book) => {
+                self.planner.choose = None;
+                self.open_exact_gallery_concept(&root, id, book, cx);
+            }
+            Err(error) => {
+                self.planner.concepts = Some(Gallery::open(&root));
+                self.planner.note = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
     fn task_inspector(&self, mut body: Div, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
         let id = task.id;
         let done = task.status == Status::Done;
@@ -970,6 +1113,7 @@ impl Studio {
         body = body
             .child(small(task.description.clone()))
             .child(self.production_link_panel(b, task, cx))
+            .child(self.concept_link_panel(b, task, cx))
             .child(metadata);
         let mut status = div().flex().gap_1().flex_wrap();
         for (index, (value, label)) in Status::EDITABLE.into_iter().enumerate() {
@@ -1432,6 +1576,7 @@ impl Studio {
             Choose::TaskMilestone(_) => "SELECT MILESTONE",
             Choose::TaskParent(_) => "SELECT PARENT",
             Choose::TaskCharacter(..) => "SELECT EXISTING CHARACTER",
+            Choose::TaskConcept(..) => "SELECT ACTIVE GALLERY CONCEPT",
             Choose::TaskDependencies(_) | Choose::MilestoneDependencies(_, _) => {
                 "TOGGLE DEPENDENCIES"
             }
@@ -1448,6 +1593,100 @@ impl Studio {
                     cx.notify();
                 })),
         );
+        if let Choose::TaskConcept(task, revision) = mode {
+            if revision != b.revision() {
+                return rows.child(small("Plan changed. Close the picker and choose again."));
+            }
+            let current = b.task(task).and_then(|t| t.concept_id.as_deref());
+            if current.is_some() {
+                rows = rows.child(button(
+                    "unlink-task-concept",
+                    "Remove concept link",
+                    false,
+                    cx,
+                    move |s, cx| s.set_task_concept(task, revision, None, cx),
+                ));
+            }
+            let query = self.planner.link_query.trim().to_lowercase();
+            rows = rows.child(edit_button(
+                "find-task-concept",
+                if query.is_empty() {
+                    "Find concept…".to_owned()
+                } else {
+                    format!("Find: {}", clip(&self.planner.link_query, 30))
+                },
+                false,
+                Edit::FindLink,
+                self.planner.link_query.clone(),
+                cx,
+            ));
+            let book = match self.planner.concepts.as_ref() {
+                Some(Ok(book)) => book,
+                Some(Err(_)) => {
+                    return rows.child(small("Gallery is unavailable in this project."));
+                }
+                None => return rows.child(small("Reading Gallery…")),
+            };
+            let mut matches = book
+                .concepts
+                .iter()
+                .filter(|c| {
+                    !c.archived
+                        && (c.name.to_lowercase().contains(&query)
+                            || c.id.to_lowercase().contains(&query))
+                })
+                .peekable();
+            if matches.peek().is_none() {
+                return rows.child(small("No matching active concepts in this project."));
+            }
+            for c in matches.by_ref().take(24) {
+                let key = c.id.clone();
+                let preview = self.planner.root.as_deref().and_then(|root| {
+                    c.images
+                        .first()
+                        .and_then(|image| Gallery::preview_path(root, image))
+                });
+                let caption = c
+                    .description
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| clip(line.trim(), 46))
+                    .unwrap_or_else(|| format!("{} image(s)", c.images.len()));
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(42.))
+                                .h(px(38.))
+                                .flex_shrink_0()
+                                .child(Self::photo(preview, "", true)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .flex_1()
+                                .gap_1()
+                                .child(button(
+                                    gpui::SharedString::from(format!("task-concept-{key}")),
+                                    format!("{} · {}", clip(&c.name, 32), c.id),
+                                    current == Some(&c.id),
+                                    cx,
+                                    move |s, cx| s.set_task_concept(task, revision, Some(&key), cx),
+                                ))
+                                .child(small(caption)),
+                        ),
+                );
+            }
+            if matches.next().is_some() {
+                rows = rows.child(small("Showing 24 matches. Narrow the search."));
+            }
+            return rows;
+        }
         if let Choose::TaskCharacter(task, revision) = mode {
             if revision != b.revision() {
                 return rows.child(small("Plan changed. Close the picker and choose again."));
@@ -1516,7 +1755,7 @@ impl Studio {
             ));
         }
         let options: Vec<(Id, &str, bool)> = match mode {
-            Choose::TaskCharacter(..) => unreachable!(),
+            Choose::TaskCharacter(..) | Choose::TaskConcept(..) => unreachable!(),
             Choose::TaskPlan(id) => b
                 .task(id)
                 .map(|t| {
@@ -1622,7 +1861,7 @@ impl Studio {
             .plan_change(
                 |b| {
                     match mode {
-                        Choose::TaskCharacter(..) => unreachable!(),
+                        Choose::TaskCharacter(..) | Choose::TaskConcept(..) => unreachable!(),
                         Choose::TaskPlan(task) => {
                             let t = b.task_mut(task)?;
                             if t.plan_id != id {

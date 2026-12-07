@@ -163,6 +163,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "task_link_concept",
+            "Set or clear a task's exact active Gallery concept. Supply the scoped project and task IDs, current board revision, and concept ID or null. Changes only the link; never starts production.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "conceptId":{"type":["string","null"]},"expectedRevision":{"type":"integer","minimum":0}}),
+                &["projectId", "id", "conceptId", "expectedRevision"],
+            ),
+        ),
+        tool(
             "plan_create",
             "Create a native plan. Supply an idempotency key before retrying.",
             false,
@@ -416,7 +426,7 @@ impl Scope {
     fn task(&self, b: &plan::Board, t: &plan::Task) -> J {
         json!({"id":self.id("task",t.id),"kind":"task","name":t.name,"revision":b.revision(),"data":{
             "description":t.description,"status":t.status.label(),"priority":t.priority.label(),
-            "characterId":t.character_id,
+            "characterId":t.character_id,"conceptId":t.concept_id,
             "dueDate":t.due,"progress":t.progress,"archived":t.archived,
             "planId":t.plan_id.map(|x|self.id("plan",x)),"milestoneId":t.milestone_id.map(|x|self.id("milestone",x)),
             "parentId":t.parent_id.map(|x|self.id("task",x)),
@@ -735,6 +745,20 @@ impl Scope {
                 })?;
                 Ok(self.task(&next, next.task(id).ok_or("Task no longer exists.")?))
             }
+            "task_link_concept" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                Self::revision(&board, args)?;
+                let id = self.task_id(&board, required(args, "id")?)?;
+                let concept = match args.get("conceptId") {
+                    Some(J::Null) => None,
+                    Some(J::String(id)) => Some(id.as_str()),
+                    _ => return Err("Provide an exact Gallery concept ID or null.".into()),
+                };
+                let next = board.update_concept_link(&self.root, board.revision(), id, concept)?;
+                Ok(self.task(&next, next.task(id).ok_or("Task no longer exists.")?))
+            }
             "plan_create" | "plan_update" => self.edit_plan(&board, name, args),
             "task_create" | "task_update" | "task_update_progress" | "task_link" => {
                 self.edit_task(&board, name, args)
@@ -899,8 +923,20 @@ impl Scope {
                     );
                 }
                 let t = hits[0];
+                let concept_link = t.concept_id.as_deref().map(|id| {
+                    match crate::gallery::Gallery::open(&self.root) {
+                        Ok(gallery) => match gallery.get(id) {
+                            Some(c) => {
+                                json!({"state":if c.archived { "archived" } else { "active" },
+                                "id":id,"name":c.name,"revision":c.revision})
+                            }
+                            None => json!({"state":"missing","id":id}),
+                        },
+                        Err(_) => json!({"state":"unavailable","id":id}),
+                    }
+                });
                 Ok(
-                    json!({"found":true,"target":self.task(b,t),"productionBlocker":b.check_character_handoff(t).err(),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                    json!({"found":true,"target":self.task(b,t),"conceptLink":concept_link,"productionBlocker":b.check_character_handoff(t).err(),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
                 )
             }
             _ => Err("kind must be plan or task.".into()),

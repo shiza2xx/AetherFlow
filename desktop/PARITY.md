@@ -61,6 +61,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   `plan_get_context(kind="task")` returns the link in `target.data.characterId`
   and a separate `productionBlocker` when the task cannot hand off. Use
   `guided_workflow_get` for the character’s saved stage, not to launch it.
+  In the task inspector, **Link concept…** selects an exact active Gallery
+  concept and **Open in Gallery** goes to that card. The link can coexist
+  with a character link and does not change task/review state. An archived
+  or missing card is labeled and never replaced by a name match.
+  `task_link_concept` requires `projectId`, scoped task `id`, board
+  `expectedRevision` and an exact local `conceptId` or null. Task context
+  returns `target.data.conceptId` and a separate `conceptLink` state.
+  This does not start production or imply a valid source image for a job.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -443,7 +451,7 @@ count as ports of old tool names.
 | `asset_job_delete` | Not yet |
 | `asset_job_restore` | Not yet |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial user workflow via the task inspector; native `task_link_character` stores a link only. The legacy tool is not registered. |
+| `plan_start` | Partial user workflow via the task inspector; native `task_link_character` and `task_link_concept` only store task links. The legacy tool is not registered. |
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

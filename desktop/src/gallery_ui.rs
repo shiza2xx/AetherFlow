@@ -87,6 +87,30 @@ impl Studio {
         self.gallery = state;
     }
 
+    pub(crate) fn open_exact_gallery_concept(
+        &mut self,
+        root: &std::path::Path,
+        id: &str,
+        book: Gallery,
+        cx: &mut Context<Self>,
+    ) {
+        if self.catalog_root.as_deref() != Some(root) || !book.get(id).is_some_and(|c| !c.archived)
+        {
+            return;
+        }
+        self.navigate(Page::References, cx);
+        if self.page != Page::References {
+            return;
+        }
+        self.gallery = GalleryUi {
+            root: Some(root.into()),
+            book,
+            selected: Some(id.into()),
+            ..Default::default()
+        };
+        cx.notify();
+    }
+
     fn gallery_reload(&mut self, cx: &mut Context<Self>) {
         self.gallery_sync();
         if let Some(root) = &self.gallery.root {

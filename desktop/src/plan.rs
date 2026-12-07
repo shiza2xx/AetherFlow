@@ -93,6 +93,8 @@ pub struct Task {
     pub checklist: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept_id: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -320,6 +322,32 @@ impl Board {
         self.task_mut(task)?.character_id = character.map(str::to_owned);
         Ok(())
     }
+    pub(crate) fn update_concept_link(
+        &self,
+        root: &Path,
+        expected_revision: u64,
+        task: Id,
+        concept: Option<&str>,
+    ) -> Result<Self, String> {
+        if self.revision != expected_revision {
+            return Err("Plan changed. Reload the task and choose again.".into());
+        }
+        // Hold the Gallery snapshot through the board commit so archive and
+        // link writes cannot cross. An unlink does not need a readable Gallery.
+        let _gallery = concept
+            .map(|id| crate::gallery::Gallery::lock_active_concept(root, id))
+            .transpose()?;
+        self.update(root, |draft| {
+            let task = draft.task_mut(task)?;
+            if task.archived || matches!(task.status, Status::Done | Status::Cancelled) {
+                return Err("Cannot change a concept link on an archived or closed task.".into());
+            }
+            task.concept_id = concept.map(str::to_owned);
+            Ok(())
+        })
+        .map(|(board, ())| board)
+    }
+
     pub fn matches(task: &Task, plan: Option<Id>, query: &str, view: View) -> bool {
         if plan.is_some_and(|id| task.plan_id != Some(id)) {
             return false;
@@ -447,6 +475,13 @@ impl Board {
                 .is_some_and(|id| !crate::characters::valid_id(id))
             {
                 return Err("Invalid task character ID.".into());
+            }
+            if task
+                .concept_id
+                .as_deref()
+                .is_some_and(|id| !crate::gallery::valid_concept_id(id))
+            {
+                return Err("Invalid task Gallery concept ID.".into());
             }
             if task.checklist.len() > MAX_RECORDS {
                 return Err("Too many checklist items.".into());

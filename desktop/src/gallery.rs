@@ -108,6 +108,10 @@ fn description_ok(text: &str) -> bool {
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
 }
+pub(crate) fn valid_concept_id(id: &str) -> bool {
+    id_ok(id, "concept-", 12)
+}
+
 fn id_ok(id: &str, prefix: &str, len: usize) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -206,6 +210,18 @@ impl Gallery {
 
     pub fn get(&self, id: &str) -> Option<&Concept> {
         self.concepts.iter().find(|c| c.id == id)
+    }
+
+    pub(crate) fn lock_active_concept(root: &Path, id: &str) -> Result<File, String> {
+        if !valid_concept_id(id) {
+            return Err("Provide an exact Gallery concept ID.".into());
+        }
+        let gallery = Self::open(root)?;
+        match gallery.get(id) {
+            Some(concept) if !concept.archived => Ok(gallery.lock(root)?.1),
+            Some(_) => Err("The Gallery concept is archived.".into()),
+            None => Err("No such Gallery concept exists in this project.".into()),
+        }
     }
 
     fn lock(&self, root: &Path) -> Result<(PathBuf, File), String> {
