@@ -24,6 +24,7 @@ struct Motion {
     anchor_ms: u32,
     start: Option<std::time::Instant>,
     token: u64,
+    blend: Option<workbench::MotionProof>,
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub struct WorkbenchUi {
     pending: Option<raster::Anchor>,
     focused_pin: Option<u64>,
     motion: Option<Motion>,
+    parked_preview: Option<Entity<ModelSurface>>,
 }
 
 impl WorkbenchUi {
@@ -127,6 +129,7 @@ impl Studio {
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
                         s.workbench_ui.motion = None;
+                        s.workbench_ui.parked_preview = None;
                         s.workbench_ui.inspection = Some(inspection);
                         s.workbench_ui.name = name;
                         s.workbench_ui.source = Some(opened);
@@ -506,11 +509,13 @@ impl Studio {
                             .collect();
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new_motion(playback, guide(0., 0.))));
+                        s.workbench_ui.parked_preview = None;
                         s.workbench_ui.motion = Some(Motion {
                             clip,
                             anchor_ms: 0,
                             start: None,
                             token: 0,
+                            blend: None,
                         });
                         s.workbench_ui.inspection = None;
                         s.workbench_ui.source = None;
@@ -529,6 +534,83 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn play_clip_from_blend(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench
+            || self.import_busy
+            || self.chat.busy()
+            || self.workbench_ui.motion.is_some()
+            || self.entry.is_some()
+        {
+            return;
+        }
+        let ui = &self.workbench_ui;
+        let (Some(proof), Some(path), Some(surface)) = (&ui.inspection, &ui.source, &ui.preview)
+        else {
+            return;
+        };
+        let Some(request) = proof.motion_request(index) else {
+            return;
+        };
+        let path = path.clone();
+        let origin = surface.clone();
+        let action = proof.actions[index].name.clone();
+        self.import_busy = true;
+        self.status = Some(format!("Preparing a temporary playback copy of {action}…"));
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { workbench::prepare_motion(&path, &request) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.page != Page::Workbench || s.workbench_ui.preview.as_ref() != Some(&origin) {
+                    s.status = None;
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok((proof, clip)) => {
+                        let v = origin.read(cx).camera_view();
+                        let clip = Arc::new(clip);
+                        let model = clip.clone();
+                        s.retired = Some(origin.clone());
+                        s.workbench_ui.parked_preview = s.workbench_ui.preview.take();
+                        s.workbench_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new_motion(model, v)));
+                        s.workbench_ui.motion = Some(Motion {
+                            clip,
+                            anchor_ms: 0,
+                            start: None,
+                            token: 0,
+                            blend: Some(proof),
+                        });
+                        s.status = None;
+                        // Starting this clip was the explicit button action.
+                        s.toggle_workbench_motion(cx);
+                    }
+                    Err(e) => s.status = Some(format!("{e} Previous preview unchanged.")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn return_from_blend_clip(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.workbench_ui.parked_preview.is_none() {
+            return;
+        }
+        self.stop_workbench_motion(cx);
+        if let Some(old) = self.workbench_ui.preview.take() {
+            self.retired = Some(old);
+        }
+        self.workbench_ui.preview = self.workbench_ui.parked_preview.take();
+        self.workbench_ui.motion = None;
+        self.status = None;
+        cx.notify();
     }
 
     fn stop_workbench_motion(&mut self, cx: &mut Context<Self>) {
@@ -664,7 +746,30 @@ impl Studio {
             }))
             .child(button("motion-next", "+0.25 s", false, cx, |s, cx| {
                 s.seek_workbench_motion(250, false, cx)
+            }))
+            .children(m.blend.is_some().then(|| {
+                button(
+                    "motion-return-blend",
+                    "Back to inspection",
+                    false,
+                    cx,
+                    |s, cx| s.return_from_blend_clip(cx),
+                )
             }));
+        let source_details = if let Some(proof) = &m.blend {
+            format!(
+                "Frames {}–{} at {} fps · BLEND SHA-256 {}",
+                proof.frame_range.0,
+                proof.frame_range.1,
+                proof.fps,
+                &proof.source_sha256[..12]
+            )
+        } else {
+            format!(
+                "Read-only playback · SHA-256 {} · BLEND frame marks are separate",
+                &m.clip.source_sha256[..12]
+            )
+        };
         panel()
             .p_2()
             .gap_2()
@@ -672,16 +777,23 @@ impl Studio {
             .min_h_0()
             .child(title(m.clip.name.clone()))
             .child(small(format!(
-                "{} · {} bones · {} triangles · GLB motion",
-                self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles
+                "{} · {} bones · {} triangles · {}",
+                self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles,
+                if m.blend.is_some() { "BLEND clip preview" } else { "GLB motion" }
             )))
             .child(controls)
             .child(views)
             .child(div().flex_1().min_h_0().child(surface))
-            .child(small(format!(
-                "Read-only playback · SHA-256 {} · BLEND frame marks are separate",
-                &m.clip.source_sha256[..12]
-            )))
+            .child(small(source_details))
+            .children(m.blend.as_ref().and_then(|b| {
+                if b.preserve_volume_approx && b.driver_lists_disabled>0 {
+                    Some(small("Linear skinning approximates Preserve Volume; driver-based correctives are disabled. Sample a frame to inspect its evaluated geometry."))
+                } else if b.preserve_volume_approx {
+                    Some(small("Linear skinning approximates Preserve Volume; sample a frame for evaluated geometry."))
+                } else if b.driver_lists_disabled>0 {
+                    Some(small("Driver-based correctives are disabled in this preview."))
+                } else {None}
+            }))
     }
 
     pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
@@ -729,7 +841,9 @@ impl Studio {
                             })),
                     ),
             )
-            .child(small(if ui.motion.is_some() {
+            .child(small(if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
+                "Read-only · Temporary BLEND clip · Original and review slots untouched"
+            } else if ui.motion.is_some() {
                 "Read-only · Local GLB motion · Original and review slots untouched"
             } else {
                 "Read-only · Blender 5.3 · Separate preview · Original and review slots untouched"
@@ -908,7 +1022,7 @@ impl Studio {
             }
             Details::Actions => {
                 rows = rows.child(small(if proof.source_format == "blend" {
-                    "Sample an exact frame for supported single-rig clips. No live playback."
+                    "Sample an exact frame or play an eligible single-rig clip."
                 } else {
                     "Source action inventory only. Frame preview currently requires a packed BLEND."
                 }));
@@ -925,21 +1039,26 @@ impl Studio {
                         .sampled
                         .as_ref()
                         .is_some_and(|sample| sample.action_index == i);
-                    rows = rows.child(row(a.name.clone(), facts).children(
-                        (a.sample_rig.is_some() && !self.import_busy && !self.chat.busy()).then(
-                            || {
-                                button(
-                                    ("sample-frame", i),
-                                    "Sample frame",
-                                    selected,
-                                    cx,
-                                    move |s, cx| {
-                                        s.show_path(PathAction::WorkbenchFrame(i), cx);
-                                    },
-                                )
-                            },
-                        ),
-                    ));
+                    let mut controls = div().flex().flex_wrap().gap_1();
+                    if a.sample_rig.is_some() && !self.import_busy && !self.chat.busy() {
+                        controls = controls.child(button(
+                            ("sample-frame", i),
+                            "Sample frame",
+                            selected,
+                            cx,
+                            move |s, cx| s.show_path(PathAction::WorkbenchFrame(i), cx),
+                        ));
+                    }
+                    if a.playable && !self.import_busy && !self.chat.busy() {
+                        controls = controls.child(button(
+                            ("play-blend-clip", i),
+                            "Play clip",
+                            false,
+                            cx,
+                            move |s, cx| s.play_clip_from_blend(i, cx),
+                        ));
+                    }
+                    rows = rows.child(row(a.name.clone(), facts).child(controls));
                 }
                 proof.action_count
             }

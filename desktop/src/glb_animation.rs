@@ -52,6 +52,7 @@ struct Part {
 pub struct Clip {
     pub name: String,
     pub length_ms: u32,
+    pub first_seconds: f32,
     pub base: Arc<Scene>,
     pub bounds: (Vec3, Vec3),
     pub source_sha256: String,
@@ -369,6 +370,10 @@ fn decode(base: Arc<Scene>) -> R<Clip> {
             name
         },
         length_ms: (end * 1000.).ceil() as u32,
+        first_seconds: tracks
+            .iter()
+            .map(|t| t.times[0])
+            .fold(f32::INFINITY, f32::min),
         bounds: (base.min, base.max),
         source_sha256: format!("{:x}", Sha256::digest(&*base.bytes)),
         base,

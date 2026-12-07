@@ -73,15 +73,20 @@ def inspect_and_preview(root, source_hash):
         raise ValueError("The active view layer needs 1–512 visible mesh objects.")
     actions = sorted(bpy.data.actions, key=lambda a: a.name)
     source_materials = sorted({m for o in all_meshes for m in o.data.materials if m}, key=lambda m: m.name)
+    motion_path = root / "motion.json"
+    motion_request = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
     frame_path = root / "frame.json"
     request = json.loads(frame_path.read_text(encoding="utf-8")) if frame_path.is_file() else None
-    if request is not None and fmt != "blend":
+    if (request is not None or motion_request is not None) and fmt != "blend":
         raise ValueError("Frame preview currently requires a packed BLEND.")
     if fmt == "blend":
         from pose import isolated_rig, binding, sample
+        from motion import eligible_rig, frame_limits, write_clip
         rig = isolated_rig(rigs, scene)
+        motion_ok = eligible_rig(rig, visible, scene)
     else:
         rig = None
+        motion_ok = False
     clips = []
     slots = []
     for a in actions[:MAX_ROWS]:
@@ -91,7 +96,11 @@ def inspect_and_preview(root, source_hash):
         slot = binding(rig, a) if rig is not None else None
         slots.append(slot)
         clips.append({"name": label(a.name), "first": first, "last": last,
-                      "sampleRig": label(rig.name) if slot else None})
+                      "sampleRig": label(rig.name) if slot else None,
+                      "playable": bool(slot and motion_ok and frame_limits(a, scene.render.fps))})
+    if motion_request is not None:
+        return write_clip(root, raw, source_hash, scene, layer, rig, visible, actions,
+                          slots, motion_request, facts, label, digest)
     bones = []
     for obj in rigs:
         for bone in obj.data.bones:

@@ -225,9 +225,21 @@ Blender fixture and independent comparison scripts:
 `desktop/tools/fixture_workbench_motion.py` and
 `desktop/tools/verify_workbench_motion.py`.
 
-No direct BLEND/FBX real-time playback, FBX frame sampling, Windows run,
-OBJ Workbench route, legacy UV paint/masks, automated texture repair,
-or new MCP tools are claimed.
+For eligible packed BLENDs, **Actions → Play clip** verifies the exact
+source SHA again and bakes the selected rig action once to a temporary
+GLB. Playback begins at the selected action's first integer frame;
+the source frame range and integer FPS are shown, and the reopened
+GLB must match its expected duration and mesh/rig inventory. Limit:
+one unambiguous armature, supported vertex groups and up to four
+weights per vertex, no active NLA, constraints or additional active mesh
+modifiers. Playback approximates Blender's Preserve Volume with linear
+skinning and does not evaluate Blender drivers. **Back to inspection**
+restores the original viewer entity and its marks. No source or review
+files are written.
+
+No FBX real-time playback/frame sampling, Windows run, OBJ Workbench
+route, legacy UV paint/masks, automated texture repair, or new MCP tools
+are claimed.
 
 ## Remaining dependencies
 

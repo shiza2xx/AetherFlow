@@ -77,6 +77,7 @@ pub struct ActionRow {
     pub first: f32,
     pub last: f32,
     pub sample_rig: Option<String>,
+    pub playable: bool,
 }
 
 const FRAME_LIMIT: i32 = 1_048_574;
@@ -323,6 +324,7 @@ impl Inspection {
                     && a.last >= a.first
                     && a.sample_rig.as_deref().is_none_or(label)
                     && (a.sample_rig.is_none() || a.frame_range().is_some())
+                    && (!a.playable || a.frame_range().is_some_and(|(lo, hi)| lo >= 0 && hi > lo))
             })
     }
 }
@@ -366,6 +368,9 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
         .map_err(err)?;
     let work = temp.path().canonicalize().map_err(err)?;
     let (original_len, original_hash) = copy_source(path, &work)?;
+    if format == Format::Blend {
+        fs::write(work.join("motion.py"), include_str!("workbench/motion.py")).map_err(err)?;
+    }
     if let Some((expected, frame)) = request {
         if expected != original_hash {
             return Err("The inspected BLEND changed. Reopen it before sampling.".into());
@@ -463,6 +468,173 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
     }
     inspection.geometry_sha256 = geometry_digest(&scene);
     Ok((inspection, scene))
+}
+
+#[derive(Clone)]
+pub struct MotionRequest {
+    hash: String,
+    index: usize,
+    name: String,
+    rig: String,
+    range: (i32, i32),
+    bones: usize,
+    triangles: usize,
+    meshes: Vec<String>,
+    drivers: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionProof {
+    schema: u8,
+    kind: String,
+    pub source_sha256: String,
+    preview_sha256: String,
+    action_index: usize,
+    action_name: String,
+    rig: String,
+    pub frame_range: (i32, i32),
+    pub fps: u16,
+    source_bones: usize,
+    visible_meshes: Vec<String>,
+    pub driver_lists_disabled: usize,
+    pub preserve_volume_approx: bool,
+    source_saved: bool,
+    blender_version: String,
+}
+impl Inspection {
+    pub fn motion_request(&self, index: usize) -> Option<MotionRequest> {
+        if self.source_format != "blend" {
+            return None;
+        }
+        let a = self.actions.get(index)?;
+        if !a.playable {
+            return None;
+        }
+        let mut meshes: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|o| o.triangles > 0)
+            .map(|o| o.name.clone())
+            .collect();
+        meshes.sort();
+        Some(MotionRequest {
+            hash: self.source_sha256.clone(),
+            index,
+            name: a.name.chars().take(96).collect(),
+            rig: a.sample_rig.clone()?,
+            range: a.frame_range()?,
+            bones: self.bone_count,
+            triangles: self.triangles,
+            meshes,
+            drivers: self.preflight.driver_lists_disabled,
+        })
+    }
+}
+
+pub fn prepare_motion(
+    path: &Path,
+    request: &MotionRequest,
+) -> R<(MotionProof, crate::glb_animation::Clip)> {
+    if Format::source(path)? != Format::Blend
+        || !valid_digest(&request.hash)
+        || request.index >= MAX_ROWS
+        || request.range.0 < 0
+        || request.range.1 <= request.range.0
+        || request.range.1 > FRAME_LIMIT
+        || request.meshes.is_empty()
+    {
+        return Err("Invalid read-only BLEND playback request.".into());
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("aetherflow-blend-clip-")
+        .tempdir()
+        .map_err(err)?;
+    let work = temp.path().canonicalize().map_err(err)?;
+    let (len, hash) = copy_source(path, &work)?;
+    if hash != request.hash {
+        return Err("The inspected BLEND changed. Reopen it before playback.".into());
+    }
+    for (name, data) in [
+        ("preflight.py", include_str!("workbench/preflight.py")),
+        ("preview.py", include_str!("workbench/preview.py")),
+        ("pose.py", include_str!("workbench/pose.py")),
+        ("motion.py", include_str!("workbench/motion.py")),
+    ] {
+        fs::write(work.join(name), data).map_err(err)?;
+    }
+    fs::write(
+        work.join("motion.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "actionIndex":request.index,"frameRange":request.range,
+        }))
+        .map_err(err)?,
+    )
+    .map_err(err)?;
+    let result = run(&work, &hash);
+    let response = match read_report(&work) {
+        Ok(v) => v,
+        Err(e) => {
+            result?;
+            return Err(format!("Blender did not provide a clip report: {e}"));
+        }
+    };
+    if let Some(error) = response["error"].as_str() {
+        let detail: String = error
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(240)
+            .collect();
+        return Err(format!("BLEND clip not opened for playback: {detail}"));
+    }
+    result?;
+    let proof: MotionProof = serde_json::from_value(response).map_err(err)?;
+    if proof.schema != 1
+        || proof.kind != "blend-motion"
+        || proof.source_saved
+        || proof.source_sha256 != hash
+        || !valid_digest(&proof.preview_sha256)
+        || proof.action_index != request.index
+        || proof.action_name != request.name
+        || proof.rig != request.rig
+        || proof.frame_range != request.range
+        || !(1..=120).contains(&proof.fps)
+        || proof.source_bones != request.bones
+        || proof.visible_meshes != request.meshes
+        || proof.driver_lists_disabled != request.drivers
+        || !proof
+            .blender_version
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.starts_with("5.3."))
+    {
+        return Err(
+            "Blender clip report does not match the inspected source, rig or action.".into(),
+        );
+    }
+    let clip = crate::glb_animation::load(&work.join("motion-preview.glb"))?;
+    let mut names = clip.base.nodes.clone();
+    names.sort();
+    let expected =
+        (proof.frame_range.1 - proof.frame_range.0) as f64 * 1000. / f64::from(proof.fps);
+    if clip.source_sha256 != proof.preview_sha256
+        || clip.base.bones != proof.source_bones
+        || clip.base.triangles != request.triangles
+        || names != proof.visible_meshes
+        || clip.name != proof.action_name
+        || clip.first_seconds.abs() > 0.00001
+        || (f64::from(clip.length_ms) - expected).abs() > 1.1
+    {
+        return Err(
+            "The reopened clip did not match the exact action timing or inspected mesh and rig."
+                .into(),
+        );
+    }
+    let (file, current_len) = regular(path)?;
+    if current_len != len || stream(file, io::sink(), current_len)?.1 != hash {
+        return Err("Selected source changed while its clip was preparing. Reopen it.".into());
+    }
+    Ok((proof, clip))
 }
 
 pub(crate) fn geometry_digest(scene: &Scene) -> String {
@@ -570,6 +742,98 @@ mod tests {
         let (stack, _) = inspect(&mixed).unwrap();
         assert!(stack.actions.iter().all(|a| a.frame_range().is_none()));
         assert!(issue(&mixed, &stack.source_sha256, 2, 8).contains("unambiguous armature slot"));
+    }
+
+    #[test]
+    #[ignore = "requires local Blender 5.3 and fixture_workbench_pose.py"]
+    fn real_blend_motion_bakes_only_selected_slot_and_exact_offset() {
+        let dir =
+            PathBuf::from(std::env::var_os("AETHERFLOW_QA_POSE").expect("absolute fixture folder"));
+        let source = dir.join("frames.blend");
+        let before = fs::read(&source).unwrap();
+        let (inspection, rest) = inspect(&source).unwrap();
+        let mut pick = inspection
+            .motion_request(0)
+            .expect("dormant explicit slot is playable");
+        assert!(inspection.motion_request(1).is_none());
+        let (proof, clip) = prepare_motion(&source, &pick).unwrap();
+        assert_eq!(clip.name, "A exact saved slot");
+        assert_eq!(proof.frame_range, (1, 11));
+        assert_eq!(proof.fps, 24);
+        assert!(clip.first_seconds.abs() < 1e-5);
+        assert!((f64::from(clip.length_ms) - 10000. / 24.).abs() <= 1.);
+        assert!(!proof.preserve_volume_approx);
+        let pos = clip.pose(clip.length_ms).unwrap();
+        assert!((pos.min.x - rest.min.x - 2.).abs() < 1e-5);
+        // The clip starts at source frame 1, not frame 0. At 24 fps,
+        // +250 ms is exactly frame 7 on the selected dormant action.
+        let (_, authored) = sample_frame(&source, &inspection.source_sha256, 0, 7).unwrap();
+        let held = clip.pose(250).unwrap();
+        let delta = (authored.min - held.min)
+            .abs()
+            .max_element()
+            .max((authored.max - held.max).abs().max_element());
+        assert!(
+            delta < 1e-5,
+            "paused pose differs from source frame 7: {delta}"
+        );
+        assert_eq!(fs::read(&source).unwrap(), before);
+        pick.index = 1; // Proof belongs to the exact dormant action, not the incompatible slot.
+        assert!(
+            prepare_motion(&source, &pick)
+                .err()
+                .unwrap()
+                .contains("unambiguous")
+        );
+        let other = dir.join("mixed-nla.blend");
+        assert!(
+            prepare_motion(&other, &pick)
+                .err()
+                .unwrap()
+                .contains("inspected BLEND changed")
+        );
+        let (mixed, _) = inspect(&other).unwrap();
+        assert!(
+            mixed
+                .actions
+                .iter()
+                .enumerate()
+                .all(|(i, _)| mixed.motion_request(i).is_none())
+        );
+    }
+
+    #[test]
+    #[ignore = "requires local Blender 5.3 and the packed R16 source"]
+    fn real_blend_r16_stress_clip_keeps_source_and_expected_pose_range() {
+        let path =
+            PathBuf::from(std::env::var_os("AETHERFLOW_QA_BLEND").expect("absolute R16 fixture"));
+        let (inspected, _) = inspect(&path).unwrap();
+        let index = inspected
+            .actions
+            .iter()
+            .position(|a| a.name == "Atelier | Stress poses")
+            .unwrap();
+        let (p, clip) = prepare_motion(&path, &inspected.motion_request(index).unwrap()).unwrap();
+        assert_eq!(p.source_sha256, inspected.source_sha256);
+        assert_eq!(
+            (
+                p.frame_range,
+                p.fps,
+                p.source_bones,
+                p.driver_lists_disabled
+            ),
+            ((1, 160), 24, 80, 4)
+        );
+        assert!(p.preserve_volume_approx);
+        assert_eq!((clip.length_ms, clip.base.triangles), (6625, 75764));
+        let a = clip.pose(0).unwrap();
+        let b = clip.pose(clip.length_ms / 2).unwrap();
+        assert!(a.parts.iter().zip(b.parts).any(|(x, y)| {
+            x.verts
+                .iter()
+                .zip(y.verts)
+                .any(|(u, v)| u.pos.distance(v.pos) > 0.05)
+        }));
     }
 
     #[test]
