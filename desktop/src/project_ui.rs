@@ -326,7 +326,19 @@ impl Studio {
             .as_ref()
             .or_else(|| list.and_then(|l| l.warning.as_ref()))
         {
-            page = page.child(panel().p_3().flex_shrink_0().child(small(note.clone())));
+            page = page.child(
+                panel()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .flex_shrink_0()
+                    .children(
+                        self.import_busy
+                            .then(|| crate::motion::busy_bar("project-work", self.animate)),
+                    )
+                    .child(small(note.clone())),
+            );
         }
         let mut rows = div()
             .id("project-list")

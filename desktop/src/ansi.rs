@@ -1,5 +1,5 @@
-use gpui::{Context, Render, Window, div, prelude::*};
-use std::time::Duration;
+use gpui::{Context, Render, Task, Window, div, prelude::*};
+use std::time::{Duration, Instant};
 
 mod relief;
 
@@ -7,35 +7,48 @@ pub use relief::{cathedral, wordmark};
 
 pub struct Waves {
     phase: f32,
-    moving: bool,
+    tick: Option<Task<()>>,
+    frame: relief::WaveCache,
 }
 impl Waves {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let timer = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                timer.timer(Duration::from_millis(85)).await;
-                if this
-                    .update(cx, |waves, cx| {
-                        if waves.moving {
-                            waves.phase = (waves.phase + 0.089) % std::f32::consts::TAU;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        Self {
+        let mut this = Self {
             phase: 0.,
-            moving: true,
-        }
+            tick: None,
+            frame: Default::default(),
+        };
+        this.set_moving(true, cx);
+        this
     }
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.moving = !self.moving;
+
+    pub fn set_moving(&mut self, moving: bool, cx: &mut Context<Self>) {
+        if self.tick.is_some() == moving {
+            return;
+        }
+        // Dropping the task stops both periodic wakeups and repaints while paused.
+        self.tick.take();
+        if moving {
+            let timer = cx.background_executor().clone();
+            self.tick = Some(cx.spawn(async move |this, cx| {
+                let mut last = Instant::now();
+                loop {
+                    timer.timer(Duration::from_millis(42)).await;
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(last).as_secs_f32().min(0.1);
+                    last = now;
+                    if this
+                        .update(cx, |waves, cx| {
+                            waves.phase =
+                                (waves.phase + elapsed * 0.35) % (2.0 * std::f32::consts::TAU);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
         cx.notify();
     }
 }
@@ -45,6 +58,6 @@ impl Render for Waves {
         div()
             .size_full()
             .overflow_hidden()
-            .child(relief::wave_canvas(self.phase))
+            .child(relief::wave_canvas(self.phase, self.frame.clone()))
     }
 }

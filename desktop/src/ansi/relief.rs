@@ -1,7 +1,12 @@
 use gpui::{
-    Bounds, Div, Pixels, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, size,
+    Bounds, ContentMask, Div, Pixels, RenderImage, Window, canvas, div, fill, point, prelude::*,
+    px, relative, rgb, size,
 };
-use std::sync::OnceLock;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 use ttf_parser::{Face, OutlineBuilder, Tag};
 
 const CELL_W: usize = 5;
@@ -445,110 +450,157 @@ mod tests {
     }
 }
 
-const WAVE_GLYPHS: [[u8; CELL_H]; 8] = [
-    [
-        0b00000, 0b00000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000,
-    ], // dot
-    [
-        0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
-    ], // colon
-    [
-        0b00000, 0b00100, 0b00100, 0b01110, 0b00100, 0b00000, 0b00000,
-    ], // plus
-    [
-        0b00010, 0b00010, 0b00010, 0b00100, 0b00100, 0b01000, 0b00000,
-    ], // slash
-    [
-        0b00000, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110, 0b00000,
-    ], // bracket
-    [
-        0b00000, 0b01010, 0b01010, 0b01010, 0b01010, 0b00100, 0b00000,
-    ], // vee
-    [
-        0b01010, 0b01010, 0b01110, 0b01010, 0b01010, 0b01010, 0b00000,
-    ], // h
-    [
-        0b00100, 0b01010, 0b01010, 0b01010, 0b01010, 0b00100, 0b00000,
-    ], // o
-];
-const WAVE_EDGE: [[u8; CELL_H]; 3] = [
-    [0, 0b00100, 0b00100, 0, 0, 0, 0],
-    [0, 0b01000, 0b01000, 0b01000, 0, 0, 0],
-    [0, 0, 0b00010, 0b00010, 0b00010, 0, 0],
-];
+// A stable, text-free ANSI shade ramp: increasing density fills the same
+// 4×4 ordered pattern from sparse stipple (░) to near-solid relief (▓).
+// Only the light field moves, so cells never flicker between random glyphs.
+const ANSI_DENSITY: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
-fn wave_pixels(width: usize, height: usize, phase: f32) -> Field {
-    let width = width.clamp(1, 7680);
-    let height = height.clamp(1, 520);
-    let mut ink = vec![0u8; width * height];
-    for col in 0..width.div_ceil(CELL_W) {
-        let x = (col * CELL_W) as f32 / width as f32;
-        let t = x * std::f32::consts::TAU;
-        let high = 0.59 + 0.18 * (t * 1.46 - phase).sin() + 0.12 * (t * 0.72 + phase).sin();
-        let low = 0.79 + 0.15 * (t * 1.82 + phase + 0.4).sin();
-        for row in 0..height.div_ceil(CELL_H) {
-            let mut k =
-                (col as u32).wrapping_mul(0x9E3779B9) ^ (row as u32).wrapping_mul(0x85EBCA6B);
-            k = (k ^ (k >> 16)).wrapping_mul(0x7FEB352D);
-            k ^= k >> 15;
-            if height > 120 && (k >> 24) % 4 == 0 {
-                continue;
-            }
-            let glyph = &WAVE_GLYPHS[(k % 8) as usize];
-            let accent = &WAVE_EDGE[((k >> 8) % 3) as usize];
-            for gy in 0..CELL_H {
-                let py = row * CELL_H + gy;
-                if py >= height {
-                    break;
-                }
-                let y = (py as f32 + 0.5) / height as f32;
-                let upper = ((1. - (y - high).abs() / 0.26).max(0.)).powf(1.7);
-                let lower = ((1. - (y - low).abs() / 0.23).max(0.)).powf(1.6);
-                let crest = ((1. - ((y - high + 0.06).abs() / 0.098)).max(0.)).powf(1.2);
-                let light = (0.62 + 0.38 * (t * 0.9 - phase).cos().abs()).clamp(0., 1.);
-                let haze = ((y - 0.19) / 0.74).clamp(0., 1.).powf(1.05);
-                let body = (upper * 102. + lower * 69.) * light * haze;
-                let edge = (body + crest * 68. * light * haze).min(157.);
-                let shade = |v: f32| -> u8 {
-                    if v < 9. {
-                        0
-                    } else {
-                        (10. + (v / 7.).round() * 7.) as u8
-                    }
-                };
-                let base = shade(body);
-                let edge = shade(edge);
-                for gx in 0..CELL_W {
-                    let px = col * CELL_W + gx;
-                    if px >= width {
-                        break;
-                    }
-                    let b = 1 << (CELL_W - gx - 1);
-                    ink[py * width + px] = if accent[gy] & b != 0 && crest > 0.10 {
-                        edge
-                    } else if glyph[gy] & b != 0 {
-                        base
-                    } else {
-                        0
-                    };
-                }
-            }
-        }
-    }
-    Field::from_ink(width, height, &ink)
+fn smoothstep(lo: f32, hi: f32, n: f32) -> f32 {
+    let n = ((n - lo) / (hi - lo)).clamp(0., 1.);
+    n * n * (3. - 2. * n)
 }
 
-pub fn wave_canvas(phase: f32) -> impl IntoElement {
+fn shade_wave(x: usize, y: usize, light: f32) -> u8 {
+    let threshold = (f32::from(ANSI_DENSITY[y % 4][x % 4]) + 0.5) / 16.;
+    if threshold < light * 0.88 {
+        (15. + 32. * light).round() as u8
+    } else {
+        0
+    }
+}
+
+fn wave_ink(width: usize, height: usize, under: bool) -> (usize, usize, Vec<u8>) {
+    let width = width.clamp(1, 960);
+    let height = height.clamp(1, 260);
+    let mut ink = vec![0; width * height];
+    let ridges: Vec<_> = (0..width)
+        .map(|x| {
+            let t = (x as f32 + 0.5) / width as f32 * std::f32::consts::TAU;
+            // Integral harmonics make the strip join without an edge.
+            let (crest, gain) = if under {
+                (
+                    0.83 + 0.098 * (t + 0.7).sin() + 0.035 * (2.0 * t).cos(),
+                    0.47 + 0.15 * (t + 2.4).cos(),
+                )
+            } else {
+                (
+                    0.61 + 0.135 * t.sin() + 0.075 * (2.0 * t + 0.5).sin(),
+                    0.79 + 0.21 * (0.5 + 0.5 * (t - 1.0).cos()),
+                )
+            };
+            (crest, gain)
+        })
+        .collect();
+    for (y, row) in ink.chunks_exact_mut(width).enumerate() {
+        let v = (y as f32 + 0.5) / height as f32;
+        for (x, (cell, &(crest, gain))) in row.iter_mut().zip(&ridges).enumerate() {
+            let ribbon =
+                1. - smoothstep(0.018, if under { 0.30 } else { 0.245 }, (v - crest).abs());
+            let tail = if under {
+                smoothstep(0.7, 0.98, v) * 0.06
+            } else {
+                0.0
+            };
+            *cell = shade_wave(x, y, (gain * ribbon + tail).min(1.));
+        }
+    }
+    (width, height, ink)
+}
+
+#[derive(Clone, Default)]
+pub struct WaveCache(Rc<RefCell<Option<WaveFrame>>>);
+
+struct WaveFrame {
+    key: (u32, u32, u32),
+    layers: [Arc<RenderImage>; 2],
+}
+
+fn shade_image(width: u32, height: u32, pixel: u32, under: bool) -> image::RgbaImage {
+    let (cols, rows, ink) = wave_ink(
+        width.div_ceil(pixel) as usize,
+        height.div_ceil(pixel) as usize,
+        under,
+    );
+    let mut expanded = vec![0u8; width as usize * height as usize * 4];
+    let row_len = width as usize * 4;
+    let mut strip = vec![0u8; row_len];
+    for y in 0..rows {
+        strip.fill(0);
+        for x in 0..cols {
+            let v = ink[y * cols + x];
+            if v == 0 {
+                continue;
+            }
+            let start = (x as u32 * pixel * 4) as usize;
+            let end = (start + pixel as usize * 4).min(row_len);
+            for p in strip[start..end].chunks_exact_mut(4) {
+                p.copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        for r in y * pixel as usize..((y + 1) * pixel as usize).min(height as usize) {
+            expanded[r * row_len..(r + 1) * row_len].copy_from_slice(&strip);
+        }
+    }
+    image::RgbaImage::from_raw(width, height, expanded).expect("exactly one RGBA per pixel")
+}
+
+fn wave_offsets(phase: f32) -> [f32; 2] {
+    let tau = std::f32::consts::TAU;
+    let t = phase.rem_euclid(2. * tau) / tau;
+    [(1. - t * 0.5).rem_euclid(1.), t.rem_euclid(1.)]
+}
+
+pub fn wave_canvas(phase: f32, cache: WaveCache) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let w = f32::from(bounds.size.width).floor().min(2560.) as usize;
-            let h = f32::from(bounds.size.height).floor() as usize;
-            if w == 0 || h == 0 {
+            let dpi = window.scale_factor().max(0.5);
+            let width = f32::from(bounds.size.width) * dpi;
+            let height = f32::from(bounds.size.height) * dpi;
+            if width < 1. || height < 1. {
                 return;
             }
-            let field = wave_pixels(w, h, phase);
-            paint_field(&field, bounds, window, false, true);
+            let scale = (1800. / width).min(440. / height).min(1.0);
+            let pixel = (2.0 * dpi * scale).round().max(2.0) as u32;
+            let pattern = pixel * 4;
+            let w = ((width * scale).round() as u32 / pattern).max(1) * pattern;
+            let h = (height * scale).round().max(1.0) as u32;
+            let key = (w, h, pixel);
+            let mut last = cache.0.borrow_mut();
+            if last.as_ref().is_none_or(|frame| frame.key != key) {
+                if let Some(frame) = last.take() {
+                    for texture in frame.layers {
+                        let _ = window.drop_image(texture);
+                    }
+                }
+                let layers = [true, false].map(|under| {
+                    Arc::new(RenderImage::new([image::Frame::new(shade_image(
+                        w, h, pixel, under,
+                    ))]))
+                });
+                *last = Some(WaveFrame { key, layers });
+            }
+            // Only offsets change during animation. Reuse the two GPU sprites until resize.
+            if let Some(frame) = &*last {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (texture, offset) in frame.layers.iter().zip(wave_offsets(phase)) {
+                        let shift = px((width * offset).floor() / dpi);
+                        for x in [
+                            bounds.origin.x - shift,
+                            bounds.origin.x - shift + bounds.size.width,
+                        ] {
+                            let rect = Bounds::new(point(x, bounds.origin.y), bounds.size);
+                            let _ = window.paint_image(
+                                rect,
+                                Default::default(),
+                                texture.clone(),
+                                0,
+                                false,
+                            );
+                        }
+                    }
+                });
+            }
         },
     )
     .size_full()
@@ -557,10 +609,41 @@ pub fn wave_canvas(phase: f32) -> impl IntoElement {
 #[cfg(test)]
 mod gradient_checks {
     use super::*;
+
+    fn wave_pixels(width: usize, height: usize, under: bool) -> Field {
+        let (w, h, ink) = wave_ink(width, height, under);
+        Field::from_ink(w, h, &ink)
+    }
+
     #[test]
-    fn wave_moves_and_uses_subtle_two_tone_ink() {
-        let a = wave_pixels(1100, 285, 0.);
-        let b = wave_pixels(1100, 285, 1.3);
+    fn raster_has_no_opaque_rectangle_and_preserves_neutral_shades() {
+        let image = shade_image(1231, 347, 2, false);
+        assert!(image.rows().next().unwrap().all(|p| p[3] == 0));
+        assert!(image.pixels().any(|p| p[3] == 255 && p[0] > 28));
+        assert!(image.pixels().all(|p| p[0] == p[1] && p[1] == p[2]));
+        assert_eq!(image.dimensions(), (1231, 347));
+    }
+
+    #[test]
+    fn ansi_stipple_grows_monotonically_without_character_masks() {
+        let tile =
+            |light| -> Vec<u8> { (0..16).map(|p| shade_wave(p % 4, p / 4, light)).collect() };
+        let empty = tile(0.);
+        let sparse = tile(0.25);
+        let medium = tile(0.55);
+        let dense = tile(1.);
+        let covered = |ink: &[u8]| ink.iter().filter(|&&v| v != 0).count();
+        assert_eq!(covered(&empty), 0);
+        assert!(covered(&sparse) < covered(&medium));
+        assert!(covered(&medium) < covered(&dense));
+        assert!(sparse.iter().zip(&medium).all(|(&a, &b)| a == 0 || a <= b));
+        assert_eq!(shade_wave(2, 3, 0.55), shade_wave(6, 7, 0.55));
+    }
+
+    #[test]
+    fn wave_flows_and_dissolves_before_reaching_the_top_of_the_backdrop() {
+        let a = wave_pixels(600, 172, false);
+        let b = wave_pixels(600, 172, true);
         assert!(a.strokes.len() > 1000);
         assert_ne!(
             a.strokes
@@ -572,8 +655,23 @@ mod gradient_checks {
                 .map(|r| (r.x1, r.y, r.ink))
                 .collect::<Vec<_>>()
         );
-        assert!(a.strokes.iter().all(|r| r.ink <= 171));
-        assert!(a.strokes.iter().any(|r| r.ink >= 100));
-        assert!(a.strokes.iter().all(|r| r.y >= 45));
+        assert!(a.strokes.iter().all(|r| r.ink <= 47 && r.y >= 20));
+        assert!(a.strokes.iter().any(|r| r.ink >= 39));
+        assert!(a.strokes.iter().any(|r| r.x1 <= 3));
+        assert!(a.strokes.iter().any(|r| r.x2 >= 597));
+    }
+
+    #[test]
+    fn both_layers_wrap_without_resetting_their_phase() {
+        let loop_end = 2. * std::f32::consts::TAU;
+        assert_eq!(wave_offsets(0.), wave_offsets(loop_end));
+        let shifted = wave_offsets(0.8);
+        assert!(shifted[0] > 0.8 && shifted[1] > 0.0 && shifted[1] < 0.2);
+    }
+
+    #[test]
+    fn wave_budget_is_independent_of_ultrawide_dimensions() {
+        let field = wave_pixels(7680, 900, false);
+        assert_eq!((field.width, field.height), (960, 260));
     }
 }

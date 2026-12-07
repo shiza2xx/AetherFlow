@@ -117,7 +117,6 @@ impl Studio {
         self.status = None;
         self.mcp_status = None;
         self.entry = None;
-        self.loading = None;
         self.ref_selected = 0;
         self.workflow_open = false;
         self.chat.clear_context();

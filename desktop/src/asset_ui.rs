@@ -26,7 +26,6 @@ impl Studio {
             self.status = None;
         }
         self.page = Page::Assets;
-        self.loading = None;
         self.entry = None;
         if let Some(id) = self.assets.active.clone() {
             self.activate_asset(&id, cx);

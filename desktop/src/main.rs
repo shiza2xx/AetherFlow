@@ -12,6 +12,7 @@ mod codex_bridge;
 mod glb;
 mod mesh;
 mod model_surface;
+mod motion;
 mod project_ui;
 mod projects;
 mod raster;
@@ -104,7 +105,7 @@ struct Studio {
     angle: f32,
     waves: Entity<ansi::Waves>,
     animate: bool,
-    loading: Option<usize>,
+    motion: motion::Motion,
     status: Option<String>,
     glb: Option<Arc<glb::Scene>>,
     surface: Option<Entity<model_surface::ModelSurface>>,
@@ -149,6 +150,7 @@ impl Studio {
         direct: Option<(Page, Tab)>,
         workspace: Option<PathBuf>,
         backend: codex_bridge::Backend,
+        animate: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let catalog_root = workspace.clone();
@@ -198,28 +200,6 @@ impl Studio {
             },
             Tab::Review,
         ));
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |entity, cx| {
-            loop {
-                executor.timer(Duration::from_millis(100)).await;
-                if entity
-                    .update(cx, |studio, cx| {
-                        let mut redraw = false;
-                        if let Some(frames) = studio.loading {
-                            studio.loading = frames.checked_sub(1);
-                            redraw = true;
-                        }
-                        if redraw {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
         let mut this = Self {
             page,
             camera: Camera::Orbit,
@@ -228,13 +208,13 @@ impl Studio {
             is_demo: true,
             wire: false,
             angle: 0.35,
-            waves: cx.new(ansi::Waves::new),
-            animate: true,
-            loading: if page == Page::Review && tab == Tab::Tools {
-                Some(12)
-            } else {
-                None
-            },
+            waves: cx.new(|cx| {
+                let mut waves = ansi::Waves::new(cx);
+                waves.set_moving(animate, cx);
+                waves
+            }),
+            animate,
+            motion: motion::Motion::default(),
             status,
             glb: None,
             surface: None,
@@ -1023,9 +1003,6 @@ impl Studio {
         }
         self.entry = None;
         self.page = page;
-        if page != Page::Review {
-            self.loading = None;
-        }
         cx.notify();
     }
     fn side(&self, cx: &mut Context<Self>) -> Div {
@@ -1249,20 +1226,21 @@ impl Studio {
         match self.page {
             Page::Settings => d
                 .child(small(
-                    "ANSI animation can be paused. No settings from the old installation are used.",
+                    "Pause the ambient ANSI wave, tab transitions and animated loading indicators.",
                 ))
                 .child(button(
                     "toggle-motion",
                     if self.animate {
-                        "ANSI: on"
+                        "Motion: on"
                     } else {
-                        "ANSI: paused"
+                        "Motion: off"
                     },
                     false,
                     cx,
                     |s, cx| {
                         s.animate = !s.animate;
-                        s.waves.update(cx, |waves, cx| waves.toggle(cx));
+                        s.waves
+                            .update(cx, |waves, cx| waves.set_moving(s.animate, cx));
                         cx.notify();
                     },
                 )),
@@ -1632,80 +1610,74 @@ impl Studio {
         ] {
             tabs = tabs.child(button(label, label, self.tab == tab, cx, move |s, cx| {
                 s.tab = tab;
-                s.loading = if tab == Tab::Tools { Some(12) } else { None };
                 cx.notify();
             }));
         }
+        let dock_content = match self.tab {
+            Tab::Tools => self.mcp_panel(cx).into_any_element(),
+            Tab::Codex => self.codex_panel(cx).into_any_element(),
+            Tab::Review => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .child(title("Read-only review"))
+                .child(small(if self.glb.is_some() {
+                    "Drag to orbit. Shift + drag to pan. Scroll to zoom."
+                } else {
+                    "Use Front, Side and Back for orthographic views."
+                }))
+                .children(self.glb.as_ref().map(|m| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .mt_2()
+                        .child(title("GLB content"))
+                        .child(small(format!(
+                            "{} materials / {} images",
+                            m.materials.len() - 1,
+                            m.images.len()
+                        )))
+                        .child(small(format!("{} bones / static preview", m.bones)))
+                        .children(
+                            (self.slot == Some(Slot::Current) && self.can_export_current()).then(
+                                || {
+                                    button(
+                                        "export-copy",
+                                        "Export current GLB",
+                                        false,
+                                        cx,
+                                        |s, cx| s.export(cx),
+                                    )
+                                },
+                            ),
+                        )
+                }))
+                .children(self.decision_controls(cx))
+                .into_any_element(),
+        };
+        // Changing dock tabs must not resize or rerasterize the 3D viewport.
         let dock = panel()
-            .w(px(if self.tab == Tab::Codex || self.tab == Tab::Tools {
-                310.
-            } else {
-                239.
-            }))
+            .w(px(310.))
             .flex_shrink_0()
             .p_2()
             .gap_3()
             .child(tabs)
-            .child(match (self.tab, self.loading) {
-                (Tab::Tools, Some(tick)) => div()
-                    .id("ansi-loading")
-                    .p_2()
-                    .pt_6()
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .text_color(rgb(0xc3c3c3))
-                            .child(ansi_loader(12 - tick)),
-                    )
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_color(rgb(MUTED))
-                            .child("Loading preview…"),
-                    )
-                    .into_any_element(),
-                (Tab::Tools, None) => self.mcp_panel(cx).into_any_element(),
-                (Tab::Codex, _) => self.codex_panel(cx).into_any_element(),
-                _ => div()
+            .child(motion::enter(
+                div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .p_2()
-                    .child(title("Read-only review"))
-                    .child(small(if self.glb.is_some() {
-                        "Drag to orbit. Shift + drag to pan. Scroll to zoom."
-                    } else {
-                        "Use Front, Side and Back for orthographic views."
-                    }))
-                    .children(self.glb.as_ref().map(|m| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .mt_2()
-                            .child(title("GLB content"))
-                            .child(small(format!(
-                                "{} materials / {} images",
-                                m.materials.len() - 1,
-                                m.images.len()
-                            )))
-                            .child(small(format!("{} bones / static preview", m.bones)))
-                            .children(
-                                (self.slot == Some(Slot::Current) && self.can_export_current())
-                                    .then(|| {
-                                        button(
-                                            "export-copy",
-                                            "Export current GLB",
-                                            false,
-                                            cx,
-                                            |s, cx| s.export(cx),
-                                        )
-                                    }),
-                            )
-                    }))
-                    .children(self.decision_controls(cx))
-                    .into_any_element(),
-            });
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(dock_content),
+                "dock-transition",
+                self.motion.dock,
+                self.animate,
+                135,
+                3.0,
+            ));
         div()
             .flex()
             .flex_col()
@@ -1817,6 +1789,7 @@ impl Render for Studio {
             let h = self.entry_focus.clone();
             window.defer(cx, move |w, _| w.focus(&h));
         }
+        self.motion.observe(self.page, self.tab, self.animate);
         let entry = self.path_entry(cx);
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),
@@ -1893,10 +1866,24 @@ impl Render for Studio {
                                     .border_1()
                                     .border_color(rgb(LINE))
                                     .bg(rgb(PANEL))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .children(
+                                        self.import_busy
+                                            .then(|| motion::busy_bar("model-work", self.animate)),
+                                    )
                                     .child(small(s.clone()))
                             }))
                             .children(entry)
-                            .child(div().flex_1().min_h_0().child(content)),
+                            .child(motion::enter(
+                                div().flex_1().min_h_0().child(content),
+                                "page-transition",
+                                self.motion.page,
+                                self.animate,
+                                180,
+                                5.0,
+                            )),
                     ),
             )
     }
@@ -2024,17 +2011,6 @@ fn viewport(
     .size_full()
 }
 
-fn ansi_loader(phase: usize) -> String {
-    (0..20)
-        .map(|i| match (i + phase * 2) % 20 {
-            0..=2 => '█',
-            3..=4 => '▓',
-            5..=6 => '▒',
-            7..=8 => '░',
-            _ => '·',
-        })
-        .collect()
-}
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     if args
@@ -2076,12 +2052,15 @@ fn main() {
     }
     let mut backend = codex_bridge::Backend::Local(PathBuf::from("codex"));
     let mut probe = false;
+    let mut animate = true;
     let mut page = None;
     let mut path = None;
     let mut workspace = None;
     while let Some(arg) = args.next() {
         if arg == "--probe-codex" {
             probe = true;
+        } else if arg == "--reduce-motion" {
+            animate = false;
         } else if arg == "--codex-bin" || arg == "--mock-codex" {
             let Some(p) = args.next() else {
                 eprintln!("Missing Codex binary or offline fixture");
@@ -2171,7 +2150,7 @@ fn main() {
             },
             move |_, cx| {
                 cx.new(|cx| {
-                    let mut studio = Studio::new(path, page, workspace, backend, cx);
+                    let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
                     studio
                 })

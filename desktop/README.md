@@ -56,8 +56,11 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
   the approved UI mockup by `tools/fit_ansi_scene.py`. The wordmark is fitted
   from shaded Obel Mono outlines at runtime. No source pixels or raster
   texture are loaded at runtime for either graphic.
-- Two-tone animated glyph background behind the dashboard cards; the 3D surface stays opaque.
-  Settings can pause the ambient motion.
+- Monochrome ANSI shade density flows under the content without digits or
+  letters. The sidebar, cathedral and 3D surface keep their layout while
+  navigation and dock tabs ease in. Tools opens immediately; animated shade
+  blocks indicate real work only. **Settings → Motion** or **--reduce-motion**
+  keeps the gradient static and turns off transitions.
 - PNG and multi-resolution ICO in `assets/`, rendered from the ANSI grid
   sampled from the original AetherFlow dark icon. The ICO is configured as a
   resource for Windows-native builds.
