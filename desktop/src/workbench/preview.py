@@ -28,19 +28,24 @@ def label(value):
 def inspect_and_preview(root, source_hash):
     if tuple(bpy.app.version[:2]) != (5, 3):
         raise ValueError("This Workbench requires Blender 5.3.")
-    from preflight import inspect_closed
-    raw = root / "source.blend"
-    decoded = root / "inspection.blend"
+    fmt = "fbx" if (root / "source.fbx").is_file() else "blend"
+    raw = root / ("source." + fmt)
     out = root / "preview.glb"
     if digest(raw) != source_hash:
         raise ValueError("Source copy no longer matches the original hash.")
-    facts = inspect_closed(raw, decoded)
     if bpy.app.autoexec_fail:
         raise ValueError("The blank Blender session is not ready.")
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
-    result = bpy.ops.wm.open_mainfile(filepath=str(decoded), load_ui=False, use_scripts=False)
-    if "FINISHED" not in result:
-        raise ValueError("Blender refused the checked inspection file.")
+    if fmt == "blend":
+        from preflight import inspect_closed
+        decoded = root / "inspection.blend"
+        facts = inspect_closed(raw, decoded)
+        result = bpy.ops.wm.open_mainfile(filepath=str(decoded), load_ui=False, use_scripts=False)
+        if "FINISHED" not in result:
+            raise ValueError("Blender refused the checked inspection file.")
+    else:
+        from fbx import open_closed
+        facts = open_closed(raw, root / "embedded-media")
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     if bpy.data.libraries or bpy.data.cache_files or bpy.data.movieclips or bpy.data.sounds or bpy.data.volumes:
         raise ValueError("The opened scene references external data. Only self-contained BLENDs are supported.")
@@ -126,7 +131,7 @@ def inspect_and_preview(root, source_hash):
             "boneCount": sum(len(r.data.bones) for r in rigs), "actionCount": len(actions),
             "objects": item_rows, "materials": mat_rows, "bones": bones, "actions": clips, "preflight": facts,
             "blenderVersion": bpy.app.version_string, "scriptsDisabled": True, "restPose": True,
-            "sourceSaved": False}
+            "sourceSaved": False, "sourceFormat": fmt}
 
 
 if __name__ == "__main__":
@@ -135,7 +140,7 @@ if __name__ == "__main__":
         result = inspect_and_preview(root, sys.argv[-1])
     except Exception as e:
         with (root / "report.json").open("x", encoding="utf-8") as f:
-            json.dump({"error": label(e) or "The BLEND could not be inspected."}, f)
+            json.dump({"error": label(e) or "The source could not be inspected."}, f)
         raise
     with (root / "report.json").open("x", encoding="utf-8") as f:
         json.dump(result, f, allow_nan=False)

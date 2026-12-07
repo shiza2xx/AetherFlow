@@ -153,9 +153,9 @@ This is not a combined BLEND/FBX or an import test in Unity.
 The layout work does not yet include mouse gizmos or material/geometry
 production tools from Electron.
 
-## Native read-only BLEND Workbench
+## Native read-only BLEND / FBX Workbench
 
-**3D Workbench → Open packed BLEND** inspects an explicit source in a
+**3D Workbench → Open BLEND / FBX** inspects an explicit source in a
 background Blender 5.3 job. The original and Current/Candidate review slots
 are never written. The Workbench hashes a disposable copy, checks closed
 BLEND dependencies from file blocks before opening it, and clears driver
@@ -174,8 +174,19 @@ list is truncated. Source actions are not played, and procedural Blender
 shaders are not guaranteed to match a glTF preview. The local Workbench
 fixture tests require Blender 5.3 and can be created with
 `desktop/tools/fixture_workbench_blend.py`; they cover driver suppression
-and rejecting unpacked or linked sources. No Windows run, new FBX/OBJ
-Workbench route, annotation UI, or new MCP tools are claimed.
+and rejecting unpacked or linked sources.
+
+Binary FBX 7100–7700 supports a model with no maps or embedded PNG/JPEG
+images. A bounded structural scan runs before the Blender FBX parser, and
+arrays are decompressed to their exact declared size. FBX media paths are
+labels only. The texture reader is replaced with one that imports only
+verified embedded data through controlled paths in the disposable folder.
+Missing or ambiguous sidecars, ASCII FBX, and other image formats fail
+closed. The FBX inspector lists the source rig and clip ranges; preview
+is a static rest pose and imported FBX shaders may not match the authoring
+application. Fixture generator: `desktop/tools/fixture_workbench_fbx.py`.
+No Windows run, OBJ Workbench route, annotation UI, or new MCP tools are
+claimed.
 
 ## Remaining dependencies
 

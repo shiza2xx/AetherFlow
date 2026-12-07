@@ -113,7 +113,7 @@ enum PathAction {
     AssetLayoutTransform(u32),
     AssetLayoutExport,
     AssetSceneGlbExport,
-    WorkbenchBlend,
+    WorkbenchSource,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -848,7 +848,9 @@ impl Studio {
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
             PathAction::AssetLayoutExport => "Choose layout package destination folder",
             PathAction::AssetSceneGlbExport => "Choose combined GLB destination folder",
-            PathAction::WorkbenchBlend => "Open self-contained BLEND for read-only inspection",
+            PathAction::WorkbenchSource => {
+                "Open self-contained BLEND or binary FBX for read-only inspection"
+            }
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -1084,7 +1086,7 @@ impl Studio {
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
-            PathAction::WorkbenchBlend => self.inspect_blend(path, cx),
+            PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
@@ -1999,7 +2001,7 @@ impl Render for Studio {
                             }
                         }
                         Page::Review => s.load_path(path.clone(), cx),
-                        Page::Workbench => s.inspect_blend(path.clone(), cx),
+                        Page::Workbench => s.inspect_workbench_source(path.clone(), cx),
                         _ => {}
                     }
                 }

@@ -24,7 +24,7 @@ pub struct WorkbenchUi {
 }
 
 impl Studio {
-    fn choose_workbench_blend(&mut self, cx: &mut Context<Self>) {
+    fn choose_workbench_source(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
         }
@@ -32,7 +32,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a self-contained .blend for inspection".into()),
+            prompt: Some("Open a self-contained BLEND or binary FBX".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
@@ -41,16 +41,18 @@ impl Studio {
                     return;
                 }
                 match choice {
-                    Ok(Ok(Some(mut p))) if p.len() == 1 => s.inspect_blend(p.remove(0), cx),
+                    Ok(Ok(Some(mut p))) if p.len() == 1 => {
+                        s.inspect_workbench_source(p.remove(0), cx)
+                    }
                     Ok(Ok(_)) => (),
-                    _ => s.show_path(PathAction::WorkbenchBlend, cx),
+                    _ => s.show_path(PathAction::WorkbenchSource, cx),
                 }
             });
         })
         .detach();
     }
 
-    pub fn inspect_blend(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn inspect_workbench_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
             return;
         }
@@ -65,7 +67,7 @@ impl Studio {
         self.entry = None;
         self.workbench_ui.last = Some(path.clone());
         self.status =
-            Some("Checking BLEND dependencies and building a read-only rest preview…".into());
+            Some("Checking source dependencies and building a read-only rest preview…".into());
         self.import_busy = true;
         cx.notify();
         let task = cx
@@ -108,18 +110,18 @@ impl Studio {
             .child(div().flex().flex_wrap().justify_between().gap_2()
                 .child(title("3D Workbench"))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("workbench-open","Open packed BLEND",true,cx,|s,cx|s.choose_workbench_blend(cx)))
+                    .child(button("workbench-open","Open BLEND / FBX",true,cx,|s,cx|s.choose_workbench_source(cx)))
                     .child(button("workbench-open-path","Open path",false,cx,|s,cx|{
-                        if !s.import_busy {s.show_path(PathAction::WorkbenchBlend,cx);}
+                        if !s.import_busy {s.show_path(PathAction::WorkbenchSource,cx);}
                     }))
                     .children(ui.last.is_some().then(||button("workbench-retry","Reinspect",false,cx,|s,cx|{
-                        if let Some(p)=s.workbench_ui.last.clone(){s.inspect_blend(p,cx);}
+                        if let Some(p)=s.workbench_ui.last.clone(){s.inspect_workbench_source(p,cx);}
                     })))))
             .child(small("Read-only · Blender 5.3 · Separate static preview · Original and review slots untouched"));
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
-            return outer.child(panel().p_3().gap_2().child(title("No BLEND inspected"))
-                .child(small("Open a self-contained BLEND saved by Blender 5.0–5.3. Linked libraries, unpacked maps and external caches are not loaded.")));
+            return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
+                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. External files are never loaded.")));
         };
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, name, yaw, pitch) in [
@@ -164,7 +166,7 @@ impl Studio {
             }));
         }
         let mut rows = div()
-            .id("blend-inspection-rows")
+            .id("workbench-inspection-rows")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -248,10 +250,17 @@ impl Studio {
                 proof.blender_version,
                 &proof.source_sha256[..12]
             )))
-            .child(small(format!(
-                "{} packed image files · {} driver lists disabled",
-                proof.preflight.packed_file_images, proof.preflight.driver_lists_disabled
-            )))
+            .child(small(if proof.source_format == "fbx" {
+                format!(
+                    "FBX {} · {} embedded images",
+                    proof.preflight.source_version, proof.preflight.packed_file_images
+                )
+            } else {
+                format!(
+                    "{} packed image files · {} driver lists disabled",
+                    proof.preflight.packed_file_images, proof.preflight.driver_lists_disabled
+                )
+            }))
             .child(tabs)
             .child(rows);
         outer.child(
