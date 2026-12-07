@@ -52,6 +52,7 @@ struct MapView {
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
+    asset_origin: Option<crate::workbench_asset::Opened>,
     source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
     preview: Option<Entity<ModelSurface>>,
@@ -276,6 +277,114 @@ impl Studio {
         .detach();
     }
 
+    pub(crate) fn open_asset_workbench(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Review
+            || !self.in_asset_scope()
+            || self.import_busy
+            || self.chat.busy()
+        {
+            return;
+        }
+        let (
+            Some(root),
+            Some(card),
+            Some(slot @ (crate::workspace::Slot::Current | crate::workspace::Slot::Candidate)),
+        ) = (self.catalog_root.clone(), self.assets.selected(), self.slot)
+        else {
+            return;
+        };
+        let Some(revision) = self.review_state.get(slot) else {
+            return;
+        };
+        let req = crate::workbench_asset::Request {
+            root,
+            asset: card.id.clone(),
+            slot,
+            digest: revision.id().into(),
+        };
+        self.import_busy = true;
+        self.status = Some("Verifying the selected asset revision…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let (opened, scene) = req.open()?;
+            let proof = workbench::describe_managed_glb(&scene, &opened.request.digest)?;
+            Ok::<_, String>((opened, scene, proof))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                let result = result.and_then(|(opened, scene, proof)| {
+                    let req = &opened.request;
+                    if s.page != Page::Review
+                        || s.catalog_root.as_ref() != Some(&req.root)
+                        || s.workspace.as_ref() != Some(&req.folder())
+                        || s.slot != Some(req.slot)
+                        || s.review_state.get(req.slot) != Some(&opened.revision)
+                    {
+                        return Err("The selected asset revision is no longer open.".into());
+                    }
+                    opened.recheck()?;
+                    Ok((opened, scene, proof))
+                });
+                match result {
+                    Ok((opened, scene, proof)) => {
+                        s.stop_workbench_motion(cx);
+                        s.close_workbench_map();
+                        if let Some(old) = s.workbench_ui.preview.take() {
+                            s.retired = Some(old);
+                        }
+                        let model = Arc::new(scene);
+                        s.workbench_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(model, guide(0., 0.))));
+                        s.workbench_ui.parked_preview = None;
+                        s.workbench_ui.last = None;
+                        s.workbench_ui.source = None;
+                        s.workbench_ui.name = opened.revision.display_name().to_owned();
+                        s.workbench_ui.inspection = Some(proof);
+                        s.workbench_ui.details = Details::Objects;
+                        s.workbench_ui.asset_origin = Some(opened);
+                        s.reload_workbench_marks(cx);
+                        s.navigate(Page::Workbench, cx);
+                        s.status = None;
+                    }
+                    Err(e) => s.status = Some(format!("{e} Workbench preview unchanged.")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn return_asset_workbench(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(origin) = self.workbench_ui.asset_origin.as_ref() else {
+            return;
+        };
+        let req = &origin.request;
+        if self.catalog_root.as_ref() != Some(&req.root)
+            || self.workspace.as_ref() != Some(&req.folder())
+            || self.slot != Some(req.slot)
+            || self.review_state.get(req.slot) != Some(&origin.revision)
+        {
+            self.status = Some(
+                "The original Review is no longer active. Reopen the asset from Assets.".into(),
+            );
+        } else if let Err(e) = origin.recheck() {
+            self.status = Some(format!("{e} Reopen the asset from Assets."));
+        } else {
+            // Keep the original Model Review selection and camera. No selection
+            // write is needed; Workbench did not touch those saved slots.
+            self.close_workbench_map();
+            self.entry = None;
+            self.page = Page::Review;
+            self.status = None;
+        }
+        cx.notify();
+    }
+
     pub fn inspect_workbench_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
             return;
@@ -319,6 +428,7 @@ impl Studio {
                         let scene = Arc::new(model);
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
+                        s.workbench_ui.asset_origin = None;
                         s.workbench_ui.motion = None;
                         s.workbench_ui.parked_preview = None;
                         s.workbench_ui.inspection = Some(inspection);
@@ -430,7 +540,11 @@ impl Studio {
 
     fn reload_workbench_marks(&mut self, cx: &mut Context<Self>) {
         let ui = &mut self.workbench_ui;
-        ui.marks_root = self.catalog_root.clone();
+        ui.marks_root = if ui.asset_origin.is_none() {
+            self.catalog_root.clone()
+        } else {
+            None
+        };
         ui.pending = None;
         ui.marking = false;
         ui.focused_pin = None;
@@ -824,6 +938,7 @@ impl Studio {
                 s.import_busy = false;
                 match res {
                     Ok(clip) => {
+                        s.workbench_ui.asset_origin = None;
                         if let Some(old) = s.workbench_ui.preview.take() {
                             s.retired = Some(old);
                         }
@@ -1144,6 +1259,15 @@ impl Studio {
                             .flex()
                             .flex_wrap()
                             .gap_2()
+                            .children(ui.asset_origin.as_ref().map(|_| {
+                                button(
+                                    "return-asset-review",
+                                    "Back to Asset Review",
+                                    true,
+                                    cx,
+                                    |s, cx| s.return_asset_workbench(cx),
+                                )
+                            }))
                             .child(button("workbench-open", "Open model", true, cx, |s, cx| {
                                 s.choose_workbench_source(cx)
                             }))
@@ -1167,21 +1291,48 @@ impl Studio {
                             })),
                     ),
             )
-            .child(small(
-                if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
-                    "Read-only · Temporary BLEND clip · Original and review slots untouched"
-                } else if ui.motion.is_some() {
-                    "Read-only · Local GLB motion · Original and review slots untouched"
-                } else if ui
-                    .inspection
-                    .as_ref()
-                    .is_some_and(|p| p.source_format == "obj")
-                {
-                    "Read-only · Native OBJ geometry · Original and review slots untouched"
-                } else {
-                    "Read-only · Static inspection · Original and review slots untouched"
-                },
-            ));
+            .children(ui.asset_origin.as_ref().map(|o| {
+                let digest = o.request.digest.clone();
+                let binding = format!(
+                    "{} · {} · {} · SHA-256 {}",
+                    o.title,
+                    match o.request.slot {
+                        crate::workspace::Slot::Current => "Current",
+                        _ => "Candidate",
+                    },
+                    o.request.asset,
+                    &digest[..12]
+                );
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(small(binding))
+                    .child(button(
+                        "copy-asset-digest",
+                        "Copy revision SHA-256",
+                        false,
+                        cx,
+                        move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(digest.clone()))
+                        },
+                    ))
+            }))
+            .child(small(if ui.asset_origin.is_some() {
+                "Read-only · Exact managed asset GLB · Static preview"
+            } else if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
+                "Read-only · Temporary BLEND clip · Original and review slots untouched"
+            } else if ui.motion.is_some() {
+                "Read-only · Local GLB motion · Original and review slots untouched"
+            } else if ui
+                .inspection
+                .as_ref()
+                .is_some_and(|p| p.source_format == "obj")
+            {
+                "Read-only · Native OBJ geometry · Original and review slots untouched"
+            } else {
+                "Read-only · Static inspection · Original and review slots untouched"
+            }));
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
         if let (Some(m), Some(surface)) = (&ui.motion, &ui.preview) {
             return outer.child(self.workbench_motion_panel(m, surface.clone(), cx));
@@ -1356,6 +1507,11 @@ impl Studio {
                 if proof.source_format == "blend" {
                     rows = rows.child(small("Direct packed connections on visible preview faces. This does not diagnose a visual defect."));
                 }
+                if ui.asset_origin.is_some() {
+                    rows = rows.child(small(
+                        "Embedded material channels declared by the exact GLB.",
+                    ));
+                }
                 for (i, m) in proof.materials.iter().enumerate() {
                     let facts = if m.images.is_empty() {
                         if proof.source_format == "obj" {
@@ -1503,7 +1659,9 @@ impl Studio {
                 proof.action_count
             }
             Details::Marks => {
-                let info = if ui.marks_root.is_none() {
+                let info = if ui.asset_origin.is_some() {
+                    "This managed asset view is read-only. Asset-linked marks are not enabled here."
+                } else if ui.marks_root.is_none() {
                     "Open a project to save marks."
                 } else if ui.marking {
                     "Click the surface to place a mark. Hidden surfaces cannot be selected."
@@ -1638,7 +1796,9 @@ impl Studio {
             .min_h_0()
             .flex_shrink_0()
             .child(title("Source inspector"))
-            .child(small(if proof.source_format == "obj" {
+            .child(small(if ui.asset_origin.is_some() {
+                format!("Managed GLB · SHA-256 {}", &proof.source_sha256[..12])
+            } else if proof.source_format == "obj" {
                 format!("Wavefront OBJ · SHA-256 {}", &proof.source_sha256[..12])
             } else {
                 format!(
@@ -1647,7 +1807,9 @@ impl Studio {
                     &proof.source_sha256[..12]
                 )
             }))
-            .child(small(if let Some(obj) = &proof.obj {
+            .child(small(if ui.asset_origin.is_some() {
+                format!("{} embedded images", proof.preflight.packed_file_images)
+            } else if let Some(obj) = &proof.obj {
                 format!(
                     "{} positions · {} UVs · {} normals · {} ignored MTL links",
                     obj.source_vertices,

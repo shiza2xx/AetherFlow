@@ -44,6 +44,7 @@ mod unity_report;
 mod unity_ui;
 mod viewer_inspect;
 mod workbench;
+mod workbench_asset;
 mod workbench_map_notes;
 mod workbench_marks;
 mod workbench_packet;
@@ -1969,6 +1970,21 @@ impl Studio {
                 .gap_2()
                 .p_2()
                 .child(title("Read-only review"))
+                .children(
+                    (self.in_asset_scope()
+                        && matches!(self.slot, Some(Slot::Current | Slot::Candidate))
+                        && !self.import_busy
+                        && !self.chat.busy())
+                    .then(|| {
+                        button(
+                            "review-asset-workbench",
+                            "Inspect in 3D Workbench",
+                            false,
+                            cx,
+                            |s, cx| s.open_asset_workbench(cx),
+                        )
+                    }),
+                )
                 .child(small(if self.glb.is_some() {
                     "Drag to orbit. Shift + drag to pan. Scroll to zoom."
                 } else {

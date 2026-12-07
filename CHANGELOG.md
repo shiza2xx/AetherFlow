@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored opening the selected Assets Current or Candidate in 3D Workbench by exact saved revision.
+
 - Restored static FBX export with separate verified texture maps for an approved Assets card.
 
 - Restored OBJ packages in the manual Assets ZIP queue, including exact nested MTL and base-color maps.

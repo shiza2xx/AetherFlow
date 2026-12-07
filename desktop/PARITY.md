@@ -425,6 +425,17 @@ but retain distinct reviews and export histories. Batch membership is backed
 up as catalog data; the existing read-only asset MCP returns the same
 native cards without local source paths.
 
+## Native Assets → Workbench
+
+In Model Review on an asset card, choose **Current** or **Candidate**, then
+**Inspect in 3D Workbench**. The project, card, live slot and exact SHA-256
+are checked before the read-only GLB is shown and before returning to Review.
+The Workbench labels the pinned revision and can copy its full SHA-256; it
+does not fall back to another slot. A stale or changed object leaves the
+existing preview unchanged. This opens a static inspection snapshot and its
+declared material channels. Asset-linked marks, correction jobs and import
+back into a card are separate, unported parts of the old Assets Workbench.
+
 ## Native static asset FBX delivery
 
 Once a single Props/Modular Current is approved and there is no Candidate,

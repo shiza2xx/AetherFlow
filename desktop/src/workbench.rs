@@ -363,6 +363,99 @@ fn read_report(work: &Path) -> R<serde_json::Value> {
     serde_json::from_slice(&bytes).map_err(err)
 }
 
+pub(crate) fn describe_managed_glb(scene: &crate::glb::Scene, digest: &str) -> R<Inspection> {
+    let raw = gltf::binary::Glb::from_slice(&scene.bytes).map_err(|e| e.to_string())?;
+    let doc = gltf::Gltf::from_slice(&raw.json).map_err(|e| e.to_string())?;
+    let label = |name: Option<&str>, fallback: String| {
+        name.map(|n| {
+            n.chars()
+                .filter(|c| !c.is_control())
+                .take(96)
+                .collect::<String>()
+        })
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(fallback)
+    };
+    let objects = scene
+        .nodes
+        .iter()
+        .take(MAX_ROWS)
+        .map(|name| ObjectRow {
+            name: label(Some(name), "Unnamed node".into()),
+            kind: "GLB scene node".into(),
+            triangles: 0,
+        })
+        .collect();
+    let materials = doc
+        .materials()
+        .take(MAX_ROWS)
+        .map(|mat| {
+            let pbr = mat.pbr_metallic_roughness();
+            let texture = |image: gltf::Image<'_>, channel: &str| {
+                format!(
+                    "{channel}: {}",
+                    label(image.name(), format!("Image {}", image.index() + 1))
+                )
+            };
+            let images = [
+                pbr.base_color_texture()
+                    .map(|t| texture(t.texture().source(), "Base Color")),
+                mat.normal_texture()
+                    .map(|t| texture(t.texture().source(), "Normal")),
+                pbr.metallic_roughness_texture()
+                    .map(|t| texture(t.texture().source(), "Metallic / Roughness")),
+                mat.occlusion_texture()
+                    .map(|t| texture(t.texture().source(), "Occlusion")),
+                mat.emissive_texture()
+                    .map(|t| texture(t.texture().source(), "Emissive")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            MaterialRow {
+                name: label(
+                    mat.name(),
+                    format!("Material {}", mat.index().unwrap_or_default() + 1),
+                ),
+                images,
+                bindings: Vec::new(),
+                binding_note: None,
+            }
+        })
+        .collect();
+    Ok(Inspection {
+        schema: 1,
+        source_format: "managed-glb".into(),
+        source_sha256: digest.into(),
+        geometry_sha256: digest.into(),
+        preview_sha256: digest.into(),
+        triangles: scene.triangles,
+        object_count: scene.nodes.len(),
+        visible_meshes: scene.nodes.len(),
+        material_count: doc.materials().len(),
+        bone_count: scene.bones,
+        action_count: doc.animations().len(),
+        objects,
+        materials,
+        bones: Vec::new(),
+        actions: Vec::new(),
+        preflight: Preflight {
+            source_version: 2,
+            blocks: 0,
+            packed_file_images: scene.images.len(),
+            driver_lists_disabled: 0,
+            expanded_bytes: scene.bytes.len() as u64,
+        },
+        blender_version: String::new(),
+        obj: None,
+        scripts_disabled: true,
+        rest_pose: true,
+        sampled: None,
+        neutral_preview: false,
+        source_saved: false,
+    })
+}
+
 impl Inspection {
     fn hash_shape(&self, source: &str, format: Format, size: u64) -> bool {
         self.schema == 1
