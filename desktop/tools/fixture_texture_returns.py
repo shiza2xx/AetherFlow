@@ -25,6 +25,17 @@ for i, row in enumerate(cfg["groups"]):
     node.image = image
     shader = mat.node_tree.nodes.get("Principled BSDF")
     mat.node_tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
+    if row["key"] == "head":
+        normal_image = bpy.data.images.new("Fixture_Head_Normal", width=16, height=16, alpha=False)
+        normal_image.colorspace_settings.name = "Non-Color"
+        normal_image.pixels[:] = [.5, .5, 1., 1.] * 256
+        normal_image.pack()
+        normal_texture = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        normal_texture.image = normal_image
+        normal = mat.node_tree.nodes.new("ShaderNodeNormalMap")
+        mat.node_tree.links.new(normal_texture.outputs["Color"], normal.inputs["Color"])
+        mat.node_tree.links.new(normal.outputs["Normal"], shader.inputs["Normal"])
+
     for o in meshes:
         o.data.materials.clear()
         o.data.materials.append(mat)

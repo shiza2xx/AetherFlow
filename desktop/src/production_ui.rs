@@ -17,6 +17,7 @@ pub struct ProductionUi {
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
     rig_view: bool,
+    texture_view: Option<bool>,
     confirm: bool,
     group: usize,
     overview: usize,
@@ -35,6 +36,10 @@ enum Job {
     Assemble,
     PrepareRigSource,
     ReceiveRig(PathBuf),
+    ScanTextures,
+    RepairTexture(Option<(usize, PathBuf)>),
+    PreviewTexture(bool),
+    ExportTexture(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
@@ -46,6 +51,7 @@ enum Output {
     Preview(Slot, Box<glb::Scene>),
     AssemblyPreview(bool, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
+    TexturePreview(bool, Box<glb::Scene>),
 }
 
 impl Studio {
@@ -77,6 +83,7 @@ impl Studio {
             }
             self.production_ui.assembly_view = None;
             self.production_ui.rig_view = false;
+            self.production_ui.texture_view = None;
             self.production_ui.confirm = false;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
@@ -152,6 +159,27 @@ impl Studio {
                 }
                 Job::ExportRigEvidence(path) => initial.export_rig_evidence(&root,&path).map(|p|
                     Output::State(initial,format!("Restored rig and audit saved: {}",p.display()))),
+                Job::ScanTextures => initial.scan_textures(&root).map(|state|{
+                    let n=state.texture_targets().map_or(0,|t|t.len());
+                    Output::State(state,format!("{n} supported packed texture slots found."))
+                }),
+                Job::RepairTexture(selection) => initial.repair_texture(&root,selection.as_ref().map(|(i,p)|(*i,p.as_path())))
+                    .map(|state|Output::State(state,if selection.is_some() {
+                        "PNG packed and audited. Review the candidate before approving.".into()
+                    } else {"Original maps passed the independent audit. Review before keeping them.".into()})),
+                Job::PreviewTexture(after) => {
+                    let file=match initial.texture_candidate() {
+                        Some(c) if after=>&c.preview,
+                        Some(c)=>&c.before_preview,
+                        None if !after=>&initial.returned_rig().ok_or("Missing approved rig.")?.preview,
+                        None=>return Err("No audited texture candidate.".into()),
+                    };
+                    let scene=glb::load_reusing(&file.path(&root),None)?;
+                    if !file.matches(&scene.bytes) {return Err("Texture comparison preview digest mismatch.".into());}
+                    Ok(Output::TexturePreview(after,Box::new(scene)))
+                }
+                Job::ExportTexture(path) => initial.export_texture_evidence(&root,&path).map(|p|
+                    Output::State(initial,format!("Texture BLEND, audit and preview copies saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -213,6 +241,7 @@ impl Studio {
                             s.production_ui.review = None;
                             s.production_ui.assembly_view = None;
                             s.production_ui.rig_view = false;
+                            s.production_ui.texture_view = None;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
                             }
@@ -252,6 +281,27 @@ impl Studio {
                         s.production_ui.rig_view = true;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                    }
+                    Ok(Output::TexturePreview(after, scene)) => {
+                        let view = s
+                            .production_ui
+                            .preview
+                            .as_ref()
+                            .and_then(|surface| {
+                                s.production_ui
+                                    .texture_view
+                                    .map(|_| surface.read(cx).camera_view())
+                            })
+                            .unwrap_or(guide_view(0.));
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.texture_view = Some(after);
+                        s.production_ui.rig_view = false;
+                        s.production_ui.assembly_view = None;
+                        s.production_ui.review = None;
+                        s.production_ui.preview = Some(cx.new(|_| ModelSurface::new(scene, view)));
                     }
                     Err(e) => s.production_ui.note = Some(e),
                 }
@@ -336,6 +386,21 @@ impl Studio {
         .detach();
     }
 
+    pub fn production_texture_path(
+        &mut self,
+        slot: Option<usize>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.production_job(
+            if let Some(i) = slot {
+                Job::RepairTexture(Some((i, path)))
+            } else {
+                Job::ExportTexture(path)
+            },
+            cx,
+        )
+    }
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -395,6 +460,7 @@ impl Studio {
         self.production_ui.chosen = phase;
         self.production_ui.assembly_view = None;
         self.production_ui.rig_view = false;
+        self.production_ui.texture_view = None;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -507,6 +573,8 @@ impl Studio {
             stage_view = stage_view.child(self.rig_stage(phase, active, cx));
         } else if phase == 12 {
             stage_view = stage_view.child(self.returned_rig_stage(active, cx));
+        } else if phase == 13 {
+            stage_view = stage_view.child(self.texture_repair_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -610,7 +678,7 @@ impl Studio {
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
         let can_advance = active
-            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12)
+            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13)
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
@@ -622,6 +690,12 @@ impl Studio {
             && phase == 12
             && ui.route.returned_rig().is_some()
             && ui.rig_view
+            && ui.preview.is_some()
+            && !self.import_busy;
+        let texture_review_ready = active
+            && phase == 13
+            && ui.route.texture_candidate().is_some()
+            && ui.texture_view == Some(true)
             && ui.preview.is_some()
             && !self.import_busy;
         div()
@@ -663,7 +737,12 @@ impl Studio {
                     .child(panel().flex_1().min_w_0().min_h_0().p_2().child(stage_view)),
             )
             .children(
-                (earlier || can_advance || texture_ready || fit_review_ready || rig_review_ready)
+                (earlier
+                    || can_advance
+                    || texture_ready
+                    || fit_review_ready
+                    || rig_review_ready
+                    || texture_review_ready)
                     .then(|| {
                         div()
                             .flex()
@@ -733,6 +812,26 @@ impl Studio {
                                         "Confirm this exact rig candidate"
                                     } else {
                                         "Approve verified rig"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Advance, cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                            .children(texture_review_ready.then(|| {
+                                button(
+                                    "approve-texture-repair",
+                                    if ui.confirm {
+                                        "Confirm this texture decision"
+                                    } else {
+                                        "Approve texture candidate"
                                     },
                                     true,
                                     cx,
@@ -1190,6 +1289,113 @@ impl Studio {
                     .child(cameras)
                     .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone())),
             );
+        }
+        view
+    }
+    fn texture_repair_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
+            .child(small("Replace an existing packed Base Color or tangent Normal map with a same-size PNG, or audit the approved rig without repairs. Each candidate is a new revision."));
+        let mut actions = div().flex().flex_wrap().gap_2().child(button(
+            "texture-show-before",
+            "Before",
+            ui.texture_view == Some(false),
+            cx,
+            |s, cx| s.production_job(Job::PreviewTexture(false), cx),
+        ));
+        if let Some(c) = ui.route.texture_candidate() {
+            view = view.child(small(if c.target.is_some() {
+                "Texture replacement verified in a reopened BLEND."
+            } else {
+                "Original maps audited independently. No repair applied."
+            }));
+            if let Some(t) = &c.target {
+                view = view.child(small(format!(
+                    "{} · {} · {} × {}",
+                    t.material, t.channel, t.width, t.height
+                )));
+            }
+            actions = actions
+                .child(button(
+                    "texture-show-after",
+                    "Preview candidate",
+                    ui.texture_view == Some(true),
+                    cx,
+                    |s, cx| s.production_job(Job::PreviewTexture(true), cx),
+                ))
+                .child(button(
+                    "texture-export",
+                    "Export BLEND + texture audit",
+                    false,
+                    cx,
+                    |s, cx| s.show_path(PathAction::ProductionTextureEvidence, cx),
+                ));
+        }
+        if active {
+            actions = actions
+                .child(button(
+                    "scan-texture-slots",
+                    "Scan texture slots",
+                    false,
+                    cx,
+                    |s, cx| s.production_job(Job::ScanTextures, cx),
+                ))
+                .child(button(
+                    "texture-keep",
+                    "Audit original without repair",
+                    false,
+                    cx,
+                    |s, cx| s.production_job(Job::RepairTexture(None), cx),
+                ));
+        }
+        view = view.child(actions);
+        if ui.texture_view.is_some()
+            && let Some(surface) = &ui.preview
+        {
+            let mut cameras = div().flex().flex_wrap().gap_2();
+            for (id, label, yaw) in [
+                ("tex-front", "Front", 0.),
+                ("tex-left", "Left", -std::f32::consts::FRAC_PI_2),
+                ("tex-right", "Right", std::f32::consts::FRAC_PI_2),
+                ("tex-back", "Back", std::f32::consts::PI),
+            ] {
+                cameras = cameras.child(button(id, label, false, cx, move |s, cx| {
+                    if let Some(surface) = &s.production_ui.preview {
+                        surface.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                    }
+                }));
+            }
+            view = view.child(
+                panel()
+                    .p_2()
+                    .gap_2()
+                    .child(cameras)
+                    .child(div().h(px(350.)).bg(rgb(0x171717)).child(surface.clone())),
+            );
+        }
+        if let Some(targets) = ui.route.texture_targets() {
+            if targets.is_empty() {
+                view=view.child(small("No supported standalone image nodes were detected. Shared or procedural maps were left untouched."));
+            }
+            for (i, t) in targets.iter().enumerate() {
+                let mut row = panel().p_2().flex_row().items_center().gap_2().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(small(t.material.clone()))
+                        .child(small(format!("{} · {} × {}", t.channel, t.width, t.height))),
+                );
+                if active {
+                    row = row.child(button(
+                        ("texture-replace", i),
+                        "Replace with PNG",
+                        false,
+                        cx,
+                        move |s, cx| s.show_path(PathAction::ProductionTexture(i), cx),
+                    ));
+                }
+                view = view.child(row);
+            }
         }
         view
     }

@@ -74,7 +74,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 ## Native character production
 
 Open a native project and select **Characters → Production route** on a card.
-Thirteen legacy stages have file-backed gates. The first seven cover source and
+Fourteen legacy stages have file-backed gates. The first seven cover source and
 color/depth review, mesh and segmentation handoffs, and separate GLB intake.
 Unpack a Tripo ZIP first and select its self-contained GLBs individually.
 Previewing a part never changes the regular Model Review Current/Candidate.
@@ -134,6 +134,17 @@ animation data and surface attributes. The separate GLB preview shows the
 rest pose, not a deformation test. Approve the exact candidate after review,
 or export the BLEND and audit. External GLB/ZIP returns, automated rigging,
 and the remaining production stages are not implemented.
+
+At **Repair textures**, scan the accepted model for standalone packed Base
+Color or tangent-space Normal textures. Select a material and replace its
+existing map with a PNG of the same dimensions, or independently audit the
+original maps without editing. Each replacement gets its own BLEND and
+a separate reopen audit. It checks the exact packed PNG and verifies that the
+other material graphs, geometry, UVs, skin, bones and animation data are
+unchanged. Compare the before/candidate in the same 3D camera, then approve
+explicitly. Exports include the BLEND, audit, separate previews and a SHA
+manifest. Shared or procedural slots are not changed by this operation.
+Weight cleanup and the final character export remain pending.
 
 ## Preview scope
 

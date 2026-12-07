@@ -398,6 +398,9 @@ impl Scope {
                            "blendSha256":r.model.sha256,"auditSha256":r.proof.sha256,"bones":r.bones,
                            "weightedVertices":r.weighted_vertices,"triangles":r.triangles,"approved":route.completed>12,
                            "deformationQualityVerified":false})),
+                        "textureSlots":route.texture_targets().map(|t|t.len()),
+                        "textureCandidate":route.texture_candidate().map(|c|json!({"modelSha256":c.model.sha256,
+                           "auditSha256":c.report.sha256,"replacedMap":c.target.is_some(),"approved":route.completed>13})),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });

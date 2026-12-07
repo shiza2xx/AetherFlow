@@ -30,6 +30,10 @@ impl ModelSurface {
         }
     }
 
+    pub fn camera_view(&self) -> raster::View {
+        self.requested_view
+    }
+
     pub fn set_view(&mut self, view: raster::View, interactive: bool, cx: &mut Context<Self>) {
         if self.requested_view != view || self.interactive != interactive {
             self.requested_view = view;

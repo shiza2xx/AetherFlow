@@ -106,6 +106,8 @@ enum PathAction {
     ProductionAssemblyEvidence,
     ProductionRigReturn,
     ProductionRigEvidence,
+    ProductionTexture(usize),
+    ProductionTextureEvidence,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -821,6 +823,8 @@ impl Studio {
             PathAction::ProductionAssemblyEvidence => "Choose assembly evidence destination folder",
             PathAction::ProductionRigReturn => "Import rigged FBX",
             PathAction::ProductionRigEvidence => "Choose rig evidence destination folder",
+            PathAction::ProductionTexture(_) => "Replace the selected texture with a PNG",
+            PathAction::ProductionTextureEvidence => "Choose texture evidence destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -851,7 +855,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1004,6 +1008,10 @@ impl Studio {
             PathAction::ProductionAssemblyEvidence => self.production_assembly_export(path, cx),
             PathAction::ProductionRigReturn => self.production_rig_path(path, false, cx),
             PathAction::ProductionRigEvidence => self.production_rig_path(path, true, cx),
+            PathAction::ProductionTexture(index) => {
+                self.production_texture_path(Some(index), path, cx)
+            }
+            PathAction::ProductionTextureEvidence => self.production_texture_path(None, path, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),

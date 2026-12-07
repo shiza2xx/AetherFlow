@@ -1,0 +1,511 @@
+//! Texture repair retains the original rig and every audited candidate.
+use super::{groups::*, *};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const TEXTURE: &str = include_str!("stage14_texture.py");
+const RIG_AUDIT: &str = include_str!("stage13_verify.py");
+const SURFACE: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/guided_surface_tools.py"
+);
+const CONTRACT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/group_contract.py"
+);
+const FINGERPRINT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/preservation_fingerprint.py"
+);
+const MAX_CANDIDATES: usize = 12;
+const MAX_TARGETS: usize = 128;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PolishState {
+    scan: Option<TextureScan>,
+    versions: Vec<TextureCandidate>,
+    current: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureTarget {
+    pub material: String,
+    pub channel: String,
+    node: String,
+    index: usize,
+    pub width: u32,
+    pub height: u32,
+    #[serde(rename = "colorSpace")]
+    color_space: String,
+    #[serde(rename = "payloadSha256")]
+    payload_sha256: String,
+}
+fn label(s: &str, n: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= n && !s.chars().any(char::is_control)
+}
+impl TextureTarget {
+    fn valid(&self) -> bool {
+        label(&self.material, 128)
+            && label(&self.node, 128)
+            && label(&self.color_space, 64)
+            && self.index < 4096
+            && (1..=8192).contains(&self.width)
+            && (1..=8192).contains(&self.height)
+            && valid_digest(&self.payload_sha256)
+            && matches!(self.channel.as_str(), "base-color" | "normal")
+            && (self.channel != "normal" || self.color_space == "Non-Color")
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextureScan {
+    source: String,
+    targets: Vec<TextureTarget>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureCandidate {
+    pub model: Artifact,
+    pub preview: Artifact,
+    pub before_preview: Artifact,
+    pub report: Artifact,
+    pub target: Option<TextureTarget>,
+    pub png: Option<Artifact>,
+    origin: String,
+    parent: String,
+}
+impl TextureCandidate {
+    fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        [
+            &self.model,
+            &self.preview,
+            &self.before_preview,
+            &self.report,
+        ]
+        .into_iter()
+        .chain(self.png.iter())
+    }
+}
+fn request(work: &Path, mode: &str, v: &Value) -> R<Value> {
+    let path = work.join(format!("{mode}.json"));
+    let report = work.join(format!("{mode}-report.json"));
+    let mut v = v.clone();
+    v["mode"] = json!(mode);
+    v["report"] = json!(report);
+    write_json(&path, &v)?;
+    let name = path.file_name().unwrap();
+    let mut args = [
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--threads",
+        "1",
+        "--python-exit-code",
+        "2",
+        "--python",
+        "stage14_texture.py",
+        "--",
+    ]
+    .map(std::ffi::OsStr::new)
+    .to_vec();
+    args.push(name);
+    let status = run_blender(
+        work,
+        &args,
+        &format!("{mode}.log"),
+        Duration::from_secs(300),
+    );
+    let proof = match json_read(&report, 2 * 1024 * 1024) {
+        Ok(v) => v,
+        Err(e) => {
+            status?;
+            return Err(format!(
+                "Texture operation did not return verification: {e}"
+            ));
+        }
+    };
+    if let Some(e) = proof["error"].as_str() {
+        return Err(format!("Texture operation rejected: {e}"));
+    }
+    status?;
+    if proof["format"] != 1
+        || proof["mode"] != mode
+        || proof["autoexec"] != "disabled"
+        || proof["sourceHash"] != v["inputHash"]
+        || !proof["blenderVersion"]
+            .as_str()
+            .and_then(|v| v.split_whitespace().next())
+            .is_some_and(ok_version)
+    {
+        return Err("Texture tool response did not match the live job.".into());
+    }
+    Ok(proof)
+}
+fn setup(work: &Path) -> R<()> {
+    blender_version(work)?;
+    for (name, content) in [
+        ("stage14_texture.py", TEXTURE),
+        ("stage13_verify.py", RIG_AUDIT),
+        ("guided_surface_tools.py", SURFACE),
+        ("group_contract.py", CONTRACT),
+        ("preservation_fingerprint.py", FINGERPRINT),
+    ] {
+        fs::write(work.join(name), content).map_err(err)?;
+    }
+    fs::create_dir(work.join("outputs")).map_err(err)
+}
+fn read_png(path: &Path, target: &TextureTarget) -> R<(Artifact, Vec<u8>)> {
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+    {
+        return Err("Choose a lossless PNG for the selected texture map.".into());
+    }
+    let file = marked(path)?;
+    if file.metadata().map_err(err)?.len() > MAX_IMAGE {
+        return Err("Texture PNG exceeds 32 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE {
+        return Err("Texture PNG is empty or more than 32 MiB.".into());
+    }
+    let mut reader =
+        image::ImageReader::with_format(io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut limit = image::Limits::default();
+    limit.max_image_width = Some(target.width);
+    limit.max_image_height = Some(target.height);
+    limit.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limit);
+    let image = reader
+        .decode()
+        .map_err(|_| "PNG is invalid or does not match the selected texture dimensions.")?;
+    if image.width() != target.width || image.height() != target.height {
+        return Err(format!(
+            "Expected PNG dimensions {} × {} for {}.",
+            target.width, target.height, target.material
+        ));
+    }
+    let sha256 = digest(&bytes);
+    if sha256 == target.payload_sha256 {
+        return Err("That PNG is already assigned to the selected map.".into());
+    }
+    Ok((
+        Artifact {
+            sha256,
+            original: "replacement.png".into(),
+            extension: "png".into(),
+            bytes: bytes.len() as u64,
+            triangles: None,
+        },
+        bytes,
+    ))
+}
+
+impl Route {
+    pub fn texture_targets(&self) -> Option<&[TextureTarget]> {
+        self.polish
+            .scan
+            .as_ref()
+            .map(|scan| scan.targets.as_slice())
+    }
+    pub fn texture_candidate(&self) -> Option<&TextureCandidate> {
+        self.polish
+            .current
+            .and_then(|i| self.polish.versions.get(i))
+    }
+    pub fn texture_model(&self) -> Option<&Artifact> {
+        self.texture_candidate()
+            .map(|c| &c.model)
+            .or_else(|| self.returned_rig().map(|r| &r.model))
+    }
+    pub fn texture_preview(&self) -> Option<&Artifact> {
+        self.texture_candidate()
+            .map(|c| &c.preview)
+            .or_else(|| self.returned_rig().map(|r| &r.preview))
+    }
+    pub(super) fn polish_artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        self.polish
+            .versions
+            .iter()
+            .flat_map(TextureCandidate::artifacts)
+    }
+    pub(super) fn reopen_polish(&mut self, phase: usize) {
+        if phase <= 13 {
+            self.polish.current = None;
+            self.polish.scan = None;
+        }
+    }
+    pub(super) fn validate_polish(&self) -> R<()> {
+        let p = &self.polish;
+        if p.versions.len() > MAX_CANDIDATES
+            || p.current.is_some() && self.texture_candidate().is_none()
+            || self.completed < 13 && (p.scan.is_some() || p.current.is_some())
+            || self.completed > 13 && p.current.is_none()
+        {
+            return Err("Invalid texture repair history or approval.".into());
+        }
+        let mut lineage = std::collections::BTreeSet::new();
+        for r in &p.versions {
+            if !valid_digest(&r.origin)
+                || !valid_digest(&r.parent)
+                || r.parent != r.origin
+                    && !lineage.contains(&(r.origin.as_str(), r.parent.as_str()))
+                || !artifact_shape(&r.model, "blend")
+                || !r.preview.valid(Slot::Return(0))
+                || !r.before_preview.valid(Slot::Return(0))
+                || r.preview.triangles != r.before_preview.triangles
+                || !artifact_shape(&r.report, "json")
+                || r.target.is_some() != r.png.is_some()
+                || r.target.as_ref().is_some_and(|x| !x.valid())
+                || r.png.as_ref().is_some_and(|a| !artifact_shape(a, "png"))
+                || r.target.is_none() && (r.model.sha256 != r.origin || r.parent != r.origin)
+            {
+                return Err("Texture candidate has invalid file or parent lineage.".into());
+            }
+            lineage.insert((r.origin.as_str(), r.model.sha256.as_str()));
+        }
+        if let Some(r) = self.texture_candidate() {
+            if self.returned_rig().is_none_or(|a| {
+                a.model.sha256 != r.origin || a.preview.triangles != r.preview.triangles
+            }) {
+                return Err("Texture candidate is not based on the current approved rig.".into());
+            }
+        }
+        if let Some(scan) = &p.scan {
+            if self.texture_model().is_none_or(|a| a.sha256 != scan.source)
+                || scan.targets.len() > MAX_TARGETS
+                || scan.targets.iter().any(|t| !t.valid())
+                || scan
+                    .targets
+                    .iter()
+                    .map(|t| (&t.material, &t.channel))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != scan.targets.len()
+            {
+                return Err("Texture targets do not belong to the current source model.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn scan_textures(&self, dir: &Path) -> R<Self> {
+        if self.completed != 13 {
+            return Err("Open the Texture repair stage first.".into());
+        }
+        self.verify_returned(dir)?;
+        let source = self.texture_model().ok_or("Missing approved rig.")?;
+        let temp = tempfile::Builder::new()
+            .prefix("aetherflow-texture-scan-")
+            .tempdir()
+            .map_err(err)?;
+        let work = temp.path().canonicalize().map_err(err)?;
+        setup(&work)?;
+        let input = work.join("input.blend");
+        copy_checked(&source.path(dir), &input, source)?;
+        let response = request(
+            &work,
+            "scan",
+            &json!({"input":input,"inputHash":source.sha256}),
+        )?;
+        let targets: Vec<TextureTarget> =
+            serde_json::from_value(response["targets"].clone()).map_err(err)?;
+        let _lock = self.guard(dir)?;
+        check_artifact(dir, source)?;
+        let mut next = self.clone();
+        next.polish.scan = Some(TextureScan {
+            source: source.sha256.clone(),
+            targets,
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub fn repair_texture(&self, dir: &Path, select: Option<(usize, &Path)>) -> R<Self> {
+        if self.completed != 13 {
+            return Err("Open the Texture repair stage first.".into());
+        }
+        if self.polish.versions.len() >= MAX_CANDIDATES {
+            return Err("Texture revision history is full.".into());
+        }
+        self.verify_returned(dir)?;
+        let root = self.returned_rig().ok_or("Missing approved rig.")?;
+        let (source, before) = if select.is_some() {
+            (
+                self.texture_model().unwrap(),
+                self.texture_preview().unwrap(),
+            )
+        } else {
+            (&root.model, &root.preview)
+        };
+        let temp = tempfile::Builder::new()
+            .prefix("aetherflow-texture-audit-")
+            .tempdir()
+            .map_err(err)?;
+        let work = temp.path().canonicalize().map_err(err)?;
+        setup(&work)?;
+        let input = work.join("approved-rig.blend");
+        copy_checked(&source.path(dir), &input, source)?;
+        let mut req = json!({"input":input,"inputHash":source.sha256});
+        let mut selected = None;
+        let mut candidate_output = None;
+        if let Some((index, path)) = select {
+            let scanned = self
+                .polish
+                .scan
+                .as_ref()
+                .filter(|s| s.source == source.sha256)
+                .ok_or("Scan supported texture slots on the current candidate first.")?;
+            let target = scanned
+                .targets
+                .get(index)
+                .ok_or("Selected texture slot is not in this scan.")?;
+            let (png, png_bytes) = read_png(path, target)?;
+            let capture = work.join("replacement.png");
+            fs::write(&capture, &png_bytes).map_err(err)?;
+            let model = work.join("outputs").join("texture-candidate.blend");
+            req["target"] = json!(target);
+            req["png"] = json!(capture);
+            req["pngHash"] = json!(png.sha256);
+            req["output"] = json!(model);
+            let proof = request(&work, "apply", &req)?;
+            let sha = text(&proof, "outputHash")?;
+            if !valid_digest(sha) || sha == source.sha256 || proof["target"] != json!(target) {
+                return Err("Texture replacement did not produce the requested candidate.".into());
+            }
+            candidate_output = Some(json!({"path":model,"hash":sha}));
+            req["outputHash"] = json!(sha);
+            selected = Some((target.clone(), png, png_bytes));
+        } else {
+            req["output"] = json!(input);
+            req["outputHash"] = json!(source.sha256);
+        }
+        let preview_path = work.join("outputs").join("texture-preview.glb");
+        req["preview"] = json!(preview_path);
+        let audit = request(&work, "audit", &req)?;
+        if audit["outputHash"] != req["outputHash"]
+            || audit["selected"] != req["target"]
+            || audit["mapSha256"] != req["pngHash"]
+            || audit["triangles"] != root.triangles
+            || audit["bones"] != root.bones
+            || audit["choice"]
+                != (if selected.is_some() {
+                    "replaced"
+                } else {
+                    "keep"
+                })
+            || ![
+                "geometryUvAndRigPreserved",
+                "otherMaterialGraphsPreserved",
+                "packedPbrVerified",
+                "reopened",
+                "previewIsRestPose",
+            ]
+            .iter()
+            .all(|k| audit[*k] == true)
+            || audit["deformationQualityVerified"] != false
+        {
+            return Err("Independent texture, geometry, UV and skin verification did not match the requested repair.".into());
+        }
+        let scene = glb::load_stream(preview_path.clone(), marked(&preview_path)?, None)?;
+        if scene.triangles != root.triangles
+            || scene.bones != root.bones
+            || audit["previewHash"] != digest(&scene.bytes)
+            || !scene.parts.iter().any(|p| {
+                scene
+                    .materials
+                    .get(p.mat)
+                    .is_some_and(|m| m.albedo.is_some())
+            })
+        {
+            return Err("The texture preview lost geometry, skin joints or embedded maps.".into());
+        }
+        let preview = Artifact {
+            sha256: text(&audit, "previewHash")?.to_owned(),
+            original: "texture-preview.glb".into(),
+            extension: "glb".into(),
+            bytes: scene.bytes.len() as u64,
+            triangles: Some(scene.triangles),
+        };
+        let _lock = self.guard(dir)?;
+        for a in [source, before, &root.proof] {
+            check_artifact(dir, a)?;
+        }
+        let model = if let Some(row) = &candidate_output {
+            store_output(dir, &work, row, "blend")?
+        } else {
+            source.clone()
+        };
+        let (target, png) = match selected {
+            Some((target, a, bytes)) => {
+                store_bytes(dir, &a, &bytes)?;
+                (Some(target), Some(a))
+            }
+            None => (None, None),
+        };
+        store_bytes(dir, &preview, &scene.bytes)?;
+        let mut proof = audit;
+        proof["inputRigSha256"] = json!(root.model.sha256);
+        proof["inputRigAuditSha256"] = json!(root.proof.sha256);
+        proof["beforePreviewSha256"] = json!(before.sha256);
+        let report = store_json(dir, "texture-repair-audit.json", &proof)?;
+        let mut next = self.clone();
+        next.polish.scan = None;
+        next.polish.current = Some(next.polish.versions.len());
+        next.polish.versions.push(TextureCandidate {
+            model,
+            preview,
+            before_preview: before.clone(),
+            report,
+            target,
+            png,
+            origin: root.model.sha256.clone(),
+            parent: source.sha256.clone(),
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub(super) fn verify_texture(&self, dir: &Path) -> R<()> {
+        self.verify_returned(dir)?;
+        let c = self
+            .texture_candidate()
+            .ok_or("Replace a texture or audit the approved rig before finishing this stage.")?;
+        for a in c.artifacts() {
+            check_artifact(dir, a)?;
+        }
+        Ok(())
+    }
+    pub fn export_texture_evidence(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        self.verify_texture(dir)?;
+        let c = self.texture_candidate().unwrap();
+        let target = dir_for_export(destination)?;
+        let _lock = self.guard(dir)?;
+        let bundle = tempfile::Builder::new()
+            .prefix("Texture-Repair-")
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let mut checked = vec![];
+        for (name, a) in [
+            ("material-candidate.blend", &c.model),
+            ("texture-repair-audit.json", &c.report),
+            ("before-preview.glb", &c.before_preview),
+            ("after-preview.glb", &c.preview),
+        ] {
+            copy_checked(&a.path(dir), &bundle.path().join(name), a)?;
+            checked.push(json!({"path":name,"sha256":a.sha256,"bytes":a.bytes}));
+        }
+        if let Some(a) = &c.png {
+            copy_checked(&a.path(dir), &bundle.path().join("replacement.png"), a)?;
+            checked.push(json!({"path":"replacement.png","sha256":a.sha256,"bytes":a.bytes}));
+        }
+        write_json(
+            &bundle.path().join("manifest.json"),
+            &json!({"format":1,"files":checked,"approved":self.completed>13}),
+        )?;
+        sync_dir(bundle.path());
+        let p = bundle.keep();
+        sync_dir(&target);
+        Ok(p)
+    }
+}

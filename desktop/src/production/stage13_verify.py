@@ -176,15 +176,16 @@ def main(cfg):
            "previewIsRestPose": True, "deformationQualityVerified": False}
 
 
-cfg = json.loads(Path(sys.argv[-1]).read_text(encoding="utf-8"))
-report = Path(cfg["report"]).resolve()
-if report.exists():
-    raise ValueError("Rig audit report already exists.")
-try:
-    result = main(cfg)
-except Exception as error:
+if __name__ == "__main__":
+    cfg = json.loads(Path(sys.argv[-1]).read_text(encoding="utf-8"))
+    report = Path(cfg["report"]).resolve()
+    if report.exists():
+        raise ValueError("Rig audit report already exists.")
+    try:
+        result = main(cfg)
+    except Exception as error:
+        with report.open("x", encoding="utf-8") as handle:
+            json.dump({"error": str(error)}, handle)
+        raise
     with report.open("x", encoding="utf-8") as handle:
-        json.dump({"error": str(error)}, handle)
-    raise
-with report.open("x", encoding="utf-8") as handle:
-    json.dump(result, handle, allow_nan=False)
+        json.dump(result, handle, allow_nan=False)

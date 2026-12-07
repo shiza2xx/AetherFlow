@@ -1,0 +1,194 @@
+"""Generate and independently audit an explicit map replacement on a rig copy."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import bpy
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from guided_surface_tools import group_surface_signature, rig_signature
+from preservation_fingerprint import material_graph_snapshot
+from stage13_verify import active_materials, inspect_skin, read_blend, sha
+
+
+def graph(material):
+    snapshot = material_graph_snapshot(material, False)
+    return snapshot
+
+
+def texture_slots(materials):
+    targets = []
+    for m in sorted(materials, key=lambda a: a.name):
+        if not m.use_nodes:
+            continue
+        tree = m.node_tree
+        active = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output]
+        if len(active) != 1:
+            continue
+        surface = active[0].inputs.get("Surface")
+        if not surface or len(surface.links) != 1:
+            continue
+        shader = surface.links[0].from_node
+        if shader.type != "BSDF_PRINCIPLED":
+            continue
+        found = []
+        base = shader.inputs.get("Base Color")
+        if base and len(base.links) == 1:
+            found.append(("base-color", base.links[0]))
+        normal = shader.inputs.get("Normal")
+        if normal and len(normal.links) == 1:
+            normal_node = normal.links[0].from_node
+            if normal_node.type == "NORMAL_MAP" and normal_node.space == "TANGENT":
+                color = normal_node.inputs.get("Color")
+                if color and len(color.links) == 1:
+                    found.append(("normal", color.links[0]))
+        for role, link in found:
+            node = link.from_node
+            # A node shared with alpha/roughness or another map is deliberately
+            # not a single-channel repair target.
+            if node.type != "TEX_IMAGE" or link.from_socket.name != "Color" or sum(
+                len(o.links) for o in node.outputs
+            ) != 1:
+                continue
+            image = node.image
+            if not image or not image.packed_file or image.source != "FILE":
+                continue
+            if role == "normal" and image.colorspace_settings.name != "Non-Color":
+                continue
+            width, height = image.size
+            if not 1 <= width <= 8192 or not 1 <= height <= 8192:
+                continue
+            index = next(i for i, n in enumerate(tree.nodes) if n == node)
+            targets.append({"material": m.name, "channel": role, "node": node.name, "index": index,
+                "width": width, "height": height, "colorSpace": image.colorspace_settings.name,
+                "payloadSha256": hashlib.sha256(bytes(image.packed_file.data)).hexdigest()})
+    return targets
+
+
+def read_checked(path, check_skin=True):
+    objects = read_blend(path)
+    meshes = [o for o in objects if o.type == "MESH"]
+    active_materials(meshes)  # checks assignments and packed connected image payloads
+    materials = {m.name: m for o in meshes for m in o.data.materials if m}
+    snapshots = {name: graph(m) for name, m in sorted(materials.items())}
+    # The packed rig stage can leave unused images in the project; the manifest
+    # covers every used mesh material and all connected packed maps.
+    if not snapshots or len(snapshots) > 512:
+        raise ValueError("Missing or excessive mesh material manifest.")
+    if not any(node.get("image", {}).get("payloadSHA256")
+               for v in snapshots.values() for node in v["nodes"] if node.get("image")):
+        raise ValueError("The rig has no connected, verifiable packed map.")
+    return objects, meshes, materials, snapshots, inspect_skin(objects) if check_skin else None
+
+
+def preserved_state(objects, meshes, skin):
+    return {"skin": skin, "rigWorldHash": rig_signature(objects),
+            "transforms": {o.name: [o.parent.name if o.parent else None,
+                            [list(row) for row in o.matrix_world]] for o in objects},
+            "surfaces": {o.name: group_surface_signature(o) for o in meshes}}
+
+
+def identities(target):
+    return {k: target[k] for k in ("material", "channel", "node", "index", "width", "height", "colorSpace")}
+
+
+def find_target(targets, selected):
+    match = [a for a in targets if identities(a) == identities(selected)]
+    if len(match) != 1:
+        raise ValueError("The selected texture socket is not an unambiguous supported map.")
+    return match[0]
+
+
+def run(cfg):
+    source = Path(cfg["input"]).resolve()
+    if sha(source) != cfg["inputHash"]:
+        raise ValueError("Texture source digest changed.")
+    objects, meshes, materials, before, skin = read_checked(source, cfg["mode"] != "scan")
+    slots = texture_slots(materials.values())
+    if cfg["mode"] == "scan":
+        return {"sourceHash": cfg["inputHash"], "targets": slots}
+    output = Path(cfg["output"]).resolve()
+    if cfg["mode"] == "apply":
+        if output == source or output.exists():
+            raise ValueError("Replacement must save a new Blender candidate.")
+        png = Path(cfg["png"]).resolve()
+        target = find_target(slots, cfg["target"])
+        if target != cfg["target"] or sha(png) != cfg["pngHash"] or target["payloadSha256"] == cfg["pngHash"]:
+            raise ValueError("Wrong or unchanged replacement PNG, or stale texture selection.")
+        m = materials[target["material"]]
+        node = m.node_tree.nodes[target["node"]]
+        image = bpy.data.images.load(str(png), check_existing=False)
+        image.colorspace_settings.name = target["colorSpace"]
+        if tuple(image.size) != (target["width"], target["height"]):
+            raise ValueError("The replacement must have the exact saved map dimensions.")
+        image.name = "AetherFlow_" + cfg["pngHash"][:16]
+        image.pack()
+        if not image.packed_file or hashlib.sha256(bytes(image.packed_file.data)).hexdigest() != cfg["pngHash"]:
+            raise ValueError("Blender did not pack the exact replacement PNG.")
+        node.image = image
+        bpy.ops.wm.save_as_mainfile(filepath=str(output), check_existing=False)
+        if sha(source) != cfg["inputHash"]:
+            raise ValueError("Texture source changed while saving.")
+        return {"sourceHash": cfg["inputHash"], "outputHash": sha(output), "target": target}
+    if cfg["mode"] != "audit":
+        raise ValueError("Unsupported texture operation.")
+    original = preserved_state(objects, meshes, skin)
+    repaired = cfg.get("target") is not None
+    if repaired:
+        selected = find_target(slots, cfg["target"])
+        if selected != cfg["target"] or output == source or sha(output) != cfg["outputHash"]:
+            raise ValueError("The repair audit received a stale map or changed Blender candidate.")
+        objects, meshes, materials, after, out_skin = read_checked(output)
+        if preserved_state(objects, meshes, out_skin) != original:
+            raise ValueError("Texture replacement changed geometry, UVs, rig, weights, transforms or animations.")
+        changed = find_target(texture_slots(materials.values()), selected)
+        if changed.get("payloadSha256") != cfg["pngHash"] or changed == selected:
+            raise ValueError("The reopened target has the wrong packed PNG.")
+        a = before[selected["material"]]["nodes"][selected["index"]]["image"]
+        b = after[selected["material"]]["nodes"][selected["index"]]["image"]
+        if a["colorspace"] != b["colorspace"] or a["size"] != b["size"] or not b["packed"]:
+            raise ValueError("Texture storage, size or color space changed unexpectedly.")
+        before[selected["material"]]["nodes"][selected["index"]]["image"] = None
+        after[selected["material"]]["nodes"][selected["index"]]["image"] = None
+        if before != after:
+            raise ValueError("A map other than the selected image or a material link changed.")
+    elif output != source or cfg["inputHash"] != cfg["outputHash"]:
+        raise ValueError("An audited keep-current decision cannot substitute another model.")
+    preview = Path(cfg["preview"]).resolve()
+    if preview.exists() or preview in (output, source):
+        raise ValueError("Preview path must be a new independent file.")
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
+        obj.hide_set(False)
+        obj.select_set(True)
+        if obj.type == "ARMATURE":
+            obj.data.pose_position = "REST"
+    bpy.context.view_layer.update()
+    result = bpy.ops.export_scene.gltf(
+        filepath=str(preview), export_format="GLB", use_selection=True,
+        export_animations=False, export_skins=True, export_all_influences=True, export_morph=False,
+    )
+    if "FINISHED" not in result or not preview.is_file() or sha(source) != cfg["inputHash"] or sha(output) != cfg["outputHash"]:
+        raise ValueError("Texture audit input or preview did not verify.")
+    return {"sourceHash": cfg["inputHash"], "outputHash": cfg["outputHash"], "previewHash": sha(preview),
+            "choice": "replaced" if repaired else "keep", "selected": cfg.get("target"),
+            "mapSha256": cfg.get("pngHash"), "triangles": skin["triangles"], "bones": skin["bones"],
+            "geometryUvAndRigPreserved": True, "otherMaterialGraphsPreserved": True,
+            "packedPbrVerified": True, "reopened": True, "previewIsRestPose": True,
+            "deformationQualityVerified": False}
+
+
+cfg = json.loads(Path(sys.argv[-1]).read_text(encoding="utf-8"))
+report = Path(cfg["report"]).resolve()
+if report.exists():
+    raise ValueError("Texture operation report already exists.")
+try:
+    result = run(cfg)
+    result.update({"format": 1, "mode": cfg["mode"], "autoexec": "disabled", "blenderVersion": bpy.app.version_string})
+except Exception as error:
+    with report.open("x", encoding="utf-8") as handle:
+        json.dump({"error": str(error)}, handle)
+    raise
+with report.open("x", encoding="utf-8") as handle:
+    json.dump(result, handle, allow_nan=False)

@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Blender 5.3 with working background rendering"]
-    fn blender_production_round_trip_verifies_and_restores_returned_rig() {
+    fn blender_round_trip_repairs_textures_without_changing_rig() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let lib = crate::projects::Library::at(base.join("app"));
@@ -1217,8 +1217,95 @@ mod tests {
         assert_eq!(q["frozenMaterialsVerified"], true);
         assert_eq!(q["surfaceAttributesReopened"], true);
         assert_eq!(q["deformationQualityVerified"], false);
-        let ready = candidate.advance(&dir, &src).unwrap();
-        assert_eq!(ready.completed, 13);
+        let rig_approved = candidate.advance(&dir, &src).unwrap();
+        assert_eq!(rig_approved.completed, 13);
+        assert!(rig_approved.advance(&dir, &src).is_err());
+        let unchanged = rig_approved.repair_texture(&dir, None).unwrap();
+        assert_eq!(
+            unchanged.texture_candidate().unwrap().model.sha256,
+            unchanged.returned_rig().unwrap().model.sha256
+        );
+        assert_eq!(unchanged.completed, 13);
+        let audit = json_read(
+            &unchanged.texture_candidate().unwrap().report.path(&dir),
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!(audit["choice"], "keep");
+        assert_eq!(audit["packedPbrVerified"], true);
+        let scanned = unchanged.scan_textures(&dir).unwrap();
+        let wanted = scanned
+            .texture_targets()
+            .unwrap()
+            .iter()
+            .position(|t| t.material == "OfflineTexture_head" && t.channel == "base-color")
+            .unwrap();
+        let wrong = base.join("bad-size.png");
+        image::RgbImage::from_pixel(8, 16, image::Rgb([17, 80, 40]))
+            .save(&wrong)
+            .unwrap();
+        assert!(
+            scanned
+                .repair_texture(&dir, Some((wanted, &wrong)))
+                .unwrap_err()
+                .contains("dimensions")
+        );
+        assert_eq!(Route::open(&dir).unwrap(), scanned);
+        let color = base.join("new-color.png");
+        image::RgbImage::from_pixel(16, 16, image::Rgb([251, 42, 18]))
+            .save(&color)
+            .unwrap();
+        let painted = scanned
+            .repair_texture(&dir, Some((wanted, &color)))
+            .unwrap();
+        assert_eq!(painted.completed, 13);
+        let first = painted.texture_candidate().unwrap();
+        assert_ne!(
+            first.model.sha256,
+            painted.returned_rig().unwrap().model.sha256
+        );
+        assert_eq!(first.target.as_ref().unwrap().channel, "base-color");
+        let scanned = painted.scan_textures(&dir).unwrap();
+        let normal_id = scanned
+            .texture_targets()
+            .unwrap()
+            .iter()
+            .position(|t| t.material == "OfflineTexture_head" && t.channel == "normal")
+            .unwrap();
+        let normal = base.join("new-normal.png");
+        image::RgbImage::from_pixel(16, 16, image::Rgb([142, 124, 254]))
+            .save(&normal)
+            .unwrap();
+        let updated = scanned
+            .repair_texture(&dir, Some((normal_id, &normal)))
+            .unwrap();
+        assert_eq!(
+            updated
+                .texture_candidate()
+                .unwrap()
+                .target
+                .as_ref()
+                .unwrap()
+                .channel,
+            "normal"
+        );
+        let exported = updated.export_texture_evidence(&dir, &base).unwrap();
+        let proof = json_read(&exported.join("texture-repair-audit.json"), 1 << 20).unwrap();
+        assert_eq!(proof["choice"], "replaced");
+        assert_eq!(proof["sourceHash"], first.model.sha256);
+        assert_eq!(proof["geometryUvAndRigPreserved"], true);
+        assert_eq!(proof["otherMaterialGraphsPreserved"], true);
+        assert_eq!(proof["mapSha256"], digest(&fs::read(&normal).unwrap()));
+        assert_ne!(
+            updated.texture_candidate().unwrap().preview.sha256,
+            first.preview.sha256
+        );
+        assert_eq!(
+            updated.texture_candidate().unwrap().before_preview.sha256,
+            first.preview.sha256
+        );
+        let ready = updated.advance(&dir, &src).unwrap();
+        assert_eq!(ready.completed, 14);
         assert!(!dir.join("review.json").exists());
 
         let snap = lib.backup(&project, None).unwrap();
@@ -1237,6 +1324,8 @@ mod tests {
         assert!(reopened.rig_source().is_none());
         assert!(reopened.rig_handoff_receipt().is_none());
         assert!(reopened.returned_rig().is_none());
+        assert!(reopened.texture_candidate().is_none());
+        assert!(!reopened.polish_artifacts().collect::<Vec<_>>().is_empty());
         assert!(
             reopened
                 .rig_artifacts()

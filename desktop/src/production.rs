@@ -12,8 +12,9 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 13;
+pub const IMPLEMENTED: usize = 14;
 mod assembly;
+mod polish;
 mod rig;
 pub use assembly::FitTransform;
 mod groups;
@@ -48,7 +49,11 @@ pub const STEPS: [(&str, &str, &str); 16] = [
     ),
     ("rig-manual", "Rig in Tripo Studio", "Tripo Studio"),
     ("receive-rig", "Review returned rig", "You"),
-    ("texture-repair", "Repair textures", "Codex"),
+    (
+        "texture-repair",
+        "Repair textures",
+        "Local Blender / manual PNG",
+    ),
     ("weight-cleanup", "Clean weights", "Codex"),
     ("finish", "Verify and export", "You"),
 ];
@@ -221,6 +226,8 @@ pub struct Route {
     assembly: assembly::AssemblyState,
     #[serde(default)]
     rig: rig::RigState,
+    #[serde(default)]
+    polish: polish::PolishState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -234,6 +241,7 @@ impl Default for Route {
             groups: groups::GroupState::default(),
             assembly: assembly::AssemblyState::default(),
             rig: rig::RigState::default(),
+            polish: polish::PolishState::default(),
         }
     }
 }
@@ -356,6 +364,7 @@ impl Route {
         self.validate_groups()?;
         self.validate_assembly()?;
         self.validate_rig()?;
+        self.validate_polish()?;
         let expected = self.stage_slots(8);
         if self
             .items
@@ -432,6 +441,7 @@ impl Route {
             || r.group_artifacts().next().is_some()
             || r.assembly_artifacts().next().is_some()
             || r.rig_artifacts().next().is_some()
+            || r.polish_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
         }
@@ -442,6 +452,7 @@ impl Route {
             .chain(r.group_artifacts())
             .chain(r.assembly_artifacts())
             .chain(r.rig_artifacts())
+            .chain(r.polish_artifacts())
         {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
@@ -623,6 +634,7 @@ impl Route {
             7 => self.verify_partition(dir)?,
             9 => self.verify_fitted(dir)?,
             12 => self.verify_returned(dir)?,
+            13 => self.verify_texture(dir)?,
             8 => {
                 return Err(
                     "Create the Tripo texture packages after reviewing the front/back pairs."
@@ -656,6 +668,7 @@ impl Route {
         next.completed = phase;
         next.reopen_groups(phase);
         next.reopen_rig(phase);
+        next.reopen_polish(phase);
         if phase < 9 {
             next.invalidate_assembly();
         }
