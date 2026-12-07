@@ -23,6 +23,15 @@ which stays usable until its replacement has passed the acceptance scenarios.
   limits against Electron separately. Project backups include Notebook notes;
   they are never exposed by the native project MCP. Do not share a backup
   containing notes unintentionally.
+- **Gallery → Assets:** choose an image in a live concept, then **Attach to
+  asset…** and select an existing native card. Only the displayed image
+  is linked; exact source and preview checksums are recorded, duplicate
+  image hashes are ignored, and stale snapshots are refused. The card can
+  browse its attached previews. The original and preview share project
+  storage and remain in backup even after detaching the image from the
+  concept. Model review and stages are unchanged. `asset_get` exposes the
+  stored reference metadata, not an upload path or a write action.
+  Legacy Gallery → new AssetStudio job (composite/prop-set) is still open.
 - **Native project MCP:** use **Projects → Copy Project MCP config** or
   `aetherflow-desktop --project-mcp /absolute/path/to/native-project`.
   The process is scoped to the explicit project. The tool list is generated

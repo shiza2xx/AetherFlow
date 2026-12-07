@@ -63,6 +63,7 @@ impl Studio {
         self.layout_ui = Default::default();
         self.asset_filter = None;
         self.asset_details_open = true;
+        self.asset_reference_index = 0;
         self.asset_workflow_open = false;
         self.project = Some(project);
         self.refresh_character_final();

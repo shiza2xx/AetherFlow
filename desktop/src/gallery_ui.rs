@@ -35,6 +35,13 @@ impl Edit {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct AssetPick {
+    concept: String,
+    revision: u64,
+    image: String,
+}
+
 #[derive(Default)]
 pub struct GalleryUi {
     root: Option<PathBuf>,
@@ -49,6 +56,8 @@ pub struct GalleryUi {
     filter_focus: Option<FocusHandle>,
     edit_focus_pending: bool,
     remove_pending: Option<String>,
+    asset_pick: Option<AssetPick>,
+    asset_pick_page: usize,
     load_error: Option<String>,
 }
 
@@ -311,6 +320,155 @@ impl Studio {
             Err(error) => self.status = Some(error),
         }
         cx.notify();
+    }
+
+    fn gallery_attach_asset(&mut self, choice: AssetPick, asset: &str, cx: &mut Context<Self>) {
+        if self.page != Page::References
+            || !self.gallery_can_edit()
+            || self.gallery.asset_pick.as_ref() != Some(&choice)
+            || self.gallery.selected.as_deref() != Some(&choice.concept)
+        {
+            return;
+        }
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.gallery.root.as_ref() != Some(&root) {
+            return;
+        }
+        let project = root.clone();
+        let gallery = self.gallery.book.clone();
+        let assets = self.assets.clone();
+        let id = asset.to_owned();
+        let worker_id = id.clone();
+        self.import_busy = true;
+        self.status = Some("Verifying the selected Gallery image…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            gallery
+                .attach_to_asset(
+                    &root,
+                    &assets,
+                    &choice.concept,
+                    choice.revision,
+                    &choice.image,
+                    &worker_id,
+                )
+                .map(|(assets, added)| (assets, added, choice.image))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |studio, cx| {
+                studio.import_busy = false;
+                if studio.catalog_root.as_ref() != Some(&project) {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok((catalog, added, sha)) => {
+                        studio.assets = catalog;
+                        studio.gallery.asset_pick = None;
+                        studio.page = Page::Assets;
+                        studio.asset_details_open = true;
+                        studio.sets_ui.open = false;
+                        studio.layout_ui.open = false;
+                        studio.asset_workflow_open = false;
+                        studio.asset_batch_filter = None;
+                        studio.asset_filter = None;
+                        studio.asset_search.clear();
+                        studio.activate_asset(&id, cx);
+                        studio.asset_reference_index = studio
+                            .assets
+                            .get(&id)
+                            .and_then(|a| {
+                                a.gallery_references
+                                    .iter()
+                                    .position(|r| r.image.sha256 == sha)
+                            })
+                            .unwrap_or(0);
+                        if studio.in_asset_scope() && studio.assets.active.as_deref() == Some(&id) {
+                            studio.status = Some(
+                                if added {
+                                    "Gallery reference attached. Model revisions are unchanged."
+                                } else {
+                                    "That image is already attached to this asset."
+                                }
+                                .into(),
+                            );
+                        }
+                    }
+                    Err(error) => studio.status = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn gallery_asset_targets(&self, choice: AssetPick, cx: &mut Context<Self>) -> Div {
+        const SIZE: usize = 6;
+        let pages = self.assets.entries.len().div_ceil(SIZE).max(1);
+        let page = self.gallery.asset_pick_page.min(pages - 1);
+        let mut menu = panel()
+            .p_2()
+            .gap_1()
+            .child(small("SELECT EXISTING ASSET"))
+            .child(small("Only the image above will be attached."))
+            .child(button(
+                "close-gallery-asset-pick",
+                "Cancel",
+                false,
+                cx,
+                |s, cx| {
+                    s.gallery.asset_pick = None;
+                    cx.notify();
+                },
+            ));
+        for a in self.assets.entries.iter().skip(page * SIZE).take(SIZE) {
+            let id = a.id.clone();
+            let pick = choice.clone();
+            let name: String = a.name.chars().take(22).collect();
+            menu = menu.child(button(
+                SharedString::from(format!("gallery-pick-{id}")),
+                format!("{name} · {id}"),
+                false,
+                cx,
+                move |s, cx| s.gallery_attach_asset(pick.clone(), &id, cx),
+            ));
+        }
+        if self.assets.entries.is_empty() {
+            menu = menu.child(small("Import a GLB in Assets first."));
+        }
+        if pages > 1 {
+            menu = menu.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        "gallery-assets-prev",
+                        "←",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.gallery.asset_pick_page = page.saturating_sub(1);
+                            cx.notify();
+                        },
+                    ))
+                    .child(small(format!("{} / {pages}", page + 1)))
+                    .child(button(
+                        "gallery-assets-next",
+                        "→",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.gallery.asset_pick_page = (page + 1).min(pages - 1);
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+        menu
     }
 
     fn gallery_start_character(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -751,6 +909,7 @@ impl Studio {
                 s.gallery.image = 0;
                 s.gallery.editing = None;
                 s.gallery.remove_pending = None;
+                s.gallery.asset_pick = None;
                 cx.notify();
             }));
         div().flex().flex_1().min_w_0().child(tile)
@@ -799,6 +958,7 @@ impl Studio {
                         move |s, cx| {
                             s.gallery.image = (s.gallery.image + count - 1) % count;
                             s.gallery.remove_pending = None;
+                            s.gallery.asset_pick = None;
                             cx.notify();
                         },
                     ))
@@ -811,6 +971,7 @@ impl Studio {
                         move |s, cx| {
                             s.gallery.image = (s.gallery.image + 1) % count;
                             s.gallery.remove_pending = None;
+                            s.gallery.asset_pick = None;
                             cx.notify();
                         },
                     )),
@@ -830,6 +991,33 @@ impl Studio {
         } else {
             c.description.clone()
         }));
+        if !archived
+            && self.project.is_some()
+            && let Some(image) = current
+        {
+            let choice = AssetPick {
+                concept: c.id.clone(),
+                revision: c.revision,
+                image: image.sha256.clone(),
+            };
+            if self.gallery.asset_pick.as_ref() == Some(&choice) {
+                details = details.child(content.child(self.gallery_asset_targets(choice, cx)));
+                return div().flex().flex_col().h_full().min_h_0().child(details);
+            }
+            content = content.child(button(
+                "gallery-attach-to-asset",
+                "Attach to asset…",
+                false,
+                cx,
+                move |s, cx| {
+                    if s.gallery_can_edit() {
+                        s.gallery.asset_pick = Some(choice.clone());
+                        s.gallery.asset_pick_page = 0;
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         if !archived {
             content = content
                 .child(

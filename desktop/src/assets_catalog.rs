@@ -1,5 +1,8 @@
 //! Independent prop and modular-piece cards over the native GLB review store.
-use crate::{character_ui::save_model_snapshot, characters::valid_digest, glb, workspace::Review};
+use crate::{
+    character_ui::save_model_snapshot, characters::valid_digest, gallery::AssetReference, glb,
+    workspace::Review,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +15,7 @@ use std::{
 pub(crate) const INDEX: &str = "assets.json";
 const MAX_INDEX: u64 = 512 * 1024;
 const MAX_ENTRIES: usize = 200;
+const MAX_REFERENCES: usize = 40;
 pub const MAX_BATCH: usize = 16;
 const MAX_BATCH_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -41,6 +45,8 @@ pub struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_batch: Option<String>,
     approved: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gallery_references: Vec<AssetReference>,
 }
 
 impl Asset {
@@ -164,6 +170,13 @@ impl Catalog {
                     || !valid_name(&a.name)
                     || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.approved.as_ref().is_some_and(|id| !valid_digest(id))
+                    || a.gallery_references.len() > MAX_REFERENCES
+                    || {
+                        let mut seen = HashSet::new();
+                        a.gallery_references
+                            .iter()
+                            .any(|r| !r.valid() || !seen.insert(&r.image.sha256))
+                    }
             })
             || m.catalog
                 .active
@@ -291,6 +304,7 @@ impl Catalog {
             kind,
             import_batch: None,
             approved: None,
+            gallery_references: Vec::new(),
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -399,6 +413,7 @@ impl Catalog {
                 kind: entry.kind,
                 import_batch: batch.clone(),
                 approved: None,
+                gallery_references: Vec::new(),
             });
             reviews.insert(id, review);
             dirs.push(dir);
@@ -412,6 +427,53 @@ impl Catalog {
             let _ = dir.keep();
         }
         Ok((next, reviews))
+    }
+
+    pub(crate) fn attach_gallery_reference(
+        &self,
+        root: &Path,
+        id: &str,
+        reference: AssetReference,
+    ) -> Result<(Self, bool), String> {
+        // Check the snapshot even for a duplicate-only action.
+        let _lock = self.lock(root)?;
+        let existing = self
+            .get(id)
+            .ok_or("Asset does not exist in this project.")?;
+        if !crate::projects::checked(root, &Path::new("assets").join(&existing.id))?
+            .is_some_and(|m| m.is_dir())
+        {
+            return Err("The asset's model folder is missing.".into());
+        }
+        if !reference.valid() {
+            return Err("Invalid managed Gallery reference.".into());
+        }
+        if let Some(old) = existing
+            .gallery_references
+            .iter()
+            .find(|r| r.image.sha256 == reference.image.sha256)
+        {
+            if old.preview_sha256 != reference.preview_sha256
+                || old.image.extension != reference.image.extension
+            {
+                return Err(
+                    "The saved reference files no longer match their recorded checksums.".into(),
+                );
+            }
+            return Ok((self.clone(), false));
+        }
+        if existing.gallery_references.len() >= MAX_REFERENCES {
+            return Err("An asset can have up to 40 Gallery references.".into());
+        }
+        let mut next = self.clone();
+        let card = next
+            .entries
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or("Asset is missing.")?;
+        card.gallery_references.push(reference);
+        next.write(root)?;
+        Ok((next, true))
     }
 
     pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {

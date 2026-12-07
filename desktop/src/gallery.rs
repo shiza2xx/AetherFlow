@@ -27,7 +27,43 @@ pub struct Image {
     pub extension: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AssetReference {
+    pub concept_id: String,
+    pub concept_name: String,
+    pub concept_revision: u64,
+    pub image: Image,
+    pub preview_sha256: String,
+}
+
+impl AssetReference {
+    pub(crate) fn valid(&self) -> bool {
+        id_ok(&self.concept_id, "concept-", 12)
+            && visible(&self.concept_name, 240)
+            && self.concept_revision > 0
+            && self.image.valid()
+            && characters::valid_digest(&self.preview_sha256)
+    }
+
+    pub(crate) fn preview(&self, root: &Path) -> Option<PathBuf> {
+        Gallery::preview_path(root, &self.image)
+    }
+
+    pub(crate) fn backup_files<'a>(&'a self, root: &Path) -> [(PathBuf, &'a str); 2] {
+        [
+            (self.image.path(root), &self.image.sha256),
+            (self.image.thumb(root), &self.preview_sha256),
+        ]
+    }
+}
+
 impl Image {
+    fn valid(&self) -> bool {
+        visible(&self.name, 160)
+            && characters::valid_digest(&self.sha256)
+            && matches!(self.extension.as_str(), "png" | "jpg" | "webp" | "gif")
+    }
     pub fn path(&self, root: &Path) -> PathBuf {
         root.join(MEDIA)
             .join(format!("{}.{}", self.sha256, self.extension))
@@ -150,12 +186,9 @@ impl Gallery {
                 || c.character_id
                     .as_ref()
                     .is_some_and(|id| !id_ok(id, "character-", 6))
-                || c.images.iter().any(|i| {
-                    !visible(&i.name, 160)
-                        || !characters::valid_digest(&i.sha256)
-                        || !matches!(i.extension.as_str(), "png" | "jpg" | "webp" | "gif")
-                        || !digests.insert(&i.sha256)
-                })
+                || c.images
+                    .iter()
+                    .any(|i| !i.valid() || !digests.insert(&i.sha256))
             {
                 return Err("Invalid reference concept in Gallery.".into());
             }
@@ -497,6 +530,46 @@ impl Gallery {
         Ok((next, id))
     }
 
+    /// Attach one explicitly selected managed image to an existing native asset.
+    /// The original is immutable, shared within this project; the asset owns a
+    /// separate link so detaching or archiving the concept does not discard it.
+    pub(crate) fn attach_to_asset(
+        &self,
+        root: &Path,
+        assets: &crate::assets_catalog::Catalog,
+        concept_id: &str,
+        revision: u64,
+        sha256: &str,
+        asset_id: &str,
+    ) -> Result<(crate::assets_catalog::Catalog, bool), String> {
+        let (root, _lock) = self.lock(root)?;
+        let c = self.get(concept_id).ok_or("Gallery concept is missing.")?;
+        if c.archived || c.revision != revision {
+            return Err("The concept changed or is archived. Reload Gallery.".into());
+        }
+        let image = c
+            .images
+            .iter()
+            .find(|i| i.sha256 == sha256)
+            .ok_or("This image is not attached to the selected concept.")?;
+        let original = managed_asset_media_hash(&root, &image.path(&root), MAX_IMAGE)?;
+        if original != image.sha256 {
+            return Err("Managed Gallery original does not match its saved SHA-256.".into());
+        }
+        let preview_sha256 = managed_asset_media_hash(&root, &image.thumb(&root), 8 * 1024 * 1024)?;
+        assets.attach_gallery_reference(
+            &root,
+            asset_id,
+            AssetReference {
+                concept_id: c.id.clone(),
+                concept_name: c.name.clone(),
+                concept_revision: c.revision,
+                image: image.clone(),
+                preview_sha256,
+            },
+        )
+    }
+
     /// Create once or reopen the linked character. Original Gallery images are
     /// immutable; character references become independent tracked copies.
     pub fn start_character(
@@ -593,6 +666,16 @@ impl Gallery {
         let path = image.thumb(&root);
         regular(&path).ok().flatten().map(|_| path)
     }
+}
+
+fn managed_asset_media_hash(root: &Path, path: &Path, maximum: u64) -> Result<String, String> {
+    let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+    let file = crate::projects::open_regular_member(root, relative)?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len == 0 || len > maximum {
+        return Err("Managed Gallery image is missing or exceeds its size limit.".into());
+    }
+    crate::projects::stream(file, std::io::sink(), len).map(|(_, sha)| sha)
 }
 
 fn input_metadata(path: &Path) -> Result<fs::Metadata, String> {

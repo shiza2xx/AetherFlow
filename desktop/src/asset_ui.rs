@@ -31,7 +31,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn activate_asset(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn activate_asset(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
         }
@@ -51,6 +51,7 @@ impl Studio {
                 if changed {
                     self.reset_card_review(path, state);
                     self.asset_workflow_open = false;
+                    self.asset_reference_index = 0;
                 } else if self.review_state != state {
                     self.consume_workspace_update(state, cx);
                 }
@@ -703,6 +704,58 @@ impl Studio {
             )
     }
 
+    fn asset_references(&self, a: &Asset, cx: &mut Context<Self>) -> Option<Div> {
+        let count = a.gallery_references.len();
+        let index = self.asset_reference_index.min(count.saturating_sub(1));
+        let reference = a.gallery_references.get(index)?;
+        let path = self
+            .catalog_root
+            .as_deref()
+            .and_then(|root| reference.preview(root));
+        let mut out = panel()
+            .p_2()
+            .gap_1()
+            .flex_shrink_0()
+            .child(small(format!("GALLERY REFERENCES · {count}")))
+            .child(div().h(px(155.)).child(Self::photo(
+                path,
+                "Reference preview unavailable",
+                false,
+            )))
+            .child(small(reference.image.name.clone()))
+            .child(small(format!("From: {}", reference.concept_name)));
+        if count > 1 {
+            out = out.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        "asset-reference-prev",
+                        "←",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.asset_reference_index = (index + count - 1) % count;
+                            cx.notify();
+                        },
+                    ))
+                    .child(small(format!("{} / {count}", index + 1)))
+                    .child(button(
+                        "asset-reference-next",
+                        "→",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.asset_reference_index = (index + 1) % count;
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+        Some(out)
+    }
+
     fn asset_details(
         &self,
         a: &Asset,
@@ -785,6 +838,7 @@ impl Studio {
                         false,
                     )),
             )
+            .children(self.asset_references(a, cx))
             .child(
                 div()
                     .id("asset-workflow")

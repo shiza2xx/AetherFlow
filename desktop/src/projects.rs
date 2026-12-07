@@ -740,7 +740,16 @@ fn add(
     }
     match checked(root, path)? {
         Some(m) if m.is_file() => {
-            plan.insert(path.to_owned(), expected.map(str::to_owned));
+            let entry = plan.entry(path.to_owned()).or_default();
+            if let Some(hash) = expected {
+                if entry.as_deref().is_some_and(|old| old != hash) {
+                    return Err(format!(
+                        "Conflicting project file checksums: {}",
+                        path.display()
+                    ));
+                }
+                *entry = Some(hash.to_owned());
+            }
             if plan.len() > MAX_FILES {
                 return Err("Project has too many files to back up.".into());
             }
@@ -843,6 +852,11 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
+        for reference in a.gallery_references {
+            for (file, hash) in reference.backup_files(root) {
+                add(&mut out, root, &file, false, Some(hash))?;
+            }
+        }
     }
     crate::asset_layout::Layouts::open(root)?;
     for (path, hash) in crate::asset_sets::Book::backup_files(root)? {
@@ -1058,6 +1072,81 @@ mod tests {
         assert_eq!(fs::read(settings).unwrap(), b"broken json");
         assert!(lib.create("Must not create").is_err());
         assert!(a.root.join(PROJECT).is_file());
+    }
+
+    #[test]
+    fn asset_gallery_reference_keeps_exact_managed_bytes_after_source_detach_and_restore() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = Library::at(temp.path().join("app-data"));
+        let project = lib.create("Asset workshop").unwrap();
+        let other = lib.create("Separate project").unwrap();
+        let root = &project.root;
+        let source = temp.path().join("cliff-front.png");
+        RgbaImage::from_pixel(32, 24, Rgba([148, 87, 36, 255]))
+            .save(&source)
+            .unwrap();
+        let (g, id) = crate::gallery::Gallery::open(root)
+            .unwrap()
+            .import(root, None, &[source.clone()], Some("Grey Cliff"), None)
+            .unwrap();
+        let image = g.get(&id).unwrap().images[0].clone();
+        let revision = g.get(&id).unwrap().revision;
+        let (assets, review) = assets_catalog::Catalog::default()
+            .add(
+                root,
+                "Cliff.glb",
+                assets_catalog::Kind::Modular,
+                b"review fixture",
+            )
+            .unwrap();
+        let asset = assets.active.clone().unwrap();
+        let request = |state: &crate::gallery::Gallery, catalog: &assets_catalog::Catalog| {
+            state.attach_to_asset(root, catalog, &id, revision, &image.sha256, &asset)
+        };
+        let (next, added) = request(&g, &assets).unwrap();
+        assert!(added);
+        assert!(request(&g, &assets).is_err()); // stale destination snapshot
+        assert_eq!(request(&g, &next).unwrap(), (next.clone(), false));
+        assert!(
+            g.attach_to_asset(root, &next, &id, revision + 1, &image.sha256, &asset)
+                .is_err()
+        );
+        assert!(
+            g.attach_to_asset(root, &next, &id, revision, &"a".repeat(64), &asset)
+                .is_err()
+        );
+        assert!(
+            g.attach_to_asset(&other.root, &next, &id, revision, &image.sha256, &asset)
+                .is_err()
+        );
+        assert!(
+            assets_catalog::Catalog::open(&other.root)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        let detached = g.remove_image(root, &id, &image.sha256).unwrap();
+        assert!(detached.get(&id).unwrap().images.is_empty());
+        assert!(request(&g, &next).is_err()); // stale Gallery snapshot
+        let reference = &next.get(&asset).unwrap().gallery_references[0];
+        let saved_preview = fs::read(image.thumb(root)).unwrap();
+        let backup = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&backup).unwrap();
+        assert_eq!(assets_catalog::Catalog::open(&restored.root).unwrap(), next);
+        assert_eq!(
+            fs::read(image.path(&restored.root)).unwrap(),
+            fs::read(&source).unwrap()
+        );
+        assert_eq!(
+            fs::read(reference.preview(&restored.root).unwrap()).unwrap(),
+            saved_preview
+        );
+        assert_eq!(
+            crate::workspace::Review::open(&restored.root.join("assets").join(asset)).unwrap(),
+            review
+        );
+        fs::write(image.thumb(root), b"wrong preview").unwrap();
+        assert!(lib.backup(&project, None).is_err());
     }
 
     #[test]
