@@ -59,6 +59,7 @@ impl Studio {
         self.asset_batch_queue.clear();
         self.asset_batch_filter = None;
         self.sets_ui = Default::default();
+        self.layout_ui = Default::default();
         self.asset_filter = None;
         self.asset_details_open = true;
         self.asset_workflow_open = false;

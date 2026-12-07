@@ -329,17 +329,31 @@ impl Studio {
                                 )),
                         );
                 }
-                right = right.child(members).child(div().flex().child(button(
-                    "asset-set-export",
-                    "Export this revision",
-                    true,
-                    cx,
-                    |s, cx| {
-                        if !s.import_busy {
-                            s.show_path(PathAction::AssetSetExport, cx);
-                        }
-                    },
-                )));
+                let set_id = set.id.clone();
+                let number = rev.number;
+                right = right.child(members).child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button(
+                            "asset-set-layout",
+                            "Edit layout",
+                            false,
+                            cx,
+                            move |s, cx| s.open_asset_layout(set_id.clone(), number, cx),
+                        ))
+                        .child(button(
+                            "asset-set-export",
+                            "Export this revision",
+                            true,
+                            cx,
+                            |s, cx| {
+                                if !s.import_busy {
+                                    s.show_path(PathAction::AssetSetExport, cx);
+                                }
+                            },
+                        )),
+                );
                 if let Some(surface) = &ui.preview {
                     let mut controls = div().flex().gap_2().items_center();
                     for (id, label, yaw) in [

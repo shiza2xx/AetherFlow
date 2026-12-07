@@ -570,6 +570,7 @@ fn allowed_payload(path: &Path) -> bool {
             | "characters.json"
             | "assets.json"
             | crate::asset_sets::INDEX
+            | crate::asset_layout::INDEX
             | "plan.json"
             | "unity-reports.json"
             | "private-notebook.json"
@@ -685,7 +686,12 @@ fn plan(root: &Path) -> Result<Plan> {
         safe_storage_dir(root, &root.join(dir))?;
     }
     safe_storage_dir(root, &root.join(crate::asset_sets::FILES))?;
-    for file in ["characters.json", "assets.json", crate::asset_sets::INDEX] {
+    for file in [
+        "characters.json",
+        "assets.json",
+        crate::asset_sets::INDEX,
+        crate::asset_layout::INDEX,
+    ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     for file in ["plan.json", "private-notebook.json"] {
@@ -727,6 +733,7 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
     }
+    crate::asset_layout::Layouts::open(root)?;
     for (path, hash) in crate::asset_sets::Book::backup_files(root)? {
         add(&mut out, root, &root.join(path), false, Some(&hash))?;
     }

@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod asset_layout;
+mod asset_layout_ui;
 mod asset_set_ui;
 mod asset_sets;
 mod asset_ui;
@@ -103,6 +105,8 @@ enum PathAction {
     AssetBatchName(usize),
     NewAssetSet,
     AssetSetExport,
+    AssetLayoutTransform(u32),
+    AssetLayoutExport,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -183,6 +187,7 @@ struct Studio {
     asset_batch_queue: Vec<assets_catalog::PendingAsset>,
     asset_batch_filter: Option<String>,
     sets_ui: asset_set_ui::SetsUi,
+    layout_ui: asset_layout_ui::LayoutUi,
 }
 impl Studio {
     fn new(
@@ -301,6 +306,7 @@ impl Studio {
             asset_batch_queue: Vec::new(),
             asset_batch_filter: None,
             sets_ui: Default::default(),
+            layout_ui: Default::default(),
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -830,6 +836,8 @@ impl Studio {
             PathAction::AssetBatchName(_) => "Rename queued asset",
             PathAction::NewAssetSet => "New asset set",
             PathAction::AssetSetExport => "Choose asset set export folder",
+            PathAction::AssetLayoutTransform(_) => "Edit placement transform",
+            PathAction::AssetLayoutExport => "Choose layout package destination folder",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -873,12 +881,14 @@ impl Studio {
                     "Enter a name. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetBatchPaths {
                     "Paste one absolute GLB path per line. Enter adds them to the queue."
+                } else if matches!(entry.action, PathAction::AssetLayoutTransform(_)) {
+                    "Enter X Y Z (metres), Rx Ry Rz (degrees), scale; rotation Y × X × Z. Example: -2 0 1 0 90 0 1."
                 } else if fit {
                     "Enter X Y Z (scene units), rotation X Y Z (degrees), and scale. Example: 0 0 -0.02 0 0 5 1. Each candidate starts from the original assembly."
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -999,6 +1009,10 @@ impl Studio {
             self.project_work(project_ui::Work::Create(entry.value), cx);
             return;
         }
+        if let PathAction::AssetLayoutTransform(id) = entry.action {
+            self.write_layout_transform(id, &entry.value, cx);
+            return;
+        }
         if entry.action == PathAction::NewAssetSet {
             self.create_asset_set(entry.value, cx);
             return;
@@ -1057,9 +1071,11 @@ impl Studio {
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
+            PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::AssetBatchName(_)
-            | PathAction::NewAssetSet => unreachable!(),
+            | PathAction::NewAssetSet
+            | PathAction::AssetLayoutTransform(_) => unreachable!(),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),
             PathAction::BackupProject => {

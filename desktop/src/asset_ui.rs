@@ -413,6 +413,9 @@ impl Studio {
     }
 
     pub fn assets_page(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        if self.layout_ui.open {
+            return self.asset_layout_page(cx);
+        }
         if self.sets_ui.open {
             return self.asset_sets_page(cx);
         }

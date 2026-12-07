@@ -119,9 +119,24 @@ New card revisions, including versions beyond review's Previous slot, do
 not replace frozen files. Each frozen part can be inspected in the 3D viewer.
 Delivery is a fresh folder of verified GLBs and a SHA-256 manifest. The same
 historical bytes are covered by native project backup/restore. Drafts are
-editable without rewriting the revision history. The set has no placement
-transforms/scene assembly yet, no planned generation actions, and no new MCP
-write endpoints. This is native prop-set delivery, not Unity validation.
+editable without rewriting the revision history. No planned generation
+actions or new MCP write endpoints are advertised.
+
+## Native modular layout (not a merged model)
+
+Open **Edit layout** on a frozen set revision. Each revision has its own
+editable layout. Instances use the exact frozen GLB digest, including reuse of
+one model at several positions. The editor saves translation in metres,
+XYZ Euler angles (rotation matrix Y × X × Z), uniform positive scale and
+optional grid/angle snapping. The X/Z pivot map and multi-mesh 3D preview
+share the source glTF origin and right-handed +Y-up axes. The viewer composes
+static GLB geometry without merging transforms back into source files.
+Native backup/restore preserves layout metadata and the referenced set
+revision files. **Export layout + GLBs** writes exact source GLBs and
+`scene-layout.json`, with explicit relative paths, SHA-256 and column-major
+matrices. It is not a combined GLB/BLEND/FBX or an import test in Unity.
+The layout work does not yet include mouse gizmos or material/geometry
+production tools from Electron.
 
 ## Remaining dependencies
 

@@ -9,6 +9,8 @@
 
 - Added named asset sets with separate draft membership, immutable revisions of approved GLBs, per-part 3D previews, and a checked package export. Frozen bytes are included in backup/restore.
 
+- Added static modular scene layouts pinned to frozen asset-set revisions, reusable instances, numeric transforms and snapping, pivot-map and material 3D previews, and a checked layout + source GLB package (not a merged model).
+
 ## 1.0.18
 
 ### Unity reports
