@@ -163,6 +163,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   Stored/Deflate, self-contained GLB or binary FBX with embedded PNG/JPEG,
   without external sidecars, encryption, or ZIP64. The MCP ZIP tools
   remain unchanged and accept only GLB members.
+- **Stage one exact local mesh:** `guided_mesh_slot_stage` assigns a
+  self-contained GLB from `production-model-inbox/<filename>.glb` to an
+  explicitly named currently empty mesh slot (including a rejected one),
+  in Receive head and body or Review segmented models. Get the project/card,
+  revision, exact reference hashes and eligible row keys from
+  `guided_workflow_get` → `meshSlotReturn`; send those plus `slot`,
+  `relativePath` and `expectedSha256`. The app checks the same file before
+  publishing one version, leaves the inbox and other row alone, and does
+  not replace, approve or advance. This is the one-file portion of the old
+  register-and-submit workflow, not an arbitrary-path artifact registry.
 - **Stage the initial mesh pair:** for active `receive-mesh`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
   Put two distinct self-contained binary glTFs in `production-model-inbox`.
@@ -729,7 +739,7 @@ Review endpoint is not included in that count.
 | `guided_manual_image_prompts_save` | Not yet |
 | `guided_handoff_prepare` | Not yet |
 | `guided_source_add` | Not yet |
-| `guided_output_submit` | Narrow native equivalent `guided_color_view_stage`: one staged PNG/JPEG/WebP in an empty color view slot only; not the legacy artifact contract |
+| `guided_output_submit` | Narrow native paths `guided_color_view_stage` and `guided_mesh_slot_stage` for one explicit local file in an eligible empty color/mesh slot; not the legacy artifact contract |
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Not yet |

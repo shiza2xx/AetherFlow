@@ -251,6 +251,29 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_mesh_slot_stage",
+            "Assign one exact local GLB to one explicitly chosen empty active head/body mesh slot in this project, including an explicitly rejected slot. Read guided_workflow_get for eligible slots and scope. No replacement, approval, progression or Tripo connection.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                        "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "slot":{"enum":["mesh-head","mesh-body","segmented-head","segmented-body"]},
+                    "relativePath":{"type":"string","maxLength":183,"description":"Scoped path production-model-inbox/<filename>.glb"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "characterId",
+                    "expectedRevision",
+                    "expectedSourceSha256s",
+                    "slot",
+                    "relativePath",
+                    "expectedSha256",
+                ],
+            ),
+        ),
+        tool(
             "guided_mesh_pair_stage",
             "Store two distinct self-contained GLBs from production-model-inbox, one for head and one for body, in empty slots of the active receive-mesh stage. No approval or progression.",
             false,
@@ -708,6 +731,11 @@ impl Scope {
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
         }
+        if name == "guided_mesh_slot_stage" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid single mesh slot staging arguments.")?;
+            return crate::production::stage_mesh_slot(&self.root, &self.id, request);
+        }
         if name == "guided_mesh_pair_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid mesh pair staging arguments.")?;
@@ -851,6 +879,9 @@ impl Scope {
                             .filter(|s| matches!(s, crate::production::Slot::View(_, _, false)) && route.get(*s).is_none())
                             .map(|s| s.key()).collect::<Vec<_>>(),
                     });
+                }
+                if let Some(options) = crate::production::mesh_slot_options(&route, &references) {
+                    out["meshSlotReturn"] = options;
                 }
                 if route.completed == 4 && route.check_source(&references).is_ok() {
                     let slots = route.stage_slots(4);
@@ -1889,6 +1920,7 @@ mod tests {
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
+        assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_mesh_zip_stage"));
         assert!(names.contains(&"guided_mesh_zip_list"));
         assert!(!names.contains(&"guided_validate"));

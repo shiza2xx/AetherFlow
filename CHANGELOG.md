@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored the single-file portion of agent mesh submission: one designated project-local GLB into one empty manual slot, without approval.
+
 - Restored rejection of an exact active manual mesh candidate without removing it from version history or advancing the stage.
 
 - Restored version history and recovery of a former unapproved candidate within an active manual mesh slot.

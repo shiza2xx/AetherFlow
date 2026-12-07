@@ -1,0 +1,154 @@
+//! Assign one explicit project-local GLB to one empty active manual mesh slot.
+use super::{
+    R, Route, STEPS, Slot,
+    mesh_pair_return::{INBOX, MESH_PAIR_BYTES},
+    slot_for,
+    staged_return::{Scope, plain_basename},
+    valid_digest,
+};
+use crate::viewer_inspect::same_object;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub(crate) const MESH_SLOT_BYTES: u64 = MESH_PAIR_BYTES;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    slot: String,
+    relative_path: String,
+    expected_sha256: String,
+}
+
+fn mesh_path(path: &str) -> R<&Path> {
+    let relative = Path::new(path);
+    let prefix = "production-model-inbox/";
+    let name = path
+        .strip_prefix(prefix)
+        .and_then(plain_basename)
+        .ok_or("Use a relative path production-model-inbox/<filename>.glb in this project.")?;
+    if !name
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+    {
+        return Err("The selected slot input must be a self-contained GLB.".into());
+    }
+    Ok(relative)
+}
+
+fn check_target(route: &Route, slot: Slot) -> R<()> {
+    route.check_stage(slot)?;
+    if route.get(slot).is_some() {
+        return Err(
+            "The exact mesh slot already has a current model; no replacement was made.".into(),
+        );
+    }
+    if route.revision == u64::MAX || route.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
+        return Err("The selected mesh slot reached its immutable revision limit.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn mesh_slot_options(route: &Route, references: &[String]) -> Option<Value> {
+    if !matches!(route.completed, 4 | 6) || route.check_source(references).is_err() {
+        return None;
+    }
+    let slots = route.stage_slots(route.completed);
+    Some(json!({
+        "expectedSourceSha256s":references,
+        "eligibleSlots":slots.iter().copied().filter(|s|check_target(route,*s).is_ok())
+            .map(Slot::key).collect::<Vec<_>>(),
+        "rejectedSlots":slots.iter().copied().filter(|s|route.rejected_mesh(*s).is_some())
+            .map(Slot::key).collect::<Vec<_>>(),
+        "inbox":INBOX,
+        "relativePathExample":"production-model-inbox/model.glb",
+        "maxInputBytes":MESH_SLOT_BYTES,
+    }))
+}
+
+pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Value> {
+    let scope = Scope::new(
+        root,
+        session,
+        &req.project_id,
+        &req.character_id,
+        req.expected_revision,
+        &req.expected_source_sha256s,
+    )?;
+    let slot = slot_for(&req.slot).filter(|s| matches!(s,Slot::Mesh(..)))
+        .ok_or("Choose one exact manual mesh slot: mesh-head, mesh-body, segmented-head or segmented-body.")?;
+    if !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact GLB SHA-256.".into());
+    }
+    let member = mesh_path(&req.relative_path)?;
+    let route = scope.load()?;
+    check_target(&route, slot)?;
+    let file = scope.open_inbox(member)?;
+    let stamp = file.metadata().map_err(|_| "Cannot inspect inbox GLB.")?;
+    if stamp.len() == 0 || stamp.len() > MESH_SLOT_BYTES {
+        return Err("The selected GLB is empty or exceeds 192 MiB.".into());
+    }
+    let (artifact,bytes) = Route::prepare_ingest(
+        slot, member, file, Some(stamp.len()), Some(&req.expected_sha256),
+    ).map_err(|error| {
+        if error.contains("SHA-256") || error.contains("changed before decoding") {
+            "The selected inbox GLB SHA-256 or size does not match."
+        } else {
+            "The selected inbox file must be a readable self-contained GLB within production limits."
+        }
+    })?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_target(&route, slot)?;
+    let after = scope
+        .open_inbox(member)?
+        .metadata()
+        .map_err(|_| "Cannot recheck inbox GLB.")?;
+    if !same_object(&stamp, &after) {
+        return Err("The selected inbox GLB changed during verification.".into());
+    }
+    let next = route
+        .record_ingest_set(&scope.folder, &[(slot, &artifact, bytes.as_slice())])
+        .map_err(|_| "Could not publish that GLB into the selected mesh slot.")?;
+    Ok(json!({
+        "projectId":session, "characterId":req.character_id,
+        "revision":next.revision, "stage":STEPS[slot.phase()].0,
+        "slot":slot.key(), "artifact":artifact,
+        "byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,
+        "providerOriginVerified":false,"anatomicalRoleVerified":false,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_mesh_path_has_only_the_inbox_and_a_plain_glb_basename() {
+        assert_eq!(
+            mesh_path("production-model-inbox/My model.GLB").unwrap(),
+            Path::new("production-model-inbox/My model.GLB")
+        );
+        for bad in [
+            "model.glb",
+            "Production-model-inbox/model.glb",
+            "./production-model-inbox/model.glb",
+            "/production-model-inbox/model.glb",
+            "production-model-inbox//model.glb",
+            "production-model-inbox/sub/model.glb",
+            "production-model-inbox/../model.glb",
+            "production-model-inbox/..\\model.glb",
+            "production-model-inbox/model.fbx",
+            "production-model-inbox/model.glb:secret",
+            "production-model-inbox/model.glb ",
+            "production-model-inbox/https://example.test/model.glb",
+        ] {
+            assert!(mesh_path(bad).is_err(), "{bad}");
+        }
+    }
+}
