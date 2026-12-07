@@ -1057,14 +1057,14 @@ impl Studio {
             (Page::Tasks, "[✓]"),
             (Page::Unity, "[↗]"),
         ] {
-            let active = self.page == page
-                || (self.page == Page::Review
-                    && page
-                        == if self.in_character_scope() {
-                            Page::Characters
-                        } else {
-                            Page::Assets
-                        });
+            let review_parent = if self.in_character_scope() {
+                Page::Characters
+            } else if self.in_asset_scope() {
+                Page::Assets
+            } else {
+                Page::Dashboard
+            };
+            let active = self.page == page || (self.page == Page::Review && page == review_parent);
             out = out.child(
                 div()
                     .id(page.title())
@@ -1791,7 +1791,7 @@ impl Studio {
                     .px_2()
                     .justify_center()
                     .child(small(if self.is_demo {
-                        "DEMO GEOMETRY  /  no project loaded"
+                        "DEMO GEOMETRY  /  no GLB loaded"
                     } else if self.glb.is_some() {
                         match self.slot {
                             Some(Slot::Candidate) => {
