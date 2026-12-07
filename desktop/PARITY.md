@@ -278,6 +278,18 @@ MCP tools are claimed.
    or accounts. Keep Electron until parity is verified; do not silently
    migrate its database.
 
+### Codex review history
+
+The native review panel reopens the last 32 sent notes, visible responses
+(32 KiB max each), and outcome labels in the original project, character or
+asset card. Errors retain a plain outcome, not raw server diagnostics. Drafts,
+account data, thread IDs, tool logs and internal prompts are not written.
+History is local plain text, outside MCP and portable project backups. It is
+bound to the project location and card; moving/copying it is not supported.
+Reopening or reloading never starts a turn, replays a request, or resumes a
+server thread. A successful *new* job still stages a Candidate for manual review.
+A stale save, wrong scope, damaged record, or conflicting writer is refused.
+
 ## MCP inventory
 
 The Electron registry currently lists 124 names. “Native endpoint” means

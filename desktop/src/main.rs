@@ -12,6 +12,7 @@ mod assets_catalog;
 mod character_ui;
 mod characters;
 mod chat;
+mod chat_history;
 mod codex_bridge;
 mod gallery;
 mod gallery_ui;
@@ -1813,6 +1814,9 @@ impl Studio {
         ] {
             tabs = tabs.child(button(label, label, self.tab == tab, cx, move |s, cx| {
                 s.tab = tab;
+                if tab == Tab::Codex {
+                    s.ensure_chat_history();
+                }
                 cx.notify();
             }));
         }

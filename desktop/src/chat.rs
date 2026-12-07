@@ -1,10 +1,13 @@
 use crate::{
     LINE, MUTED, Studio, Tab, button,
+    chat_history::{History, Outcome, Scope},
     codex_bridge::{self as bridge, Backend, SessionEvent},
     glb, small, title,
     workspace::Slot,
 };
-use gpui::{Context, Div, FocusHandle, KeyDownEvent, MouseButton, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FocusHandle, KeyDownEvent, MouseButton, ScrollHandle, div, prelude::*, px, rgb,
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -20,7 +23,11 @@ pub struct Chat {
     backend: Backend,
     focus: FocusHandle,
     draft: String,
-    note: String,
+    history: History,
+    history_loaded: bool,
+    history_error: Option<String>,
+    scroll: ScrollHandle,
+    generation: u64,
     reply: String,
     status: Option<String>,
     probe: bool,
@@ -38,7 +45,11 @@ impl Chat {
             backend,
             focus: cx.focus_handle(),
             draft: String::new(),
-            note: String::new(),
+            history: History::default(),
+            history_loaded: false,
+            history_error: None,
+            scroll: ScrollHandle::new(),
+            generation: 0,
             reply: String::new(),
             status: None,
             probe: false,
@@ -52,7 +63,12 @@ impl Chat {
 
     pub fn clear_context(&mut self) {
         self.draft.clear();
-        self.note.clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.probe = false;
+        self.history = History::default();
+        self.history_loaded = false;
+        self.history_error = None;
+        self.scroll = ScrollHandle::new();
         self.reply.clear();
         self.status = None;
     }
@@ -62,6 +78,46 @@ impl Chat {
 }
 
 impl Studio {
+    fn chat_scope(&self) -> Result<Scope, String> {
+        let project = self
+            .catalog_root
+            .as_deref()
+            .ok_or("Open a project first.")?;
+        let root = self
+            .workspace
+            .as_deref()
+            .ok_or("Open a review workspace first.")?;
+        Scope::new(project, root)
+    }
+
+    pub fn ensure_chat_history(&mut self) {
+        if self.chat.history_loaded || self.chat.busy() {
+            return;
+        }
+        // A fresh standalone review/card may not have a directory yet.
+        if self.review_state.current.is_none()
+            && self.workspace.as_ref().is_some_and(|p| !p.exists())
+        {
+            return;
+        }
+        self.reload_chat_history();
+    }
+
+    fn reload_chat_history(&mut self) {
+        self.chat.history_loaded = true;
+        self.chat.history_error = None;
+        match self.chat_scope().and_then(|scope| scope.read()) {
+            Ok(history) => {
+                self.chat.history = history;
+                self.chat.scroll.scroll_to_bottom();
+            }
+            Err(e) => {
+                self.chat.history = History::default();
+                self.chat.history_error = Some(e);
+            }
+        }
+    }
+
     fn check_codex(&mut self, cx: &mut Context<Self>) {
         if self.chat.probe || self.chat.busy() {
             return;
@@ -70,12 +126,16 @@ impl Studio {
         self.chat.status = Some("Connecting without a model request…".into());
         cx.notify();
         let backend = self.chat.backend.clone();
+        let generation = self.chat.generation;
         let task = cx
             .background_executor()
             .spawn(async move { bridge::probe(&backend) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |studio, cx| {
+                if studio.chat.generation != generation {
+                    return;
+                }
                 studio.chat.probe = false;
                 studio.chat.status = Some(result.unwrap_or_else(|e| e));
                 cx.notify();
@@ -129,7 +189,28 @@ impl Studio {
             cx.notify();
             return;
         }
-        self.chat.note = note.clone();
+        self.ensure_chat_history();
+        if self.chat.history_error.is_some() {
+            return;
+        }
+        let mut started = self.chat.history.clone();
+        started.begin(note.clone(), self.chat.backend.offline());
+        let storage = self.chat_scope().and_then(|scope| {
+            let lease = scope.lease()?;
+            scope.save(&self.chat.history, &started, &lease)?;
+            Ok((scope, lease))
+        });
+        let (scope, lease) = match storage {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.chat.history_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.chat.history = started;
+        self.chat.draft.clear();
+        self.chat.scroll.scroll_to_bottom();
         self.chat.reply.clear();
         self.chat.status = Some(
             if self.chat.backend.offline() {
@@ -200,6 +281,7 @@ impl Studio {
                                 s.chat.status = Some("Saving the validated candidate…".into())
                             }
                         }
+                        s.chat.scroll.scroll_to_bottom();
                         cx.notify();
                     })
                     .is_err()
@@ -210,13 +292,25 @@ impl Studio {
             let result = worker.await;
             let _ = this.update(cx, |s, cx| {
                 s.chat.running = None;
+                let outcome = match &result {
+                    Ok(_) => Outcome::CandidateReady,
+                    Err(e) if e == "Cancelled. Current model unchanged." => Outcome::Cancelled,
+                    Err(_) => Outcome::Failed,
+                };
+                let mut finished = s.chat.history.clone();
+                finished.finish(&s.chat.reply, outcome);
+                if let Err(e) = scope.save(&s.chat.history, &finished, &lease) {
+                    s.chat.history_error = Some(e);
+                }
+                s.chat.history = finished;
+                s.chat.reply.clear();
+                s.chat.scroll.scroll_to_bottom();
                 match result {
                     Ok((state, candidate)) => {
                         s.review_state = state;
                         s.show_revision(Slot::Candidate, candidate, cx);
                         s.tab = Tab::Codex;
                         s.chat.status = Some("Candidate ready. Current unchanged.".into());
-                        s.chat.draft.clear();
                     }
                     Err(e) => s.chat.status = Some(e),
                 }
@@ -273,7 +367,9 @@ impl Studio {
                         } else if k.key == "enter" && !k.modifiers.shift {
                             s.start_codex(cx);
                         } else if k.key == "enter" {
-                            s.chat.draft.push('\n');
+                            if s.chat.draft.len() < crate::chat_history::MAX_NOTE {
+                                s.chat.draft.push('\n');
+                            }
                         } else if k.key == "backspace" {
                             s.chat.draft.pop();
                         } else if !ctrl && !k.modifiers.alt {
@@ -325,18 +421,34 @@ impl Studio {
             .child(title("Codex review"))
             .child(small(mode))
             .child(button("check-codex","Check connection",false,cx,|s,cx|s.check_codex(cx)))
+            .child(small("Saved here as plain text. Keep secrets out of notes. Old messages are not sent again."))
             .child(div().id("codex-transcript").flex().flex_col().gap_2().flex_1().min_h_0().overflow_y_scroll()
-                .children((!self.chat.note.is_empty()).then(||div().flex().flex_col().gap_1()
-                    .child(small("YOU"))
-                    .child(div().text_size(px(12.)).child(self.chat.note.clone()))))
-                .children((!self.chat.reply.is_empty()).then(||div().flex().flex_col().gap_1()
-                    .child(small(if self.chat.backend.offline(){"TEST SERVER"}else{"CODEX"}))
-                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(self.chat.reply.clone()))))
-                .children((self.chat.note.is_empty()).then(||small("One request per review job. Codex receives a copy; only you can accept a result."))))
+                .track_scroll(&self.chat.scroll)
+                .children(self.chat.history.turns().iter().enumerate().map(|(i, turn)| {
+                    let running = self.chat.busy() && i + 1 == self.chat.history.turns().len();
+                    let reply = if running { &self.chat.reply } else { &turn.reply };
+                    div().flex().flex_col().gap_1().flex_shrink_0().pb_2().border_b_1().border_color(rgb(LINE))
+                        .child(small("YOU"))
+                        .child(div().text_size(px(12.)).child(turn.note.clone()))
+                        .children((!reply.is_empty()).then(|| small(if turn.offline {"TEST SERVER"} else {"CODEX"})))
+                        .children((!reply.is_empty()).then(|| div().text_size(px(12.)).text_color(rgb(MUTED)).child(reply.clone())))
+                        .children((!running).then(|| small(turn.outcome.label())))
+                }))
+                .children(self.chat.history.turns().is_empty().then(||small("One request per review job. Codex receives a copy; only you can accept a result."))))
+            .children(self.chat.history_error.as_ref().map(|error| {
+                div().flex().flex_col().gap_1()
+                    .child(small(error.clone()))
+                    .child(button("reload-chat-history", "Reload history", false, cx, |s, cx| {
+                        if !s.chat.busy() {
+                            s.reload_chat_history();
+                            cx.notify();
+                        }
+                    }))
+            }))
             .children(self.chat.status.as_ref().map(|message|small(message.clone())))
             .children(open_candidate.then(||button("chat-open-candidate","Review candidate",false,cx,|s,cx|{
                 if s.slot==Some(Slot::Candidate) {s.tab=Tab::Review;cx.notify();} else{s.select(Slot::Candidate,cx);}
             })))
-            .children((!open_candidate||self.chat.busy()).then_some(bottom))
+            .children((self.chat.history_error.is_none() && (!open_candidate || self.chat.busy())).then_some(bottom))
     }
 }

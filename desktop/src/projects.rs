@@ -213,6 +213,13 @@ fn read_info(root: &Path) -> Result<Info> {
     Ok(info)
 }
 
+pub(crate) fn storage_id(root: &Path) -> Result<Option<String>> {
+    if checked(root, Path::new(PROJECT))?.is_none() {
+        return Ok(None);
+    }
+    read_info(root).map(|info| Some(info.id))
+}
+
 fn has_ancestor_marker(path: &Path, marker: &str) -> bool {
     let check = |p: &Path| {
         p.ancestors()
