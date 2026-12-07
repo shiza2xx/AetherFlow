@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored static Wavefront delivery from approved Stage 16: OBJ, MTL and referenced local textures, checked by Blender reimport.
+
 - Restored FBX delivery for approved skeletal clips, with independent Blender reimport checks of the clip set, duration, and sampled bone transforms.
 
 - Restored direct import of a downloaded ZIP in the native character-stage window. The user picks the target slot and, when needed, the GLB entry; no MCP or Tripo login is required.

@@ -335,7 +335,14 @@ content is refused rather than silently omitted. The separate JSON material
 reference contains exact GLB PBR map bytes for manual use because FBX nodes
 are not a full PBR interchange. SHA-256 evidence is included. Unity import
 was not tested.
-Final OBJ and legacy Blender write MCPs remain unported.
+After approval, **Export static OBJ + MTL** restores the Wavefront delivery
+outcome from the production screen. It exports the exact approved GLB geometry
+in rest position, with UVs, per-corner normals and the external image files
+referenced by MTL. A separate Blender process reopens the OBJ and checks
+triangle and material counts, bounds, UV/normal coverage and local map
+decoding. OBJ does not carry a rig, clips or the full GLB PBR material model.
+The legacy general-purpose managed `blender_export` MCP and other legacy
+Blender write MCPs remain unported; this UI command is not their equivalent.
 
 ## Native asset batch intake
 

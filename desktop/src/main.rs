@@ -152,6 +152,7 @@ enum PathAction {
     ProductionWeightsEvidence,
     ProductionFinalExport,
     ProductionFinalFbx,
+    ProductionFinalObj,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -915,6 +916,7 @@ impl Studio {
             PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::ProductionFinalExport => "Choose final package destination folder",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
+            PathAction::ProductionFinalObj => "Choose static OBJ package destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -967,7 +969,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1213,6 +1215,7 @@ impl Studio {
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
+            PathAction::ProductionFinalObj => self.production_final_obj(path, cx),
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
             PathAction::PropBatchExport => self.export_prop_batch(path, cx),

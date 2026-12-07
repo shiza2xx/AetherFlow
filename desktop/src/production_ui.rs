@@ -55,6 +55,7 @@ enum Job {
     PreviewFinal,
     ExportFinal(PathBuf),
     ExportFinalFbx(PathBuf),
+    ExportFinalObj(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
@@ -264,6 +265,8 @@ impl Studio {
                     Output::State(initial,format!("Final GLB, editable BLEND and audit saved: {}",p.display()))),
                 Job::ExportFinalFbx(path) => initial.export_final_fbx(&root,&path).map(|p|
                     Output::State(initial,format!("Verified FBX and PBR map reference saved: {}",p.display()))),
+                Job::ExportFinalObj(path) => initial.export_final_obj(&root,&path).map(|p|
+                    Output::State(initial,format!("Verified static OBJ and MTL saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -543,6 +546,10 @@ impl Studio {
     }
     pub fn production_final_fbx(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::ExportFinalFbx(path), cx);
+    }
+
+    pub fn production_final_obj(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.production_job(Job::ExportFinalObj(path), cx);
     }
 
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
@@ -1718,6 +1725,15 @@ impl Studio {
                     false,
                     cx,
                     |s, cx| s.show_path(PathAction::ProductionFinalFbx, cx),
+                )
+            }))
+            .children((ui.route.completed == 16).then(|| {
+                button(
+                    "export-final-obj",
+                    "Export static OBJ + MTL",
+                    false,
+                    cx,
+                    |s, cx| s.show_path(PathAction::ProductionFinalObj, cx),
                 )
             }));
         view = view.child(panel().p_3().gap_2()

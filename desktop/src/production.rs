@@ -16,6 +16,7 @@ pub const IMPLEMENTED: usize = 16;
 mod assembly;
 mod final_export;
 mod final_fbx;
+mod final_obj;
 mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
