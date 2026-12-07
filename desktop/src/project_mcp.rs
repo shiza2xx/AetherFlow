@@ -196,6 +196,28 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_view_batch_stage",
+            "Store 1–8 verified color/depth images from production-image-inbox in empty native views slots together. Read guided_workflow_get for the scope and slots. No replacement, approval or advance.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                        "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "views":{"type":"array","minItems":1,"maxItems":crate::production::VIEW_BATCH_ITEMS,"items":schema(
+                        json!({"slot":{"type":"string","maxLength":40},"fileName":{"type":"string","maxLength":160},
+                        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                        &["slot","fileName","expectedSha256"])}}),
+                &[
+                    "projectId",
+                    "characterId",
+                    "expectedRevision",
+                    "expectedSourceSha256s",
+                    "views",
+                ],
+            ),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -609,6 +631,11 @@ impl Scope {
                 .map_err(|_| "Invalid color view staging arguments.")?;
             return crate::production::stage_color_view(&self.root, &self.id, request);
         }
+        if name == "guided_view_batch_stage" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid view batch staging arguments.")?;
+            return crate::production::stage_views(&self.root, &self.id, request);
+        }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -724,6 +751,14 @@ impl Scope {
                     }))
                 });
                 if route.completed == 1 && route.check_source(&references).is_ok() {
+                    out["viewBatchReturn"] = json!({
+                        "expectedSourceSha256s":references,
+                        "emptySlots": route.stage_slots(1).into_iter()
+                            .filter(|s| route.get(*s).is_none())
+                            .map(|s| s.key()).collect::<Vec<_>>(),
+                        "maxItems":crate::production::VIEW_BATCH_ITEMS,
+                        "maxInputBytes":crate::production::VIEW_BATCH_BYTES,
+                    });
                     out["colorViewReturn"] = json!({
                         "expectedSourceSha256s":references,
                         "emptySlots": route.stage_slots(1).into_iter()
@@ -1752,6 +1787,7 @@ mod tests {
         assert!(!names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_rig_return_verify"));
         assert!(names.contains(&"guided_color_view_stage"));
+        assert!(names.contains(&"guided_view_batch_stage"));
         assert!(!names.contains(&"guided_validate"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));

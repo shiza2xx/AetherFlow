@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added atomic MCP staging for up to eight color/depth references in the active views stage. An invalid batch never publishes part of its slot list.
+
 - Added scoped MCP staging of one checksum-verified PNG, JPEG or WebP in an empty native color view slot. The command does not overwrite a view, approve a result, or advance production.
 
 - Added read-only MCP verification for the active returned-rig audit and its linked handoff receipt, FBX and restored BLEND. Valid historical audits cannot stand in for the current candidate.

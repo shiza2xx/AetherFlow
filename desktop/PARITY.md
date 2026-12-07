@@ -96,6 +96,20 @@ which stays usable until its replacement has passed the acceptance scenarios.
   artifact ID. Inbox files stay in place and are not backed up. After a
   lost response, inspect the saved route; a stale revision or an occupied
   slot is refused even for the same bytes.
+- **Stage a color/depth view batch:** the same active `views` route
+  exposes the ordered source digests, empty color/depth slots and
+  limits under `viewBatchReturn`. Call
+  `guided_view_batch_stage(projectId, characterId, expectedRevision,
+  expectedSourceSha256s, views)`, where each item contains exactly
+  `slot`, `fileName`, and `expectedSha256`. All 1–8 inputs must pass
+  the existing per-file rules and a 64 MiB total encoded-byte limit.
+  Depth uses the native non-flat grayscale check, not an assessment of
+  geometric accuracy. Only one decoded image is held at a time; the
+  original encoded bytes are retained until commit. Unique empty targets
+  publish as one route revision; any validation failure leaves the route
+  and objects unchanged. Interrupted disk I/O may leave unbound
+  content-addressed blobs, not partial slot assignments. No replacement,
+  acceptance, stage advancement, or legacy asset registry is involved.
 - **Verify a saved Rig handoff:** use `guided_workflow_get(id)` for the
   current route `revision` and recorded `savedRigHandoff.receiptSha256`. Call
   `guided_rig_handoff_verify(projectId, characterId, expectedRevision,
@@ -525,7 +539,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 36
+count as ports of old tool names. The native project endpoint lists 37
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -614,7 +628,7 @@ Review endpoint is not included in that count.
 | `guided_candidate_restore` | Not yet |
 | `guided_handoff_inspect` | Limited native equivalent `guided_rig_handoff_verify`; local managed Rig receipt and FBX only, not Electron delivery paths or other stage packages |
 | `guided_handoff_export_directory` | Not yet |
-| `guided_output_batch_submit` | Not yet |
+| `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: one locally staged color/depth batch in the active `views` stage; no legacy artifact IDs or replay |
 | `guided_manual_image_prompts_save` | Not yet |
 | `guided_handoff_prepare` | Not yet |
 | `guided_source_add` | Not yet |

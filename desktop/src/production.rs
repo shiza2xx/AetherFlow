@@ -20,7 +20,7 @@ mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod view_return;
-pub(crate) use view_return::stage_color_view;
+pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
 mod weights;
 pub use assembly::FitTransform;
 mod groups;
@@ -531,7 +531,7 @@ impl Route {
     }
     pub fn ingest(&self, dir: &Path, slot: Slot, path: &Path) -> R<Self> {
         self.check_stage(slot)?;
-        let (a, bytes) = Self::prepare_ingest(slot, path, marked(path)?)?;
+        let (a, bytes) = Self::prepare_ingest(slot, path, marked(path)?, None)?;
         let _lock = self.guard(dir)?;
         self.record_ingest(dir, slot, a, &bytes)
     }
@@ -540,11 +540,15 @@ impl Route {
         slot: Slot,
         path: &Path,
         mut file: File,
+        expected_size: Option<u64>,
     ) -> R<(Artifact, std::sync::Arc<Vec<u8>>)> {
         let limit = if slot.model() { MAX_MODEL } else { MAX_IMAGE };
         let size = file.metadata().map_err(err)?.len();
         if size == 0 || size > limit {
             return Err("Production input is empty or too large.".into());
+        }
+        if expected_size.is_some_and(|expected| size != expected) {
+            return Err("Production input changed before decoding.".into());
         }
         let original: String = path
             .file_name()
@@ -579,9 +583,9 @@ impl Route {
             let n = scene.triangles;
             (scene.bytes, "glb", Some(n))
         } else {
-            let mut raw = Vec::new();
+            let mut raw = Vec::with_capacity((size + 1) as usize);
             Read::by_ref(&mut file)
-                .take(limit + 1)
+                .take(size + 1)
                 .read_to_end(&mut raw)
                 .map_err(err)?;
             if raw.len() as u64 != size {
@@ -636,23 +640,40 @@ impl Route {
     // Only called while holding this route's guard. The UI can keep its
     // normal revision behavior; stricter callers set their own slot policy.
     fn record_ingest(&self, dir: &Path, slot: Slot, a: Artifact, bytes: &[u8]) -> R<Self> {
+        self.record_ingest_set(dir, &[(slot, &a, bytes)])
+    }
+
+    // One publication for the index, after every input and the complete
+    // prospective route have passed validation, while holding the route lock.
+    fn record_ingest_set(&self, dir: &Path, inputs: &[(Slot, &Artifact, &[u8])]) -> R<Self> {
         let mut next = self.clone();
-        if next.get(slot).is_some_and(|v| v.sha256 == a.sha256) {
-            return Ok(next);
+        let mut writes = Vec::new();
+        for &(slot, a, bytes) in inputs {
+            if next.get(slot).is_some_and(|v| v.sha256 == a.sha256) {
+                continue;
+            }
+            let versions = next.items.entry(slot.key()).or_default();
+            if versions.len() >= 8 {
+                return Err("This slot already has eight immutable revisions.".into());
+            }
+            versions.push(a.clone());
+            if matches!(slot, Slot::Return(_)) {
+                next.invalidate_assembly();
+            }
+            writes.push((a, bytes));
         }
-        let versions = next.items.entry(slot.key()).or_default();
-        if versions.len() >= 8 {
-            return Err("This slot already has eight immutable revisions.".into());
+        if writes.is_empty() {
+            return Ok(next);
         }
         if next.revision == u64::MAX {
             return Err("Production revision limit reached.".into());
         }
-        versions.push(a.clone());
-        if matches!(slot, Slot::Return(_)) {
-            next.invalidate_assembly();
-        }
         next.validate()?;
-        store_bytes(dir, &a, bytes)?;
+        for (a, bytes) in writes {
+            store_bytes(dir, a, bytes)?;
+        }
+        // Interrupted I/O can leave unbound content objects, but never a
+        // partially published batch. Do not remove any content addresses.
         next.save(dir)?;
         Ok(next)
     }
