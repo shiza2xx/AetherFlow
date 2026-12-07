@@ -84,6 +84,21 @@ clip names. Detail lists are capped at 32 entries with total counts.
 It does not inspect the live camera or playback state, validate clip
 playability, act on the scene, or accept a local filename.
 
+### Add references to an existing Gallery concept over MCP
+
+First create the concept in **Gallery**. Copy local reference images into
+`gallery-inbox` under the project, then get the concept's ID and revision
+via `reference_list`. Call `gallery_import` with `projectId`, `conceptId`,
+`expectedRevision` and `files`, e.g. `["front.png","side.webp"]`.
+It accepts 1–64 staged PNG, JPEG, WebP or GIF files by basename, copies
+the exact original bytes, generates previews, and deduplicates by SHA-256
+within the concept. A changed revision is refused; reread it before
+retrying. A duplicate-only request leaves the revision unchanged.
+Use **Reload** in Gallery to show newly imported images. Backup includes
+the accepted files and previews, not the staging inbox. This does not
+create concepts, start production, or import arbitrary paths like the
+legacy endpoint.
+
 ### Unity draft tools
 
 1. Call `task_list` to get any Planner IDs you intend to link, then use

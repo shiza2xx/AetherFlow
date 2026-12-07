@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped Gallery MCP intake for manually staged image originals and preview generation, with exact deduplication and a required current concept revision.
+
 - Added read-only MCP inspection of an exact stored card GLB: geometry, bounds, materials, joints and declared clips, without changing review slots or the live viewer.
 
 - Added scoped Unity Activity draft creation and atomic before/after PNG/MP4 attachment via MCP. Drafts retain Planner links and are not recorded or exported automatically.

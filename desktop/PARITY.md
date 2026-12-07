@@ -375,7 +375,7 @@ count as ports of old tool names.
 | `plan_start` | Not yet |
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
-| `gallery_import` | Not yet |
+| `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
 | `guided_workflow_get` | Native endpoint: first fifteen guided stages |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |

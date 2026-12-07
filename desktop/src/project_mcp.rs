@@ -172,6 +172,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "gallery_import",
+            "Append images to an existing active Gallery concept. Files must be manually staged in this project's gallery-inbox. Use reference_list for the latest revision. No character or asset is created.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"conceptId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":1},
+                    "files":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","maxLength":160}}}),
+                &["projectId", "conceptId", "expectedRevision", "files"],
+            ),
+        ),
+        tool(
             "reference_list",
             "List native Gallery concepts in this project.",
             true,
@@ -502,6 +513,32 @@ impl Scope {
                     .map(record)
                     .collect::<R<Vec<_>>>()?;
                 return Ok(json!(cards));
+            }
+            "gallery_import" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                let id = required(args, "conceptId")?;
+                let expected =
+                    int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?;
+                let files: Vec<String> =
+                    serde_json::from_value(args.get("files").cloned().ok_or("files is required.")?)
+                        .map_err(|_| "Provide an array of staged file names.")?;
+                if files.is_empty() || files.len() > 64 {
+                    return Err("Select between 1 and 64 staged images.".into());
+                }
+                let gallery = crate::gallery::Gallery::open(&self.root)?;
+                let before = gallery
+                    .get(id)
+                    .ok_or("Reference concept was not found in this project.")?
+                    .images
+                    .len();
+                let (saved, id) = gallery.import_staged(&self.root, id, expected, &files)?;
+                let concept = saved.get(&id).ok_or("Saved Gallery concept is missing.")?;
+                return Ok(
+                    json!({"concept":concept,"added":concept.images.len()-before,
+                    "duplicates":files.len()-(concept.images.len()-before)}),
+                );
             }
             "reference_list" | "reference_update" => {
                 let gallery = crate::gallery::Gallery::open(&self.root)?;
@@ -1313,6 +1350,7 @@ mod tests {
         assert!(names.contains(&"unity_report_create"));
         assert!(names.contains(&"unity_report_attach"));
         assert!(names.contains(&"viewer_inspect"));
+        assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
         assert_eq!(replies[2]["result"]["isError"], true);

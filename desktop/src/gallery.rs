@@ -339,18 +339,80 @@ impl Gallery {
         name: Option<&str>,
         description: Option<&str>,
     ) -> Result<(Self, String), String> {
+        self.import_images(root, id, paths, name, description, |path| {
+            input_metadata(path)?;
+            File::open(path).map_err(|e| format!("Cannot read Gallery image: {e}"))
+        })
+    }
+
+    /// The caller must explicitly target an active concept and its latest revision.
+    /// Input is restricted to regular files staged under a project's inbox.
+    pub fn import_staged(
+        &self,
+        root: &Path,
+        id: &str,
+        expected: u64,
+        names: &[String],
+    ) -> Result<(Self, String), String> {
+        let c = self
+            .get(id)
+            .ok_or("Reference concept was not found in this project.")?;
+        if c.archived || c.revision != expected {
+            return Err(
+                "Gallery concept is archived or its revision changed. Reload before importing."
+                    .into(),
+            );
+        }
+        let paths = names
+            .iter()
+            .map(|name| {
+                if !visible(name, 160)
+                    || name.contains(['/', '\\', ':'])
+                    || name.ends_with(['.', ' '])
+                    || !matches!(
+                        Path::new(name).components().next(),
+                        Some(std::path::Component::Normal(_))
+                    )
+                {
+                    return Err("Use a plain file name from this project's gallery-inbox.".into());
+                }
+                Ok(Path::new("gallery-inbox").join(name))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.import_images(root, Some(id), &paths, None, None, |path| {
+            crate::projects::open_regular_member(root, path)
+        })
+    }
+
+    fn import_images(
+        &self,
+        root: &Path,
+        id: Option<&str>,
+        paths: &[PathBuf],
+        name: Option<&str>,
+        description: Option<&str>,
+        open: impl Fn(&Path) -> Result<File, String>,
+    ) -> Result<(Self, String), String> {
         if paths.is_empty() || paths.len() > BATCH {
             return Err("Select between 1 and 64 local images.".into());
         }
         let mut total = 0u64;
+        let mut inputs = Vec::with_capacity(paths.len());
         for path in paths {
-            let file = input_metadata(path)?;
+            let file = open(path)?;
+            let info = file
+                .metadata()
+                .map_err(|e| format!("Cannot read Gallery image metadata: {e}"))?;
+            if !info.is_file() || info.len() == 0 || info.len() > MAX_IMAGE {
+                return Err("Gallery accepts regular, nonempty images up to 128 MiB.".into());
+            }
             total = total
-                .checked_add(file.len())
+                .checked_add(info.len())
                 .ok_or("Image import is too large.")?;
             if total > MAX_GROUP {
                 return Err("Gallery batch exceeds 512 MiB.".into());
             }
+            inputs.push((path, file, info.len()));
         }
         if name.is_some_and(|s| !visible(s, 240)) || description.is_some_and(|s| !description_ok(s))
         {
@@ -387,8 +449,8 @@ impl Gallery {
         let media = media_directory(&root, true)?;
         let mut staged = Vec::new();
         let mut accepted_bytes = 0u64;
-        for path in paths {
-            let (image, bytes, preview) = read_image(path)?;
+        for (path, file, length) in inputs {
+            let (image, bytes, preview) = read_image(path, file, length)?;
             accepted_bytes = accepted_bytes
                 .checked_add(bytes.len() as u64)
                 .ok_or("Image import is too large.")?;
@@ -415,11 +477,23 @@ impl Gallery {
                 .checked_add(1)
                 .ok_or("Gallery revision limit reached.")?;
         }
-        for file in staged {
-            file.publish()?;
+        let mut created = Vec::new();
+        let result = (|| {
+            for file in staged {
+                if let Some(path) = file.publish()? {
+                    created.push(path);
+                }
+            }
+            sync_folder(&media);
+            next.write(&root)
+        })();
+        if result.is_err() {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            sync_folder(&media);
         }
-        sync_folder(&media);
-        next.write(&root)?;
+        result?;
         Ok((next, id))
     }
 
@@ -536,14 +610,13 @@ fn input_metadata(path: &Path) -> Result<fs::Metadata, String> {
     Ok(m)
 }
 
-fn read_image(path: &Path) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
-    input_metadata(path)?;
+fn read_image(path: &Path, file: File, length: u64) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_IMAGE + 1).read_to_end(&mut bytes))
+    file.take(length + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Cannot read Gallery image: {e}"))?;
-    if bytes.len() as u64 > MAX_IMAGE {
-        return Err("Gallery image is bigger than 128 MiB.".into());
+    if bytes.len() as u64 != length {
+        return Err("Gallery image changed during import.".into());
     }
     let format = image::guess_format(&bytes).map_err(|e| format!("Unrecognized image: {e}"))?;
     let extension = match format {
@@ -612,11 +685,12 @@ struct Staged {
 }
 
 impl Staged {
-    fn publish(self) -> Result<(), String> {
+    fn publish(self) -> Result<Option<PathBuf>, String> {
         match self.file.persist_noclobber(&self.path) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(Some(self.path)),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                check_existing(&self.path, self.expected.as_deref())
+                check_existing(&self.path, self.expected.as_deref())?;
+                Ok(None)
             }
             Err(e) => Err(format!("Cannot publish Gallery image: {}", e.error)),
         }
