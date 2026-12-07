@@ -334,7 +334,7 @@ count as ports of old tool names.
 | `checkpoint_restore` | Not yet |
 | `export_create` | Not yet |
 | `export_recreate` | Not yet |
-| `viewer_inspect` | Not yet |
+| `viewer_inspect` | Native saved card GLB inspection; not legacy live viewer state or command results |
 | `viewer_set_view` | Not yet |
 | `viewer_select_part` | Not yet |
 | `viewer_play_animation` | Not yet |

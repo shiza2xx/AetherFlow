@@ -36,6 +36,7 @@ mod raster;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
+mod viewer_inspect;
 mod workbench;
 mod workbench_marks;
 mod workbench_packet;

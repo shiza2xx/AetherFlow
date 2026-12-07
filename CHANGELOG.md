@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added read-only MCP inspection of an exact stored card GLB: geometry, bounds, materials, joints and declared clips, without changing review slots or the live viewer.
+
 - Added scoped Unity Activity draft creation and atomic before/after PNG/MP4 attachment via MCP. Drafts retain Planner links and are not recorded or exported automatically.
 
 - Persisted visible Codex review history locally per project and card. Reopening does not call Codex, replay notes, or resume a server session. Malformed or stale history is not overwritten.

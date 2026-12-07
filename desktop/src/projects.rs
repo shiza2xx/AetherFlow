@@ -140,6 +140,104 @@ pub(crate) fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
     Err("Empty project path.".into())
 }
 
+/// Open a regular project member for read-only inspection. The kernel anchors
+/// each directory component on Unix; Windows checks the opened handle path.
+pub(crate) fn open_regular_member(root: &Path, path: &Path) -> Result<File> {
+    if !rel(path) {
+        return Err("Invalid relative project file.".into());
+    }
+    let file = open_member(root, path)?;
+    let meta = file.metadata().map_err(err)?;
+    if !ordinary(&meta) || !meta.is_file() {
+        return Err("Project member is not a regular file.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("Project member must be a regular copy, not a hard link.".into());
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_member(root: &Path, path: &Path) -> Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        },
+    };
+    let mut parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)
+        .map_err(err)?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let c = CString::new(part.as_os_str().as_bytes()).map_err(err)?;
+        let flags = if parts.peek().is_some() {
+            libc::O_DIRECTORY
+        } else {
+            libc::O_NONBLOCK
+        };
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | flags,
+            )
+        };
+        if fd < 0 {
+            return Err("Project member is unavailable or unsafe.".into());
+        }
+        parent = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(parent)
+}
+
+#[cfg(windows)]
+fn open_member(root: &Path, path: &Path) -> Result<File> {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    if !checked(root, path)?.is_some_and(|m| m.is_file()) {
+        return Err("Project member is unavailable or unsafe.".into());
+    }
+    let requested = root.join(path);
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(&requested)
+        .map_err(err)?; // FILE_FLAG_OPEN_REPARSE_POINT
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: std::os::windows::io::RawHandle,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            f.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err("Cannot verify the opened project file.".into());
+    }
+    let actual = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
+    if actual != requested {
+        return Err("Opened project file differs from the requested member.".into());
+    }
+    Ok(f)
+}
+
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let m = fs::symlink_metadata(path).map_err(err)?;
     if !ordinary(&m) || !m.is_file() || m.len() > INDEX_BYTES {

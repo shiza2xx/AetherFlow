@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const INDEX: &str = "assets.json";
+pub(crate) const INDEX: &str = "assets.json";
 const MAX_INDEX: u64 = 512 * 1024;
 const MAX_ENTRIES: usize = 200;
 pub const MAX_BATCH: usize = 16;
@@ -142,6 +142,10 @@ impl Catalog {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Cannot open asset catalog: {e}")),
         };
+        Self::from_stream(file)
+    }
+
+    pub(crate) fn from_stream(file: impl Read) -> Result<Self, String> {
         let mut bytes = Vec::new();
         file.take(MAX_INDEX + 1)
             .read_to_end(&mut bytes)

@@ -130,6 +130,23 @@ pub fn load_stream(
     stream: File,
     reuse: Option<&Scene>,
 ) -> Result<Scene, String> {
+    load_checked_stream(source, stream, reuse, None)
+}
+
+pub(crate) fn load_verified_stream(
+    source: std::path::PathBuf,
+    stream: File,
+    sha256: &str,
+) -> Result<Scene, String> {
+    load_checked_stream(source, stream, None, Some(sha256))
+}
+
+fn load_checked_stream(
+    source: std::path::PathBuf,
+    stream: File,
+    reuse: Option<&Scene>,
+    expected: Option<&str>,
+) -> Result<Scene, String> {
     let m = stream
         .metadata()
         .map_err(|e| format!("Cannot inspect GLB: {e}"))?;
@@ -143,6 +160,9 @@ pub fn load_stream(
         .map_err(|e| format!("Cannot read GLB: {e}"))?;
     if bytes.len() as u64 > MAX_FILE {
         return Err("GLB exceeded the file size limit.".into());
+    }
+    if expected.is_some_and(|sha256| format!("{:x}", Sha256::digest(&bytes)) != sha256) {
+        return Err("Stored GLB does not match the requested revision SHA-256.".into());
     }
     std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse))
         .map_err(|_| "Invalid GLB data.".to_string())?

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const INDEX: &str = "review.json";
+pub(crate) const INDEX: &str = "review.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
@@ -66,7 +66,7 @@ impl Slot {
             Self::Previous => "previous",
         }
     }
-    fn parse(t: &str) -> Option<Self> {
+    pub(crate) fn parse(t: &str) -> Option<Self> {
         match t {
             "current" => Some(Self::Current),
             "candidate" => Some(Self::Candidate),
@@ -136,6 +136,10 @@ impl Review {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Cannot open review workspace: {e}")),
         };
+        Self::from_stream(file)
+    }
+
+    pub(crate) fn from_stream(file: impl Read) -> Result<Self, String> {
         let mut bytes = Vec::new();
         file.take(32 * 1024 + 1)
             .read_to_end(&mut bytes)

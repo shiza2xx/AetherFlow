@@ -71,6 +71,19 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - [Parity ledger](PARITY.md) records the legacy MCP inventory and what still
   needs a native implementation. Advertised tools are not fabricated stubs.
 
+### Inspect a saved model over MCP
+
+Use `project_get_context` for `projectId` and character card IDs; find the
+requested slot and digest in `guided_workflow_get.reviewSlots` (character)
+or `asset_get.review` (asset). Then call `viewer_inspect` with `projectId`,
+the card `id`, `slot` (`current`, `candidate`, or `previous`) and
+`expectedSha256`. It reads only the stored GLB bound to that slot, verifies
+the digest, and reports triangle/vertex counts, scene bounds in meters,
+primitive parts, materials, embedded images, joint count, and declared
+clip names. Detail lists are capped at 32 entries with total counts.
+It does not inspect the live camera or playback state, validate clip
+playability, act on the scene, or accept a local filename.
+
 ### Unity draft tools
 
 1. Call `task_list` to get any Planner IDs you intend to link, then use

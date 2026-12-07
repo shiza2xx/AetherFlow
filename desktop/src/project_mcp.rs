@@ -92,6 +92,17 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"id":{"type":"string"}}), &["id"]),
         ),
         tool(
+            "viewer_inspect",
+            "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "slot":{"enum":["current","candidate","previous"]},
+                "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId", "id", "slot", "expectedSha256"],
+            ),
+        ),
+        tool(
             "plan_list",
             "List plans in the scoped project.",
             true,
@@ -391,6 +402,20 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "viewer_inspect" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                let slot = crate::workspace::Slot::parse(required(args, "slot")?)
+                    .ok_or("Choose current, candidate, or previous.")?;
+                return crate::viewer_inspect::inspect(
+                    &self.root,
+                    &self.id,
+                    required(args, "id")?,
+                    slot,
+                    required(args, "expectedSha256")?,
+                );
+            }
             "guided_workflow_get" | "guided_next_actions_get" => {
                 let catalog = characters::Catalog::open(&self.root)?;
                 let ch = catalog
@@ -443,6 +468,10 @@ impl Scope {
                         json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))
                         .collect::<Vec<_>>());
                     out["fileVersions"] = as_json(&route.items)?;
+                    out["reviewSlots"] = as_json(crate::viewer_inspect::review(
+                        &self.root,
+                        &ch.path(&self.root),
+                    )?)?;
                     out["textureGroups"] = json!(route.group_run().map(|r|r.groups.iter().enumerate()
                         .map(|(i,g)|json!({"index":i,"id":g.id,"name":g.name,"source":g.source,"components":g.components,
                             "slots":[crate::production::Slot::Texture(i as u8,crate::production::Face::Front).key(),
@@ -1283,6 +1312,7 @@ mod tests {
         assert!(names.contains(&"unity_report_publish"));
         assert!(names.contains(&"unity_report_create"));
         assert!(names.contains(&"unity_report_attach"));
+        assert!(names.contains(&"viewer_inspect"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
         assert_eq!(replies[2]["result"]["isError"], true);

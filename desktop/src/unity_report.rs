@@ -1484,79 +1484,6 @@ fn inbox_basename(name: &str, role: Role) -> Result<&Path> {
     Ok(path)
 }
 
-#[cfg(unix)]
-fn open_inbox(root: &Path, name: &Path) -> Result<File> {
-    use std::{
-        ffi::CString,
-        os::{
-            fd::{AsRawFd, FromRawFd},
-            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-        },
-    };
-    fn child(parent: &File, name: &Path, flags: i32) -> Result<File> {
-        let c = CString::new(name.as_os_str().as_bytes()).map_err(err)?;
-        // Both components are fixed or a validated basename. Never follow a symlink.
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | flags,
-            )
-        };
-        if fd < 0 {
-            return Err("Evidence inbox or file is unavailable or unsafe.".into());
-        }
-        Ok(unsafe { File::from_raw_fd(fd) })
-    }
-    let parent = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root)
-        .map_err(err)?;
-    let inbox = child(&parent, Path::new(INBOX), libc::O_DIRECTORY)?;
-    child(&inbox, name, libc::O_NONBLOCK)
-}
-
-#[cfg(windows)]
-fn open_inbox(root: &Path, name: &Path) -> Result<File> {
-    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
-    let inbox = root.join(INBOX);
-    safe_dir(&inbox)?;
-    let requested = inbox.join(name);
-    // Inspect the opened handle before reading, even if a directory was swapped.
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0020_0000)
-        .open(&requested)
-        .map_err(err)?; // FILE_FLAG_OPEN_REPARSE_POINT
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFinalPathNameByHandleW(
-            file: std::os::windows::io::RawHandle,
-            path: *mut u16,
-            len: u32,
-            flags: u32,
-        ) -> u32;
-    }
-    let mut buffer = vec![0u16; 32768];
-    let len = unsafe {
-        GetFinalPathNameByHandleW(
-            f.as_raw_handle(),
-            buffer.as_mut_ptr(),
-            buffer.len() as u32,
-            0,
-        )
-    } as usize;
-    if len == 0 || len >= buffer.len() {
-        return Err("Cannot verify the opened evidence file.".into());
-    }
-    let actual = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
-    if actual.parent() != Some(&inbox) || requested.canonicalize().ok().as_ref() != Some(&actual) {
-        return Err("Evidence must be a regular file in this project's inbox.".into());
-    }
-    Ok(f)
-}
-
 pub fn attach_mcp_draft(root: &Path, request: DraftAttachment) -> Result<Receipt> {
     let id = native_project_id(root)?;
     if request
@@ -1601,16 +1528,9 @@ pub fn attach_mcp_draft(root: &Path, request: DraftAttachment) -> Result<Receipt
     let mut artifacts = Vec::new();
     for (role, name) in request.evidence {
         let name = inbox_basename(&name, role)?;
-        let file = open_inbox(root, name)?;
+        let file = crate::projects::open_regular_member(root, &Path::new(INBOX).join(name))?;
         let metadata = file.metadata().map_err(err)?;
         let max = if role.video() { MAX_VIDEO } else { MAX_IMAGE };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 {
-                return Err("Stage a regular copy, not a hard link.".into());
-            }
-        }
         if !is_plain(&metadata)
             || !metadata.is_file()
             || metadata.len() == 0
