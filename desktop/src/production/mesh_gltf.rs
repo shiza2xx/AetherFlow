@@ -17,10 +17,10 @@ const MAX_EXTERNAL_TEXELS: u64 = 224_000_000;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GltfInput {
-    slot: String,
-    version: usize,
+    pub(super) slot: String,
+    pub(super) version: usize,
     model_sha256: String,
-    originals: Vec<Artifact>,
+    pub(super) originals: Vec<Artifact>,
 }
 
 fn uri_path(uri: &str) -> R<String> {

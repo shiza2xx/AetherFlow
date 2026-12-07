@@ -14,10 +14,10 @@ const SCRIPT: &str = "mesh_obj.py";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ObjInput {
-    slot: String,
-    version: usize,
+    pub(super) slot: String,
+    pub(super) version: usize,
     model_sha256: String,
-    originals: Vec<Artifact>,
+    pub(super) originals: Vec<Artifact>,
 }
 
 pub(super) fn relative(value: &str) -> R<String> {

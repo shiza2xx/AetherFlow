@@ -137,6 +137,13 @@ which stays usable until its replacement has passed the acceptance scenarios.
   not necessarily render every optional material extension. This path does
   not cover data URIs, compressed/unsupported extensions, or glTF inside ZIP.
   It never follows remote or escaping paths, and stage approval remains manual.
+- **Recover a prior manual mesh-slot version:** choose **Versions** on an
+  active head/body row in Receive head and body or Review segmented models.
+  Use an older version to make it the current, unapproved candidate without
+  reimporting it. Linked FBX/OBJ/glTF originals and GLB are checked and retained
+  without copying model bytes; the chosen history entry is recorded. Reopening
+  a prior stage still invalidates later versions outside the active lineage.
+  The same eight-revision limit applies. This is separate from Review Archive.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
   **Import** on the exact head or body row, or drop one file on that row.

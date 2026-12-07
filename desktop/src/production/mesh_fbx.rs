@@ -9,8 +9,8 @@ const LIMIT: u64 = 192 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FbxInput {
-    slot: String,
-    version: usize,
+    pub(super) slot: String,
+    pub(super) version: usize,
     model_sha256: String,
     pub(super) source: Artifact,
 }

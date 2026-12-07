@@ -2,7 +2,7 @@ use crate::{
     LINE, Page, PathAction, Studio, button, glb,
     model_surface::ModelSurface,
     panel,
-    production::{self, Route, Slot, UserMeshZip},
+    production::{self, MeshHistory, Route, Slot, UserMeshZip},
     raster, small, title,
 };
 use gpui::{
@@ -28,6 +28,7 @@ pub struct ProductionUi {
     overview: usize,
     note: Option<String>,
     pub(crate) zip: Option<Arc<UserMeshZip>>,
+    pub(crate) mesh_history: Option<MeshHistory>,
 }
 
 enum Job {
@@ -37,6 +38,7 @@ enum Job {
     IngestMeshGltf(Slot, PathBuf),
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
+    RestoreMeshVersion(MeshHistory, usize, String),
     Handoff(PathBuf),
     Inventory,
     GroupAssignment(PathBuf),
@@ -110,6 +112,7 @@ impl Studio {
             self.production_ui.final_view = false;
             self.production_ui.confirm = false;
             self.production_ui.zip = None;
+            self.production_ui.mesh_history = None;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
@@ -151,6 +154,7 @@ impl Studio {
             .zip(self.catalog.selected())
             .map(|(p, ch)| (p.root.clone(), p.info.id.clone(), ch.id.clone()));
         self.production_ui.zip = None;
+        self.production_ui.mesh_history = None;
         let root = scope.clone();
         let initial = if from_card {
             Route::open(&scope)
@@ -168,6 +172,11 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
+                Job::RestoreMeshVersion(history, index, hash) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let r = production::restore_mesh_revision(project, pid, cid, &source, &history, index, &hash)?;
+                    Ok(Output::State(r, format!("Version {} restored to {}. Review it before confirming the stage.", index + 1, history.slot.key())))
+                }
                 Job::Ingest(slot, path) => initial.ingest(&root, slot, &path).map(|s| {
                     Output::State(s, format!("Saved {} as an immutable version.", slot.key()))
                 }),
@@ -627,8 +636,32 @@ impl Studio {
         self.production_ui.weights_view = false;
         self.production_ui.final_view = false;
         self.production_ui.zip = None;
+        self.production_ui.mesh_history = None;
         self.production_ui.confirm = false;
         self.entry = None;
+        cx.notify();
+    }
+
+    fn production_mesh_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        if self.page != Page::Production
+            || self.import_busy
+            || self.chat.busy()
+            || self.production_ui.chosen != slot.phase()
+            || self.production_ui.route.mesh_history(slot).next().is_none()
+        {
+            return;
+        }
+        let Some((project, card)) = self.project.as_ref().zip(self.catalog.selected()) else {
+            return;
+        };
+        self.production_ui.zip = None;
+        self.production_ui.confirm = false;
+        self.production_ui.mesh_history = Some(MeshHistory {
+            project: project.info.id.clone(),
+            character: card.id.clone(),
+            revision: self.production_ui.route.revision,
+            slot,
+        });
         cx.notify();
     }
 
@@ -842,6 +875,15 @@ impl Studio {
                             move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
                         ));
                 }
+                if active && ui.route.mesh_history(slot).next().is_some() {
+                    row = row.child(button(
+                        SharedString::from(format!("history-{}", slot.key())),
+                        "Versions",
+                        false,
+                        cx,
+                        move |s, cx| s.production_mesh_history(slot, cx),
+                    ));
+                }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
                         row.id(SharedString::from(format!(
@@ -865,6 +907,59 @@ impl Studio {
                     );
                 } else {
                     stage_view = stage_view.child(row);
+                }
+                if let Some(history) = ui
+                    .mesh_history
+                    .as_ref()
+                    .filter(|h| active && h.slot == slot && h.revision == ui.route.revision)
+                {
+                    let mut versions = panel().p_2().flex_col().gap_1().flex_shrink_0()
+                        .child(title(format!("Previous versions: {}",history.slot.key())))
+                        .child(small("Use a saved version without importing it again. This does not approve the stage."))
+                        .child(button("close-mesh-history","Close versions",false,cx,|s,cx|{
+                            s.production_ui.mesh_history=None;
+                            cx.notify();
+                        }));
+                    let limit = ui
+                        .route
+                        .items
+                        .get(&history.slot.key())
+                        .is_some_and(|v| v.len() >= 8);
+                    if limit {
+                        versions = versions
+                            .child(small("This slot already has eight immutable revisions."));
+                    }
+                    for (index, artifact) in ui.route.mesh_history(history.slot) {
+                        let label = format!(
+                            "Version {} · {} · {}",
+                            index + 1,
+                            artifact.original,
+                            &artifact.sha256[..10]
+                        );
+                        if limit {
+                            versions = versions.child(small(label));
+                        } else {
+                            let history = history.clone();
+                            let hash = artifact.sha256.clone();
+                            versions = versions.child(button(
+                                ("restore-mesh-version", index),
+                                format!("Use {label}"),
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    s.production_job(
+                                        Job::RestoreMeshVersion(
+                                            history.clone(),
+                                            index,
+                                            hash.clone(),
+                                        ),
+                                        cx,
+                                    )
+                                },
+                            ));
+                        }
+                    }
+                    stage_view = stage_view.child(versions);
                 }
             }
             if let Some(current) = ui.review

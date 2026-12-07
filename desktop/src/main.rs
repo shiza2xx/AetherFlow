@@ -1273,6 +1273,7 @@ impl Studio {
         }
         if self.page == Page::Production && page != Page::Production {
             self.production_ui.zip = None;
+            self.production_ui.mesh_history = None;
         }
         if self.page == Page::Review && page != Page::Review {
             self.archive_ui = Default::default();

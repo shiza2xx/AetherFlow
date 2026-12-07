@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored version history and recovery of a former unapproved candidate within an active manual mesh slot.
+
 - Restored direct glTF 2.0 mesh-slot import with local BIN/PNG/JPEG files, repackaging the same mesh and texture bytes without Blender.
 
 - Restored direct OBJ intake into manual character mesh slots, retaining exact OBJ/MTL and local PNG/JPEG base maps alongside a checked GLB.

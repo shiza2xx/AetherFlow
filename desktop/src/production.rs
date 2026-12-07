@@ -22,6 +22,8 @@ mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod mesh_fbx;
 mod mesh_gltf;
+mod mesh_history;
+pub(crate) use mesh_history::{MeshHistory, restore_mesh_revision};
 mod mesh_obj;
 mod mesh_pair_return;
 mod mesh_zip_return;
@@ -243,6 +245,8 @@ pub struct Route {
     obj_inputs: Vec<mesh_obj::ObjInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gltf_inputs: Vec<mesh_gltf::GltfInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mesh_restores: Vec<mesh_history::RestoreRecord>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -268,6 +272,7 @@ impl Default for Route {
             fbx_inputs: Vec::new(),
             obj_inputs: Vec::new(),
             gltf_inputs: Vec::new(),
+            mesh_restores: Vec::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -385,6 +390,7 @@ impl Route {
         self.validate_fbx_inputs()?;
         self.validate_obj_inputs()?;
         self.validate_gltf_inputs()?;
+        self.validate_mesh_restores()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
