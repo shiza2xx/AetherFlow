@@ -119,8 +119,15 @@ which stays usable until its replacement has passed the acceptance scenarios.
   original FBX and derivative are bound to that slot version and backed up;
   the other slot and stage approval stay unchanged. PNG and JPEG images
   must be embedded. Rigged/animated FBX is handled by the separate rig
-  return path. OBJ/glTF companion-file intake and the broader legacy ZIP
-  dependency handling are not part of this restore.
+  return path. This does not resolve FBX sidecars.
+- **Direct OBJ into a mesh slot:** select or drop the OBJ itself into the
+  intended initial or segmented head/body row. Keep its local MTL and referenced
+  PNG/JPEG base color maps with the OBJ. The app preserves the original files
+  and their relative paths in the mesh-version record and backups; it previews
+  a self-contained GLB with checked geometry and exact embedded base-color maps.
+  Separate approval is required. Unsafe or missing files, unsupported MTL map
+  options and extra map channels fail without changing the saved route. OBJ
+  inside ZIP and external glTF dependencies are not covered by this path.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
   **Import** on the exact head or body row, or drop one file on that row.
@@ -279,8 +286,9 @@ accept file paths, change review, or run the manual workflow for the user.
 
 The sixteen legacy keys are retained in the native **Production route**.
 Steps 1–7 cover source references, color views and grayscale depth maps,
-manual Tripo mesh and segmentation handoffs, and separate head/body GLBs.
-Tripo remains manual; unpack ZIP before intake, and use self-contained GLBs.
+manual Tripo mesh and segmentation handoffs, and separate head/body inputs.
+Tripo remains manual; use the local file or supported ZIP importer on the
+intended row. All approved downstream mesh-slot previews use self-contained GLB.
 
 Step 8 runs the existing Blender 5.3 surface helper on byte-verified copies.
 It inventories connected components from both sources, requires an explicit

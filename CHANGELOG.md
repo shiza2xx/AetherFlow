@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored direct OBJ intake into manual character mesh slots, retaining exact OBJ/MTL and local PNG/JPEG base maps alongside a checked GLB.
+
 - Restored manual choice of a self-contained binary FBX within a local mesh ZIP, using the checked direct-import converter.
 
 - Restored manual binary FBX intake into the head/body and segmented slots, retaining the original alongside its checked GLB derivative.

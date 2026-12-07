@@ -21,10 +21,10 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def inventory():
+def inventory(label="FBX"):
     if (bpy.data.actions or bpy.data.shape_keys or
             any(o.type not in {"EMPTY", "MESH"} for o in bpy.context.scene.objects)):
-        raise ValueError("This slot accepts static mesh FBX; use the rig return step for animated/rigged files.")
+        raise ValueError(f"This slot accepts static mesh {label}; use the rig return step for animated/rigged files.")
     result = {}
     for obj in bpy.context.scene.objects:
         if obj.type != "MESH":
@@ -32,12 +32,12 @@ def inventory():
         mesh = obj.data
         mesh.calc_loop_triangles()
         if not mesh.loop_triangles:
-            raise ValueError("A named FBX part has no mesh surface.")
+            raise ValueError(f"A named {label} part has no mesh surface.")
         name = obj.name
         if name != name.strip() or any(ord(c)<32 or ord(c)==127 for c in name):
-            raise ValueError("Unsupported FBX part name.")
+            raise ValueError(f"Unsupported {label} part name.")
         if mesh.has_custom_normals and len(mesh.corner_normals) != len(mesh.loops):
-            raise ValueError("Malformed FBX corner normals.")
+            raise ValueError(f"Malformed {label} corner normals.")
         bounds = [[math.inf]*3, [-math.inf]*3]
         used = {vertex for tri in mesh.loop_triangles for vertex in tri.vertices}
         for vi in used:
@@ -64,13 +64,13 @@ def inventory():
         result[name] = dict(triangles=len(mesh.loop_triangles), uvLayers=len(mesh.uv_layers),
                             bounds=bounds, materials=faces)
     if not result or len(result) > 256 or sum(x["triangles"] for x in result.values()) > 750_000:
-        raise ValueError("FBX must contain 1–256 parts and at most 750,000 triangles.")
+        raise ValueError(f"{label} must contain 1–256 parts and at most 750,000 triangles.")
     return result
 
 
-def compare(before, after):
+def compare(before, after, label="FBX"):
     if set(before) != set(after):
-        raise ValueError("FBX conversion changed the names or count of the separate mesh parts.")
+        raise ValueError(f"{label} conversion changed the names or count of the separate mesh parts.")
     for name, a in before.items():
         b = after[name]
         if (a["triangles"] != b["triangles"] or a["uvLayers"] != b["uvLayers"]
@@ -78,7 +78,7 @@ def compare(before, after):
                 or any(abs(x-y) > max(1e-5, abs(x)*1e-5)
                        for aa, bb in zip(a["bounds"], b["bounds"])
                        for x, y in zip(aa, bb))):
-            raise ValueError("FBX conversion changed geometry, UV presence or material coverage: " + name)
+            raise ValueError(f"{label} conversion changed geometry, UV presence or material coverage: " + name)
 
 
 def main():

@@ -714,9 +714,11 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["characters", id, crate::production::FILES, file] => {
             named(id, "character-")
-                && [".png", ".jpg", ".webp", ".glb", ".blend", ".fbx", ".json"]
-                    .iter()
-                    .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
+                && [
+                    ".png", ".jpg", ".webp", ".glb", ".blend", ".fbx", ".obj", ".mtl", ".json",
+                ]
+                .iter()
+                .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
         ["characters", id, "references", file] => {
             named(id, "character-")
