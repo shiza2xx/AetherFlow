@@ -104,6 +104,8 @@ enum PathAction {
     ProductionGroups(bool),
     ProductionFit,
     ProductionAssemblyEvidence,
+    ProductionRigReturn,
+    ProductionRigEvidence,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -817,6 +819,8 @@ impl Studio {
             PathAction::ProductionGroups(false) => "Import component assignments.json",
             PathAction::ProductionFit => "Head placement · Blender axes",
             PathAction::ProductionAssemblyEvidence => "Choose assembly evidence destination folder",
+            PathAction::ProductionRigReturn => "Import rigged FBX",
+            PathAction::ProductionRigEvidence => "Choose rig evidence destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -847,7 +851,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -998,6 +1002,8 @@ impl Studio {
             PathAction::ProductionHandoff => self.production_handoff(path, cx),
             PathAction::ProductionGroups(export) => self.production_group_file(path, export, cx),
             PathAction::ProductionAssemblyEvidence => self.production_assembly_export(path, cx),
+            PathAction::ProductionRigReturn => self.production_rig_path(path, false, cx),
+            PathAction::ProductionRigEvidence => self.production_rig_path(path, true, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),

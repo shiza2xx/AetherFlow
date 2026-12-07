@@ -12,7 +12,7 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 12;
+pub const IMPLEMENTED: usize = 13;
 mod assembly;
 mod rig;
 pub use assembly::FitTransform;
@@ -622,6 +622,7 @@ impl Route {
             }
             7 => self.verify_partition(dir)?,
             9 => self.verify_fitted(dir)?,
+            12 => self.verify_returned(dir)?,
             8 => {
                 return Err(
                     "Create the Tripo texture packages after reviewing the front/back pairs."

@@ -74,7 +74,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 ## Native character production
 
 Open a native project and select **Characters → Production route** on a card.
-Twelve legacy stages have file-backed gates. The first seven cover source and
+Thirteen legacy stages have file-backed gates. The first seven cover source and
 color/depth review, mesh and segmentation handoffs, and separate GLB intake.
 Unpack a Tripo ZIP first and select its self-contained GLBs individually.
 Previewing a part never changes the regular Model Review Current/Candidate.
@@ -123,7 +123,17 @@ stay with the project and are included in backups. At **Rig in Tripo Studio**
 create a local package containing that exact FBX and a checksum receipt.
 Upload only the FBX manually; the app neither submits nor attests a remote
 rig. Reopening the fit invalidates the active rig source and package but keeps
-their old bytes. Returned rig intake and steps 13–16 are still pending.
+their old bytes.
+
+At **Review returned rig**, select the returned binary FBX with one skin
+skeleton and its weights. The app matches whole, oriented triangles rather
+than guessing between nearby vertices at UV seams; incomplete or ambiguous
+correspondence is rejected. It restores the saved materials, UVs and normals
+to a new BLEND, then reopens it and verifies its skeleton, weights, geometry,
+animation data and surface attributes. The separate GLB preview shows the
+rest pose, not a deformation test. Approve the exact candidate after review,
+or export the BLEND and audit. External GLB/ZIP returns, automated rigging,
+and the remaining production stages are not implemented.
 
 ## Preview scope
 

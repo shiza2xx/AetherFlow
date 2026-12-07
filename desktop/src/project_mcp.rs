@@ -393,7 +393,11 @@ impl Scope {
                         "fitApproved":route.completed>9 && route.fitted().is_some(),
                         "rigSource":route.rig_source().map(|r|json!({"fbxSha256":r.mesh.sha256,"geometrySha256":r.geometry.sha256,
                            "surfaceSha256":r.surface.sha256,"triangles":r.triangles,"groups":r.groups})),
-                        "rigHandoff":route.rig_handoff_receipt().map(|r|json!({"sha256":r.sha256,"submitted":false})) ,
+                        "rigHandoff":route.rig_handoff_receipt().map(|r|json!({"sha256":r.sha256,"submitted":false})),
+                        "returnedRig":route.returned_rig().map(|r|json!({"inputSha256":r.input.sha256,
+                           "blendSha256":r.model.sha256,"auditSha256":r.proof.sha256,"bones":r.bones,
+                           "weightedVertices":r.weighted_vertices,"triangles":r.triangles,"approved":route.completed>12,
+                           "deformationQualityVerified":false})),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });

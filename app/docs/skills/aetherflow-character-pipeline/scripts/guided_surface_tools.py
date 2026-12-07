@@ -50,7 +50,7 @@ def load_objects(bpy, file):
             if obj is not None:
                 bpy.context.collection.objects.link(obj)
     elif suffix == ".fbx":
-        bpy.ops.import_scene.fbx(filepath=str(file), use_anim=True)
+        bpy.ops.import_scene.fbx(filepath=str(file), use_anim=True, use_image_search=False)
     elif suffix in (".glb", ".gltf"):
         bpy.ops.import_scene.gltf(filepath=str(file))
     elif suffix == ".obj":
@@ -755,71 +755,82 @@ def _restore_materials_impl(bpy, cfg, directory, assembly=False):
     target_alignment = uniform_alignment(returned, refs, cfg.get("alignToBaseline", True))
     def reference_position(obj, vertex):
         return reference_alignment.get(obj, Matrix.Identity(4)) @ obj.matrix_world @ vertex.co
-    points, point_ids, base_faces = [], {}, {}
+    base_faces = []
+    # Match the complete oriented triangle, not individual vertices. UV seams
+    # and tiny conversion deltas can leave multiple close world-space vertices
+    # even when the surface has one unambiguous triangle bijection.
+    def center(ps):
+        return tuple(sum(p[axis] for p in ps) / 3 for axis in range(3))
     for obj in refs:
-        for vertex in obj.data.vertices:
-            position = tuple(float(x) for x in reference_position(obj, vertex))
-            if not all(math.isfinite(x) for x in position):
-                raise ValueError("Baseline contains invalid coordinates.")
-            key = tuple(round(x, 9) for x in position)
-            if key not in point_ids:
-                point_ids[key] = len(points)
-                points.append(position)
+        coords = [tuple(reference_position(obj, v)) for v in obj.data.vertices]
         for face in obj.data.polygons:
             if len(face.vertices) != 3:
                 raise ValueError("Rig source must use its saved triangulated baseline.")
-            ids = [point_ids[tuple(round(float(x), 9) for x in reference_position(obj, obj.data.vertices[v]))] for v in face.vertices]
-            key = tuple(sorted(ids))
-            if len(set(ids)) != 3 or key in base_faces:
-                raise ValueError("Degenerate or coincident baseline faces make surface mapping ambiguous.")
-            base_faces[key] = (obj, face, ids)
-    tree = KDTree(len(points))
-    for i, point in enumerate(points):
-        tree.insert(point, i)
+            positions = [coords[vi] for vi in face.vertices]
+            if any(not all(math.isfinite(x) for x in p) for p in positions) or len(set(positions)) != 3:
+                raise ValueError("Rig source contains an invalid triangle.")
+            base_faces.append((obj, face, positions))
+    tree = KDTree(len(base_faces))
+    for i, (_, _, coords) in enumerate(base_faces):
+        tree.insert(center(coords), i)
     tree.balance()
     active_names = {o.data.uv_layers.active.name for o in refs if o.data.uv_layers.active}
     active_name = next(iter(active_names)) if len(active_names) == 1 else "Atelier_RestoredUV"
     used, maximum = set(), 0.0
+    source_corner_normals = {o: [n.vector.copy() for n in o.data.corner_normals] for o in refs}
+    source_normal_matrices = {o: o.matrix_world.to_3x3().inverted().transposed() for o in refs}
     for obj in (o for o in returned if o.type == "MESH"):
-        mapped = []
         restored_normals = [tuple(normal.vector) for normal in obj.data.corner_normals]
-        for vertex in obj.data.vertices:
-            position = target_alignment @ obj.matrix_world @ vertex.co
-            matches = tree.find_range(position, tolerance)
-            if len(matches) != 1:
-                raise ValueError("Returned vertex has missing or ambiguous baseline correspondence.")
-            _, index, distance = matches[0]
-            maximum = max(maximum, distance)
-            mapped.append(index)
+        world = target_alignment @ obj.matrix_world
+        target_normal_matrix = world.to_3x3().transposed()
+        coords = [tuple(world @ v.co) for v in obj.data.vertices]
+        if any(not all(math.isfinite(x) for x in point) for point in coords):
+            raise ValueError(f"{obj.name}: returned rig contains non-finite world positions.")
         material_map = {}
         obj.data.materials.clear()
         for face in obj.data.polygons:
-            ids = [mapped[i] for i in face.vertices]
-            key = tuple(sorted(ids))
-            if len(ids) != 3 or key not in base_faces or key in used:
-                raise ValueError("Returned mesh has changed, duplicated or unknown faces.")
-            source, source_face, source_ids = base_faces[key]
-            cyclic = any(ids == source_ids[i:] + source_ids[:i] for i in range(3))
-            if not cyclic:
-                raise ValueError("Returned face winding differs from its baseline.")
+            if len(face.vertices) != 3:
+                raise ValueError("Returned rig has a non-triangle face.")
+            positions = [coords[vi] for vi in face.vertices]
+            candidates = {}
+            for _, idx, _ in tree.find_range(center(positions), tolerance * 2.0):
+                src_obj, src_face, src_positions = base_faces[idx]
+                for shift in range(3):
+                    residual = max(abs(a - b) for i in range(3)
+                                   for a, b in zip(positions[i], src_positions[(i+shift)%3]))
+                    if residual <= tolerance:
+                        if idx in candidates:
+                            raise SurfaceDiagnosticError("RIG_CORNER_CORRESPONDENCE",
+                                "A rigged face has multiple matching corner orders.", {
+                                    "object": obj.name, "face": face.index, "tolerance": tolerance})
+                        candidates[idx] = (shift, residual)
+            if len(candidates) != 1:
+                raise SurfaceDiagnosticError("RIG_FACE_CORRESPONDENCE",
+                    "A rigged face has no unique same-winding baseline triangle.", {
+                        "object": obj.name, "face": face.index, "candidateCount": len(candidates),
+                        "tolerance": tolerance, "matchedFaceCount": len(used)})
+            key, (shift, residual) = next(iter(candidates.items()))
+            source, source_face, _ = base_faces[key]
+            if key in used:
+                raise ValueError("Multiple returned faces resolve to the same baseline triangle.")
             used.add(key)
-            if not assembly:
-                source_normal_matrix = source.matrix_world.to_3x3().inverted().transposed()
-                target_normal_matrix = (target_alignment @ obj.matrix_world).to_3x3().transposed()
-                for loop, point_id in zip(face.loop_indices, ids):
-                    source_loop = source_face.loop_indices[source_ids.index(point_id)]
-                    world_normal = (source_normal_matrix @ source.data.corner_normals[source_loop].vector).normalized()
-                    restored_normals[loop] = tuple((target_normal_matrix @ world_normal).normalized())
+            maximum = max(maximum, residual)
+            corner_mapping = [(shift + i) % 3 for i in range(3)]
+            source_normal_matrix = source_normal_matrices[source]
+            for loop, source_corner in zip(face.loop_indices, corner_mapping):
+                source_loop = source_face.loop_indices[source_corner]
+                world_normal = (source_normal_matrix @ source_corner_normals[source][source_loop]).normalized()
+                restored_normals[loop] = tuple((target_normal_matrix @ world_normal).normalized())
             for layer in source.data.uv_layers:
                 target = obj.data.uv_layers.get(layer.name) or obj.data.uv_layers.new(name=layer.name)
-                for loop, point_id in zip(face.loop_indices, ids):
-                    source_loop = source_face.loop_indices[source_ids.index(point_id)]
+                for loop, source_corner in zip(face.loop_indices, corner_mapping):
+                    source_loop = source_face.loop_indices[source_corner]
                     target.data[loop].uv = layer.data[source_loop].uv
             if not source.data.uv_layers.active:
                 raise ValueError("A textured baseline face has no active UV layer.")
             active_target = obj.data.uv_layers.get(active_name) or obj.data.uv_layers.new(name=active_name)
-            for loop, point_id in zip(face.loop_indices, ids):
-                source_loop = source_face.loop_indices[source_ids.index(point_id)]
+            for loop, source_corner in zip(face.loop_indices, corner_mapping):
+                source_loop = source_face.loop_indices[source_corner]
                 active_target.data[loop].uv = source.data.uv_layers.active.data[source_loop].uv
             material = corrected_material(source, source_face)
             material_key = material.as_pointer() if material else 0
@@ -829,10 +840,10 @@ def _restore_materials_impl(bpy, cfg, directory, assembly=False):
             face.material_index = material_map[material_key]
         obj.data.uv_layers.active = obj.data.uv_layers[active_name]
         obj.data.uv_layers[active_name].active_render = True
-        if not assembly and restored_normals:
+        if restored_normals:
             obj.data.normals_split_custom_set(restored_normals)
         obj.data.update()
-    if used != set(base_faces):
+    if used != set(range(len(base_faces))):
         raise ValueError("Returned rig is missing baseline faces.")
     alignment_report = {o.name: [[float(c) for c in row] for row in mat]
                         for o, mat in reference_alignment.items()}
@@ -884,6 +895,7 @@ def _restore_materials_impl(bpy, cfg, directory, assembly=False):
     if before_core != after_core:
         raise ValueError("Global alignment changed local rest data, weights or animation controls.")
     after_rig = rig_signature(returned)
+    restored_surfaces = {o.name: group_surface_signature(o) for o in returned if o.type == "MESH"}
     output = save_blend(bpy, directory / ("assembled.blend" if assembly else "restored.blend"))
     return {"outputs": [{"path": output, "hash": sha(output), "role": "assembled-textured-model" if assembly else "restored-rig-model"}],
             "baselineHash": cfg["baselineHash"], "geometryCorrespondenceProven": True,
@@ -891,7 +903,7 @@ def _restore_materials_impl(bpy, cfg, directory, assembly=False):
             "mappedFaceCount": len(used), "maxPositionError": maximum, "tolerance": tolerance,
             "rigWeightsActionsPreserved": True, "rigBeforeHash": before_rig, "rigAfterHash": after_rig,
             "rigCoreBeforeHash": before_core, "rigCoreAfterHash": after_core,
-            "baselineCornerNormalsRestored": not assembly,
+            "baselineCornerNormalsRestored": not assembly, "restoredSurfaceHashes": restored_surfaces,
             "globalAlignment": {"matrix": alignment_rows, "staticParent": root_name,
                                 "applied": aligned and not assembly, "rotationGuessed": False},
             "groupReturnAlignment": alignment_report}

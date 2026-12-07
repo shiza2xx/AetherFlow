@@ -3,6 +3,7 @@
 use super::{groups::*, *};
 use serde_json::{Value, json};
 use std::time::Duration;
+mod returned;
 
 const VERIFY: &str = include_str!("stage11_verify.py");
 const FINGERPRINT: &str = include_str!(
@@ -18,6 +19,8 @@ pub(super) struct RigState {
     handoffs: Vec<RigHandoff>,
     source: Option<usize>,
     handoff: Option<usize>,
+    #[serde(default)]
+    returned: returned::ReturnedState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,8 +142,10 @@ impl Route {
             .iter()
             .flat_map(RigSource::artifacts)
             .chain(self.rig.handoffs.iter().map(|h| &h.receipt))
+            .chain(self.returned_artifacts())
     }
     pub(super) fn reopen_rig(&mut self, phase: usize) {
+        self.reopen_returned(phase);
         if phase <= 10 {
             self.rig.source = None;
         }
@@ -195,7 +200,7 @@ impl Route {
         {
             return Err("Rig handoff does not match the current FBX export.".into());
         }
-        Ok(())
+        self.validate_returned()
     }
 
     pub fn prepare_rig_source(&self, dir: &Path) -> R<Self> {

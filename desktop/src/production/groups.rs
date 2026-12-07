@@ -246,7 +246,7 @@ pub(super) fn blender_report(
     blender_version(work)?;
     fs::write(work.join("guided_surface_tools.py"), HELPER).map_err(err)?;
     fs::write(work.join("group_contract.py"), CONTRACT).map_err(err)?;
-    if mode == "assemble-returns" {
+    if matches!(mode, "assemble-returns" | "restore-rig-materials") {
         fs::write(work.join("preservation_fingerprint.py"),include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/preservation_fingerprint.py")).map_err(err)?;
     }
     write_json(&work.join("request.json"), config)?;
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Blender 5.3 with working background rendering"]
-    fn blender_production_preserves_source_through_manual_rig_handoff() {
+    fn blender_production_round_trip_verifies_and_restores_returned_rig() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let lib = crate::projects::Library::at(base.join("app"));
@@ -1144,7 +1144,83 @@ mod tests {
             digest(&fs::read(bundle.join("handoff.json")).unwrap())
         );
         assert!(ready.advance(&dir, &src).is_err());
+        assert!(
+            ready
+                .receive_rig(&dir, &bundle.join("rig-source.fbx"))
+                .is_err()
+        );
+        let return_fixtures = base.join("rig-return-fixtures");
+        fs::create_dir(&return_fixtures).unwrap();
+        fs::write(
+            base.join("fixture_rig_return.py"),
+            include_str!("../../tools/fixture_rig_return.py"),
+        )
+        .unwrap();
+        let static_args = [
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--python-exit-code",
+            "2",
+            "--python",
+            "fixture_rig_return.py",
+            "--",
+        ]
+        .map(std::ffi::OsStr::new);
+        let source_file = bundle.join("rig-source.fbx");
+        let mut args = static_args.to_vec();
+        args.extend([source_file.as_os_str(), return_fixtures.as_os_str()]);
+        run_blender(
+            &base,
+            &args,
+            "rig-return-fixture.log",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let candidate = ready
+            .receive_rig(&dir, &return_fixtures.join("offline-rig-return.fbx"))
+            .unwrap();
+        assert_eq!(candidate.completed, 12);
+        let r = candidate.returned_rig().unwrap();
+        assert_eq!(r.triangles, 4);
+        assert_eq!(r.bones, 3);
+        assert_eq!(r.max_influences, 1);
+        assert_eq!(r.weighted_vertices, 12);
+        let mut failures = Vec::new();
+        for bad in [
+            "offline-rig-unweighted.fbx",
+            "offline-rig-shifted.fbx",
+            "offline-rig-return.glb",
+        ] {
+            failures.push(
+                candidate
+                    .receive_rig(&dir, &return_fixtures.join(bad))
+                    .unwrap_err(),
+            );
+            assert_eq!(Route::open(&dir).unwrap(), candidate);
+        }
+        assert!(
+            failures[0].contains("unbound or non-normalized"),
+            "{:?}",
+            failures
+        );
+        assert!(
+            failures[1].contains("same-winding baseline triangle")
+                || failures[1].contains("rigged face"),
+            "{:?}",
+            failures
+        );
+        assert!(failures[2].contains("binary FBX"), "{:?}", failures);
+        let evid = candidate.export_rig_evidence(&dir, &base).unwrap();
+        let q = json_read(&evid.join("rig-audit.json"), 2 << 20).unwrap();
+        assert_eq!(q["rigCorePreserved"], true);
+        assert_eq!(q["frozenMaterialsVerified"], true);
+        assert_eq!(q["surfaceAttributesReopened"], true);
+        assert_eq!(q["deformationQualityVerified"], false);
+        let ready = candidate.advance(&dir, &src).unwrap();
+        assert_eq!(ready.completed, 13);
         assert!(!dir.join("review.json").exists());
+
         let snap = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snap).unwrap();
         assert_eq!(
@@ -1160,6 +1236,12 @@ mod tests {
         assert!(reopened.fitted().is_none());
         assert!(reopened.rig_source().is_none());
         assert!(reopened.rig_handoff_receipt().is_none());
+        assert!(reopened.returned_rig().is_none());
+        assert!(
+            reopened
+                .rig_artifacts()
+                .any(|a| a.original == "rig-audit.json")
+        );
         assert!(!reopened.rig_artifacts().collect::<Vec<_>>().is_empty());
         assert!(reopened.get(Slot::Return(0)).is_none());
         assert!(!reopened.assembly_artifacts().collect::<Vec<_>>().is_empty());

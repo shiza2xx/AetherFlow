@@ -16,6 +16,7 @@ pub struct ProductionUi {
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
+    rig_view: bool,
     confirm: bool,
     group: usize,
     overview: usize,
@@ -33,6 +34,9 @@ enum Job {
     Preview(Slot),
     Assemble,
     PrepareRigSource,
+    ReceiveRig(PathBuf),
+    PreviewRig,
+    ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
     PreviewAssembly(bool),
     ExportAssembly(PathBuf),
@@ -41,6 +45,7 @@ enum Output {
     State(Route, String),
     Preview(Slot, Box<glb::Scene>),
     AssemblyPreview(bool, Box<glb::Scene>),
+    RigPreview(Box<glb::Scene>),
 }
 
 impl Studio {
@@ -71,6 +76,7 @@ impl Studio {
                 self.retired = Some(surface);
             }
             self.production_ui.assembly_view = None;
+            self.production_ui.rig_view = false;
             self.production_ui.confirm = false;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
@@ -136,6 +142,16 @@ impl Studio {
                 }),
                 Job::PrepareRigSource => initial.prepare_rig_source(&root).map(|state|
                     Output::State(state, "Mesh-only FBX reopened and verified. Its geometry and surface baselines were saved.".into())),
+                Job::ReceiveRig(path) => initial.receive_rig(&root,&path).map(|state|
+                    Output::State(state,"Returned FBX verified. Materials, UVs and normals restored; skeleton and weights preserved.".into())),
+                Job::PreviewRig => {
+                    let file=&initial.returned_rig().ok_or("No verified rig candidate.")?.preview;
+                    let scene=glb::load_reusing(&file.path(&root),None)?;
+                    if !file.matches(&scene.bytes) {return Err("Saved rig preview digest mismatch.".into());}
+                    Ok(Output::RigPreview(Box::new(scene)))
+                }
+                Job::ExportRigEvidence(path) => initial.export_rig_evidence(&root,&path).map(|p|
+                    Output::State(initial,format!("Restored rig and audit saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -196,6 +212,7 @@ impl Studio {
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
                             s.production_ui.assembly_view = None;
+                            s.production_ui.rig_view = false;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
                             }
@@ -210,6 +227,7 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = Some(slot);
                         s.production_ui.assembly_view = None;
+                        s.production_ui.rig_view = false;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
@@ -220,6 +238,18 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = Some(fitted);
+                        s.production_ui.rig_view = false;
+                        s.production_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                    }
+                    Ok(Output::RigPreview(scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.review = None;
+                        s.production_ui.assembly_view = None;
+                        s.production_ui.rig_view = true;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
@@ -261,6 +291,51 @@ impl Studio {
     pub fn production_assembly_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::ExportAssembly(path), cx);
     }
+    pub fn production_rig_path(&mut self, path: PathBuf, export: bool, cx: &mut Context<Self>) {
+        self.production_job(
+            if export {
+                Job::ExportRigEvidence(path)
+            } else {
+                Job::ReceiveRig(path)
+            },
+            cx,
+        );
+    }
+
+    fn production_rig_picker(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let root = self.production_ui.root.clone();
+        let revision = self.production_ui.route.revision;
+        let output = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select one returned binary FBX".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let response = output.await;
+            let _ = weak.update(cx, |studio, cx| {
+                if studio.page != Page::Production
+                    || studio.production_ui.root != root
+                    || studio.production_ui.route.revision != revision
+                    || studio.production_ui.chosen != 12
+                {
+                    return;
+                }
+                match response {
+                    Ok(Ok(Some(mut p))) if p.len() == 1 => {
+                        studio.production_rig_path(p.remove(0), false, cx)
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => studio.show_path(PathAction::ProductionRigReturn, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -319,6 +394,7 @@ impl Studio {
         self.production_ui.review = None;
         self.production_ui.chosen = phase;
         self.production_ui.assembly_view = None;
+        self.production_ui.rig_view = false;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -429,6 +505,8 @@ impl Studio {
             stage_view = stage_view.child(self.assembly_stage(active, cx));
         } else if matches!(phase, 10 | 11) {
             stage_view = stage_view.child(self.rig_stage(phase, active, cx));
+        } else if phase == 12 {
+            stage_view = stage_view.child(self.returned_rig_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -532,12 +610,18 @@ impl Studio {
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
         let can_advance = active
-            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11)
+            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12)
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
             && ui.route.fitted().is_some()
             && ui.assembly_view == Some(true)
+            && ui.preview.is_some()
+            && !self.import_busy;
+        let rig_review_ready = active
+            && phase == 12
+            && ui.route.returned_rig().is_some()
+            && ui.rig_view
             && ui.preview.is_some()
             && !self.import_busy;
         div()
@@ -579,89 +663,110 @@ impl Studio {
                     .child(panel().flex_1().min_w_0().min_h_0().p_2().child(stage_view)),
             )
             .children(
-                (earlier || can_advance || texture_ready || fit_review_ready).then(|| {
-                    div()
-                        .flex()
-                        .gap_2()
-                        .p_2()
-                        .items_center()
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .children(can_advance.then(|| {
-                            button(
-                                "guided-advance",
-                                if phase == 2 {
-                                    "Approve images"
-                                } else {
-                                    "Confirm stage"
-                                },
-                                true,
-                                cx,
-                                |s, cx| s.production_job(Job::Advance, cx),
-                            )
-                        }))
-                        .children(texture_ready.then(|| {
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(button(
-                                    "textures-handoff",
-                                    "Approve pairs and create Tripo packages",
+                (earlier || can_advance || texture_ready || fit_review_ready || rig_review_ready)
+                    .then(|| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .p_2()
+                            .items_center()
+                            .flex_shrink_0()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .children(can_advance.then(|| {
+                                button(
+                                    "guided-advance",
+                                    if phase == 2 {
+                                        "Approve images"
+                                    } else {
+                                        "Confirm stage"
+                                    },
                                     true,
                                     cx,
-                                    |s, cx| s.production_picker(None, cx),
-                                ))
-                                .child(button(
-                                    "textures-handoff-path",
-                                    "Destination by path",
+                                    |s, cx| s.production_job(Job::Advance, cx),
+                                )
+                            }))
+                            .children(texture_ready.then(|| {
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(button(
+                                        "textures-handoff",
+                                        "Approve pairs and create Tripo packages",
+                                        true,
+                                        cx,
+                                        |s, cx| s.production_picker(None, cx),
+                                    ))
+                                    .child(button(
+                                        "textures-handoff-path",
+                                        "Destination by path",
+                                        false,
+                                        cx,
+                                        |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
+                                    ))
+                            }))
+                            .children(fit_review_ready.then(|| {
+                                button(
+                                    "approve-fitted",
+                                    if ui.confirm {
+                                        "Confirm this exact neck fit"
+                                    } else {
+                                        "Approve fitted assembly"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Advance, cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                            .children(rig_review_ready.then(|| {
+                                button(
+                                    "approve-rig-return",
+                                    if ui.confirm {
+                                        "Confirm this exact rig candidate"
+                                    } else {
+                                        "Approve verified rig"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Advance, cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                            .children(earlier.then(|| {
+                                button(
+                                    "guided-reopen",
+                                    if ui.confirm {
+                                        "Confirm reopen and reset later stages"
+                                    } else {
+                                        "Reopen completed stage"
+                                    },
                                     false,
                                     cx,
-                                    |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
-                                ))
-                        }))
-                        .children(fit_review_ready.then(|| {
-                            button(
-                                "approve-fitted",
-                                if ui.confirm {
-                                    "Confirm this exact neck fit"
-                                } else {
-                                    "Approve fitted assembly"
-                                },
-                                true,
-                                cx,
-                                |s, cx| {
-                                    if s.production_ui.confirm {
-                                        s.production_job(Job::Advance, cx);
-                                    } else {
-                                        s.production_ui.confirm = true;
-                                        cx.notify();
-                                    }
-                                },
-                            )
-                        }))
-                        .children(earlier.then(|| {
-                            button(
-                                "guided-reopen",
-                                if ui.confirm {
-                                    "Confirm reopen and reset later stages"
-                                } else {
-                                    "Reopen completed stage"
-                                },
-                                false,
-                                cx,
-                                move |s, cx| {
-                                    if s.production_ui.confirm {
-                                        s.production_job(Job::Reopen(phase), cx);
-                                    } else {
-                                        s.production_ui.confirm = true;
-                                        cx.notify();
-                                    }
-                                },
-                            )
-                        }))
-                }),
+                                    move |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Reopen(phase), cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                    }),
             )
     }
     fn partition_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
@@ -1021,6 +1126,70 @@ impl Studio {
             view = view.child(small(
                 "Complete the approved fit and rig-source export first.",
             ));
+        }
+        view
+    }
+    fn returned_rig_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
+            .child(small("Use the binary FBX returned for this exact rig handoff. Blender verifies all triangles and skin bindings, restores the baseline surface data, and reopens the new BLEND. GLB and ZIP are not accepted here."));
+        if active {
+            view = view.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(button(
+                        "receive-skeletal-fbx",
+                        "Import and verify returned FBX",
+                        true,
+                        cx,
+                        |s, cx| s.production_rig_picker(cx),
+                    ))
+                    .child(button(
+                        "receive-skeletal-fbx-path",
+                        "By path",
+                        false,
+                        cx,
+                        |s, cx| s.show_path(PathAction::ProductionRigReturn, cx),
+                    )),
+            );
+        }
+        let Some(rig) = ui.route.returned_rig() else {
+            return view.child(small("No verified candidate yet. The rig-source upload itself does not contain a skeleton."));
+        };
+        view=view.child(panel().p_3().gap_2()
+            .child(title(if ui.route.completed>12 {"Approved rig"}else{"Verified rig candidate"}))
+            .child(small(rig.input.original.clone()))
+            .child(small(format!("{} matched triangles · {} bones · {} weighted vertices · {} max influences · {} clips",
+                rig.triangles,rig.bones,rig.weighted_vertices,rig.max_influences,rig.actions)))
+            .child(small("Binding and preservation checks passed. This is not a deformation or posing approval."))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("show-rig-preview","Preview rest pose",ui.rig_view,cx,|s,cx|s.production_job(Job::PreviewRig,cx)))
+                .child(button("export-rig-evidence","Export BLEND + rig audit",false,cx,|s,cx|s.show_path(PathAction::ProductionRigEvidence,cx)))));
+        if ui.rig_view
+            && let Some(surface) = &ui.preview
+        {
+            let mut cameras = div().flex().flex_wrap().gap_2();
+            for (id, label, yaw) in [
+                ("rig-front", "Front", 0.),
+                ("rig-left", "Left", -std::f32::consts::FRAC_PI_2),
+                ("rig-right", "Right", std::f32::consts::FRAC_PI_2),
+                ("rig-back", "Back", std::f32::consts::PI),
+            ] {
+                cameras = cameras.child(button(id, label, false, cx, move |s, cx| {
+                    if let Some(surface) = &s.production_ui.preview {
+                        surface.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                    }
+                }));
+            }
+            view = view.child(
+                panel()
+                    .p_2()
+                    .gap_2()
+                    .child(cameras)
+                    .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone())),
+            );
         }
         view
     }
