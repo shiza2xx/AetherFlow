@@ -391,6 +391,9 @@ impl Scope {
                         "assemblyReady":route.assembly().is_some(),
                         "fitCandidateReady":route.fitted().is_some(),
                         "fitApproved":route.completed>9 && route.fitted().is_some(),
+                        "rigSource":route.rig_source().map(|r|json!({"fbxSha256":r.mesh.sha256,"geometrySha256":r.geometry.sha256,
+                           "surfaceSha256":r.surface.sha256,"triangles":r.triangles,"groups":r.groups})),
+                        "rigHandoff":route.rig_handoff_receipt().map(|r|json!({"sha256":r.sha256,"submitted":false})) ,
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });

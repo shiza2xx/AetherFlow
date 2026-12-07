@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Blender 5.3 with working background rendering"]
-    fn blender_production_preserves_source_through_texturing_and_head_fit() {
+    fn blender_production_preserves_source_through_manual_rig_handoff() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let lib = crate::projects::Library::at(base.join("app"));
@@ -1098,10 +1098,53 @@ mod tests {
         assert_ne!(fit["boundsBefore"]["head"], fit["boundsAfter"]["head"]);
         assert_eq!(fit["anatomicalFitVerified"], false);
         assert_eq!(fitted.completed, 9);
-        let ready = fitted.advance(&dir, &src).unwrap();
-        assert_eq!(ready.completed, 10);
+        assert!(
+            fitted.prepare_rig_source(&dir).is_err(),
+            "an unapproved fit cannot be a rig source"
+        );
+        let approved = fitted.advance(&dir, &src).unwrap();
+        assert_eq!(approved.completed, 10);
+        assert!(approved.handoff(&dir, &base).is_err());
+        let rig = approved.prepare_rig_source(&dir).unwrap();
+        assert_eq!(rig.completed, 11);
+        assert!(rig.advance(&dir, &src).is_err());
+        let source = rig.rig_source().unwrap();
+        assert_eq!(source.triangles, 4);
+        assert_eq!(source.groups, 4);
+        let audit = json_read(&source.geometry.path(&dir), 1 << 20).unwrap();
+        assert_eq!(audit["reopenedFbx"], true);
+        assert_eq!(audit["baselineSurfacesPreserved"], true);
+        assert_eq!(audit["fbxGeometryPreserved"], true);
+        assert_eq!(audit["sourceHash"], approved.fitted().unwrap().model.sha256);
+        assert_eq!(audit["baselineHash"], source.baseline.sha256);
+        assert_eq!(audit["surfaceBaselineHash"], source.surface.sha256);
+        assert_eq!(audit["fbxHash"], source.mesh.sha256);
+        let locked = source.mesh.path(&dir);
+        let pristine = fs::read(&locked).unwrap();
+        let mut modified = pristine.clone();
+        modified[0] ^= 1;
+        fs::write(&locked, modified).unwrap();
+        assert!(
+            rig.handoff(&dir, &base).is_err(),
+            "reject same-size corrupt mesh-only FBX"
+        );
+        assert_eq!(Route::open(&dir).unwrap().completed, 11);
+        fs::write(&locked, &pristine).unwrap();
+        let (ready, bundle) = rig.handoff(&dir, &base).unwrap();
+        assert_eq!(ready.completed, 12);
+        assert_eq!(fs::read(bundle.join("rig-source.fbx")).unwrap(), pristine);
+        assert_eq!(fs::read_dir(&bundle).unwrap().count(), 3);
+        let manifest = json_read(&bundle.join("handoff.json"), 1 << 20).unwrap();
+        assert_eq!(manifest["submitted"], false);
+        assert_eq!(manifest["remoteRigVerified"], false);
+        assert_eq!(manifest["upload"]["sha256"], source.mesh.sha256);
+        assert_eq!(manifest["geometryBaselineSha256"], source.geometry.sha256);
+        assert_eq!(
+            ready.rig_handoff_receipt().unwrap().sha256,
+            digest(&fs::read(bundle.join("handoff.json")).unwrap())
+        );
+        assert!(ready.advance(&dir, &src).is_err());
         assert!(!dir.join("review.json").exists());
-
         let snap = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snap).unwrap();
         assert_eq!(
@@ -1115,6 +1158,9 @@ mod tests {
         assert_eq!(reopened.groups.runs.len(), 1);
         assert!(reopened.assembly().is_none());
         assert!(reopened.fitted().is_none());
+        assert!(reopened.rig_source().is_none());
+        assert!(reopened.rig_handoff_receipt().is_none());
+        assert!(!reopened.rig_artifacts().collect::<Vec<_>>().is_empty());
         assert!(reopened.get(Slot::Return(0)).is_none());
         assert!(!reopened.assembly_artifacts().collect::<Vec<_>>().is_empty());
     }

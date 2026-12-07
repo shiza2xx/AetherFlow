@@ -32,6 +32,7 @@ enum Job {
     Reopen(usize),
     Preview(Slot),
     Assemble,
+    PrepareRigSource,
     Fit(production::FitTransform),
     PreviewAssembly(bool),
     ExportAssembly(PathBuf),
@@ -133,6 +134,8 @@ impl Studio {
                         format!("Inventory and assignment template saved: {}", p.display()),
                     )
                 }),
+                Job::PrepareRigSource => initial.prepare_rig_source(&root).map(|state|
+                    Output::State(state, "Mesh-only FBX reopened and verified. Its geometry and surface baselines were saved.".into())),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -424,6 +427,8 @@ impl Studio {
             stage_view = stage_view.child(self.texture_stage(&root, active, cx));
         } else if phase == 9 {
             stage_view = stage_view.child(self.assembly_stage(active, cx));
+        } else if matches!(phase, 10 | 11) {
+            stage_view = stage_view.child(self.rig_stage(phase, active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -527,7 +532,7 @@ impl Studio {
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
         let can_advance = active
-            && !matches!(phase, 3 | 5 | 8 | 9)
+            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11)
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
@@ -962,6 +967,60 @@ impl Studio {
                     ));
             }
             view = view.child(row);
+        }
+        view
+    }
+    fn rig_stage(&self, phase: usize, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view = div().flex().flex_col().gap_2().flex_shrink_0();
+        if phase == 10 {
+            view=view.child(small("Export a mesh-only FBX from the exact approved fit using local Blender 5.3. The app reopens the FBX and independently verifies every world-space triangle. The original fitted BLEND remains unchanged."));
+            if active {
+                view = view.child(button(
+                    "build-rig-source",
+                    "Generate verified rig-source FBX",
+                    true,
+                    cx,
+                    |s, cx| s.production_job(Job::PrepareRigSource, cx),
+                ));
+            }
+        } else {
+            view=view.child(small("Create a folder for manual rigging. Upload only rig-source.fbx to Tripo Studio and keep handoff.json locally. Creating the package does not submit a job."));
+            if active && ui.route.rig_source().is_some() {
+                view = view.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "make-rig-handoff",
+                            "Create Tripo rig package",
+                            true,
+                            cx,
+                            |s, cx| s.production_picker(None, cx),
+                        ))
+                        .child(button(
+                            "rig-handoff-path",
+                            "Destination by path",
+                            false,
+                            cx,
+                            |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
+                        )),
+                );
+            }
+            if ui.route.rig_handoff_receipt().is_some() {
+                view=view.child(small("Local handoff created. No external rig has been submitted or validated by the app."));
+            }
+        }
+        if let Some(source) = ui.route.rig_source() {
+            view=view.child(panel().p_3().gap_2()
+                .child(title("Verified rig source"))
+                .child(small(format!("{} matched triangles · {} groups · no armature, materials or animation in the FBX",source.triangles,source.groups)))
+                .child(small("Geometry report and textured surface baseline saved with the project.")));
+        } else if !active {
+            view = view.child(small(
+                "Complete the approved fit and rig-source export first.",
+            ));
         }
         view
     }

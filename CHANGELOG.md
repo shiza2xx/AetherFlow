@@ -3,7 +3,7 @@
 ## Rust desktop (development branch)
 
 - Added character component inventory and verified head/body group partitioning in Blender 5.3, with immutable baselines, per-group FBX and orthographic previews.
-- Added per-group front/back color references and checksum-verified local texturing handoff packages. Added gated texture-return assembly and explicit head fit with verified fixed body, separate native previews, and BLEND/report export. Rig-source export remains pending.
+- Added per-group front/back color references and checksum-verified local texturing handoff packages. Added gated texture-return assembly and explicit head fit with verified fixed body, separate native previews, and BLEND/report export. Added independently reopened mesh-only FBX export, precision-checked geometry/surface baselines, and a local manual Tripo rig handoff. Returned-rig intake remains pending.
 
 ## 1.0.18
 

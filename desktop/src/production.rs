@@ -12,8 +12,9 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 10;
+pub const IMPLEMENTED: usize = 12;
 mod assembly;
+mod rig;
 pub use assembly::FitTransform;
 mod groups;
 
@@ -40,7 +41,11 @@ pub const STEPS: [(&str, &str, &str); 16] = [
         "Manual color references",
     ),
     ("receive-materials", "Assembly and head fit", "You"),
-    ("export-rig-source", "Export rig source baseline", "Codex"),
+    (
+        "export-rig-source",
+        "Export rig source baseline",
+        "Local Blender",
+    ),
     ("rig-manual", "Rig in Tripo Studio", "Tripo Studio"),
     ("receive-rig", "Review returned rig", "You"),
     ("texture-repair", "Repair textures", "Codex"),
@@ -214,6 +219,8 @@ pub struct Route {
     groups: groups::GroupState,
     #[serde(default)]
     assembly: assembly::AssemblyState,
+    #[serde(default)]
+    rig: rig::RigState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -226,6 +233,7 @@ impl Default for Route {
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
             assembly: assembly::AssemblyState::default(),
+            rig: rig::RigState::default(),
         }
     }
 }
@@ -347,6 +355,7 @@ impl Route {
         }
         self.validate_groups()?;
         self.validate_assembly()?;
+        self.validate_rig()?;
         let expected = self.stage_slots(8);
         if self
             .items
@@ -422,6 +431,7 @@ impl Route {
         if !r.items.is_empty()
             || r.group_artifacts().next().is_some()
             || r.assembly_artifacts().next().is_some()
+            || r.rig_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
         }
@@ -431,6 +441,7 @@ impl Route {
             .flatten()
             .chain(r.group_artifacts())
             .chain(r.assembly_artifacts())
+            .chain(r.rig_artifacts())
         {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
@@ -643,6 +654,7 @@ impl Route {
         let mut next = self.clone();
         next.completed = phase;
         next.reopen_groups(phase);
+        next.reopen_rig(phase);
         if phase < 9 {
             next.invalidate_assembly();
         }
@@ -658,6 +670,9 @@ impl Route {
         let phase = self.completed;
         if phase == 8 {
             return self.texture_handoff(dir, destination);
+        }
+        if phase == 11 {
+            return self.rig_handoff(dir, destination);
         }
         let inputs = match phase {
             3 => slots(1),

@@ -597,7 +597,17 @@ def rig_source(bpy, cfg, directory):
         raise ValueError("Rig-source baseline needs meshes without unresolved shape-key triangulation.")
     if any(o.type == "ARMATURE" for o in imported):
         raise ValueError("The pre-rig source already contains an armature; inspect it before replacement.")
-    triangulation = {obj.name: triangulate_derivative(obj) for obj in objects}
+    # The approved native fit is already triangulated. BMesh's round trip
+    # can requantize custom corner normals even if no face needs triangulation.
+    triangulation = {}
+    for obj in objects:
+        mesh = obj.data
+        if all(len(face.vertices) == 3 for face in mesh.polygons):
+            triangulation[obj.name] = {"sourceFaces": len(mesh.polygons), "triangles": len(mesh.polygons),
+                                       "vertexCount": len(mesh.vertices), "verticesChanged": False,
+                                       "cornerDataPreserved": True, "reusedTriangles": True}
+        else:
+            triangulation[obj.name] = triangulate_derivative(obj)
     baseline = save_blend(bpy, directory / "baseline.blend")
     surface = {"schemaVersion": 1, "baselineHash": sha(baseline), "sourceHash": cfg["inputs"][0]["hash"],
                "triangulatedDerivative": True, "triangulation": triangulation,
