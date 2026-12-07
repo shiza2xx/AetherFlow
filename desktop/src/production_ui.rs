@@ -1707,10 +1707,14 @@ impl Studio {
                     |s, cx| s.show_path(PathAction::ProductionFinalExport, cx),
                 )
             }))
-            .children((ui.route.completed == 16 && c.checked_clips == 0).then(|| {
+            .children((ui.route.completed == 16).then(|| {
                 button(
                     "export-final-fbx",
-                    "Export bind-pose FBX",
+                    if c.checked_clips == 0 {
+                        "Export bind-pose FBX"
+                    } else {
+                        "Export FBX with clips"
+                    },
                     false,
                     cx,
                     |s, cx| s.show_path(PathAction::ProductionFinalFbx, cx),
@@ -1723,7 +1727,7 @@ impl Studio {
             .children((ui.route.completed==16).then(|| small(if c.checked_clips==0 {
                 "Optional FBX: rest geometry, skin and embedded base maps. Extra PBR maps are provided separately; Unity is not run."
             } else {
-                "This approved character has clips. Use GLB; bind-pose FBX will not silently omit animation."
+                "FBX export bakes the approved clips and reopens them in Blender to check motion. GLB and the editable BLEND remain available."
             })))
             .child(row));
         if ui.final_view

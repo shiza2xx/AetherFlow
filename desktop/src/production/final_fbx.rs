@@ -117,9 +117,6 @@ impl Route {
         let c = self
             .final_candidate()
             .ok_or("Missing verified final GLB.")?;
-        if c.checked_clips != 0 {
-            return Err("FBX bind-pose delivery does not export clips. Use the approved GLB + BLEND package for animation.".into());
-        }
         let target = dir_for_export(destination)?;
         if target.starts_with(dir.canonicalize().map_err(err)?) {
             return Err("Choose a destination outside the character folder.".into());
@@ -129,6 +126,37 @@ impl Route {
         let w = self
             .weight_candidate()
             .ok_or("Missing approved weight master.")?;
+        let motion = if c.checked_clips == 0 {
+            vec![]
+        } else {
+            let proof = json_read(&c.report.path(dir), 128 * 1024 * 1024)?;
+            let info = &proof["audit"]["details"]["animationVerification"];
+            let clips = info["clipTransforms"]
+                .as_array()
+                .ok_or("Missing approved motion evidence.")?;
+            if clips.len() != c.checked_clips
+                || clips.len() > 64
+                || c.sampled_frames > 4096
+                || c.sampled_frames.saturating_mul(c.bones) > 400_000
+            {
+                return Err(
+                    "The approved animation inventory exceeds the bounded FBX profile.".into(),
+                );
+            }
+            clips
+                .iter()
+                .map(|row| {
+                    json!({"action":row["action"],"object":row["object"],
+                "slot":row["sourceSlot"],"frames":row["sourceTimeMapping"]["frames"],
+                "fps":row["sourceTimeMapping"]["fps"]})
+                })
+                .collect()
+        };
+        let profile = if motion.is_empty() {
+            "bind-pose-skin"
+        } else {
+            "baked-action-skin"
+        };
         let temp = tempfile::Builder::new()
             .prefix("aetherflow-final-fbx-")
             .tempdir()
@@ -175,7 +203,8 @@ impl Route {
         let source = work.join("approved-weight-master.blend");
         copy_checked(&w.model.path(dir), &source, &w.model)?;
         let output = work.join("outputs/character.fbx");
-        let mut req = json!({"input":source,"output":output,"inputHash":w.model.sha256});
+        let mut req =
+            json!({"input":source,"output":output,"inputHash":w.model.sha256,"motion":motion});
         let generated = polish_request(&work, SCRIPT, "generate-final-fbx", &req)?;
         for k in ["outputHash", "sealedHash"] {
             if !valid_digest(text(&generated, k)?) {
@@ -187,11 +216,23 @@ impl Route {
         let proof = polish_request(&work, SCRIPT, "verify-final-fbx", &req)?;
         let triangles = c.triangles as u64;
         if proof["outputHash"] != generated["outputHash"]
-            || proof["profile"] != "bind-pose-skin"
+            || proof["profile"] != profile
             || proof["blenderReimported"] != true
             || proof["unityImportVerified"] != false
             || proof["sourceSaved"] != false
-            || proof["clips"] != 0
+            || proof["clips"] != c.checked_clips
+            || proof["sampledFrames"] != c.sampled_frames
+            || proof["clipCoverage"].as_array().is_none_or(|rows| {
+                rows.len() != motion.len()
+                    || rows.iter().zip(&motion).any(|(checked, expected)| {
+                        checked["action"] != expected["action"]
+                            || checked["frames"]
+                                != expected["frames"].as_array().map_or(0, Vec::len)
+                            || checked["maxPoseDelta"]
+                                .as_f64()
+                                .is_none_or(|v| !(0.0..=0.002).contains(&v))
+                    })
+            })
             || proof["armatures"] != 1
             || proof["triangles"] != triangles
             || proof["sourceTriangleCount"] != triangles
@@ -236,9 +277,9 @@ impl Route {
         write_json(
             &bundle.path().join("manifest.json"),
             &json!({
-                "format":1,"profile":"bind-pose-skin","model":"character.fbx","materialReference":"pbr-materials.json",
+                "format":1,"profile":profile,"model":"character.fbx","materialReference":"pbr-materials.json",
                 "approvedGlbSha256":c.glb.sha256,"approvedWeightMasterSha256":w.model.sha256,
-                "approvedFinalAuditSha256":c.report.sha256,"unityImportVerified":false,"clipsIncluded":0,"files":files,
+                "approvedFinalAuditSha256":c.report.sha256,"unityImportVerified":false,"clipsIncluded":c.checked_clips,"files":files,
             }),
         )?;
         self.verify_final(dir)?;
@@ -261,6 +302,53 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("Approve Stage 16"));
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires disposable Stage 15 with authored skeletal clips and local Blender 5.3"]
+    fn real_animated_fbx_reopens_two_clips_without_changing_the_approved_master() {
+        let d = PathBuf::from(
+            std::env::var_os("AETHERFLOW_QA_ANIMATED_FBX_ROOT")
+                .expect("disposable Stage 15 character with two known clips"),
+        );
+        let dest = PathBuf::from(
+            std::env::var_os("AETHERFLOW_QA_ANIMATED_FBX_DEST").expect("absolute destination"),
+        );
+        let mut route = Route::open(&d).unwrap();
+        assert_eq!(route.completed, 15);
+        assert!(
+            route
+                .export_final_fbx(&d, &dest)
+                .unwrap_err()
+                .contains("Approve Stage 16")
+        );
+        route = route.prepare_final(&d).unwrap();
+        let c = route.final_candidate().unwrap();
+        assert_eq!((c.checked_clips, c.sampled_frames), (2, 36));
+        let canonical = c.glb.clone();
+        let refs = route.source.clone();
+        route = route.advance(&d, &refs).unwrap();
+        let before = fs::read(d.join(INDEX)).unwrap();
+        let output = route.export_final_fbx(&d, &dest).unwrap();
+        let manifest = json_read(&output.join("manifest.json"), 2 * 1024 * 1024).unwrap();
+        assert_eq!(manifest["profile"], "baked-action-skin");
+        assert_eq!(manifest["clipsIncluded"], 2);
+        assert_eq!(manifest["approvedGlbSha256"], canonical.sha256);
+        assert_eq!(manifest["unityImportVerified"], false);
+        let audit = json_read(&output.join("fbx-verification.json"), 2 * 1024 * 1024).unwrap();
+        assert_eq!(audit["sampledFrames"], 36);
+        assert_eq!(audit["blenderReimported"], true);
+        let coverage = audit["clipCoverage"].as_array().unwrap();
+        for (name, count, source_start) in [("QA_Nod", 17, 31), ("QA_Turn", 19, 3)] {
+            let row = coverage.iter().find(|r| r["action"] == name).unwrap();
+            assert_eq!(row["frames"], count);
+            assert_eq!(row["sourceStart"].as_f64(), Some(source_start as f64));
+            assert!(row["maxPoseDelta"].as_f64().unwrap() < 0.002);
+        }
+        check_artifact(&d, &canonical).unwrap();
+        check_artifact(&d, &route.weight_candidate().unwrap().model).unwrap();
+        assert_eq!(fs::read(d.join(INDEX)).unwrap(), before);
+        println!("FBX clips verified: {} {:?}", output.display(), coverage);
     }
 
     #[test]

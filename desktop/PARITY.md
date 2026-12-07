@@ -320,16 +320,21 @@ artifacts and evidence survive backup; reopening an earlier stage invalidates
 approval, not historical bytes. The weight exporter pins a reviewed glTF
 module hash (native QA: Blender 5.3.1 RC); it fails closed on other unreviewed
 builds. This is format and Blender validation, not a Unity editor test.
-After Stage 16 approval, **Export bind-pose FBX** offers a separate
-unanimated interchange package without changing the existing GLB delivery.
-The exact weight master is preflighted and copied, then Blender independently
-reopens the FBX. The verifier checks world-space geometry, winding, per-corner
-UVs/normals/material assignments/skin weights, the armature hierarchy and
-its rest transforms, and base-color/normal image content. The package also
-includes a JSON material reference and exact embedded GLB PBR map bytes for
-manual use, since FBX nodes are not a full PBR interchange. A currently
-approved revision with clips is refused rather than silently dropping them.
-The package includes SHA-256 evidence; Unity import was not tested.
+After Stage 16 approval, **Export bind-pose FBX** or **Export FBX with
+clips** offers a separate interchange package without changing the existing
+GLB delivery. The exact weight master is preflighted and copied, then
+Blender independently reopens the FBX. The verifier checks world-space
+geometry, winding, per-corner UVs/normals/material assignments/skin weights,
+armature hierarchy and rest transforms, and base-color/normal image content.
+For animation, the approved single-rig skeletal actions are baked at
+integer frames. The reopened clip set, frame rate, duration and every
+covered bone transform must match; FBX normalizes clip start time, and
+the report records that mapping. This is not exact editable key interpolation,
+NLA, object/material animation or driver preservation; unsupported master
+content is refused rather than silently omitted. The separate JSON material
+reference contains exact GLB PBR map bytes for manual use because FBX nodes
+are not a full PBR interchange. SHA-256 evidence is included. Unity import
+was not tested.
 Final OBJ and legacy Blender write MCPs remain unported.
 
 ## Native asset batch intake
