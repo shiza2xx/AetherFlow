@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored manual static binary FBX with embedded textures in the Props/Modular import queue, including exact source retention and backup.
+
 - Restored the single-file portion of agent mesh submission: one designated project-local GLB into one empty manual slot, without approval.
 
 - Restored rejection of an exact active manual mesh candidate without removing it from version history or advancing the stage.

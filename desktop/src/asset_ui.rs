@@ -159,7 +159,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Select GLB files to queue".into()),
+            prompt: Some("Select GLB or binary FBX files to queue".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
@@ -187,7 +187,9 @@ impl Studio {
         }
         let result = (|| {
             if paths.is_empty() || paths.len() + self.asset_batch_queue.len() > MAX_BATCH {
-                return Err(format!("Queue 1–{MAX_BATCH} GLB files at a time."));
+                return Err(format!(
+                    "Queue 1–{MAX_BATCH} GLB or binary FBX files at a time."
+                ));
             }
             let kind = self.asset_filter.unwrap_or_default();
             let pending = paths
@@ -238,7 +240,9 @@ impl Studio {
         let catalog = self.assets.clone();
         self.entry = None;
         self.import_busy = true;
-        self.status = Some(format!("Checking {count} GLB files and building previews…"));
+        self.status = Some(format!(
+            "Checking {count} model files and building previews…"
+        ));
         cx.notify();
         let task = cx
             .background_executor()
@@ -379,7 +383,7 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "run-asset-batch",
-                        "Import queued GLBs",
+                        "Import queued models",
                         true,
                         cx,
                         |s, cx| s.import_queued_assets(cx),
@@ -571,7 +575,7 @@ impl Studio {
             ))
             .child(button(
                 "import-asset",
-                "+ Import GLB",
+                "+ Import models",
                 false,
                 cx,
                 |s, cx| s.pick_asset(cx),
@@ -682,7 +686,7 @@ impl Studio {
         if shown.is_empty() {
             rows = rows.child(panel().p_4().gap_2().child(small(
                 if self.assets.entries.is_empty() {
-                    "Import a GLB to add your first prop or modular asset."
+                    "Import a GLB or binary FBX to add your first prop or modular asset."
                 } else {
                     "No assets match this filter."
                 },
@@ -1332,9 +1336,12 @@ impl Studio {
                         cx.notify();
                     })),
             );
+        if let Some(origin) = &a.fbx_import {
+            detail = detail.child(small(format!("Original FBX: {}", origin.original)));
+        }
         if self.asset_workflow_open {
             for (name, complete) in [
-                ("01 Import GLB", state.current.is_some()),
+                ("01 Import model", state.current.is_some()),
                 ("02 Review and approve", a.export_ready(state)),
             ] {
                 detail = detail.child(small(format!(

@@ -21,6 +21,7 @@ mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod mesh_fbx;
+pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
 mod mesh_gltf;
 mod mesh_history;
 pub(crate) use mesh_history::{MeshHistory, reject_mesh_revision, restore_mesh_revision};

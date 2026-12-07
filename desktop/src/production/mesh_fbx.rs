@@ -4,7 +4,7 @@ use crate::viewer_inspect::same_object;
 use serde_json::json;
 
 const SCRIPT: &str = "mesh_fbx.py";
-const LIMIT: u64 = 192 * 1024 * 1024;
+pub(crate) const STATIC_FBX_BYTES: u64 = 192 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +30,7 @@ fn scratch() -> R<tempfile::TempDir> {
 }
 
 fn check_header(bytes: &[u8], size: u64) -> R<()> {
-    if !(40..=LIMIT).contains(&size) {
+    if !(40..=STATIC_FBX_BYTES).contains(&size) {
         return Err("The selected FBX file is empty or exceeds 192 MiB.".into());
     }
     if !bytes.starts_with(b"Kaydara FBX Binary  \x00\x1a\x00") {
@@ -39,7 +39,110 @@ fn check_header(bytes: &[u8], size: u64) -> R<()> {
     Ok(())
 }
 
-pub(super) fn prepare_zip_mesh_fbx(slot: Slot, name: &str, bytes: Vec<u8>) -> R<PreparedMeshFbx> {
+pub(crate) struct FbxSourceSnapshot {
+    _scratch: tempfile::TempDir,
+    work: PathBuf,
+    path: PathBuf,
+    stamp: fs::Metadata,
+    pub original: Artifact,
+}
+fn open_selected_fbx(path: &Path) -> R<File> {
+    let dir = crate::projects::directory(path.parent().ok_or("Missing FBX directory.")?)?;
+    let name = path.file_name().ok_or("Missing FBX filename.")?;
+    crate::projects::open_regular_member(&dir, Path::new(name))
+        .map_err(|_| "Select a regular local FBX file, not a link.".into())
+}
+impl FbxSourceSnapshot {
+    pub fn from_path(path: &Path, budget: u64) -> R<Self> {
+        if !path.is_absolute()
+            || !path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("fbx"))
+        {
+            return Err("Select an absolute path to a local binary FBX.".into());
+        }
+        let mut file = open_selected_fbx(path)?;
+        let stamp = file.metadata().map_err(err)?;
+        let size = stamp.len();
+        if !(40..=STATIC_FBX_BYTES).contains(&size) {
+            return Err("The selected FBX file is empty or exceeds 192 MiB.".into());
+        }
+        if size > budget {
+            return Err("The combined imported and derived asset files exceed 1 GiB.".into());
+        }
+        let name = path
+            .file_name()
+            .and_then(|x| x.to_str())
+            .filter(|x| !x.is_empty() && x.len() <= 160 && !x.chars().any(char::is_control))
+            .ok_or("Unsupported FBX file name.")?;
+        let temp = scratch()?;
+        let work = temp.path().canonicalize().map_err(err)?;
+        let input = work.join("source.fbx");
+        let mut snap = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&input)
+            .map_err(err)?;
+        let mut magic = [0; 23];
+        file.read_exact(&mut magic).map_err(err)?;
+        check_header(&magic, size)?;
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0)).map_err(err)?;
+        let (_, hash) = crate::projects::stream(file, &mut snap, size)?;
+        snap.sync_all().map_err(err)?;
+        drop(snap);
+        let result = Self {
+            _scratch: temp,
+            work,
+            path: path.into(),
+            stamp,
+            original: Artifact {
+                extension: "fbx".into(),
+                original: name.into(),
+                sha256: hash,
+                bytes: size,
+                triangles: None,
+            },
+        };
+        result.check_source()?;
+        Ok(result)
+    }
+    pub fn check_source(&self) -> R<()> {
+        if !same_object(
+            &self.stamp,
+            &open_selected_fbx(&self.path)?.metadata().map_err(err)?,
+        ) {
+            return Err("Selected FBX changed; select it again.".into());
+        }
+        Ok(())
+    }
+    pub fn scene(&self) -> R<glb::Scene> {
+        let (mut scene, _) = convert_snapshot(
+            &self.work,
+            &self.work.join("source.fbx"),
+            &self.original.sha256,
+        )?;
+        self.check_source()?;
+        scene.name = self.original.original.clone();
+        Ok(scene)
+    }
+    pub fn copy_original(&self, destination: &Path) -> R<()> {
+        let source = self.work.join("source.fbx");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(err)?;
+        if crate::projects::stream(marked(&source)?, &mut output, self.original.bytes)?
+            != (self.original.bytes, self.original.sha256.clone())
+        {
+            return Err("Selected FBX snapshot bytes changed before saving.".into());
+        }
+        output.sync_all().map_err(err)
+    }
+}
+pub(super) fn prepare_zip_mesh_fbx(name: &str, bytes: Vec<u8>) -> R<PreparedMeshFbx> {
     check_header(&bytes, bytes.len() as u64)?;
     let temp = scratch()?;
     let work = temp.path().canonicalize().map_err(err)?;
@@ -49,7 +152,7 @@ pub(super) fn prepare_zip_mesh_fbx(slot: Slot, name: &str, bytes: Vec<u8>) -> R<
     // fixed private filename and never sees the archive or its other entries.
     fs::write(&input, &bytes).map_err(err)?;
     let size = bytes.len() as u64;
-    prepare_snapshot(slot, name, &work, &input, hash, size, Some(bytes))
+    prepare_snapshot(name, &work, &input, hash, size, Some(bytes))
 }
 
 impl Route {
@@ -63,7 +166,7 @@ impl Route {
             if !matches!(slot_for(&r.slot), Some(Slot::Mesh(..)))
                 || !keys.insert((&r.slot, r.version))
                 || !artifact_shape(&r.source, "fbx")
-                || r.source.bytes > LIMIT
+                || r.source.bytes > STATIC_FBX_BYTES
                 || item
                     .is_none_or(|a| a.sha256 != r.model_sha256 || a.original != r.source.original)
             {
@@ -101,49 +204,24 @@ impl Route {
             return Err("Select an FBX for a head or body mesh slot.".into());
         }
         self.check_stage(slot)?;
-        let mut file = marked(path)?;
-        let start = file.metadata().map_err(err)?;
-        let size = start.len();
-        if !(40..=LIMIT).contains(&size) {
-            return Err("The selected FBX file is empty or exceeds 192 MiB.".into());
-        }
-        let name = path
-            .file_name()
-            .and_then(|x| x.to_str())
-            .filter(|x| !x.is_empty() && x.len() <= 160 && !x.chars().any(char::is_control))
-            .ok_or("Unsupported FBX file name.")?;
-        let temp = scratch()?;
-        let work = temp.path().canonicalize().map_err(err)?;
-        let input = work.join("source.fbx");
-        let mut snap = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&input)
-            .map_err(err)?;
-        let mut magic = [0; 23];
-        file.read_exact(&mut magic).map_err(err)?;
-        check_header(&magic, size)?;
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(0)).map_err(err)?;
-        let (len, hash) = crate::projects::stream(file, &mut snap, size)?;
-        snap.sync_all().map_err(err)?;
-        drop(snap);
-        if len != size || !same_object(&start, &marked(path)?.metadata().map_err(err)?) {
-            return Err("Selected FBX changed while it was being copied.".into());
-        }
-        if self
-            .current_fbx_source(slot)
-            .is_some_and(|a| a.sha256 == hash && a.original == name)
-        {
+        let snap = FbxSourceSnapshot::from_path(path, STATIC_FBX_BYTES)?;
+        let raw = &snap.original;
+        if self.current_fbx_source(slot).is_some_and(|a| a == raw) {
             let _lock = self.guard(dir)?;
+            snap.check_source()?;
             self.check_mesh_source(dir, slot)?;
             check_artifact(dir, self.get(slot).ok_or("Missing saved mesh version.")?)?;
             return Ok(self.clone());
         }
-        let prepared = prepare_snapshot(slot, name, &work, &input, hash, size, None)?;
-        if !same_object(&start, &marked(path)?.metadata().map_err(err)?) {
-            return Err("Selected FBX changed during conversion; select it again.".into());
-        }
+        let prepared = prepare_snapshot(
+            &raw.original,
+            &snap.work,
+            &snap.work.join("source.fbx"),
+            raw.sha256.clone(),
+            raw.bytes,
+            None,
+        )?;
+        snap.check_source()?;
         let _lock = self.guard(dir)?;
         self.publish_prepared_fbx(dir, slot, prepared)
     }
@@ -186,15 +264,7 @@ impl Route {
         Ok(next)
     }
 }
-fn prepare_snapshot(
-    slot: Slot,
-    name: &str,
-    work: &Path,
-    input: &Path,
-    hash: String,
-    size: u64,
-    original: Option<Vec<u8>>,
-) -> R<PreparedMeshFbx> {
+fn convert_snapshot(work: &Path, input: &Path, hash: &str) -> R<(glb::Scene, String)> {
     blender_version(work)?;
     fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;
     fs::write(work.join("fbx.py"), include_str!("../workbench/fbx.py")).map_err(err)?;
@@ -216,16 +286,29 @@ fn prepare_snapshot(
     }
     let generated = marked(&output)?;
     let size_generated = generated.metadata().map_err(err)?.len();
-    let (mut model, bytes) = Route::prepare_ingest(
-        slot,
-        &output,
-        generated,
-        Some(size_generated),
-        Some(output_hash),
-    )?;
-    if proof["triangles"] != model.triangles.ok_or("Missing derived GLB surface.")? {
+    let scene = glb::load_sized_verified_stream(output, generated, size_generated, output_hash)?;
+    if proof["triangles"] != scene.triangles {
         return Err("Derived GLB does not match verified FBX triangle counts.".into());
     }
+    Ok((scene, output_hash.into()))
+}
+fn prepare_snapshot(
+    name: &str,
+    work: &Path,
+    input: &Path,
+    hash: String,
+    size: u64,
+    original: Option<Vec<u8>>,
+) -> R<PreparedMeshFbx> {
+    let (scene, sha256) = convert_snapshot(work, input, &hash)?;
+    let model = Artifact {
+        original: name.into(),
+        sha256,
+        extension: "glb".into(),
+        bytes: scene.bytes.len() as u64,
+        triangles: Some(scene.triangles),
+    };
+    let bytes = scene.bytes;
     let raw = Artifact {
         extension: "fbx".into(),
         original: name.into(),
@@ -244,7 +327,6 @@ fn prepare_snapshot(
         }
         original
     };
-    model.original = name.into();
     Ok(PreparedMeshFbx {
         model,
         bytes,

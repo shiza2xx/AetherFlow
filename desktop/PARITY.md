@@ -398,18 +398,23 @@ Blender write MCPs remain unported; this UI command is not their equivalent.
 
 ## Native asset batch intake
 
-**Assets → Import GLB** accepts multiple files; dragging in files and pasting
-one absolute path per line use the same queue. Rename each row, choose Prop
-or Modular, and confirm once. Importing 1–16 self-contained GLBs (up to 1 GiB
-in total, under 384 MiB each) publishes the catalog only after all inputs and
-their previews are ready. A bad or duplicate model leaves existing cards
-unchanged and keeps the queue open. The duplicate check covers exact bytes in
-the queue and in existing Current/Candidate/Previous slots at import time.
-The source files are not changed. The new asset cards share an import-batch
-ID and can be filtered together, but retain distinct review and export
-histories. Batch membership is backed up as catalog data; the existing
-read-only asset MCP returns the same native cards without local source paths.
-This is not yet a production catalog/scene editor, ZIP intake or FBX/OBJ import.
+**Assets → Import models** accepts GLB and static binary FBX; dragging in
+files and pasting one absolute path per line use the same queue. Rename
+each row, choose Prop or Modular, and confirm once. Importing 1–16
+models (up to 1 GiB including FBX originals and derived GLBs) publishes
+the catalog only after all inputs and their previews are ready. A bad or
+duplicate model leaves existing cards unchanged and keeps the queue open.
+The duplicate check covers exact GLB bytes in the queue and the existing
+Current/Candidate/Previous slots. Blender 5.3 verifies the FBX-derived GLB,
+using embedded PNG/JPEG only. The exact original FBX and imported GLB remain
+associated with the asset and in backups, even after a later review
+revision. Approval remains separate. Assets OBJ/ZIP, external FBX textures,
+rigged FBX and plain glTF are not supported by this route.
+
+The new asset cards share an import-batch ID and can be filtered together,
+but retain distinct reviews and export histories. Batch membership is backed
+up as catalog data; the existing read-only asset MCP returns the same
+native cards without local source paths.
 
 ## Native named asset sets
 

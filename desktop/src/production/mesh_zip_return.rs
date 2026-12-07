@@ -584,7 +584,7 @@ impl UserMeshZip {
         let bytes = self.checked.decompress(index, size, None)?;
         let label = name.rsplit('/').next().unwrap_or(name);
         if format == "FBX" {
-            let prepared = prepare_zip_mesh_fbx(self.slot, label, bytes)?;
+            let prepared = prepare_zip_mesh_fbx(label, bytes)?;
             let _locks = binding.lock_for_commit(&route)?;
             self.recheck_user_archive()?;
             return route.publish_prepared_fbx(&binding.folder, self.slot, prepared);

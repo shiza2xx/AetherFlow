@@ -712,6 +712,12 @@ fn allowed_payload(path: &Path) -> bool {
                 },
             ) && object(file)
         }
+        ["assets", id, crate::assets_catalog::SOURCES, file] => {
+            named(id, "asset-")
+                && file
+                    .strip_suffix(".fbx")
+                    .is_some_and(characters::valid_digest)
+        }
         ["characters", id, crate::production::FILES, file] => {
             named(id, "character-")
                 && [
@@ -862,6 +868,28 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
         let review = Review::open(&a.path(root))?;
+        if let Some(origin) = &a.fbx_import {
+            let dir = a.path(root);
+            safe_storage_dir(root, &dir.join(crate::assets_catalog::SOURCES))?;
+            for (file, hash, bytes) in [
+                (
+                    origin.source_path(&dir),
+                    &origin.source_sha256,
+                    origin.source_bytes,
+                ),
+                (
+                    origin.model_path(&dir),
+                    &origin.model_sha256,
+                    origin.model_bytes,
+                ),
+            ] {
+                add(&mut out, root, &file, false, Some(hash))?;
+                let rel = file.strip_prefix(root).map_err(err)?;
+                if checked(root, rel)?.is_none_or(|m| m.len() != bytes) {
+                    return Err("Saved asset FBX package has changed size.".into());
+                }
+            }
+        }
         for origin in [Slot::Current, Slot::Candidate, Slot::Previous]
             .into_iter()
             .filter_map(|slot| review.get(slot)?.prop_return.as_ref())
