@@ -425,6 +425,19 @@ but retain distinct reviews and export histories. Batch membership is backed
 up as catalog data; the existing read-only asset MCP returns the same
 native cards without local source paths.
 
+## Native static asset FBX delivery
+
+Once a single Props/Modular Current is approved and there is no Candidate,
+**Export FBX + textures** makes a new package from that exact static GLB.
+It includes binary FBX, a verification report and exact core GLB PNG/JPEG
+maps with a separate PBR reference. Blender independently reopens the FBX
+and checks per-part geometry, UV corners, winding, normals, face materials,
+and the exact embedded base-color and normal-map bindings. Other core PBR
+channels are available as sidecars; an exact reconstructed FBX shader graph
+and Unity import are not claimed. Source/approval are unchanged; **Export
+current GLB** still writes the byte-exact Current. This is not the legacy
+multi-asset job export, animated Assets FBX, or combined BLEND scene export.
+
 ## Native named asset sets
 
 **Assets → Sets** creates named drafts from existing cards independently of

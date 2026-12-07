@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored static FBX export with separate verified texture maps for an approved Assets card.
+
 - Restored OBJ packages in the manual Assets ZIP queue, including exact nested MTL and base-color maps.
 
 - Restored the manual Assets queue for ZIPs with one self-contained GLB or static binary FBX. Retains the exact archive and model provenance in backups.

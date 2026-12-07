@@ -124,6 +124,7 @@ enum PathAction {
     AssetJobTitle,
     AssetJobGoal,
     AssetJobExport,
+    AssetFbxExport,
     AssetJobReturn,
     PropBatchName,
     PropBatchExport,
@@ -887,6 +888,7 @@ impl Studio {
             PathAction::AssetJobTitle => "Manual prop job · Name",
             PathAction::AssetJobGoal => "Manual prop job · Goal",
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
+            PathAction::AssetFbxExport => "Choose asset FBX package destination folder",
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
             PathAction::PropBatchName => "New manual prop batch",
             PathAction::PropBatchExport => "Choose prop batch destination folder",
@@ -969,7 +971,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1217,6 +1219,7 @@ impl Studio {
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
             PathAction::ProductionFinalObj => self.production_final_obj(path, cx),
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
+            PathAction::AssetFbxExport => self.export_asset_fbx(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
             PathAction::PropBatchExport => self.export_prop_batch(path, cx),
             PathAction::PropBatchScan => self.scan_prop_batch(path, cx),

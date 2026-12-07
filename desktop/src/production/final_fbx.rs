@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 const SCRIPT: &str = "stage16_fbx.py";
 
-fn package_file(root: &Path, rel: &str, bytes: &[u8]) -> R<Value> {
+pub(super) fn package_file(root: &Path, rel: &str, bytes: &[u8]) -> R<Value> {
     let path = root.join(rel);
     let mut f = OpenOptions::new()
         .create_new(true)
@@ -34,7 +34,11 @@ fn pbr_sidecar(root: &Path, source: &Artifact, dir: &Path) -> R<Vec<Value>> {
     {
         return Err("Approved GLB map source did not match Stage 16.".into());
     }
-    let raw = gltf::binary::Glb::from_slice(&bytes).map_err(err)?;
+    pbr_sidecar_bytes(root, &bytes, &source.sha256)
+}
+
+pub(super) fn pbr_sidecar_bytes(root: &Path, bytes: &[u8], source_sha256: &str) -> R<Vec<Value>> {
+    let raw = gltf::binary::Glb::from_slice(bytes).map_err(err)?;
     let document = gltf::Gltf::from_slice(&raw.json).map_err(err)?.document;
     let bin = raw
         .bin
@@ -100,7 +104,7 @@ fn pbr_sidecar(root: &Path, source: &Artifact, dir: &Path) -> R<Vec<Value>> {
     }
     let descriptor=serde_json::to_vec_pretty(&json!({
         "format":1,"profile":"portable-reference-not-an-fbx-material-import",
-        "approvedGlbSha256":source.sha256,"materialSource":"exact embedded image bytes from the approved GLB",
+        "approvedGlbSha256":source_sha256,"materialSource":"exact embedded image bytes from the approved GLB",
         "channelConvention":"glTF core: metallic in B, roughness in G, occlusion in R; base color and emissive use sRGB",
         "materials":materials,
     })).map_err(err)?;

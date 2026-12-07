@@ -13,6 +13,8 @@ use std::{
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
+mod asset_fbx;
+pub(crate) use asset_fbx::export_asset_fbx;
 mod assembly;
 mod final_export;
 mod final_fbx;

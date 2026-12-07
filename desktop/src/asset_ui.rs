@@ -933,6 +933,48 @@ impl Studio {
         Some(pending)
     }
 
+    pub(crate) fn export_asset_fbx(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+            return;
+        }
+        let (Some(root), Some(card)) = (self.catalog_root.clone(), self.assets.selected()) else {
+            return;
+        };
+        let available = self
+            .asset_reviews
+            .get(&card.id)
+            .filter(|review| card.export_ready(review));
+        let Some(expected) = available
+            .and_then(|r| r.current.as_ref())
+            .map(|r| r.id().to_owned())
+        else {
+            self.status = Some("Approve Current before exporting FBX.".into());
+            cx.notify();
+            return;
+        };
+        let id = card.id.clone();
+        self.import_busy = true;
+        self.status = Some(
+            "Exporting static FBX and independently checking geometry and texture bindings…".into(),
+        );
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            crate::production::export_asset_fbx(&root, &id, &expected, &path)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok(dir) => format!("Verified asset FBX package: {}", dir.display()),
+                    Err(err) => err,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn export_asset_job(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(pending) = self.take_asset_job_operation(cx) else {
             return;
@@ -1360,12 +1402,11 @@ impl Studio {
             detail = detail.child(
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
                     .flex_shrink_0()
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_size(px(11.))
@@ -1374,23 +1415,44 @@ impl Studio {
                     )
                     .children(a.export_ready(state).then(|| {
                         div()
-                            .id("asset-export")
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .hover(|d| d.text_color(rgb(WHITE)))
-                            .child("Export current GLB ↗")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                if !s.in_asset_scope()
-                                    && let Some(id) = s.assets.active.clone()
-                                {
-                                    s.activate_asset(&id, cx);
-                                }
-                                if s.in_asset_scope() {
-                                    s.export_current(cx);
-                                }
-                            }))
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .id("asset-export")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .hover(|d| d.text_color(rgb(WHITE)))
+                                    .child("Export current GLB ↗")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        if !s.in_asset_scope()
+                                            && let Some(id) = s.assets.active.clone()
+                                        {
+                                            s.activate_asset(&id, cx);
+                                        }
+                                        if s.in_asset_scope() {
+                                            s.export_current(cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("asset-fbx-export")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .hover(|d| d.text_color(rgb(WHITE)))
+                                    .child("Export FBX + textures ↗")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        if !s.import_busy && !s.chat.busy() {
+                                            s.show_path(PathAction::AssetFbxExport, cx);
+                                        }
+                                    })),
+                            )
                     })),
             );
         }
