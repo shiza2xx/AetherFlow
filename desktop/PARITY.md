@@ -81,8 +81,13 @@ which stays usable until its replacement has passed the acceptance scenarios.
   The exact bytes become one character reference if needed; retry reuses it
   and opens the saved stage, with no stage completion or Review changes.
   The operation refuses a different source once the route has frozen its
-  inputs. It does not create characters or launch an agent, and it is not
-  a legacy `plan_start` MCP implementation.
+  inputs. If no character is linked, **Create character from source…**
+  asks for a name and separate confirmation. It creates a new card with
+  one exact reference and opens Source artwork without accepting it. The
+  card's creation receipt makes retries recover that exact card if saving
+  the Planner link was interrupted. Existing same-name cards are not used.
+  Neither operation launches an agent or implements the legacy
+  `plan_start` MCP endpoint.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.

@@ -200,6 +200,23 @@ impl View {
     ];
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CharacterCreation {
+    pub task_id: Id,
+    pub board_revision: u64,
+    pub concept_id: String,
+    pub concept_revision: u64,
+    pub image_sha256: String,
+    pub name: String,
+}
+
+pub(crate) struct CreatedCharacter {
+    pub board: Board,
+    pub catalog: crate::characters::Catalog,
+    pub card_id: String,
+    pub created: bool,
+}
+
 impl Board {
     pub fn load(root: &Path) -> Result<Self, String> {
         let path = root.join(FILE_NAME);
@@ -505,6 +522,86 @@ impl Board {
         }).map(|(_, prepared)| prepared)
     }
 
+    pub(crate) fn create_character_from_task(
+        root: &Path,
+        project_id: &str,
+        request: &CharacterCreation,
+    ) -> Result<CreatedCharacter, String> {
+        Self::create_character_with_checkpoint(root, project_id, request, || Ok(()))
+    }
+
+    fn create_character_with_checkpoint(
+        root: &Path,
+        project_id: &str,
+        request: &CharacterCreation,
+        after_catalog: impl FnOnce() -> Result<(), String>,
+    ) -> Result<CreatedCharacter, String> {
+        let (canonical, info) = crate::projects::inspect_project(root)?;
+        if canonical != root || info.id != project_id {
+            return Err("The task belongs to another project.".into());
+        }
+        let board = Self::load(root)?;
+        let task = board
+            .task(request.task_id)
+            .ok_or("Task no longer exists.")?;
+        let pin = task
+            .source
+            .as_ref()
+            .ok_or("Choose a Gallery source image first.")?;
+        if board.revision() != request.board_revision
+            || task.concept_id.as_deref() != Some(request.concept_id.as_str())
+            || pin.image_sha256 != request.image_sha256
+        {
+            return Err("The task or its links changed. Reopen the confirmation.".into());
+        }
+        if task.character_id.is_some() {
+            return Err(
+                "This task already has a character. Open the linked production route instead."
+                    .into(),
+            );
+        }
+        board.check_character_handoff(task)?;
+        let (_gallery, source) = crate::gallery::Gallery::locked_source(
+            root,
+            &request.concept_id,
+            request.concept_revision,
+            &request.image_sha256,
+        )?;
+        if pin.preview_sha256 != source.preview_sha256 {
+            return Err("The managed preview no longer matches the pinned SHA-256.".into());
+        }
+        let (next, (catalog, card_id, created)) = board.update(root, |draft| {
+            let item = draft.task_mut(request.task_id)?;
+            let catalog =
+                if crate::projects::checked(root, Path::new(crate::characters::INDEX))?.is_some() {
+                    crate::characters::Catalog::from_stream(crate::projects::open_regular_member(
+                        root,
+                        Path::new(crate::characters::INDEX),
+                    )?)?
+                } else {
+                    crate::characters::Catalog::default()
+                };
+            let origin = crate::characters::PlannerOrigin {
+                project_id: project_id.into(),
+                task_id: request.task_id,
+                concept_id: request.concept_id.clone(),
+                image_sha256: request.image_sha256.clone(),
+                preview_sha256: pin.preview_sha256.clone(),
+                requested_name: request.name.trim().into(),
+            };
+            let (catalog, id, created) = catalog.create_planned(root, origin, &source)?;
+            after_catalog()?;
+            item.character_id = Some(id.clone());
+            Ok((catalog, id, created))
+        })?;
+        Ok(CreatedCharacter {
+            board: next,
+            catalog,
+            card_id,
+            created,
+        })
+    }
+
     pub fn matches(task: &Task, plan: Option<Id>, query: &str, view: View) -> bool {
         if plan.is_some_and(|id| task.plan_id != Some(id)) {
             return false;
@@ -781,6 +878,146 @@ mod tests {
         });
         Ok(id)
     }
+    #[test]
+    fn new_planner_character_recovers_catalog_commit_without_a_duplicate() {
+        use crate::{characters::Catalog, gallery::Gallery, production::Route, projects::Library};
+        use image::{Rgba, RgbaImage};
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::at(tmp.path().join("projects"));
+        let project = lib.create("Creation").unwrap();
+        let other = lib.create("Other project").unwrap();
+        let root = &project.root;
+        let catalog = Catalog::default().create(root, "Aster").unwrap();
+        let decoy = catalog.active.clone().unwrap();
+        let other_catalog = Catalog::default().create(&other.root, "Aster").unwrap();
+        let files = ["red.png", "blue.png"].map(|n| tmp.path().join(n));
+        for (i, file) in files.iter().enumerate() {
+            RgbaImage::from_pixel(32, 24, Rgba([25, 30, 95 + i as u8, 255]))
+                .save(file)
+                .unwrap();
+        }
+        let (gallery, concept) = Gallery::open(root)
+            .unwrap()
+            .import(root, None, &files, Some("Aster front"), None)
+            .unwrap();
+        let entry = gallery.get(&concept).unwrap();
+        let digest = entry.images[0].sha256.clone();
+        let (board, (id, dep)) = Board::load(root)
+            .unwrap()
+            .update(root, |b| {
+                let dep = task(b, "Inspect source")?;
+                let id = task(b, "Aster")?;
+                let step = b.new_id()?;
+                let row = b.task_mut(id)?;
+                row.dependencies.push(dep);
+                row.checklist.push(Step {
+                    id: step,
+                    name: "Keep result".into(),
+                    done: true,
+                });
+                row.progress = 31;
+                Ok((id, dep))
+            })
+            .unwrap();
+        let linked = board
+            .update_concept_link(root, board.revision(), id, Some(&concept))
+            .unwrap();
+        let pinned = linked
+            .update_source(
+                root,
+                linked.revision(),
+                id,
+                &concept,
+                Some((&digest, entry.revision)),
+            )
+            .unwrap();
+        let mut req = CharacterCreation {
+            task_id: id,
+            board_revision: pinned.revision(),
+            concept_id: concept.clone(),
+            concept_revision: entry.revision,
+            image_sha256: digest.clone(),
+            name: "Aster".into(),
+        };
+        let build =
+            |r: &CharacterCreation| Board::create_character_from_task(root, &project.info.id, r);
+        assert!(build(&req).err().unwrap().contains("dependency first"));
+        assert!(Board::create_character_from_task(&other.root, &project.info.id, &req).is_err());
+        let (ready, ()) = pinned
+            .update(root, |b| {
+                b.task_mut(dep)?.status = Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        assert!(build(&req).is_err());
+        req.board_revision = ready.revision();
+        assert!(
+            build(&CharacterCreation {
+                name: " ".into(),
+                ..req.clone()
+            })
+            .is_err()
+        );
+
+        let original = entry.images[0].path(root);
+        let bytes = std::fs::read(&original).unwrap();
+        std::fs::write(&original, b"tampered").unwrap();
+        assert!(build(&req).is_err());
+        std::fs::write(&original, &bytes).unwrap();
+        assert_eq!(Catalog::open(root).unwrap(), catalog);
+        assert!(
+            Board::create_character_with_checkpoint(root, &project.info.id, &req, || Err(
+                "Synthetic interruption after catalog commit".into()
+            ))
+            .err()
+            .unwrap()
+            .contains("Synthetic interruption")
+        );
+        let partial = Catalog::open(root).unwrap();
+        let created = partial.planner_card_for(id).unwrap();
+        let key = created.id.clone();
+        assert_ne!(key, decoy);
+        assert_eq!(partial.entries.len(), 2);
+        assert_eq!(created.references.len(), 1);
+        assert_eq!(
+            std::fs::read(created.references[0].source(&created.path(root))).unwrap(),
+            bytes
+        );
+        assert_eq!(Board::load(root).unwrap(), ready);
+
+        assert!(
+            build(&CharacterCreation {
+                name: "Different".into(),
+                ..req.clone()
+            })
+            .err()
+            .unwrap()
+            .contains("already created")
+        );
+        assert_eq!(Catalog::open(root).unwrap(), partial);
+        let prepared = build(&req).unwrap();
+        assert!(!prepared.created);
+        assert_eq!(prepared.card_id, key);
+        assert_eq!(prepared.catalog, partial);
+        let mut expected = ready.task(id).unwrap().clone();
+        expected.character_id = Some(key.clone());
+        assert_eq!(prepared.board.task(id), Some(&expected));
+        assert_eq!(Board::load(root).unwrap(), prepared.board);
+        assert!(build(&req).is_err());
+        assert!(
+            build(&CharacterCreation {
+                board_revision: prepared.board.revision(),
+                ..req.clone()
+            })
+            .is_err()
+        );
+        assert_eq!(Catalog::open(root).unwrap(), partial);
+        assert_eq!(partial.get(&decoy), catalog.get(&decoy));
+        assert_eq!(Route::open(&created.path(root)).unwrap(), Route::default());
+        assert_eq!(Gallery::open(root).unwrap(), gallery);
+        assert_eq!(Catalog::open(&other.root).unwrap(), other_catalog);
+    }
+
     #[test]
     fn planner_transfer_writes_one_existing_card_and_never_resets_a_saved_route() {
         use crate::{characters::Catalog, gallery::Gallery, production::Route, projects::Library};

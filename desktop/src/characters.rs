@@ -63,6 +63,28 @@ pub struct Exported {
     pub filename: String,
 }
 
+/// Durable idempotency receipt for the two-manifest Planner handoff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlannerOrigin {
+    pub project_id: String,
+    pub task_id: crate::plan::Id,
+    pub concept_id: String,
+    pub image_sha256: String,
+    pub preview_sha256: String,
+    pub requested_name: String,
+}
+impl PlannerOrigin {
+    fn valid(&self) -> bool {
+        crate::projects::valid_id(&self.project_id)
+            && self.task_id > 0
+            && crate::gallery::valid_concept_id(&self.concept_id)
+            && valid_digest(&self.image_sha256)
+            && valid_digest(&self.preview_sha256)
+            && valid_label(&self.requested_name, 64)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Character {
@@ -73,6 +95,8 @@ pub struct Character {
     pub exported: Option<Exported>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) planner_origin: Option<PlannerOrigin>,
 }
 impl Character {
     pub fn is_approved(&self, review: &crate::workspace::Review) -> bool {
@@ -165,6 +189,7 @@ impl Catalog {
             return Err("Unsupported character catalog format.".into());
         }
         let mut ids = std::collections::HashSet::new();
+        let mut planner_origins = std::collections::HashSet::new();
         for c in &m.catalog.entries {
             if !valid_id(&c.id)
                 || !ids.insert(&c.id)
@@ -172,6 +197,9 @@ impl Catalog {
                 || c.references.len() > 40
                 || !c.references.iter().all(Reference::valid)
                 || c.approved.as_ref().is_some_and(|id| !valid_digest(id))
+                || c.planner_origin.as_ref().is_some_and(|origin| {
+                    !origin.valid() || !planner_origins.insert(origin.task_id)
+                })
                 || c.exported
                     .as_ref()
                     .is_some_and(|e| !valid_digest(&e.revision) || !valid_label(&e.filename, 160))
@@ -276,6 +304,7 @@ impl Catalog {
             references: vec![],
             exported: None,
             approved: None,
+            planner_origin: None,
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -340,6 +369,101 @@ impl Catalog {
         next.replace(self, root)
     }
 
+    pub(crate) fn planner_card_for(&self, task_id: crate::plan::Id) -> Option<&Character> {
+        self.entries.iter().find(|c| {
+            c.planner_origin
+                .as_ref()
+                .is_some_and(|p| p.task_id == task_id)
+        })
+    }
+
+    /// Publish the new character only after its verified reference is present.
+    /// The receipt lives in this same atomic manifest: a retry can recover the
+    /// exact card even if saving the separate Planner board was interrupted.
+    pub(crate) fn create_planned(
+        &self,
+        root: &Path,
+        origin: PlannerOrigin,
+        source: &crate::gallery::AssetReference,
+    ) -> Result<(Self, String, bool), String> {
+        if !origin.valid() {
+            return Err("Use a character name of 1–64 visible characters.".into());
+        }
+        if origin.concept_id != source.concept_id
+            || origin.image_sha256 != source.image.sha256
+            || origin.preview_sha256 != source.preview_sha256
+        {
+            return Err("The verified source does not match the confirmed creation.".into());
+        }
+        if let Some(card) = self.planner_card_for(origin.task_id) {
+            if card.planner_origin.as_ref() != Some(&origin) {
+                return Err("A character was already created for this task with different inputs. Link that card explicitly; no new card was created.".into());
+            }
+            let id = card.id.clone();
+            let (catalog, _) = self.adopt_planner_source(root, &id, source, false)?;
+            return Ok((catalog, id, false));
+        }
+        let bytes = verified_gallery_bytes(root, source)?;
+        let (reference, bytes, thumb) = decode_reference(bytes, &source.image.name)?;
+        if reference.digest() != origin.image_sha256
+            || reference.extension != source.image.extension
+        {
+            return Err("The transferred bytes do not match the verified Gallery source.".into());
+        }
+
+        let _lock = self.lock(root)?;
+        if self.entries.len() >= 200 {
+            return Err("This catalog can contain up to 200 characters.".into());
+        }
+        let folder = root.join("characters");
+        if let Some(meta) = crate::projects::checked(root, Path::new("characters"))? {
+            if !meta.is_dir() {
+                return Err("Character storage is not a regular directory.".into());
+            }
+        } else {
+            fs::create_dir(&folder).map_err(|e| e.to_string())?;
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("character-")
+            .rand_bytes(6)
+            .tempdir_in(&folder)
+            .map_err(|e| format!("Cannot prepare a new character: {e}"))?;
+        let id = dir
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|id| valid_id(id))
+            .ok_or("Cannot create character ID.")?
+            .to_owned();
+        fs::create_dir(dir.path().join("references")).map_err(|e| e.to_string())?;
+        persist_new(&reference.source(dir.path()), &bytes)?;
+        save_preview(&reference.thumb(dir.path()), &thumb)?;
+        #[cfg(unix)]
+        for path in [
+            dir.path().join("references"),
+            dir.path().to_path_buf(),
+            folder,
+        ] {
+            File::open(path)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        let mut next = self.clone();
+        next.active = Some(id.clone());
+        next.entries.push(Character {
+            id: id.clone(),
+            name: origin.requested_name.clone(),
+            stage: Stage::References,
+            references: vec![reference],
+            exported: None,
+            approved: None,
+            planner_origin: Some(origin),
+        });
+        next.write(root)?;
+        let _ = dir.keep();
+        Ok((next, id, true))
+    }
+
     /// One manifest commit adopts the exact verified original and selects the
     /// requested card. Does not touch its model slots or production route.
     pub(crate) fn adopt_planner_source(
@@ -358,20 +482,9 @@ impl Catalog {
             .ok_or("The linked character no longer exists.")?;
         let rel = Path::new("characters").join(id).join("references");
         let dir = root.join(&rel);
-        let path = source.image.path(root);
-        let source_member = path
-            .strip_prefix(root)
-            .map_err(|_| "Invalid Gallery source path.")?;
-        let file = crate::projects::open_regular_member(root, source_member)?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
-        if len == 0 || len > MAX_IMAGE {
-            return Err("Character source images must be under 32 MiB.".into());
-        }
-        let mut bytes = vec![];
-        let (_, digest) = crate::projects::stream(file, &mut bytes, len)?;
-        if digest != source.image.sha256 {
-            return Err("The original changed before transfer. Verify the source again.".into());
-        }
+        let bytes = verified_gallery_bytes(root, source)?;
+        let len = bytes.len() as u64;
+        let digest = source.image.sha256.clone();
         let mut added = false;
         if let Some(existing) = card.references.iter().find(|r| r.digest() == digest) {
             let existing_path = existing.source(&card.path(root));
@@ -466,6 +579,27 @@ impl Catalog {
         next.write(root)?;
         Ok(next)
     }
+}
+
+fn verified_gallery_bytes(
+    root: &Path,
+    source: &crate::gallery::AssetReference,
+) -> Result<Vec<u8>, String> {
+    let path = source.image.path(root);
+    let source_member = path
+        .strip_prefix(root)
+        .map_err(|_| "Invalid Gallery source path.")?;
+    let file = crate::projects::open_regular_member(root, source_member)?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len == 0 || len > MAX_IMAGE {
+        return Err("Character source images must be under 32 MiB.".into());
+    }
+    let mut bytes = vec![];
+    let (_, digest) = crate::projects::stream(file, &mut bytes, len)?;
+    if digest != source.image.sha256 {
+        return Err("The original changed before transfer. Verify the source again.".into());
+    }
+    Ok(bytes)
 }
 
 fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage), String> {

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added confirmed single-character creation from a Planner task's verified Gallery source. Retrying an interrupted Planner link recovers the exact existing card without creating a duplicate.
+
 - Added explicit Planner handoff to an existing linked character: verify and reuse one exact Gallery source and open the saved stage without altering the route or review.
 
 - Added exact source-image pins on Planner tasks, with native and MCP verification of linked Gallery membership, original and preview. No production launch.

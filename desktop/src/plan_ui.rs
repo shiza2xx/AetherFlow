@@ -24,6 +24,7 @@ enum Edit {
     PlanName(Id),
     PlanDescription(Id),
     NewTask(Option<Id>),
+    NewCharacter(Id, u64, u64),
     TaskName(Id),
     TaskDescription(Id),
     TaskDate(Id),
@@ -44,6 +45,7 @@ impl Edit {
             Self::PlanName(_) => "Plan name",
             Self::PlanDescription(_) => "Plan description",
             Self::NewTask(_) => "New task",
+            Self::NewCharacter(..) => "New character name",
             Self::TaskName(_) => "Task name",
             Self::TaskDescription(_) => "Task description",
             Self::TaskProgress(_) => "Task progress (0–100)",
@@ -104,6 +106,7 @@ pub struct PlannerUi {
     board: Option<Board>,
     concepts: Option<Result<Gallery, String>>,
     source_check: Option<VerifiedSource>,
+    create_character: Option<crate::plan::CharacterCreation>,
     plan: Option<Id>,
     view: View,
     query: String,
@@ -293,6 +296,10 @@ impl Studio {
         };
         let field = editor.field;
         let value = editor.value.trim().to_owned();
+        if let Edit::NewCharacter(task, revision, concept_revision) = field {
+            self.begin_character_confirmation(task, revision, concept_revision, value, cx);
+            return;
+        }
         if matches!(field, Edit::Find | Edit::FindLink) {
             if field == Edit::Find {
                 self.planner.query = value;
@@ -308,7 +315,7 @@ impl Studio {
             move |b| {
                 let mut inspect = None;
                 match field {
-                    Edit::Find | Edit::FindLink => {}
+                    Edit::Find | Edit::FindLink | Edit::NewCharacter(..) => {}
                     Edit::NewPlan => {
                         let id = b.new_id()?;
                         b.plans.push(Plan {
@@ -1102,23 +1109,108 @@ impl Studio {
                 let concept_id = c.id.clone();
                 let revision = c.revision;
                 let digest = image.sha256.clone();
-                Some(button(
-                    "prepare-task-character",
-                    "Use source & open production",
-                    true,
-                    cx,
-                    move |s, cx| {
-                        s.prepare_task_character(
-                            task,
-                            board_revision,
-                            &key,
-                            &concept_id,
-                            revision,
-                            &digest,
-                            cx,
-                        );
-                    },
-                ))
+                Some(
+                    button(
+                        "prepare-task-character",
+                        "Use source & open production",
+                        true,
+                        cx,
+                        move |s, cx| {
+                            s.prepare_task_character(
+                                task,
+                                board_revision,
+                                &key,
+                                &concept_id,
+                                revision,
+                                &digest,
+                                cx,
+                            );
+                        },
+                    )
+                    .into_any_element(),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let create = if t.character_id.is_none() && b.check_character_handoff(t).is_ok() {
+            if let (Some(c), Some(image)) = (concept, image) {
+                let receipt = self
+                    .catalog
+                    .planner_card_for(task)
+                    .and_then(|c| c.planner_origin.as_ref());
+                let name = receipt
+                    .map(|r| r.requested_name.clone())
+                    .unwrap_or_else(|| t.name.chars().take(64).collect());
+                let pending = self.planner.create_character.as_ref().filter(|p| {
+                    p.task_id == task
+                        && p.board_revision == board_revision
+                        && p.concept_id == c.id
+                        && p.concept_revision == c.revision
+                        && p.image_sha256 == image.sha256
+                });
+                if let Some(p) = pending {
+                    let request = p.clone();
+                    Some(
+                        panel()
+                            .p_2()
+                            .gap_1()
+                            .child(small(format!("Create character: {}", p.name)))
+                            .child(small(format!(
+                                "From {} · {}…",
+                                clip(&image.name, 32),
+                                &image.sha256[..12]
+                            )))
+                            .child(small(
+                                "Opens Source artwork. No generation or automatic approval.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .child(button(
+                                        "confirm-new-task-character",
+                                        if receipt.is_some() {
+                                            "Recover & open"
+                                        } else {
+                                            "Create & open"
+                                        },
+                                        true,
+                                        cx,
+                                        move |s, cx| {
+                                            s.confirm_new_task_character(request.clone(), cx)
+                                        },
+                                    ))
+                                    .child(button(
+                                        "cancel-new-task-character",
+                                        "Cancel",
+                                        false,
+                                        cx,
+                                        |s, cx| {
+                                            s.planner.create_character = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    )
+                } else {
+                    let label = if receipt.is_some() {
+                        "Finish creating character…"
+                    } else {
+                        "Create character from source…"
+                    };
+                    Some(panel().p_1().child(edit_button(
+                        "new-character-from-task",
+                        label,
+                        true,
+                        Edit::NewCharacter(task, board_revision, c.revision),
+                        name,
+                        cx,
+                    )))
+                }
             } else {
                 None
             }
@@ -1144,6 +1236,7 @@ impl Studio {
             .children(blocker.map(small))
             .child(actions)
             .children(handoff)
+            .children(create)
     }
 
     fn plan_source_scope(&self, task: Id, revision: u64) -> Option<(PathBuf, &Board)> {
@@ -1156,6 +1249,148 @@ impl Studio {
             && !self.import_busy
             && !self.chat.busy())
         .then_some((root, board))
+    }
+
+    fn begin_character_confirmation(
+        &mut self,
+        task: Id,
+        revision: u64,
+        concept_revision: u64,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if name.trim().is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control)
+        {
+            self.planner.note = Some("Use a character name of 1–64 visible characters.".into());
+            cx.notify();
+            return;
+        }
+        let result = (|| {
+            let (_, board) = self
+                .plan_source_scope(task, revision)
+                .ok_or("The task changed. Reopen it.")?;
+            let item = board.task(task).ok_or("Task no longer exists.")?;
+            if item.character_id.is_some() {
+                return Err("The task already has a character.".into());
+            }
+            board.check_character_handoff(item)?;
+            let id = item
+                .concept_id
+                .as_deref()
+                .ok_or("Link a Gallery concept first.")?;
+            let digest = &item
+                .source
+                .as_ref()
+                .ok_or("Choose a Gallery source first.")?
+                .image_sha256;
+            let concept = self
+                .planner
+                .concepts
+                .as_ref()
+                .and_then(|g| g.as_ref().ok())
+                .and_then(|g| g.get(id))
+                .ok_or("The linked concept is no longer available.")?;
+            if concept.archived
+                || concept.revision != concept_revision
+                || !concept.images.iter().any(|i| i.sha256 == *digest)
+            {
+                return Err("The linked Gallery source changed. Reopen the confirmation.".into());
+            }
+            Ok(crate::plan::CharacterCreation {
+                task_id: task,
+                board_revision: revision,
+                concept_id: id.into(),
+                concept_revision,
+                image_sha256: digest.clone(),
+                name,
+            })
+        })();
+        self.planner.editor = None;
+        self.planner.create_character = None;
+        match result {
+            Ok(request) => {
+                self.planner.note = None;
+                self.planner.create_character = Some(request);
+            }
+            Err(error) => self.planner.note = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn confirm_new_task_character(
+        &mut self,
+        request: crate::plan::CharacterCreation,
+        cx: &mut Context<Self>,
+    ) {
+        if self.planner.create_character.as_ref() != Some(&request) {
+            return;
+        }
+        let Some((root, _)) = self.plan_source_scope(request.task_id, request.board_revision)
+        else {
+            return;
+        };
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let project_id = project.info.id.clone();
+        let scope = root.clone();
+        self.planner.create_character = None;
+        self.import_busy = true;
+        self.status = None;
+        self.planner.note = Some("Verifying the source and preparing the character…".into());
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let result = Board::create_character_from_task(&root, &project_id, &request);
+            let fresh = if result.is_err() {
+                crate::characters::Catalog::open(&root).ok()
+            } else {
+                None
+            };
+            (result, fresh)
+        });
+        cx.spawn(async move |entity, cx| {
+            let (result, fresh) = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() != Some(&scope) {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(saved) => {
+                        s.planner.board = Some(saved.board);
+                        s.planner.note = None;
+                        s.catalog = saved.catalog;
+                        s.activate_character(&saved.card_id, cx);
+                        if s.page == Page::Characters
+                            && s.in_character_scope()
+                            && s.catalog.active.as_deref() == Some(&saved.card_id)
+                        {
+                            s.open_production(cx);
+                            s.status = Some(
+                                if saved.created {
+                                    "Character created and linked. Opened Source artwork."
+                                } else {
+                                    "Recovered the existing character and linked the task."
+                                }
+                                .into(),
+                            );
+                        } else {
+                            s.planner.note =
+                                Some("Character linked, but the route view could not open.".into());
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(catalog) = fresh {
+                            s.catalog = catalog;
+                        }
+                        s.planner.note = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     #[allow(clippy::too_many_arguments)]
