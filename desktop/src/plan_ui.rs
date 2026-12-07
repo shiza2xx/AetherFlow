@@ -1090,6 +1090,41 @@ impl Studio {
                 move |s, cx| s.write_task_source(task, board_revision, None, cx),
             ));
         }
+        let handoff = if b.check_character_handoff(t).is_ok() {
+            if let (Some(c), Some(image), Some(card)) = (
+                concept,
+                image,
+                t.character_id
+                    .as_deref()
+                    .and_then(|id| self.catalog.get(id)),
+            ) {
+                let key = card.id.clone();
+                let concept_id = c.id.clone();
+                let revision = c.revision;
+                let digest = image.sha256.clone();
+                Some(button(
+                    "prepare-task-character",
+                    "Use source & open production",
+                    true,
+                    cx,
+                    move |s, cx| {
+                        s.prepare_task_character(
+                            task,
+                            board_revision,
+                            &key,
+                            &concept_id,
+                            revision,
+                            &digest,
+                            cx,
+                        );
+                    },
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let blocker = b
             .check_character_handoff(t)
             .err()
@@ -1108,6 +1143,7 @@ impl Studio {
             .children(source_missing.map(small))
             .children(blocker.map(small))
             .child(actions)
+            .children(handoff)
     }
 
     fn plan_source_scope(&self, task: Id, revision: u64) -> Option<(PathBuf, &Board)> {
@@ -1120,6 +1156,82 @@ impl Studio {
             && !self.import_busy
             && !self.chat.busy())
         .then_some((root, board))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_task_character(
+        &mut self,
+        task: Id,
+        revision: u64,
+        card_id: &str,
+        concept_id: &str,
+        version: u64,
+        digest: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((root, _)) = self.plan_source_scope(task, revision) else {
+            return;
+        };
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let project_id = project.info.id.clone();
+        let card = card_id.to_owned();
+        let chosen = card.clone();
+        let concept = concept_id.to_owned();
+        let digest = digest.to_owned();
+        let scope = root.clone();
+        self.import_busy = true;
+        self.status = None;
+        self.planner.note = Some("Verifying and preparing the source for this character…".into());
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            Board::prepare_character(
+                &root,
+                &project_id,
+                task,
+                revision,
+                &card,
+                &concept,
+                version,
+                &digest,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() != Some(&scope) {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok((catalog, added)) => {
+                        s.catalog = catalog;
+                        s.planner.note = None;
+                        s.activate_character(&chosen, cx);
+                        if s.page == Page::Characters
+                            && s.in_character_scope()
+                            && s.catalog.active.as_deref() == Some(&chosen)
+                        {
+                            s.open_production(cx);
+                            s.status = Some(if added {
+                                "Verified source added. Opened the saved production stage."
+                            } else {
+                                "Verified source already on this character. Opened the saved stage."
+                            }.into());
+                        } else {
+                            s.planner.note = Some(
+                                "Source prepared, but the character view could not open.".into(),
+                            );
+                        }
+                    }
+                    Err(error) => s.planner.note = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn check_task_source(&mut self, task: Id, revision: u64, version: u64, cx: &mut Context<Self>) {

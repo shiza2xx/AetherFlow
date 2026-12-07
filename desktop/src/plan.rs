@@ -444,6 +444,67 @@ impl Board {
         .map(|(board, ())| board)
     }
 
+    /// Prepare a saved route on an already linked character. Keep the Gallery,
+    /// board and route locks until the single character catalog write finishes.
+    pub(crate) fn prepare_character(
+        root: &Path,
+        project_id: &str,
+        task_id: Id,
+        board_revision: u64,
+        card_id: &str,
+        concept_id: &str,
+        concept_revision: u64,
+        source_digest: &str,
+    ) -> Result<(crate::characters::Catalog, bool), String> {
+        let (canonical, info) = crate::projects::inspect_project(root)?;
+        if canonical != root || info.id != project_id {
+            return Err("The task belongs to another project.".into());
+        }
+        let board = Self::load(root)?;
+        let task = board.task(task_id).ok_or("Task no longer exists.")?;
+        if board.revision() != board_revision
+            || task.character_id.as_deref() != Some(card_id)
+            || task.concept_id.as_deref() != Some(concept_id)
+            || !task
+                .source
+                .as_ref()
+                .is_some_and(|p| p.image_sha256 == source_digest)
+        {
+            return Err("The task or its links changed. Reopen the task and choose again.".into());
+        }
+        board.check_character_handoff(task)?;
+        let (_gallery, source) = crate::gallery::Gallery::locked_source(
+            root,
+            concept_id,
+            concept_revision,
+            source_digest,
+        )?;
+        if task.source.as_ref().map(|p| p.preview_sha256.as_str())
+            != Some(source.preview_sha256.as_str())
+        {
+            return Err("The managed preview no longer matches the pinned SHA-256.".into());
+        }
+        board.update(root, |_| {
+            let catalog = crate::characters::check_link_target(root, card_id)?;
+            let card = catalog.get(card_id).ok_or("The linked character no longer exists.")?;
+            let dir = card.path(root);
+            let review = Path::new("characters").join(card_id).join(crate::workspace::INDEX);
+            if crate::projects::checked(root, &review)?.is_some() {
+                crate::workspace::Review::from_stream(crate::projects::open_regular_member(root, &review)?)?;
+            }
+            let route = crate::production::Route::open(&dir)?;
+            let _route = route.guard(&dir)?;
+            let frozen = !route.source.is_empty();
+            if frozen {
+                let current: Vec<_> = card.references.iter().map(|r| r.digest().to_owned()).collect();
+                if route.source != current || !route.source.iter().any(|id| id == source_digest) {
+                    return Err("The production route already uses a different source. No references were changed.".into());
+                }
+            }
+            catalog.adopt_planner_source(root, card_id, &source, !frozen)
+        }).map(|(_, prepared)| prepared)
+    }
+
     pub fn matches(task: &Task, plan: Option<Id>, query: &str, view: View) -> bool {
         if plan.is_some_and(|id| task.plan_id != Some(id)) {
             return false;
@@ -720,6 +781,135 @@ mod tests {
         });
         Ok(id)
     }
+    #[test]
+    fn planner_transfer_writes_one_existing_card_and_never_resets_a_saved_route() {
+        use crate::{characters::Catalog, gallery::Gallery, production::Route, projects::Library};
+        use image::{Rgba, RgbaImage};
+        let tmp = tempfile::tempdir().unwrap();
+        let library = Library::at(tmp.path().join("projects"));
+        let project = library.create("Planner handoff").unwrap();
+        let other = library.create("Independent").unwrap();
+        let root = &project.root;
+        let catalog = Catalog::default().create(root, "Aster").unwrap();
+        let wanted = catalog.active.clone().unwrap();
+        let catalog = catalog.create(root, "Aster").unwrap();
+        let decoy = catalog.active.clone().unwrap();
+        let files = ["red.png", "blue.png"].map(|n| tmp.path().join(n));
+        for (i, path) in files.iter().enumerate() {
+            RgbaImage::from_pixel(32, 24, Rgba([i as u8 * 80 + 20, 90, 150, 255]))
+                .save(path)
+                .unwrap();
+        }
+        let (gallery, concept) = Gallery::open(root)
+            .unwrap()
+            .import(root, None, &files, Some("Aster front"), None)
+            .unwrap();
+        let entry = gallery.get(&concept).unwrap();
+        let a = entry.images[0].sha256.clone();
+        let b = entry.images[1].sha256.clone();
+        let v = entry.revision;
+        let (board, (task_id, dependency)) = Board::load(root)
+            .unwrap()
+            .update(root, |board| {
+                let dependency = task(board, "Review sketch")?;
+                let id = task(board, "Fit outfit")?;
+                let t = board.task_mut(id)?;
+                t.dependencies.push(dependency);
+                t.character_id = Some(wanted.clone());
+                Ok((id, dependency))
+            })
+            .unwrap();
+        let linked = board
+            .update_concept_link(root, board.revision(), task_id, Some(&concept))
+            .unwrap();
+        let pinned = linked
+            .update_source(root, linked.revision(), task_id, &concept, Some((&a, v)))
+            .unwrap();
+        let run = |current: &Board, card: &str, digest: &str| {
+            Board::prepare_character(
+                root,
+                &project.info.id,
+                task_id,
+                current.revision(),
+                card,
+                &concept,
+                v,
+                digest,
+            )
+        };
+        assert!(
+            run(&pinned, &wanted, &a)
+                .err()
+                .unwrap()
+                .contains("dependency first")
+        );
+        assert!(
+            Board::prepare_character(
+                &other.root,
+                &project.info.id,
+                task_id,
+                pinned.revision(),
+                &wanted,
+                &concept,
+                v,
+                &a
+            )
+            .is_err()
+        );
+        let (ready, ()) = pinned
+            .update(root, |board| {
+                board.task_mut(dependency)?.status = Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        assert!(run(&pinned, &wanted, &a).is_err());
+        assert!(run(&ready, &decoy, &a).is_err());
+        let target_path = catalog.get(&wanted).unwrap().path(root);
+        crate::workspace::Review::default()
+            .stage(&target_path, "unchanged.glb", &crate::glb::test_triangle(1))
+            .unwrap();
+        let review = std::fs::read(target_path.join("review.json")).unwrap();
+        let source_path = entry.images[0].path(root);
+        let original = std::fs::read(&source_path).unwrap();
+        std::fs::write(&source_path, b"wrong bytes").unwrap();
+        assert!(run(&ready, &wanted, &a).is_err());
+        assert_eq!(Catalog::open(root).unwrap(), catalog);
+        std::fs::write(&source_path, &original).unwrap();
+        let (prepared, added) = run(&ready, &wanted, &a).unwrap();
+        assert!(added);
+        assert_eq!(prepared.active.as_deref(), Some(wanted.as_str()));
+        assert_eq!(prepared.get(&decoy), catalog.get(&decoy));
+        let sources = &prepared.get(&wanted).unwrap().references;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(
+            std::fs::read(sources[0].source(&target_path)).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(target_path.join("review.json")).unwrap(),
+            review
+        );
+        assert_eq!(Gallery::open(root).unwrap(), gallery);
+        assert_eq!(Board::load(root).unwrap(), ready);
+        assert_eq!(Route::open(&target_path).unwrap(), Route::default());
+        let route = Route::open(&target_path)
+            .unwrap()
+            .advance(&target_path, &[a.clone()])
+            .unwrap();
+        assert_eq!(run(&ready, &wanted, &a).unwrap(), (prepared.clone(), false));
+        let switched = ready
+            .update_source(root, ready.revision(), task_id, &concept, Some((&b, v)))
+            .unwrap();
+        assert!(
+            run(&switched, &wanted, &b)
+                .err()
+                .unwrap()
+                .contains("different source")
+        );
+        assert_eq!(Route::open(&target_path).unwrap(), route);
+        assert_eq!(Catalog::open(root).unwrap(), prepared);
+    }
+
     #[test]
     fn survives_reload_and_never_overwrites_a_newer_writer() {
         let temp = tempfile::tempdir().unwrap();

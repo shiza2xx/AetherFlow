@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added explicit Planner handoff to an existing linked character: verify and reuse one exact Gallery source and open the saved stage without altering the route or review.
+
 - Added exact source-image pins on Planner tasks, with native and MCP verification of linked Gallery membership, original and preview. No production launch.
 
 - Added exact task-to-Gallery concept links and navigation, with revision-checked native MCP and explicit archived/missing states. Does not launch production.

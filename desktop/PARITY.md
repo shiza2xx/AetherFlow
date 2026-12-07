@@ -75,7 +75,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   same bytes. Renaming a concept does not invalidate its images; changing
   the link clears the pin. Native `task_pin_source` checks the board and
   concept revisions; `plan_get_context` reports `productionSource`
-  separately from `productionBlocker`. No tool here starts production.
+  separately from `productionBlocker`. In the UI **Use source & open
+  production** verifies the exact active linked concept, pinned source and
+  explicit existing character against the current board and prerequisites.
+  The exact bytes become one character reference if needed; retry reuses it
+  and opens the saved stage, with no stage completion or Review changes.
+  The operation refuses a different source once the route has frozen its
+  inputs. It does not create characters or launch an agent, and it is not
+  a legacy `plan_start` MCP implementation.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.

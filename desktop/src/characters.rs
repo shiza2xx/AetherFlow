@@ -340,6 +340,106 @@ impl Catalog {
         next.replace(self, root)
     }
 
+    /// One manifest commit adopts the exact verified original and selects the
+    /// requested card. Does not touch its model slots or production route.
+    pub(crate) fn adopt_planner_source(
+        &self,
+        root: &Path,
+        id: &str,
+        source: &crate::gallery::AssetReference,
+        allow_new: bool,
+    ) -> Result<(Self, bool), String> {
+        let _lock = self.lock(root)?;
+        let mut next = self.clone();
+        let card = next
+            .entries
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or("The linked character no longer exists.")?;
+        let rel = Path::new("characters").join(id).join("references");
+        let dir = root.join(&rel);
+        let path = source.image.path(root);
+        let source_member = path
+            .strip_prefix(root)
+            .map_err(|_| "Invalid Gallery source path.")?;
+        let file = crate::projects::open_regular_member(root, source_member)?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        if len == 0 || len > MAX_IMAGE {
+            return Err("Character source images must be under 32 MiB.".into());
+        }
+        let mut bytes = vec![];
+        let (_, digest) = crate::projects::stream(file, &mut bytes, len)?;
+        if digest != source.image.sha256 {
+            return Err("The original changed before transfer. Verify the source again.".into());
+        }
+        let mut added = false;
+        if let Some(existing) = card.references.iter().find(|r| r.digest() == digest) {
+            let existing_path = existing.source(&card.path(root));
+            let f = crate::projects::open_regular_member(
+                root,
+                existing_path
+                    .strip_prefix(root)
+                    .map_err(|_| "Invalid character reference path.")?,
+            )?;
+            let n = f.metadata().map_err(|e| e.to_string())?.len();
+            if n != len || crate::projects::stream(f, std::io::sink(), n)?.1 != digest {
+                return Err(
+                    "The character's existing reference does not match the saved hash.".into(),
+                );
+            }
+        } else {
+            if !allow_new {
+                return Err("The production route already uses a different source. No references were changed.".into());
+            }
+            if card.references.len() >= 40 {
+                return Err("Up to 40 references per character are supported.".into());
+            }
+            let (reference, bytes, thumb) = decode_reference(bytes, &source.image.name)?;
+            if reference.digest() != digest || reference.extension != source.image.extension {
+                return Err(
+                    "The transferred bytes do not match the verified Gallery source.".into(),
+                );
+            }
+            let original = reference.source(&card.path(root));
+            let preview = reference.thumb(&card.path(root));
+            if let Some(meta) = crate::projects::checked(root, &rel)? {
+                if !meta.is_dir() {
+                    return Err(
+                        "Character references must be stored in a regular directory.".into(),
+                    );
+                }
+            } else {
+                fs::create_dir(&dir).map_err(|e| format!("Cannot create reference folder: {e}"))?;
+            }
+            persist_new(&original, &bytes)?;
+            let f = crate::projects::open_regular_member(
+                root,
+                original
+                    .strip_prefix(root)
+                    .map_err(|_| "Invalid character reference path.")?,
+            )?;
+            let n = f.metadata().map_err(|e| e.to_string())?.len();
+            if n != len || crate::projects::stream(f, std::io::sink(), n)?.1 != digest {
+                return Err(
+                    "Existing character storage does not match the verified source bytes.".into(),
+                );
+            }
+            let preview_member = preview
+                .strip_prefix(root)
+                .map_err(|_| "Invalid preview path.")?;
+            crate::projects::checked(root, preview_member)?;
+            save_preview(&preview, &thumb)?;
+            crate::projects::open_regular_member(root, preview_member)?;
+            card.references.push(reference);
+            added = true;
+        }
+        next.active = Some(id.to_owned());
+        if next != *self {
+            next.write(root)?;
+        }
+        Ok((next, added))
+    }
+
     pub fn import_reference(&self, root: &Path, id: &str, path: &Path) -> Result<Self, String> {
         let mut next = self.clone();
         let c = next
@@ -386,6 +486,16 @@ fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage),
     if bytes.len() as u64 > MAX_IMAGE {
         return Err("Reference is too large.".into());
     }
+    decode_reference(
+        bytes,
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+    )
+}
+
+fn decode_reference(
+    bytes: Vec<u8>,
+    label: &str,
+) -> Result<(Reference, Vec<u8>, image::RgbaImage), String> {
     let format = image::guess_format(&bytes).map_err(|_| "Unknown reference format.")?;
     let extension = match format {
         image::ImageFormat::Png => "png",
@@ -405,10 +515,7 @@ fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage),
         .map_err(|e| format!("Invalid reference image: {e}"))?
         .thumbnail(640, 640)
         .into_rgba8();
-    let name: String = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
+    let name: String = label
         .chars()
         .filter(|c| !c.is_control())
         .take(160)

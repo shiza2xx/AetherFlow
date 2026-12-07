@@ -481,7 +481,7 @@ impl Route {
         }
         Ok(files.into_iter().collect())
     }
-    fn guard(&self, dir: &Path) -> R<File> {
+    pub(crate) fn guard(&self, dir: &Path) -> R<File> {
         // Character folders are already owned by the active project; the short
         // lock also protects against a second integration/process.
         owned_dir(dir, false)?;
