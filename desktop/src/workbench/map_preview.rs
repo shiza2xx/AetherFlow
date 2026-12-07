@@ -7,6 +7,7 @@ use std::io::Cursor;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const PREVIEW_EDGE: u32 = 1200;
+const CROP_EDGE: u32 = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,7 +74,7 @@ pub struct MapPreview {
     pub downsampled: bool,
 }
 
-fn decode(bytes: &[u8], request: &MapRequest) -> R<MapPreview> {
+fn decode_original(bytes: &[u8], request: &MapRequest) -> R<DynamicImage> {
     if !request.bounded() || bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
         return Err("The packed map exceeds supported dimensions or byte limits.".into());
     }
@@ -94,7 +95,11 @@ fn decode(bytes: &[u8], request: &MapRequest) -> R<MapPreview> {
     if decoder.dimensions() != (request.width, request.height) {
         return Err("Image dimensions do not match the inspected map.".into());
     }
-    let image = DynamicImage::from_decoder(decoder).map_err(err)?;
+    DynamicImage::from_decoder(decoder).map_err(err)
+}
+
+fn decode(bytes: &[u8], request: &MapRequest) -> R<MapPreview> {
+    let image = decode_original(bytes, request)?;
     let downsampled = request.width.max(request.height) > PREVIEW_EDGE;
     let pixels = if downsampled {
         image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE)
@@ -153,7 +158,67 @@ impl VerifiedMapSource {
     }
 }
 
+/// Rectangle and anchor are zero-based in the original decoded raster (top left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropBounds {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub anchor_x: u32,
+    pub anchor_y: u32,
+}
+
+pub struct MapCrop {
+    pub bounds: CropBounds,
+    pub pixels: RgbaImage,
+}
+
+fn crop_pixels(image: DynamicImage, pt: crate::workbench_map_notes::ImagePoint) -> R<MapCrop> {
+    if !pt.valid() {
+        return Err("The texture note is outside the original image.".into());
+    }
+    let (w, h) = (image.width(), image.height());
+    let anchor_x = ((pt.u as f64 * w as f64).floor() as u32).min(w - 1);
+    let anchor_y = ((pt.v as f64 * h as f64).floor() as u32).min(h - 1);
+    let (width, height) = (w.min(CROP_EDGE), h.min(CROP_EDGE));
+    let x = anchor_x.saturating_sub(width / 2).min(w - width);
+    let y = anchor_y.saturating_sub(height / 2).min(h - height);
+    Ok(MapCrop {
+        bounds: CropBounds {
+            x,
+            y,
+            width,
+            height,
+            anchor_x,
+            anchor_y,
+        },
+        pixels: image.crop_imm(x, y, width, height).into_rgba8(),
+    })
+}
+
 pub fn preview_map(path: &Path, request: &MapRequest) -> R<MapPreview> {
+    load_map(path, request, |bytes| decode(bytes, request)).map(|(image, _)| image)
+}
+
+pub fn crop_map(
+    path: &Path,
+    request: &MapRequest,
+    point: crate::workbench_map_notes::ImagePoint,
+) -> R<(MapCrop, VerifiedMapSource)> {
+    if !point.valid() {
+        return Err("The texture note is outside the original image.".into());
+    }
+    load_map(path, request, |bytes| {
+        crop_pixels(decode_original(bytes, request)?, point)
+    })
+}
+
+fn load_map<T>(
+    path: &Path,
+    request: &MapRequest,
+    pixels: impl FnOnce(&[u8]) -> R<T>,
+) -> R<(T, VerifiedMapSource)> {
     if Format::source(path)? != Format::Blend || !request.bounded() {
         return Err("Choose a packed BLEND map within the preview limits.".into());
     }
@@ -162,7 +227,7 @@ pub fn preview_map(path: &Path, request: &MapRequest) -> R<MapPreview> {
         .tempdir()
         .map_err(err)?;
     let work = temp.path().canonicalize().map_err(err)?;
-    let (len, hash) = copy_source(path, &work)?;
+    let (_, hash) = copy_source(path, &work)?;
     if hash != request.source_sha256 {
         return Err("The inspected BLEND changed. Reinspect the source.".into());
     }
@@ -209,12 +274,9 @@ pub fn preview_map(path: &Path, request: &MapRequest) -> R<MapPreview> {
     if bytes.len() as u64 != length {
         return Err("Packed map changed while it was read.".into());
     }
-    let result = decode(&bytes, request)?;
-    let (current, actual_len) = regular(path)?;
-    if actual_len != len || stream(current, io::sink(), len)?.1 != hash {
-        return Err("The inspected BLEND changed. Reinspect the source.".into());
-    }
-    Ok(result)
+    let result = pixels(&bytes)?;
+    let source = verify_map_source(path, request)?;
+    Ok((result, source))
 }
 
 #[cfg(test)]
@@ -283,6 +345,49 @@ mod tests {
         let pixels = decode(&data, &request(12, 16, &data)).unwrap();
         assert_eq!(pixels.pixels.dimensions(), (12, 16));
         assert!(!pixels.downsampled);
+    }
+
+    #[test]
+    fn original_crop_clamps_edges_without_resampling_or_flipping() {
+        use crate::workbench_map_notes::ImagePoint;
+        let pixels = RgbaImage::from_fn(2048, 1025, |x, y| {
+            image::Rgba([(x % 2 * 255) as u8, (y % 251) as u8, (x % 251) as u8, 255])
+        });
+        let mut b = Cursor::new(vec![]);
+        DynamicImage::ImageRgba8(pixels.clone())
+            .write_to(&mut b, ImageFormat::Png)
+            .unwrap();
+        let data = b.into_inner();
+        let req = request(2048, 1025, &data);
+        let sample = crop_pixels(
+            decode_original(&data, &req).unwrap(),
+            ImagePoint { u: 0.002, v: 0.995 },
+        )
+        .unwrap();
+        assert_eq!(
+            sample.bounds,
+            CropBounds {
+                x: 0,
+                y: 897,
+                width: 128,
+                height: 128,
+                anchor_x: 4,
+                anchor_y: 1019
+            }
+        );
+        assert_eq!(sample.pixels.get_pixel(4, 122), pixels.get_pixel(4, 1019));
+        assert_eq!(sample.pixels.get_pixel(5, 122), pixels.get_pixel(5, 1019));
+        let thumb = decode(&data, &req).unwrap();
+        assert!(thumb.downsampled);
+        assert!(
+            thumb.pixels.get_pixel(4, 100).0[0] > 0 && thumb.pixels.get_pixel(4, 100).0[0] < 255
+        );
+        let small = crop_pixels(
+            DynamicImage::ImageRgba8(RgbaImage::new(1, 7)),
+            ImagePoint { u: 0.0, v: 0.0 },
+        )
+        .unwrap();
+        assert_eq!(small.pixels.dimensions(), (1, 7));
     }
 
     #[test]
@@ -358,6 +463,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Blender 5.3 and the UV-Crop.blend map fixture"]
+    fn real_packed_crop_keeps_top_edge_one_pixel_bars_and_rejects_replaced_source() {
+        use crate::workbench_map_notes::ImagePoint;
+        let dir = PathBuf::from(std::env::var_os("AETHERFLOW_QA_MAPS").unwrap());
+        let src = dir.join("UV-Crop.blend");
+        let before = fs::read(&src).unwrap();
+        let (proof, _) = inspect(&src).unwrap();
+        let material = proof
+            .materials
+            .iter()
+            .position(|m| m.name == "A Shared UV Evidence")
+            .unwrap();
+        let req = MapRequest::from_inspection(&proof, material, 0).unwrap();
+        let anchor = ImagePoint { u: 0.005, v: 0.01 };
+        let (crop, stamp) = crop_map(&src, &req, anchor).unwrap();
+        assert_eq!(
+            crop.bounds,
+            CropBounds {
+                x: 0,
+                y: 0,
+                width: 128,
+                height: 128,
+                anchor_x: 10,
+                anchor_y: 10
+            }
+        );
+        let original = image::open(dir.join("QA Fine Base.png"))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(
+            crop.pixels,
+            image::imageops::crop_imm(&original, 0, 0, 128, 128).to_image()
+        );
+        assert_eq!(crop.pixels.get_pixel(10, 10).0, [248, 23, 45, 255]);
+        assert_eq!(crop.pixels.get_pixel(11, 10).0, [9, 113, 231, 255]);
+        assert_eq!(crop.pixels.get_pixel(10, 58).0, [19, 170, 61, 255]);
+        stamp.check(&src).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let replacement = temp.path().join(src.file_name().unwrap());
+        fs::copy(dir.join("UV-External.blend"), &replacement).unwrap();
+        assert!(
+            crop_map(&replacement, &req, anchor)
+                .err()
+                .unwrap()
+                .contains("BLEND changed")
+        );
+        assert_eq!(fs::read(&src).unwrap(), before);
+    }
+
+    #[test]
     #[ignore = "requires Blender 5.3 and the explicitly selected R16 packed BLEND"]
     fn real_r16_hair_channels_show_original_details_and_bounded_pixels() {
         let source = PathBuf::from(std::env::var_os("AETHERFLOW_QA_BLEND").unwrap());
@@ -401,5 +556,23 @@ mod tests {
             assert!(out.downsampled);
             assert_eq!(out.pixels.dimensions(), (1200, 1200));
         }
+        let base = MapRequest::from_inspection(&proof, i, 0).unwrap();
+        let (crop, _) = crop_map(
+            &source,
+            &base,
+            crate::workbench_map_notes::ImagePoint { u: 0.998, v: 0.002 },
+        )
+        .unwrap();
+        assert_eq!(
+            crop.bounds,
+            CropBounds {
+                x: 3968,
+                y: 0,
+                width: 128,
+                height: 128,
+                anchor_x: 4087,
+                anchor_y: 8
+            }
+        );
     }
 }

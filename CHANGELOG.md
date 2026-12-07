@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added source-resolution texture inspection around a saved map note. Bounded crops retain original pixel coordinates and offer exact 1×/2×/3× display.
+
 - Added project-local point notes on exact packed texture maps, with shared image-fit coordinates, checksum revalidation and backup/restore.
 
 - Added a read-only 2D preview of exact packed Base Color and Tangent Normal bindings, with source and image hash revalidation and bounded PNG/JPEG decoding.

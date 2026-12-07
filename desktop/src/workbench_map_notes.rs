@@ -15,7 +15,7 @@ pub struct ImagePoint {
     pub v: f32,
 }
 impl ImagePoint {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         (0.0..1.0).contains(&self.u) && (0.0..1.0).contains(&self.v)
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+mod crop;
 use crate::workbench_map_notes::{Book, Edit, Fit, ImagePoint};
 use gpui::{Bounds, canvas, fill, point, size};
 use std::{cell::Cell, rc::Rc};
@@ -12,6 +13,7 @@ pub(super) struct MapNotes {
     pending: Option<ImagePoint>,
     focused: Option<u64>,
     writing: bool,
+    crop: Option<crop::CropView>,
 }
 impl MapNotes {
     pub fn load(&mut self, root: Option<&std::path::Path>) {
@@ -119,12 +121,14 @@ impl Studio {
 
     fn focus_map_note(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(v) = self.active_map_notes()
+            && v.notes.focused != Some(id)
             && v.notes
                 .book
                 .as_ref()
                 .is_some_and(|b| b.matching(&v.selection.request).any(|n| n.id == id))
         {
             v.notes.focused = Some(id);
+            self.close_map_crop();
             cx.notify();
         }
     }
@@ -296,6 +300,15 @@ impl Studio {
                     |s, cx| s.arm_map_note(cx),
                 ));
                 if let Some(id) = n.focused {
+                    if !n.armed {
+                        row = row.child(button(
+                            "inspect-map-note-pixels",
+                            "Inspect pixels",
+                            false,
+                            cx,
+                            |s, cx| s.open_map_crop(cx),
+                        ));
+                    }
                     row = row.child(button(
                         "texture-note-delete",
                         "Remove selected note",

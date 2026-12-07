@@ -7,7 +7,9 @@ use crate::{
 use serde::Deserialize;
 
 mod map_preview;
-pub use map_preview::{MapPreview, MapRequest, preview_map, verify_map_source};
+pub use map_preview::{
+    CropBounds, MapCrop, MapPreview, MapRequest, crop_map, preview_map, verify_map_source,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},

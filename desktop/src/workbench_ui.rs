@@ -93,8 +93,13 @@ impl Studio {
             self.entry = None;
         }
         let ui = &mut self.workbench_ui;
-        if let Some(Ok(pixels)) = ui.map_view.take().and_then(|view| view.result) {
-            ui.retired_map_images.push(pixels.image);
+        if let Some(mut view) = ui.map_view.take() {
+            if let Some(Ok(pixels)) = view.result {
+                ui.retired_map_images.push(pixels.image);
+            }
+            if let Some(images) = view.notes.take_crop_images() {
+                ui.retired_map_images.extend(images);
+            }
         }
     }
 
@@ -140,7 +145,11 @@ impl Studio {
     fn start_workbench_map(&mut self, cx: &mut Context<Self>) {
         let ui = &mut self.workbench_ui;
         let Some(view) = &ui.map_view else { return };
-        if ui.map_running || view.result.is_some() {
+        if ui.map_running {
+            return;
+        }
+        if view.result.is_some() {
+            self.start_map_crop(cx);
             return;
         }
         ui.map_running = true;
@@ -228,6 +237,7 @@ impl Studio {
         match &view.result {
             None => base.child(small("Rechecking original source and selected packed map…")),
             Some(Err(message)) => base.child(small(format!("Map not opened: {message}"))),
+            Some(Ok(_)) if let Some(detail) = self.map_crop_panel(cx) => base.child(detail),
             Some(Ok(p)) => base
                 .child(small(match p.thumbnail {
                     Some((w, h)) => format!("Downsampled preview: {w}×{h} (8-bit display)"),

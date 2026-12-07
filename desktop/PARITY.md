@@ -335,6 +335,15 @@ backups as vectors/text only. A changed source or conflicting edit is
 rejected before write. Selecting a note highlights its position and allows
 explicit removal. No mask, response job or texture modification is implied.
 
+**Inspect pixels** on a selected saved note reopens the exact packed map
+and decodes the original before cropping up to 128×128 pixels. The crop
+shifts inward at the edges; the pane labels zero-based top-left origin and
+note coordinates. It uses exact display-texel copies at 1×/2×/3× physical
+pixels, without enlarging the downsampled thumbnail. Detail is decoded
+8-bit color, not a reconstruction, an ICC transform or Blender shading.
+The note and source are revalidated and stale results discarded.
+
+
 If the exported pose references a UV set beyond the viewer's UV0 support,
 the preview shows neutral geometry with an explicit notice while the inspector
 still reports the source bindings. Exported review HTML also labels this case.
