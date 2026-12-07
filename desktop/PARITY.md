@@ -123,8 +123,24 @@ which stays usable until its replacement has passed the acceptance scenarios.
   leave unbound objects, not a partial slot assignment. The inbox is
   unchanged and excluded from backup; registered files are included.
   The user chooses each role and still reviews and continues manually.
-  No ZIP, segmented returns, provider verification, anatomical checks,
-  or change to Model Review or current selection.
+  The raw pair command does not read ZIPs or segmented returns, check
+  provider origin or anatomy, or change Model Review or current selection.
+- **Stage the initial pair directly from one ZIP:** bind the same project,
+  card, revision and ordered source digests, and pass an `archive` with
+  `fileName` in `production-model-inbox` and `expectedSha256`. Call
+  `guided_mesh_zip_list` to discover exact GLB entry names without
+  decompressing or saving them. Call it with `entryNames:[headName,bodyName]`
+  to read just those two members and obtain their size, CRC validation
+  and SHA-256, with no GLB preview or import. Then
+  `guided_mesh_zip_stage` takes `head` and `body`, each with the exact
+  `entryName` and `expectedSha256`. The two original GLBs are validated
+  and registered as one route revision; the ZIP is never extracted to
+  the filesystem. Only ordinary single-disk Stored/Deflate ZIP with
+  ASCII names and a maximum of 128 members is supported. Archive size
+  and total expanded selected bytes are each limited to 192 MiB.
+  Unsafe/duplicate names, links, encrypted entries and ZIP64 are refused.
+  Entry hashes are not provider verification; no slots are auto-approved,
+  no file is chosen implicitly, and Windows/live Tripo were not run.
 - **Verify a saved Rig handoff:** use `guided_workflow_get(id)` for the
   current route `revision` and recorded `savedRigHandoff.receiptSha256`. Call
   `guided_rig_handoff_verify(projectId, characterId, expectedRevision,
@@ -554,7 +570,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 38
+count as ports of old tool names. The native project endpoint lists 40
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 

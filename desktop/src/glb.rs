@@ -163,6 +163,13 @@ pub(crate) fn load_sized_verified_stream(
     if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != sha {
         return Err("Staged GLB SHA-256 or size does not match.".into());
     }
+    parse_staged_bytes(source, bytes)
+}
+
+pub(crate) fn parse_staged_bytes(
+    source: std::path::PathBuf,
+    bytes: Vec<u8>,
+) -> Result<Scene, String> {
     std::panic::catch_unwind(|| parse_reusing(source, bytes, None))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }

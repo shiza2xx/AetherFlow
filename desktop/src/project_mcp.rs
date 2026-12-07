@@ -35,6 +35,39 @@ fn tool(name: &'static str, description: &'static str, read_only: bool, schema: 
         schema,
     }
 }
+fn mesh_zip_schema(stage: bool) -> J {
+    let archive = schema(
+        json!({"fileName":{"type":"string","maxLength":160},
+        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+        &["fileName", "expectedSha256"],
+    );
+    let mut properties = json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+        "expectedRevision":{"type":"integer","minimum":0},
+        "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"archive":archive});
+    let mut required = vec![
+        "projectId",
+        "characterId",
+        "expectedRevision",
+        "expectedSourceSha256s",
+        "archive",
+    ];
+    if stage {
+        let input = schema(
+            json!({"entryName":{"type":"string","maxLength":240},
+            "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+            &["entryName", "expectedSha256"],
+        );
+        properties["head"] = input.clone();
+        properties["body"] = input;
+        required.extend(["head", "body"]);
+    } else {
+        properties["entryNames"] = json!({"type":"array","minItems":2,"maxItems":2,
+            "uniqueItems":true,"items":{"type":"string","maxLength":240}});
+    }
+    schema(properties, &required)
+}
+
 fn catalog() -> Vec<Tool> {
     let list = || {
         schema(
@@ -243,6 +276,18 @@ fn catalog() -> Vec<Tool> {
                     ],
                 )
             },
+        ),
+        tool(
+            "guided_mesh_zip_list",
+            "List safe GLB entry names in this exact staged ZIP for an empty initial mesh return. Verifies the archive digest; optionally hash and check CRC for two exact named entries without saving them.",
+            true,
+            mesh_zip_schema(false),
+        ),
+        tool(
+            "guided_mesh_zip_stage",
+            "Stage exact head and body GLB entries from one checksum-bound ZIP in empty receive-mesh slots, with no extraction to disk or approval.",
+            false,
+            mesh_zip_schema(true),
         ),
         tool(
             "viewer_inspect",
@@ -667,6 +712,15 @@ impl Scope {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid mesh pair staging arguments.")?;
             return crate::production::stage_mesh_pair(&self.root, &self.id, request);
+        }
+        if matches!(name, "guided_mesh_zip_list" | "guided_mesh_zip_stage") {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid mesh ZIP arguments.")?;
+            return if name == "guided_mesh_zip_list" {
+                crate::production::list_mesh_zip(&self.root, &self.id, request)
+            } else {
+                crate::production::stage_mesh_zip(&self.root, &self.id, request)
+            };
         }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
@@ -1835,6 +1889,8 @@ mod tests {
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
+        assert!(names.contains(&"guided_mesh_zip_stage"));
+        assert!(names.contains(&"guided_mesh_zip_list"));
         assert!(!names.contains(&"guided_validate"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));

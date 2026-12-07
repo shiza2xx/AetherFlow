@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped ZIP listing and initial head/body GLB return over MCP. The two explicitly selected entries are verified and staged without extracting archive paths to disk.
+
 - Added atomic MCP staging for an initial head/body GLB pair. Both original files must validate and both production slots must be empty; the stage still requires human review.
 
 - Added atomic MCP staging for up to eight color/depth references in the active views stage. An invalid batch never publishes part of its slot list.

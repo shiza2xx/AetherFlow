@@ -1,13 +1,13 @@
 //! Native return of the initial mesh pair; neither provider nor ZIP support.
 use super::staged_return::{Scope, plain_basename};
-use super::{MAX_MODEL, Part, R, Route, STEPS, Slot, valid_digest};
+use super::{Artifact, MAX_MODEL, Part, R, Route, STEPS, Slot, valid_digest};
 use crate::viewer_inspect::same_object;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) const MESH_PAIR_BYTES: u64 = 192 * 1024 * 1024;
-const INBOX: &str = "production-model-inbox";
+pub(super) const INBOX: &str = "production-model-inbox";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -70,22 +70,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         ),
     ];
     let route = scope.load()?;
-    let ensure_empty = || -> R<()> {
-        for (slot, ..) in inputs {
-            route.check_stage(slot)?;
-            if route.get(slot).is_some() {
-                return Err("Both mesh slots must be empty; no replacement was made.".into());
-            }
-            if route.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
-                return Err("This slot already has eight immutable revisions.".into());
-            }
-        }
-        if route.revision == u64::MAX {
-            return Err("Production revision limit reached.".into());
-        }
-        Ok(())
-    };
-    ensure_empty()?;
+    check_empty(&route)?;
     let mut opened = Vec::new();
     let mut total = 0u64;
     for (slot, input, name) in inputs {
@@ -124,7 +109,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
     }
 
     let _locks = scope.lock_for_commit(&route)?;
-    ensure_empty()?;
+    check_empty(&route)?;
     for (_, _, _, member, stamp) in &prepared {
         let after = scope
             .open_inbox(member)?
@@ -138,12 +123,38 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         .iter()
         .map(|(slot, a, bytes, ..)| (*slot, a, bytes.as_slice()))
         .collect::<Vec<_>>();
+    publish_pair(&scope, &route, session, &req.character_id, &records)
+}
+
+pub(super) fn check_empty(route: &Route) -> R<()> {
+    for slot in [Slot::Mesh(Part::Head, false), Slot::Mesh(Part::Body, false)] {
+        route.check_stage(slot)?;
+        if route.get(slot).is_some() {
+            return Err("Both mesh slots must be empty; no replacement was made.".into());
+        }
+        if route.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
+            return Err("This slot already has eight immutable revisions.".into());
+        }
+    }
+    if route.revision == u64::MAX {
+        return Err("Production revision limit reached.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn publish_pair(
+    scope: &Scope<'_>,
+    route: &Route,
+    session: &str,
+    character: &str,
+    records: &[(Slot, &Artifact, &[u8])],
+) -> R<Value> {
     let next = route
-        .record_ingest_set(&scope.folder, &records)
+        .record_ingest_set(&scope.folder, records)
         .map_err(|_| "Could not publish both GLBs in native production storage.")?;
     Ok(json!({
-        "projectId":session, "characterId":req.character_id, "revision":next.revision,
-        "stage":STEPS[4].0, "models":prepared.iter().map(|(slot, a, ..)| json!({
+        "projectId":session, "characterId":character, "revision":next.revision,
+        "stage":STEPS[4].0, "models":records.iter().map(|(slot, a, ..)| json!({
             "slot":slot.key(), "artifact":a
         })).collect::<Vec<_>>(), "byteVerification":"sha256Matched",
         "reviewApproved":false, "stageAdvanced":false, "providerOriginVerified":false,

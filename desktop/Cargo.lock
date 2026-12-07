@@ -25,7 +25,9 @@ name = "aetherflow-desktop"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "async_zip",
  "embed-resource",
+ "futures-lite 2.7.0",
  "glam",
  "gltf",
  "gpui",
