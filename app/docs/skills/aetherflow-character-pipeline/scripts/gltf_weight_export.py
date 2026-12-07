@@ -2,7 +2,11 @@
 import bpy,hashlib,inspect,os
 from contextlib import contextmanager
 
-_PRIMITIVE_SOURCE_SHA256='fa36dec52271bd7bbde8bd9e75357698e5574b5f32ab993c454f585b895a1c6e'
+# Reviewed upstream implementations of PrimitiveCreator.__get_bone_data.
+REVIEWED_PRIMITIVE_SOURCE = {
+    (5, 2, 2): 'fa36dec52271bd7bbde8bd9e75357698e5574b5f32ab993c454f585b895a1c6e',
+    (5, 3, 1): '60f243d20c07c5b1efeffa7b7fd7e1eba06d243c3ce2ce3acf872aa9e7665a02',
+}
 
 @contextmanager
 def temporary_armature_mesh_parents_for_gltf(objects):
@@ -59,14 +63,15 @@ def temporary_armature_mesh_parents_for_gltf(objects):
         bpy.context.view_layer.update()
 
 def install_all_positive_influence_adapter():
-    if tuple(bpy.app.version)!=(5,2,2):
-        raise RuntimeError('All-positive glTF skin export adapter is pinned to Blender 5.2.2; got '+bpy.app.version_string)
+    expected=REVIEWED_PRIMITIVE_SOURCE.get(tuple(bpy.app.version))
+    if expected is None:
+        raise RuntimeError('All-positive glTF skin export requires a reviewed Blender glTF exporter; got '+bpy.app.version_string)
     from io_scene_gltf2.blender.exp.primitive_extract import PrimitiveCreator
     original=PrimitiveCreator._PrimitiveCreator__get_bone_data
     source_path=os.path.abspath(inspect.getsourcefile(original))
     digest=hashlib.sha256(open(source_path,'rb').read()).hexdigest()
-    if digest!=_PRIMITIVE_SOURCE_SHA256:
-        raise RuntimeError('Bundled glTF influence extractor source hash differs from the reviewed 5.2.2 implementation; refusing to patch.')
+    if digest!=expected:
+        raise RuntimeError('Bundled glTF influence extractor source hash differs from the reviewed implementation; refusing to patch.')
     source=inspect.getsource(original)
     if 'min_influence = 0.0001' not in source or 'self.vert_bones.append(bones)' not in source:
         raise RuntimeError('Bundled glTF influence extractor no longer matches the reviewed cutoff implementation.')

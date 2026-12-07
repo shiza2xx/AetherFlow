@@ -316,14 +316,6 @@ def validate_glb_skin_binding(source,path):
     def world_matrix(index,visiting=None):
         if index not in world:
             visiting=visiting or set()
-            if index in visiting:raise ValueError('GLB static attachment hierarchy contains a cycle.')
-            visiting.add(index);world[index]=(world_matrix(parents[index],visiting) if index in parents else Matrix.Identity(4))@local[index];visiting.remove(index)
-        return world[index]
-    for index in range(len(nodes)):world_matrix(index)
-    world={}
-    def world_matrix(index,visiting=None):
-        if index not in world:
-            visiting=visiting or set()
             if index in visiting:raise ValueError('GLB skin-binding hierarchy contains a cycle.')
             visiting.add(index);world[index]=(world_matrix(parents[index],visiting) if index in parents else Matrix.Identity(4))@local[index];visiting.remove(index)
         return world[index]
@@ -351,7 +343,12 @@ def validate_glb_skin_binding(source,path):
         if skin.get('skeleton') is not None and nodes[skin['skeleton']].get('name')!=armature_names[0]:raise ValueError('GLB skin skeleton root differs from its bound source armature: '+name)
         mesh_world_source=Matrix([mesh['objectMatrix'][i:i+4] for i in range(0,16,4)])
         mesh_world_error=delta(world[node_index],basis@mesh_world_source@basis.inverted())
-        if mesh_world_error>0.00002:raise ValueError('GLB skinned mesh node world transform differs from the explicit source Blender-to-glTF basis: '+name)
+        # Khronos glTF 2.0 §3.7.3.2 ignores the skinned mesh node transform.
+        # Blender 5.3 emits identity nodes with world-baked accessors. Accept
+        # only this canonical form or the older source-equivalent transform;
+        # separately prove the raw world-baked corners, weights and every IBM.
+        mesh_identity_error=delta(world[node_index],Matrix.Identity(4))
+        if min(mesh_world_error,mesh_identity_error)>0.00002:raise ValueError('GLB skin node is neither canonical identity nor source-equivalent: '+name)
         ibms=read_matrices(skin['inverseBindMatrices']) if 'inverseBindMatrices' in skin else []
         if len(ibms)!=len(joint_indices):raise ValueError('GLB inverse-bind accessor count differs from its skin joint palette: '+name)
         maximum_rest_error=0.0;maximum_bind_identity_error=0.0
@@ -365,7 +362,7 @@ def validate_glb_skin_binding(source,path):
             bind_error=delta(world[joint_index]@ibm,Matrix.Identity(4))
             if bind_error>0.00002:raise ValueError('GLB inverse-bind matrix does not cancel the bound joint world in the exporter world-baked accessor basis: '+joint_name)
             maximum_rest_error=max(maximum_rest_error,rest_error);maximum_bind_identity_error=max(maximum_bind_identity_error,bind_error)
-        verified.append({'mesh':name,'armature':armature_names[0],'meshNodeIndex':node_index,'skinIndex':node['skin'],'jointCount':len(joint_indices),'basis':'left-multiplied Blender Z-up to glTF Y-up matrix','meshNodeWorldMaxDelta':mesh_world_error,'jointRestWorldMaxDelta':maximum_rest_error,'jointWorldTimesIBMIdentityMaxDelta':maximum_bind_identity_error,'accessorSpace':'source object world baked; jointWorld*IBM=identity at bind'})
+        verified.append({'mesh':name,'armature':armature_names[0],'meshNodeIndex':node_index,'skinIndex':node['skin'],'jointCount':len(joint_indices),'basis':'left-multiplied Blender Z-up to glTF Y-up matrix','meshNodeWorldMaxDelta':mesh_world_error,'meshNodeIdentityMaxDelta':mesh_identity_error,'meshNodeTransformNotAppliedToSkin':True,'jointRestWorldMaxDelta':maximum_rest_error,'jointWorldTimesIBMIdentityMaxDelta':maximum_bind_identity_error,'accessorSpace':'source object world baked; jointWorld*IBM=identity at bind'})
     if not verified or len(verified)!=sum(1 for mesh in source_meshes.values() if mesh.get('skinned')):raise ValueError('Every source skinned mesh must bind exactly one independently verified GLB skin node.')
     return {'verifiedSkinCount':len(verified),'skins':verified}
 def validate_glb_bone_attachments(source,path,animation):
@@ -1396,7 +1393,11 @@ def validate_final(cfg,report,source,output):
         if not source.get('polygons') or not output.get('meshes'):raise ValueError('Rigged final comparison requires actual source polygons and a reimported model scene.')
         fmt=report.get('format')
         weight_policy=report.get('weightExportPolicy') or {}
-        if fmt=='glb' and (weight_policy.get('adapter')!='blender-gltf-all-positive-influences-v1' or weight_policy.get('sourceSHA256')!='fa36dec52271bd7bbde8bd9e75357698e5574b5f32ab993c454f585b895a1c6e' or weight_policy.get('stockCutoff')!=0.0001 or weight_policy.get('adaptedCutoff')!=0):raise ValueError('GLB evidence does not bind the reviewed all-positive influence exporter adaptation.')
+        if fmt=='glb':
+            from gltf_weight_export import REVIEWED_PRIMITIVE_SOURCE
+            version_match=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:[ -].*)?',weight_policy.get('blenderVersion',''))
+            reviewed_digest=REVIEWED_PRIMITIVE_SOURCE.get(tuple(map(int,version_match.groups()))) if version_match else None
+        if fmt=='glb' and (reviewed_digest is None or weight_policy.get('adapter')!='blender-gltf-all-positive-influences-v1' or weight_policy.get('sourceSHA256')!=reviewed_digest or weight_policy.get('stockCutoff')!=0.0001 or weight_policy.get('adaptedCutoff')!=0):raise ValueError('GLB evidence does not bind the reviewed all-positive influence exporter adaptation.')
         if fmt=='glb':
             skin_binding=validate_glb_skin_binding(source,cfg['candidate'])
             skinned_names={name for name,row in source['meshes'].items() if row.get('skinned')}
@@ -1498,6 +1499,8 @@ def main():
     progress(35,'Loading and fingerprinting actual candidate bytes')
     scene_started=time.perf_counter();source_path=inside(root,cfg['source']) if cfg.get('source') else None
     animation_time_mapping='scene-relative'
+    if mode=='final-export' and report.get('profile') in ('rigged-unity','editable-source') and (not source_path or sha_file(source_path)!=expected):
+        raise ValueError('The authoritative final-export source bytes do not match the managed input hash.')
     if mode=='final-export':
         fmt=report.get('format');output_rep='final-fbx-output' if fmt=='fbx' else 'final-glb-output' if fmt=='glb' else 'metadata';source_rep='final-source'
         if fmt=='glb':animation_time_mapping='gltf-absolute-frame'

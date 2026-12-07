@@ -21,6 +21,7 @@ impl Studio {
         {
             self.activate_character(&ch.id, cx);
         }
+        self.refresh_character_final();
         cx.notify();
     }
 
@@ -94,6 +95,7 @@ impl Studio {
         self.catalog = next;
         self.reset_card_review(next_path, state);
         self.sync_catalog_summaries();
+        self.refresh_character_final();
         self.page = Page::Characters;
         cx.notify();
     }
@@ -212,6 +214,7 @@ impl Studio {
                             .selected()
                             .map_or(0, |x| x.references.len().saturating_sub(1));
                         s.catalog = c;
+                        s.refresh_character_final();
                         s.status = None;
                     }
                     Err(e) => s.status = Some(e),
@@ -619,6 +622,7 @@ impl Studio {
             ch.stage
         };
         let dir = ch.path(root);
+        let final_ready = self.production_ui.card_final.as_ref() == Some(&dir);
         let reference = ch
             .references
             .get(self.ref_selected)
@@ -664,7 +668,9 @@ impl Studio {
                             .text_size(px(22.))
                             .child(ch.name.clone()),
                     )
-                    .child(small(if state.candidate.is_some() {
+                    .child(small(if final_ready {
+                        "FINAL APPROVED"
+                    } else if state.candidate.is_some() {
                         "IN REVIEW"
                     } else if exported {
                         "EXPORTED"
@@ -686,13 +692,30 @@ impl Studio {
                     .border_color(rgb(LINE))
                     .child(Self::photo(photo, "No preview available", false)),
             )
-            .child(button(
-                "open-production-route",
-                "Production route  →",
-                false,
-                cx,
-                |s, cx| s.open_production(cx),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "open-production-route",
+                        "Production route  →",
+                        false,
+                        cx,
+                        |s, cx| s.open_production(cx),
+                    ))
+                    .children(
+                        (self.production_ui.card_final.as_ref() == Some(&dir)).then(|| {
+                            button(
+                                "export-approved-finals-from-card",
+                                "Export final package",
+                                false,
+                                cx,
+                                |s, cx| s.show_path(PathAction::ProductionFinalExport, cx),
+                            )
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .id("toggle-workflow")

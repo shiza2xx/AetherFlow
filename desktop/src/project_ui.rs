@@ -28,6 +28,7 @@ impl Studio {
         self.project_listing = library.as_ref().map(projects::Library::list);
         self.project_library = library;
         self.project = active;
+        self.refresh_character_final();
         self.project_note = warning;
         if self.catalog_root.is_none() {
             self.page = Page::Projects;
@@ -59,6 +60,7 @@ impl Studio {
         self.asset_details_open = true;
         self.asset_workflow_open = false;
         self.project = Some(project);
+        self.refresh_character_final();
         Ok(())
     }
 

@@ -19,6 +19,8 @@ pub struct ProductionUi {
     rig_view: bool,
     texture_view: Option<bool>,
     weights_view: bool,
+    final_view: bool,
+    pub card_final: Option<PathBuf>,
     confirm: bool,
     group: usize,
     overview: usize,
@@ -44,6 +46,9 @@ enum Job {
     CleanupWeights(bool),
     PreviewWeights,
     ExportWeights(PathBuf),
+    PrepareFinal,
+    PreviewFinal,
+    ExportFinal(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
@@ -57,6 +62,7 @@ enum Output {
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
     WeightsPreview(Box<glb::Scene>),
+    FinalPreview(Box<glb::Scene>),
 }
 
 impl Studio {
@@ -90,6 +96,7 @@ impl Studio {
             self.production_ui.rig_view = false;
             self.production_ui.texture_view = None;
             self.production_ui.weights_view = false;
+            self.production_ui.final_view = false;
             self.production_ui.confirm = false;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
@@ -108,21 +115,37 @@ impl Studio {
         cx.notify();
     }
 
+    pub fn refresh_character_final(&mut self) {
+        self.production_ui.card_final = self.production_scope().and_then(|(path, _, source)| {
+            let route = Route::open(&path).ok()?;
+            (route.completed == production::IMPLEMENTED
+                && route.final_candidate().is_some()
+                && route.check_source(&source).is_ok())
+            .then_some(path)
+        });
+    }
+
     fn production_job(&mut self, job: Job, cx: &mut Context<Self>) {
-        if self.page != Page::Production || self.import_busy || self.chat.busy() {
+        let from_card = self.page == Page::Characters && matches!(job, Job::ExportFinal(_));
+        if (self.page != Page::Production && !from_card) || self.import_busy || self.chat.busy() {
             return;
         }
         let Some((scope, _, source)) = self.production_scope() else {
             return;
         };
         let root = scope.clone();
-        let initial = self.production_ui.route.clone();
+        let initial = if from_card {
+            Route::open(&scope)
+        } else {
+            Ok(self.production_ui.route.clone())
+        };
         self.entry = None;
         self.production_ui.confirm = false;
         self.status = Some("Working on the selected production files…".into());
         self.import_busy = true;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
+            let initial = initial?;
             if !matches!(job, Job::Reopen(_)) {
                 initial.check_source(&source)?;
             }
@@ -200,6 +223,16 @@ impl Studio {
                 }
                 Job::ExportWeights(path) => initial.export_weight_evidence(&root,&path).map(|p|
                     Output::State(initial,format!("BLEND and weight audit saved: {}",p.display()))),
+                Job::PrepareFinal => initial.prepare_final(&root).map(|state|
+                    Output::State(state,"GLB and editable BLEND verified. Preview the actual GLB before approving.".into())),
+                Job::PreviewFinal => {
+                    let file=&initial.final_candidate().ok_or("No verified final GLB.")?.glb;
+                    let scene=glb::load_reusing(&file.path(&root),None)?;
+                    if !file.matches(&scene.bytes) {return Err("Saved final GLB checksum mismatch.".into());}
+                    Ok(Output::FinalPreview(Box::new(scene)))
+                },
+                Job::ExportFinal(path) => initial.export_final(&root,&path).map(|p|
+                    Output::State(initial,format!("Final GLB, editable BLEND and audit saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -242,6 +275,16 @@ impl Studio {
                     cx.notify();
                     return;
                 }
+                if from_card {
+                    s.status = Some(match result {
+                        Ok(Output::State(_, note)) => note,
+                        Err(err) => err,
+                        _ => "Unexpected export result.".into(),
+                    });
+                    s.refresh_character_final();
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Output::State(r, note)) => {
                         if r.completed != s.production_ui.route.completed {
@@ -263,6 +306,7 @@ impl Studio {
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
                             s.production_ui.weights_view = false;
+                            s.production_ui.final_view = false;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
                             }
@@ -323,6 +367,15 @@ impl Studio {
                         s.production_ui.assembly_view = None;
                         s.production_ui.review = None;
                         s.production_ui.preview = Some(cx.new(|_| ModelSurface::new(scene, view)));
+                    }
+                    Ok(Output::FinalPreview(scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.final_view = true;
+                        s.production_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
                     Ok(Output::WeightsPreview(scene)) => {
                         if let Some(surface) = s.production_ui.preview.take() {
@@ -438,6 +491,9 @@ impl Studio {
     pub fn production_weights_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::ExportWeights(path), cx);
     }
+    pub fn production_final_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.production_job(Job::ExportFinal(path), cx);
+    }
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -499,6 +555,7 @@ impl Studio {
         self.production_ui.rig_view = false;
         self.production_ui.texture_view = None;
         self.production_ui.weights_view = false;
+        self.production_ui.final_view = false;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -615,6 +672,8 @@ impl Studio {
             stage_view = stage_view.child(self.texture_repair_stage(active, cx));
         } else if phase == 14 {
             stage_view = stage_view.child(self.weight_cleanup_stage(active, cx));
+        } else if phase == 15 {
+            stage_view = stage_view.child(self.final_export_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -718,7 +777,7 @@ impl Studio {
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
         let can_advance = active
-            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14)
+            && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
@@ -736,6 +795,12 @@ impl Studio {
             && phase == 13
             && ui.route.texture_candidate().is_some()
             && ui.texture_view == Some(true)
+            && ui.preview.is_some()
+            && !self.import_busy;
+        let final_review_ready = active
+            && phase == 15
+            && ui.route.final_candidate().is_some()
+            && ui.final_view
             && ui.preview.is_some()
             && !self.import_busy;
         let weights_review_ready = active
@@ -789,7 +854,8 @@ impl Studio {
                     || fit_review_ready
                     || rig_review_ready
                     || texture_review_ready
-                    || weights_review_ready)
+                    || weights_review_ready
+                    || final_review_ready)
                     .then(|| {
                         div()
                             .flex()
@@ -899,6 +965,26 @@ impl Studio {
                                         "Confirm this weight decision"
                                     } else {
                                         "Approve weight candidate"
+                                    },
+                                    true,
+                                    cx,
+                                    |s, cx| {
+                                        if s.production_ui.confirm {
+                                            s.production_job(Job::Advance, cx);
+                                        } else {
+                                            s.production_ui.confirm = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            }))
+                            .children(final_review_ready.then(|| {
+                                button(
+                                    "approve-final-candidate",
+                                    if ui.confirm {
+                                        "Confirm this exact final GLB"
+                                    } else {
+                                        "Approve final GLB"
                                     },
                                     true,
                                     cx,
@@ -1466,6 +1552,90 @@ impl Studio {
         }
         view
     }
+    fn final_export_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view = div().flex().flex_col().gap_2().flex_shrink_0().child(small(
+            "Create a rigged GLB from the approved weight master. Blender reopens it and a separate process checks winding, skin, UVs, normals, maps and bound motion. This does not run Unity."
+        ));
+        if active && ui.route.final_candidate().is_none() {
+            view = view.child(div().flex().child(button(
+                "prepare-final-glb",
+                "Build and verify GLB",
+                true,
+                cx,
+                |s, cx| s.production_job(Job::PrepareFinal, cx),
+            )));
+        }
+        let Some(c) = ui.route.final_candidate() else {
+            return view.child(small("No final candidate yet."));
+        };
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(button(
+                "preview-final-glb",
+                "Preview actual GLB",
+                ui.final_view,
+                cx,
+                |s, cx| s.production_job(Job::PreviewFinal, cx),
+            ))
+            .children(active.then(|| {
+                button(
+                    "rebuild-final-glb",
+                    "Rebuild candidate",
+                    false,
+                    cx,
+                    |s, cx| s.production_job(Job::PrepareFinal, cx),
+                )
+            }))
+            .children((ui.route.completed == 16).then(|| {
+                button(
+                    "export-final-package",
+                    "Export GLB + editable BLEND",
+                    true,
+                    cx,
+                    |s, cx| s.show_path(PathAction::ProductionFinalExport, cx),
+                )
+            }));
+        view = view.child(panel().p_3().gap_2()
+            .child(title(if ui.route.completed == 16 { "Final approved" } else { "Independently verified candidate" }))
+            .child(small(format!("{} triangles · {} bones · {} clips · {} sampled frames",c.triangles,c.bones,c.checked_clips,c.sampled_frames)))
+            .child(small("Includes a separately reopened, byte-identical editable BLEND. The in-app preview shows the bind mesh, not motion."))
+            .child(row));
+        if ui.final_view
+            && let Some(surface) = &ui.preview
+        {
+            let mut cameras = div().flex().flex_wrap().gap_2();
+            for (id, name, yaw) in [
+                ("front", "Front", 0.),
+                ("left", "Left", -std::f32::consts::FRAC_PI_2),
+                ("right", "Right", std::f32::consts::FRAC_PI_2),
+                ("back", "Back", std::f32::consts::PI),
+            ] {
+                cameras = cameras.child(button(
+                    SharedString::from(format!("final-view-{id}")),
+                    name,
+                    false,
+                    cx,
+                    move |s, cx| {
+                        if let Some(surface) = &s.production_ui.preview {
+                            surface.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                        }
+                    },
+                ));
+            }
+            view = view.child(
+                panel()
+                    .p_2()
+                    .gap_2()
+                    .child(cameras)
+                    .child(div().h(px(350.)).bg(rgb(0x171717)).child(surface.clone())),
+            );
+        }
+        view
+    }
+
     fn weight_cleanup_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()

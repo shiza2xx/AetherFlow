@@ -1,0 +1,288 @@
+//! Verified character delivery. File creation and final human approval are separate.
+use super::{
+    groups::*,
+    polish::{polish_request, setup_polish},
+    *,
+};
+use serde_json::json;
+
+const SCRIPT: &str = "stage16_final.py";
+const MAX_REVISIONS: usize = 12;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FinalState {
+    versions: Vec<FinalCandidate>,
+    current: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalCandidate {
+    pub glb: Artifact,
+    pub report: Artifact,
+    pub triangles: usize,
+    pub bones: usize,
+    pub checked_clips: usize,
+    pub sampled_frames: usize,
+    master: String,
+    weight_audit: String,
+}
+impl FinalCandidate {
+    fn valid(&self) -> bool {
+        artifact_shape(&self.glb, "glb")
+            && artifact_shape(&self.report, "json")
+            && valid_digest(&self.master)
+            && valid_digest(&self.weight_audit)
+            && self.triangles > 0
+            && self.bones > 0
+            && (self.checked_clips == 0) == (self.sampled_frames == 0)
+            && self.sampled_frames >= self.checked_clips
+    }
+    fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        [&self.glb, &self.report].into_iter()
+    }
+}
+
+impl Route {
+    pub fn final_candidate(&self) -> Option<&FinalCandidate> {
+        self.delivery
+            .current
+            .and_then(|i| self.delivery.versions.get(i))
+    }
+    pub(super) fn final_artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        self.delivery
+            .versions
+            .iter()
+            .flat_map(FinalCandidate::artifacts)
+    }
+    pub(super) fn validate_final(&self) -> R<()> {
+        let d = &self.delivery;
+        if d.versions.len() > MAX_REVISIONS
+            || d.versions.iter().any(|v| !v.valid())
+            || d.current.is_some() && self.final_candidate().is_none()
+            || self.completed < 15 && d.current.is_some()
+            || self.completed > 15 && d.current.is_none()
+        {
+            return Err("Invalid final export history or approval.".into());
+        }
+        if let Some(c) = self.final_candidate()
+            && (self
+                .weight_candidate()
+                .is_none_or(|w| w.model.sha256 != c.master || w.report.sha256 != c.weight_audit)
+                || self
+                    .returned_rig()
+                    .is_none_or(|r| r.bones != c.bones || r.triangles != c.triangles))
+        {
+            return Err("Final candidate belongs to a different weight approval.".into());
+        }
+        Ok(())
+    }
+    pub(super) fn reopen_final(&mut self, phase: usize) {
+        if phase <= 15 {
+            self.delivery.current = None;
+        }
+    }
+
+    pub fn prepare_final(&self, dir: &Path) -> R<Self> {
+        if self.completed != 15 {
+            return Err("Open Final export after approving weight cleanup.".into());
+        }
+        if self.delivery.versions.len() >= MAX_REVISIONS {
+            return Err("Final export history is full.".into());
+        }
+        self.verify_weights(dir)?;
+        let w = self.weight_candidate().ok_or("Missing approved weights.")?;
+        let rig = self.returned_rig().ok_or("Missing approved rig.")?;
+        let temp = tempfile::Builder::new()
+            .prefix("aetherflow-final-")
+            .tempdir()
+            .map_err(err)?;
+        let work = temp.path().canonicalize().map_err(err)?;
+        setup_polish(&work)?;
+        for (name, code) in [
+            (SCRIPT, include_str!("stage16_final.py")),
+            (
+                "gltf_weight_export.py",
+                include_str!(
+                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/gltf_weight_export.py"
+                ),
+            ),
+            (
+                "export_candidate.py",
+                include_str!(
+                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_candidate.py"
+                ),
+            ),
+            (
+                "export_selection.py",
+                include_str!(
+                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_selection.py"
+                ),
+            ),
+            (
+                "export_validation.py",
+                include_str!(
+                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_validation.py"
+                ),
+            ),
+            (
+                "validate_workflow.py",
+                include_str!(
+                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/validate_workflow.py"
+                ),
+            ),
+        ] {
+            fs::write(work.join(name), code).map_err(err)?;
+        }
+        let source = work.join("approved-weight-master.blend");
+        copy_checked(&w.model.path(dir), &source, &w.model)?;
+        let output = work.join("outputs").join("character.glb");
+        let mut req = json!({"input":source,"inputHash":w.model.sha256,"output":output});
+        let generated = polish_request(&work, SCRIPT, "generate-final", &req)?;
+        let hash = text(&generated, "outputHash")?;
+        if !valid_digest(hash)
+            || generated["manifest"]["outputHash"] != hash
+            || generated["manifest"]["outputReopened"] != true
+            || generated["manifest"]["unpackedImageDependencies"]
+                .as_array()
+                .is_none_or(|a| !a.is_empty())
+        {
+            return Err("GLB generation did not return a self-contained, reopened model.".into());
+        }
+        req["outputHash"] = json!(hash);
+        let mut proof = polish_request(&work, SCRIPT, "verify-final", &req)?;
+        let audit = &proof["audit"];
+        let detail = &audit["details"];
+        let motion = &detail["animationVerification"];
+        let checked_clips = motion["sampledActions"]
+            .as_u64()
+            .ok_or("Missing clip count.")? as usize;
+        let sampled_frames = motion["sampledFrames"]
+            .as_u64()
+            .ok_or("Missing frame count.")? as usize;
+        if proof["outputHash"] != hash
+            || audit["inputHashes"] != json!([w.model.sha256])
+            || audit["modelHash"] != hash
+            || audit["outputHash"] != hash
+            || audit["checkKey"] != "final-export-valid"
+            || audit["ok"] != true
+            || detail["profile"] != "rigged-unity"
+            || detail["deliveryDecision"] != "accepted"
+            || detail["matchesAcceptedMaster"] != true
+            || detail["fullMaterialEquivalence"] != true
+            || detail["materialChannelVerification"]["allUsedMaterialsEquivalent"] != true
+            || detail["triangleCorrespondence"] != rig.triangles
+            || detail["boneCount"] != rig.bones
+            || detail["skinBindingVerification"]["verifiedSkinCount"]
+                .as_u64()
+                .unwrap_or(0)
+                == 0
+            || detail["actionNames"]
+                .as_array()
+                .is_none_or(|a| a.len() != checked_clips)
+            || (checked_clips == 0) != (sampled_frames == 0)
+            || sampled_frames < checked_clips
+        {
+            return Err("The independent final audit did not confirm geometry, skin, actions and materials.".into());
+        }
+        let portable = work.join("outputs").join("character-source.blend");
+        copy_checked(&source, &portable, &w.model)?;
+        let editable = polish_request(
+            &work,
+            SCRIPT,
+            "verify-editable",
+            &json!({
+                "input":source,"output":portable,"inputHash":w.model.sha256
+            }),
+        )?;
+        if editable["outputHash"] != w.model.sha256
+            || editable["reopened"] != true
+            || editable["triangles"] != rig.triangles
+            || editable["bones"] != rig.bones
+        {
+            return Err(
+                "The separately reopened editable master did not match the approved source.".into(),
+            );
+        }
+        let scene = glb::load_stream(output.clone(), marked(&output)?, None)?;
+        if scene.triangles != rig.triangles
+            || scene.bones != rig.bones
+            || digest(&scene.bytes) != hash
+        {
+            return Err("Native viewer cannot reopen the exact independently audited GLB.".into());
+        }
+        let _lock = self.guard(dir)?;
+        check_artifact(dir, &w.model)?;
+        check_artifact(dir, &w.report)?;
+        let glb = store_output(dir, &work, &json!({"path":output,"hash":hash}), "glb")?;
+        proof["editableSource"] = editable;
+        proof["approvedWeightAuditSHA256"] = json!(w.report.sha256);
+        proof["unityImportVerified"] = json!(false);
+        if let Some(policy) =
+            proof["audit"]["details"]["weightEquivalence"]["exportPolicy"].as_object_mut()
+        {
+            policy.remove("sourceModule"); // machine-local path is not a deliverable
+        }
+        let report = store_json(dir, "final-validation-report.json", &proof)?;
+        let mut next = self.clone();
+        next.delivery.current = Some(next.delivery.versions.len());
+        next.delivery.versions.push(FinalCandidate {
+            glb,
+            report,
+            master: w.model.sha256.clone(),
+            weight_audit: w.report.sha256.clone(),
+            triangles: rig.triangles,
+            bones: rig.bones,
+            checked_clips,
+            sampled_frames,
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+
+    pub(super) fn verify_final(&self, dir: &Path) -> R<()> {
+        self.verify_weights(dir)?;
+        let c = self
+            .final_candidate()
+            .ok_or("Create an independently verified final candidate first.")?;
+        for a in c.artifacts() {
+            check_artifact(dir, a)?;
+        }
+        Ok(())
+    }
+    pub fn export_final(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        if self.completed != 16 {
+            return Err("Approve the verified final candidate before exporting it.".into());
+        }
+        let target = dir_for_export(destination)?;
+        let _lock = self.guard(dir)?;
+        self.verify_final(dir)?;
+        let c = self.final_candidate().unwrap();
+        let master = &self.weight_candidate().unwrap().model;
+        let bundle = tempfile::Builder::new()
+            .prefix("Character-Final-")
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let mut checked = Vec::new();
+        for (name, a) in [
+            ("character.glb", &c.glb),
+            ("character-source.blend", master),
+            ("final-validation-report.json", &c.report),
+        ] {
+            copy_checked(&a.path(dir), &bundle.path().join(name), a)?;
+            checked.push(json!({"path":name,"sha256":a.sha256,"bytes":a.bytes}));
+        }
+        write_json(
+            &bundle.path().join("manifest.json"),
+            &json!({
+                "format":1,"files":checked,"gameCandidate":"character.glb",
+                "editableSource":"character-source.blend","unityImportVerified":false,
+                "exportEvidence":"Blender reimport and independent glTF checks; not a Unity editor test."
+            }),
+        )?;
+        sync_dir(bundle.path());
+        let p = bundle.keep();
+        sync_dir(&target);
+        Ok(p)
+    }
+}

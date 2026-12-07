@@ -38,12 +38,17 @@ def inspect_scene(objects):
     objects=[obj for obj in objects if obj not in importer_shapes]
     meshes=[obj for obj in objects if obj.type=='MESH']
     armatures=[obj for obj in objects if obj.type=='ARMATURE']
-    points=[]
+    # Transformed local AABB corners can enclose points that are not on the
+    # source mesh. Compare actual world-space vertices across representations.
+    lower=[float('inf')]*3
+    upper=[float('-inf')]*3
     for obj in meshes:
-        points.extend(obj.matrix_world @ __import__('mathutils').Vector(corner) for corner in obj.bound_box)
-    bounds=None
-    if points:
-        bounds={'min':[min(point[i] for point in points) for i in range(3)],'max':[max(point[i] for point in points) for i in range(3)]}
+        for vert in obj.data.vertices:
+            point=obj.matrix_world @ vert.co
+            for i, value in enumerate(point):
+                lower[i]=min(lower[i],value)
+                upper[i]=max(upper[i],value)
+    bounds={'min':lower,'max':upper} if lower[0]!=float('inf') else None
     return {'meshCount':len(meshes),'armatureCount':len(armatures),'vertexCount':sum(len(obj.data.vertices) for obj in meshes),'polygonCount':sum(len(obj.data.polygons) for obj in meshes),'triangleCount':sum(max(1,len(poly.vertices)-2) for obj in meshes for poly in obj.data.polygons),'objectNames':sorted(obj.name for obj in objects),'meshNames':sorted(obj.name for obj in meshes),'armatureNames':sorted(obj.name for obj in armatures),'materialNames':sorted({material.name for obj in meshes for material in obj.data.materials if material}),'bounds':bounds}
 
 def verify_reopened(source, reopened, fmt):

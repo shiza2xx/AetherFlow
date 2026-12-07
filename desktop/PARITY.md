@@ -34,7 +34,7 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
-## Native character production, stages 1–15
+## Native character production, stages 1–16
 
 The sixteen legacy keys are retained in the native **Production route**.
 Steps 1–7 cover source references, color views and grayscale depth maps,
@@ -78,14 +78,27 @@ procedural or shared-slot repair are not native here. Step 15 audits an
 unchanged four-influence-compliant source or produces a distinct capped
 candidate. Independent reopening verifies every expected row and all
 unrelated mesh, PBR, rig and animation data. Approval is manual and the
-preview is rest-pose only. The final engine export (step 16) remains gated;
-legacy Blender write MCPs are not exposed.
+preview is rest-pose only. Step 16 creates a rigged, self-contained GLB
+from the exact approved master on a disposable copy. The exporter reimports
+the actual GLB. A separate process compares oriented triangles, UV and normal
+accessors, every positive joint influence, source-world joint/rest and inverse
+bind matrices, used material channels and sampled bound clips if present.
+The accepted package includes the separately reopened, byte-identical editable
+BLEND, GLB and SHA-256 manifest with independent evidence. The preview loads
+the actual GLB; the operator accepts it before the package can be saved.
+After approval, the package is also available directly from Characters. Both
+artifacts and evidence survive backup; reopening an earlier stage invalidates
+approval, not historical bytes. The weight exporter pins a reviewed glTF
+module hash (native QA: Blender 5.3.1 RC); it fails closed on other unreviewed
+builds. This is format and Blender validation, not a Unity editor test.
+Final FBX/OBJ, playback in the native viewer and legacy Blender write MCPs
+are not available here.
 
 ## Remaining dependencies
 
-1. **Production:** compatible artifact/lineage model, then full 16-stage
-   character flow, Tripo manual handoffs, source/angle/depth planning, and
-   asset production, grouping and modular scene assembly.
+1. **Production:** remaining character parity (source/angle/depth planning,
+   additional formats, safe ZIP and live integration acceptance), then asset
+   production, grouping and modular scene assembly.
 2. **Workbench and jobs:** Blender 5.3 operations on copies, validated
    exports with rollback/candidate acceptance, real viewer animation and
    capture, and reusable production skills. Do not advertise missing

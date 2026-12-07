@@ -1370,13 +1370,48 @@ mod tests {
         assert_eq!(ready.completed, 15);
         assert!(!dir.join("review.json").exists());
 
+        assert!(ready.advance(&dir, &src).is_err());
+        assert!(ready.export_final(&dir, &base).is_err());
+        let final_candidate = ready.prepare_final(&dir).unwrap();
+        assert_eq!(final_candidate.completed, 15);
+        assert!(final_candidate.export_final(&dir, &base).is_err());
+        let c = final_candidate.final_candidate().unwrap();
+        let file = c.glb.path(&dir);
+        let exact = fs::read(&file).unwrap();
+        let mut changed = exact.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        fs::write(&file, changed).unwrap();
+        assert!(final_candidate.advance(&dir, &src).is_err());
+        assert_eq!(Route::open(&dir).unwrap(), final_candidate);
+        fs::write(&file, &exact).unwrap();
+        let done = final_candidate.advance(&dir, &src).unwrap();
+        assert_eq!(done.completed, 16);
+        let package = done.export_final(&dir, &base).unwrap();
+        assert_eq!(fs::read(package.join("character.glb")).unwrap(), exact);
+        assert_eq!(
+            fs::read(package.join("character-source.blend")).unwrap(),
+            fs::read(ready.weight_candidate().unwrap().model.path(&dir)).unwrap()
+        );
+        let proof = json_read(&package.join("final-validation-report.json"), 2 << 20).unwrap();
+        assert_eq!(proof["audit"]["details"]["fullMaterialEquivalence"], true);
+        assert_eq!(proof["unityImportVerified"], false);
+        assert!(ready.prepare_final(&dir).is_err());
+
         let snap = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snap).unwrap();
-        assert_eq!(
-            Route::open(&cat.selected().unwrap().path(&restored.root)).unwrap(),
-            ready
+        let restore_dir = cat.selected().unwrap().path(&restored.root);
+        let restored = Route::open(&restore_dir).unwrap();
+        assert_eq!(restored, done);
+        restored.verify_final(&restore_dir).unwrap();
+        let reopened = done.reopen(&dir, 7).unwrap();
+        assert!(reopened.final_candidate().is_none());
+        assert!(
+            reopened
+                .final_artifacts()
+                .any(|a| a.original == "final-validation-report.json")
         );
-        let reopened = ready.reopen(&dir, 7).unwrap();
+        assert!(reopened.export_final(&dir, &base).is_err());
         assert!(reopened.group_run().is_none());
         assert!(reopened.get(Slot::Texture(0, Face::Front)).is_none());
         assert_eq!(reopened.component_count(), Some(4));

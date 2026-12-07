@@ -407,6 +407,11 @@ impl Scope {
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });
+                out["finalCandidate"] = json!(route.final_candidate().map(|c| json!({
+                    "glbSha256":c.glb.sha256,"auditSha256":c.report.sha256,"triangles":c.triangles,
+                    "bones":c.bones,"checkedClips":c.checked_clips,"sampledFrames":c.sampled_frames,
+                    "approved":route.completed==16,"unityImportVerified":false
+                })));
                 if name == "guided_workflow_get" {
                     out["stages"]=json!(crate::production::STEPS.iter().enumerate().map(|(i,(key,label,owner))|
                         json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))

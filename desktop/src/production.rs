@@ -12,8 +12,9 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 15;
+pub const IMPLEMENTED: usize = 16;
 mod assembly;
+mod final_export;
 mod polish;
 mod rig;
 mod weights;
@@ -235,6 +236,8 @@ pub struct Route {
     polish: polish::PolishState,
     #[serde(default)]
     weights: weights::WeightState,
+    #[serde(default)]
+    delivery: final_export::FinalState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -250,6 +253,7 @@ impl Default for Route {
             rig: rig::RigState::default(),
             polish: polish::PolishState::default(),
             weights: weights::WeightState::default(),
+            delivery: final_export::FinalState::default(),
         }
     }
 }
@@ -374,6 +378,7 @@ impl Route {
         self.validate_rig()?;
         self.validate_polish()?;
         self.validate_weights()?;
+        self.validate_final()?;
         let expected = self.stage_slots(8);
         if self
             .items
@@ -452,6 +457,7 @@ impl Route {
             || r.rig_artifacts().next().is_some()
             || r.polish_artifacts().next().is_some()
             || r.weight_artifacts().next().is_some()
+            || r.final_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
         }
@@ -464,6 +470,7 @@ impl Route {
             .chain(r.rig_artifacts())
             .chain(r.polish_artifacts())
             .chain(r.weight_artifacts())
+            .chain(r.final_artifacts())
         {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
@@ -647,6 +654,7 @@ impl Route {
             12 => self.verify_returned(dir)?,
             13 => self.verify_texture(dir)?,
             14 => self.verify_weights(dir)?,
+            15 => self.verify_final(dir)?,
             8 => {
                 return Err(
                     "Create the Tripo texture packages after reviewing the front/back pairs."
@@ -682,6 +690,7 @@ impl Route {
         next.reopen_rig(phase);
         next.reopen_polish(phase);
         next.reopen_weights(phase);
+        next.reopen_final(phase);
         if phase < 9 {
             next.invalidate_assembly();
         }
