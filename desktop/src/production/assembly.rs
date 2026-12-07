@@ -1,0 +1,604 @@
+//! Native stage 10: material correspondence first, then a visual head-fit
+//! candidate. A preview is a separate verified derivative, never the BLEND.
+use super::{groups::*, *};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const MAX_REVISIONS: usize = 12;
+const CONTRACT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/group_contract.py"
+);
+const FIT: &str =
+    include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/fit_head.py");
+const VALIDATE: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/validate_workflow.py"
+);
+const FINGERPRINT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/preservation_fingerprint.py"
+);
+const PREVIEW: &str = include_str!("stage10_preview.py");
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssemblyState {
+    assemblies: Vec<Assembly>,
+    fits: Vec<Fitted>,
+    assembly: Option<usize>,
+    fit: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assembly {
+    pub model: Artifact,
+    pub proof: Artifact,
+    pub preview: Artifact,
+    pub mapped_faces: u64,
+    partition: String,
+    inputs: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fitted {
+    pub model: Artifact,
+    pub proof: Artifact,
+    pub preview: Artifact,
+    assembly: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitTransform {
+    pub translation: [f64; 3],
+    pub rotation: [f64; 3],
+    pub scale: f64,
+}
+impl Default for FitTransform {
+    fn default() -> Self {
+        Self {
+            translation: [0.; 3],
+            rotation: [0.; 3],
+            scale: 1.,
+        }
+    }
+}
+impl FitTransform {
+    pub fn parse(raw: &str) -> R<Self> {
+        let values = raw
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|x| !x.is_empty())
+            .take(8)
+            .map(|s| {
+                s.parse::<f64>()
+                    .map_err(|_| "Use decimal numbers with a period.".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let [x, y, z, rx, ry, rz, scale] = values[..] else {
+            return Err("Enter X Y Z, rotation X Y Z, and uniform scale.".into());
+        };
+        let fit = Self {
+            translation: [x, y, z],
+            rotation: [rx, ry, rz],
+            scale,
+        };
+        fit.check()?;
+        Ok(fit)
+    }
+    fn check(&self) -> R<()> {
+        if self
+            .translation
+            .iter()
+            .all(|n| n.is_finite() && n.abs() <= 10000.)
+            && self
+                .rotation
+                .iter()
+                .all(|n| n.is_finite() && n.abs() <= 360.)
+            && (0.01..=100.).contains(&self.scale)
+        {
+            Ok(())
+        } else {
+            Err("Fit is outside the allowed finite translation, rotation or scale range.".into())
+        }
+    }
+}
+
+fn valid_preview(a: &Artifact) -> bool {
+    a.valid(Slot::Return(0))
+}
+fn part_groups(run: &GroupRun) -> Value {
+    json!(
+        run.groups
+            .iter()
+            .map(|g| json!({"key":g.id,"source":g.source}))
+            .collect::<Vec<_>>()
+    )
+}
+fn launch(work: &Path, python: &str, request: &str, log: &str) -> R<()> {
+    let args = [
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--threads",
+        "1",
+        "--python-exit-code",
+        "2",
+        "--python",
+        python,
+        "--",
+        request,
+    ]
+    .map(std::ffi::OsStr::new);
+    run_blender(work, &args, log, Duration::from_secs(300))
+}
+fn preview(dir: &Path, work: &Path, model: &Artifact, groups: &Value) -> R<Artifact> {
+    let input = work.join("preview-input.blend");
+    copy_checked(&model.path(dir), &input, model)?;
+    let output = work.join("outputs").join("review.glb");
+    let report_path = work.join("review.json");
+    fs::write(work.join("stage10_preview.py"), PREVIEW).map_err(err)?;
+    write_json(
+        &work.join("preview-request.json"),
+        &json!({"input":input,"hash":model.sha256,"output":output,
+        "report":report_path,"groups":groups}),
+    )?;
+    launch(
+        work,
+        "stage10_preview.py",
+        "preview-request.json",
+        "preview.log",
+    )?;
+    let report = json_read(&report_path, 1 << 20)?;
+    if report["inputHash"] != model.sha256
+        || report["groupCount"] != groups.as_array().unwrap().len()
+        || report["autoexec"] != "disabled"
+        || !text(&report, "blenderVersion")?
+            .split_whitespace()
+            .next()
+            .is_some_and(ok_version)
+    {
+        return Err("Saved BLEND could not be tied to the preview derivative.".into());
+    }
+    let scene = glb::load_stream(output.clone(), marked(&output)?, None)?;
+    if !scene.parts.iter().any(|p| {
+        scene
+            .materials
+            .get(p.mat)
+            .is_some_and(|m| m.albedo.is_some())
+    }) {
+        return Err("Saved assembly preview has no embedded Base Color map.".into());
+    }
+
+    if scene.triangles == 0
+        || scene.triangles as u64 != report["triangles"].as_u64().unwrap_or(0)
+        || report["outputHash"] != digest(&scene.bytes)
+    {
+        return Err("Preview did not preserve the saved assembly triangle count.".into());
+    }
+    let sha256 = text(&report, "outputHash")?.to_owned();
+    let a = Artifact {
+        sha256,
+        original: "review.glb".into(),
+        extension: "glb".into(),
+        bytes: scene.bytes.len() as u64,
+        triangles: Some(scene.triangles),
+    };
+    if !valid_preview(&a) {
+        return Err("Invalid assembly preview.".into());
+    }
+    store_bytes(dir, &a, &scene.bytes)?;
+    Ok(a)
+}
+fn verify_correspondence(report: &Value, base: &str, run: &GroupRun) -> R<u64> {
+    let proven = report["geometryCorrespondenceProven"] == true
+        && report["baselineHash"] == base
+        && report["rigWeightsActionsPreserved"] == true
+        && report["rigCoreBeforeHash"] == report["rigCoreAfterHash"]
+        && report["rigCoreBeforeHash"]
+            .as_str()
+            .is_some_and(valid_digest)
+        && report["globalAlignment"]["applied"] == false
+        && report["globalAlignment"]["rotationGuessed"] == false;
+    let Some(map) = report["groupCorrespondence"].as_object() else {
+        return Err("No group correspondence report.".into());
+    };
+    let tolerance = report["tolerance"]
+        .as_f64()
+        .filter(|v| *v > 0. && *v <= 0.000025)
+        .ok_or("Unexpected correspondence tolerance.")?;
+    if !proven
+        || map.len() != run.groups.len()
+        || !report["maxPositionError"]
+            .as_f64()
+            .is_some_and(|v| (0.0..=tolerance).contains(&v))
+    {
+        return Err("The return is not proven to match the saved baseline surfaces.".into());
+    }
+    let mut total = 0u64;
+    for g in &run.groups {
+        let info = map.get(&g.id).ok_or("Missing group correspondence.")?;
+        let count = info["matchedFaceCount"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("Missing mapped faces.")?;
+        if info["baselineFaceCount"] != count
+            || info["referenceFaceCount"] != count
+            || !info["maxPositionError"]
+                .as_f64()
+                .is_some_and(|v| (0.0..=tolerance).contains(&v))
+            || info["restoredActiveUVName"]
+                .as_str()
+                .is_none_or(str::is_empty)
+        {
+            return Err(format!("Incomplete face/UV correspondence for {}.", g.name));
+        }
+        total = total.checked_add(count).ok_or("Face count overflow.")?;
+    }
+    if report["mappedFaceCount"] != total {
+        return Err("Mismatch in total face coverage.".into());
+    }
+    Ok(total)
+}
+fn fit_report_ok(report: &Value, source: &str, transform: FitTransform, run: &GroupRun) -> bool {
+    let list = |part: Part| {
+        json!(
+            run.groups
+                .iter()
+                .filter(|g| g.source == part)
+                .map(|g| format!("Atelier_{}", g.id))
+                .collect::<Vec<_>>()
+        )
+    };
+    let matrix = report["headMatrix"].as_array();
+    report["schemaVersion"] == 1
+        && report["operation"] == "head-fit"
+        && report["autoexec"] == "disabled"
+        && report["inputHash"] == source
+        && report["outputHash"].as_str().is_some_and(valid_digest)
+        && [
+            "meshGeometryPreserved",
+            "materialGraphsPreserved",
+            "animationFingerprintPreserved",
+            "bodyTransformsPreserved",
+            "headGroupTransformVerified",
+            "reopenedVerified",
+        ]
+        .iter()
+        .all(|k| report[*k] == true)
+        && report["anatomicalFitVerified"] == false
+        && report["headObjects"] == list(Part::Head)
+        && report["bodyObjects"] == list(Part::Body)
+        && report["translation"] == json!(transform.translation)
+        && report["rotationDegrees"] == json!(transform.rotation)
+        && report["scale"] == json!(transform.scale)
+        && matrix.is_some_and(|r| {
+            r.len() == 4
+                && r.iter().all(|row| {
+                    row.as_array().is_some_and(|c| {
+                        c.len() == 4 && c.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+                    })
+                })
+        })
+        && report["blenderVersion"]
+            .as_str()
+            .and_then(|v| v.split_whitespace().next())
+            .is_some_and(ok_version)
+}
+
+impl Route {
+    pub fn assembly(&self) -> Option<&Assembly> {
+        self.assembly
+            .assembly
+            .and_then(|i| self.assembly.assemblies.get(i))
+    }
+    pub fn fitted(&self) -> Option<&Fitted> {
+        self.assembly.fit.and_then(|i| self.assembly.fits.get(i))
+    }
+    fn input_hashes(&self) -> Option<Vec<String>> {
+        let run = self.group_run()?;
+        (0..run.groups.len() as u8)
+            .map(|i| self.get(Slot::Return(i)).map(|a| a.sha256.clone()))
+            .collect()
+    }
+    pub(super) fn invalidate_assembly(&mut self) {
+        self.assembly.assembly = None;
+        self.assembly.fit = None;
+    }
+    pub(super) fn assembly_artifacts(&self) -> impl Iterator<Item = &Artifact> {
+        self.assembly
+            .assemblies
+            .iter()
+            .flat_map(|a| [&a.model, &a.preview, &a.proof])
+            .chain(
+                self.assembly
+                    .fits
+                    .iter()
+                    .flat_map(|a| [&a.model, &a.preview, &a.proof]),
+            )
+    }
+    pub(super) fn validate_assembly(&self) -> R<()> {
+        let g = &self.assembly;
+        if g.assemblies.len() > MAX_REVISIONS
+            || g.fits.len() > MAX_REVISIONS
+            || g.assembly.is_some() && self.assembly().is_none()
+            || g.fit.is_some() && self.fitted().is_none()
+            || self.completed < 9 && (g.assembly.is_some() || g.fit.is_some())
+            || self.completed > 9 && self.fitted().is_none()
+        {
+            return Err("Invalid assembly revision history.".into());
+        }
+        let count = self.group_run().map_or(0, |r| r.groups.len());
+        for i in 0..48u8 {
+            if self.get(Slot::Return(i)).is_some() && (self.completed < 9 || i as usize >= count) {
+                return Err("A texture return is outside the current partition.".into());
+            }
+        }
+        for a in &g.assemblies {
+            if !artifact_shape(&a.model, "blend")
+                || !artifact_shape(&a.proof, "json")
+                || !valid_preview(&a.preview)
+                || !valid_digest(&a.partition)
+                || a.inputs.is_empty()
+                || a.inputs.len() > 48
+                || a.inputs.iter().any(|h| !valid_digest(h))
+                || a.mapped_faces == 0
+                || a.preview.triangles.map(|n| n as u64) != Some(a.mapped_faces)
+            {
+                return Err("Invalid saved textured assembly.".into());
+            }
+        }
+        for a in &g.fits {
+            if !artifact_shape(&a.model, "blend")
+                || !artifact_shape(&a.proof, "json")
+                || !valid_preview(&a.preview)
+                || g.assemblies
+                    .get(a.assembly)
+                    .is_none_or(|b| b.preview.triangles != a.preview.triangles)
+            {
+                return Err("Invalid saved head-fit revision.".into());
+            }
+        }
+        if let Some(a) = self.assembly()
+            && (Some(&a.partition) != self.group_run().map(|r| &r.manifest.sha256)
+                || self.input_hashes().as_ref() != Some(&a.inputs))
+        {
+            return Err("Assembly inputs are no longer current.".into());
+        }
+        if let Some(a) = self.fitted()
+            && Some(a.assembly) != g.assembly
+        {
+            return Err("Fit belongs to another assembly.".into());
+        }
+        Ok(())
+    }
+    pub fn assemble(&self, dir: &Path) -> R<Self> {
+        if self.completed != 9 {
+            return Err("Open the active Assembly and head fit stage.".into());
+        }
+        if self.assembly.assemblies.len() >= MAX_REVISIONS {
+            return Err("Assembly history is full.".into());
+        }
+        let run = self.group_run().ok_or("Missing saved component groups.")?;
+        let hashes = self
+            .input_hashes()
+            .ok_or("Import one textured GLB for every named group.")?;
+        if hashes
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != hashes.len()
+        {
+            return Err(
+                "Each group must receive its own GLB, not a byte-identical copy of another group."
+                    .into(),
+            );
+        }
+        self.verify_partition(dir)?;
+        let scratch = tempfile::Builder::new()
+            .prefix("aetherflow-assembly-")
+            .tempdir()
+            .map_err(err)?;
+        let work = scratch.path().canonicalize().map_err(err)?;
+        let mut inputs = vec![];
+        let mut exact = vec![];
+        for (i, g) in run.groups.iter().enumerate() {
+            let a = self.get(Slot::Return(i as u8)).unwrap();
+            let copy = work.join(format!("return-{}.glb", g.id));
+            copy_checked(&a.path(dir), &copy, a)?;
+            inputs.push(json!({"source":g.id,"path":copy,"hash":a.sha256}));
+            exact.push((g.id.as_str(), a.sha256.clone()));
+        }
+        let base = work.join("baseline.blend");
+        copy_checked(&run.baseline.path(dir), &base, &run.baseline)?;
+        let request = json!({"mode":"assemble-returns","inputs":inputs,"baseline":base,"baselineHash":run.baseline.sha256,
+           "outputDirectory":work.join("outputs"),"report":work.join("report.json"),"tolerance":0.000025,
+           "tolerancePolicy":"bounded-conversion-alignment-precision"});
+        let report = blender_report(&work, &request, "assemble-returns", &exact)?;
+        let faces = verify_correspondence(&report, &run.baseline.sha256, run)?;
+        let output = rows(&report, "outputs")?;
+        if output.len() != 1 || output[0]["role"] != "assembled-textured-model" {
+            return Err("Missing exact assembled BLEND.".into());
+        }
+        let _lock = self.guard(dir)?;
+        for slot in self.stage_slots(9) {
+            check_artifact(dir, self.get(slot).unwrap())?;
+        }
+        check_artifact(dir, &run.baseline)?;
+        let model = store_output(dir, &work, &output[0], "blend")?;
+        let preview = preview(dir, &work, &model, &part_groups(run))?;
+        if preview.triangles.map(|n| n as u64) != Some(faces) {
+            return Err("Reopened assembly does not match the correspondence face count.".into());
+        }
+        let mut portable = report;
+        portable.as_object_mut().unwrap().remove("outputs");
+        portable["outputHash"] = json!(model.sha256);
+        portable["previewHash"] = json!(preview.sha256);
+        portable["partitionHash"] = json!(run.manifest.sha256);
+        let proof = store_json(dir, "surface-mapping-report.json", &portable)?;
+        let mut next = self.clone();
+        next.assembly.assembly = Some(next.assembly.assemblies.len());
+        next.assembly.fit = None;
+        next.assembly.assemblies.push(Assembly {
+            model,
+            proof,
+            preview,
+            mapped_faces: faces,
+            partition: run.manifest.sha256.clone(),
+            inputs: hashes,
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub fn fit_head(&self, dir: &Path, transform: FitTransform) -> R<Self> {
+        transform.check()?;
+        if self.completed != 9 {
+            return Err("Open the active Assembly and head fit stage.".into());
+        }
+        if self.assembly.fits.len() >= MAX_REVISIONS {
+            return Err("Head-fit history is full.".into());
+        }
+        let run = self.group_run().ok_or("Missing saved component groups.")?;
+        let source = self
+            .assembly()
+            .ok_or("Assemble and inspect the texture returns first.")?;
+        check_artifact(dir, &source.proof)?;
+        let scratch = tempfile::Builder::new()
+            .prefix("aetherflow-fit-")
+            .tempdir()
+            .map_err(err)?;
+        let work = scratch.path().canonicalize().map_err(err)?;
+        blender_version(&work)?;
+        let groups = part_groups(run);
+        for (name, content) in [
+            ("fit_head.py", FIT),
+            ("group_contract.py", CONTRACT),
+            ("validate_workflow.py", VALIDATE),
+            ("preservation_fingerprint.py", FINGERPRINT),
+        ] {
+            fs::write(work.join(name), content).map_err(err)?;
+        }
+        let input = work.join("assembly-input.blend");
+        let output = work.join("outputs").join("fitted-assembly.blend");
+        let report_path = work.join("fit-report.json");
+        copy_checked(&source.model.path(dir), &input, &source.model)?;
+        write_json(
+            &work.join("request.json"),
+            &json!({"input":input,"inputHash":source.model.sha256,
+            "output":output,"report":report_path,"groups":groups,
+            "translation":transform.translation,"rotationDegrees":transform.rotation,"scale":transform.scale}),
+        )?;
+        let status = launch(&work, "fit_head.py", "request.json", "fit.log");
+        let report = match json_read(&report_path, 1 << 20) {
+            Ok(r) => r,
+            Err(e) => {
+                status?;
+                return Err(format!("Blender did not provide a head-fit report: {e}"));
+            }
+        };
+        if let Some(e) = report["error"].as_str() {
+            return Err(format!("Blender rejected the head fit: {e}"));
+        }
+        status?;
+        if !fit_report_ok(&report, &source.model.sha256, transform, run) {
+            return Err("Head-fit verification did not match the registered assembly or the requested transform.".into());
+        }
+        let _lock = self.guard(dir)?;
+        check_artifact(dir, &source.model)?;
+        let model = store_output(
+            dir,
+            &work,
+            &json!({"path":output,"hash":report["outputHash"]}),
+            "blend",
+        )?;
+        let preview = preview(dir, &work, &model, &groups)?;
+        if preview.triangles != source.preview.triangles {
+            return Err("Fitted preview changed surface counts.".into());
+        }
+        let mut report = report;
+        report["surfaceMappingReportHash"] = json!(source.proof.sha256);
+        report["previewHash"] = json!(preview.sha256);
+        let proof = store_json(dir, "head-fit-report.json", &report)?;
+        let mut next = self.clone();
+        next.assembly.fit = Some(next.assembly.fits.len());
+        next.assembly.fits.push(Fitted {
+            model,
+            proof,
+            preview,
+            assembly: self.assembly.assembly.unwrap(),
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub(super) fn verify_fitted(&self, dir: &Path) -> R<()> {
+        let source = self.assembly().ok_or("No verified texture assembly.")?;
+        let fit = self
+            .fitted()
+            .ok_or("Create a verified head-fit candidate first.")?;
+        self.verify_partition(dir)?;
+        for slot in self.stage_slots(9) {
+            check_artifact(dir, self.get(slot).ok_or("Missing group return.")?)?;
+        }
+        for a in [
+            &source.model,
+            &source.proof,
+            &source.preview,
+            &fit.model,
+            &fit.proof,
+            &fit.preview,
+        ] {
+            check_artifact(dir, a)?;
+        }
+        Ok(())
+    }
+    pub fn export_assembly_evidence(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        let source = self.assembly().ok_or("No verified texture assembly.")?;
+        let target = dir_for_export(destination)?;
+        let _lock = self.guard(dir)?;
+        let bundle = tempfile::Builder::new()
+            .prefix("Character-Assembly-")
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let mut artifacts = vec![
+            ("assembled.blend", &source.model),
+            ("surface-mapping-report.json", &source.proof),
+        ];
+        if let Some(fit) = self.fitted() {
+            artifacts.extend([
+                ("fitted-assembly.blend", &fit.model),
+                ("head-fit-report.json", &fit.proof),
+            ]);
+        }
+        let mut records = vec![];
+        for (name, item) in artifacts {
+            copy_checked(&item.path(dir), &bundle.path().join(name), item)?;
+            records.push(json!({"path":name,"sha256":item.sha256,"bytes":item.bytes}));
+        }
+        write_json(
+            &bundle.path().join("manifest.json"),
+            &json!({"files":records,"approved":self.completed>9,"format":1}),
+        )?;
+        sync_dir(bundle.path());
+        let path = bundle.keep();
+        sync_dir(&target);
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fit_entry_only_accepts_bounded_translation_rotation_and_positive_uniform_scale() {
+        let v = FitTransform::parse("0.12, -0.02, 0, 0 90 -45 1.05").unwrap();
+        assert_eq!(v.translation, [0.12, -0.02, 0.]);
+        assert_eq!(v.rotation, [0., 90., -45.]);
+        assert_eq!(v.scale, 1.05);
+        for bad in [
+            "0 0 0 0 0 0",
+            "0 0 0 0 0 0 1 5",
+            "0 0 0 0 0 0 0",
+            "nan 0 0 0 0 0 1",
+            "0 0 0 0 inf 0 1",
+            "0 0 0 361 0 0 1",
+        ] {
+            assert!(FitTransform::parse(bad).is_err(), "{bad}");
+        }
+    }
+}

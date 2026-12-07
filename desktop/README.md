@@ -74,7 +74,7 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 ## Native character production
 
 Open a native project and select **Characters → Production route** on a card.
-Nine legacy stages have file-backed gates. The first seven cover source and
+Ten legacy stages have file-backed gates. The first seven cover source and
 color/depth review, mesh and segmentation handoffs, and separate GLB intake.
 Unpack a Tripo ZIP first and select its self-contained GLBs individually.
 Previewing a part never changes the regular Model Review Current/Candidate.
@@ -94,10 +94,25 @@ guides without overwriting the imports.
 At **Prepare texture references**, add and inspect one front/back color pair
 for every group. The approved handoff contains separate FBX/guide/reference
 packages and a SHA-256 manifest. Uploads and image generation are manual.
-Production history is included in portable project backups. The remainder
-of the pipeline is listed but not yet executable; texture returns, assembly
-and head-fit remain pending. Component regrouping after approval requires
-reopening the partition, which retains files but invalidates later inputs.
+Production history is included in portable project backups. Component
+regrouping after approval requires reopening the partition, which retains
+files but invalidates later inputs.
+
+At **Assembly and head fit**, import one self-contained textured GLB per group
+(with an embedded Base Color map; unpack ZIP files first). The local Blender
+job requires complete same-winding triangle correspondence and transfers
+materials and UV corners without replacing the saved geometry. A renamed or
+remeshed return whose correspondence cannot be proven is rejected without
+changing the current assembly. Preview the saved BLEND derivative, then enter
+a shared head translation/rotation/uniform scale in Blender coordinates, or
+make a candidate from the original placement. Each fit starts from the same
+verified assembly, not from the previous candidate. Blender reopens the new
+file and checks body transforms, mesh geometry, UV/material graphs and
+animation data. Inspect the neck from multiple directions and explicitly
+confirm. This is a placement and preservation check, not an anatomical solver.
+**Export BLEND + reports** writes byte-checked copies and a manifest without
+modifying Model Review. The formal rig-source stage and steps 11–16 remain
+pending.
 
 ## Preview scope
 

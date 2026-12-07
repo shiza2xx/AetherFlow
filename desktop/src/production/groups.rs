@@ -91,7 +91,7 @@ fn group_id(s: &str) -> bool {
             && (s.starts_with("com") || s.starts_with("lpt"))
             && matches!(s.as_bytes()[3], b'1'..=b'9'))
 }
-fn artifact_shape(a: &Artifact, ext: &str) -> bool {
+pub(super) fn artifact_shape(a: &Artifact, ext: &str) -> bool {
     a.extension == ext
         && valid_digest(&a.sha256)
         && !a.original.is_empty()
@@ -110,14 +110,14 @@ fn artifact_shape(a: &Artifact, ext: &str) -> bool {
 fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control)
 }
-fn dir_for_export(path: &Path) -> R<PathBuf> {
+pub(super) fn dir_for_export(path: &Path) -> R<PathBuf> {
     let canonical = path.canonicalize().map_err(err)?;
     if !path.is_absolute() || !canonical.is_dir() || crate::projects::reserved_storage(&canonical) {
         return Err("Choose an existing folder outside the project or backup.".into());
     }
     Ok(canonical)
 }
-fn json_read(path: &Path, limit: u64) -> R<Value> {
+pub(super) fn json_read(path: &Path, limit: u64) -> R<Value> {
     let file = marked(path)?;
     if file.metadata().map_err(err)?.len() > limit {
         return Err("Grouping JSON is too large.".into());
@@ -129,19 +129,19 @@ fn json_read(path: &Path, limit: u64) -> R<Value> {
     }
     serde_json::from_slice(&bytes).map_err(err)
 }
-fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
+pub(super) fn text<'a>(v: &'a Value, key: &str) -> R<&'a str> {
     v[key]
         .as_str()
         .ok_or_else(|| format!("Missing {key} in grouping report."))
 }
-fn rows<'a>(v: &'a Value, key: &str) -> R<&'a [Value]> {
+pub(super) fn rows<'a>(v: &'a Value, key: &str) -> R<&'a [Value]> {
     v[key]
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| format!("Missing {key} in grouping report."))
 }
 
-fn copy_checked(from: &Path, to: &Path, a: &Artifact) -> R<()> {
+pub(super) fn copy_checked(from: &Path, to: &Path, a: &Artifact) -> R<()> {
     let mut input = marked(from)?;
     let mut output = OpenOptions::new()
         .create_new(true)
@@ -160,7 +160,7 @@ fn copy_checked(from: &Path, to: &Path, a: &Artifact) -> R<()> {
     }
     Ok(())
 }
-fn write_json(path: &Path, value: &Value) -> R<()> {
+pub(super) fn write_json(path: &Path, value: &Value) -> R<()> {
     let out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -169,7 +169,12 @@ fn write_json(path: &Path, value: &Value) -> R<()> {
     serde_json::to_writer_pretty(&out, value).map_err(err)?;
     out.sync_all().map_err(err)
 }
-fn run_blender(work: &Path, args: &[&std::ffi::OsStr], log: &str, timeout: Duration) -> R<()> {
+pub(super) fn run_blender(
+    work: &Path,
+    args: &[&std::ffi::OsStr],
+    log: &str,
+    timeout: Duration,
+) -> R<()> {
     let exe = match std::env::var_os("AETHERFLOW_BLENDER") {
         Some(exe) if Path::new(&exe).is_absolute() => exe,
         Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
@@ -207,7 +212,10 @@ fn run_blender(work: &Path, args: &[&std::ffi::OsStr], log: &str, timeout: Durat
         std::thread::sleep(Duration::from_millis(100));
     }
 }
-fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]) -> R<Value> {
+pub(super) fn ok_version(v: &str) -> bool {
+    v == "5.3" || v.starts_with("5.3.") || v.starts_with("5.3-")
+}
+pub(super) fn blender_version(work: &Path) -> R<()> {
     let version_args = ["--version".as_ref()];
     run_blender(work, &version_args, "version.log", Duration::from_secs(15))?;
     let mut version = String::new();
@@ -215,7 +223,6 @@ fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]
         .take(4096)
         .read_to_string(&mut version)
         .map_err(err)?;
-    let ok_version = |v: &str| v == "5.3" || v.starts_with("5.3.") || v.starts_with("5.3-");
     if !version
         .lines()
         .next()
@@ -228,8 +235,20 @@ fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]
                 .into(),
         );
     }
+    Ok(())
+}
+pub(super) fn blender_report(
+    work: &Path,
+    config: &Value,
+    mode: &str,
+    inputs: &[(&str, String)],
+) -> R<Value> {
+    blender_version(work)?;
     fs::write(work.join("guided_surface_tools.py"), HELPER).map_err(err)?;
     fs::write(work.join("group_contract.py"), CONTRACT).map_err(err)?;
+    if mode == "assemble-returns" {
+        fs::write(work.join("preservation_fingerprint.py"),include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/preservation_fingerprint.py")).map_err(err)?;
+    }
     write_json(&work.join("request.json"), config)?;
     let args = [
         "--background",
@@ -254,17 +273,21 @@ fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]
         }
     };
     if report["ok"] != true {
-        return Err(report["failure"]["message"]
+        let failure = &report["failure"];
+        let message = failure["message"]
             .as_str()
-            .unwrap_or("Blender rejected the component operation.")
-            .to_owned());
+            .unwrap_or("Blender rejected the surface operation.");
+        if let Some(group) = failure["group"].as_str().filter(|s| group_id(s)) {
+            return Err(format!("{group}: {message}"));
+        }
+        return Err(message.to_owned());
     }
     status?;
     if report["schemaVersion"] != 1
         || report["mode"] != mode
         || report["autoexec"] != "disabled"
-        || report["inputHashes"] != json!(sources)
-        || report["sourceHashes"] != json!({"head":sources[0],"body":sources[1]})
+        || report["inputHashes"] != json!(inputs.iter().map(|(_, h)| h).collect::<Vec<_>>())
+        || report["sourceHashes"] != json!(inputs.iter().cloned().collect::<BTreeMap<_, _>>())
         || !report["blenderVersion"]
             .as_str()
             .and_then(|s| s.split_whitespace().next())
@@ -275,7 +298,7 @@ fn blender_report(work: &Path, config: &Value, mode: &str, sources: &[String; 2]
     Ok(report)
 }
 
-fn store_output(dir: &Path, work: &Path, output: &Value, ext: &str) -> R<Artifact> {
+pub(super) fn store_output(dir: &Path, work: &Path, output: &Value, ext: &str) -> R<Artifact> {
     let path = PathBuf::from(text(output, "path")?);
     let verified = path.canonicalize().map_err(err)?;
     if !verified.starts_with(work.join("outputs")) || !path.extension().is_some_and(|s| s == ext) {
@@ -311,7 +334,7 @@ fn store_output(dir: &Path, work: &Path, output: &Value, ext: &str) -> R<Artifac
     }
     Ok(a)
 }
-fn store_json(dir: &Path, name: &str, v: &Value) -> R<Artifact> {
+pub(super) fn store_json(dir: &Path, name: &str, v: &Value) -> R<Artifact> {
     let bytes = serde_json::to_vec_pretty(v).map_err(err)?;
     let a = Artifact {
         original: name.to_owned(),
@@ -600,7 +623,15 @@ impl Route {
             config["assignments"] = a["assignments"].clone();
             config["groupDefinitions"] = a["groupDefinitions"].clone();
         }
-        let report = blender_report(&workpath, &config, mode, &source_hashes)?;
+        let report = blender_report(
+            &workpath,
+            &config,
+            mode,
+            &[
+                ("head", source_hashes[0].clone()),
+                ("body", source_hashes[1].clone()),
+            ],
+        )?;
         let components = rows(&report, "inventory")?;
         component_map(components, &source_hashes)?;
         let outputs = rows(&report, "outputs")?;
@@ -881,7 +912,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Blender 5.3 with working background rendering"]
-    fn blender_grouping_preserves_inputs_and_packages_approved_texture_pairs() {
+    fn blender_production_preserves_source_through_texturing_and_head_fit() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let lib = crate::projects::Library::at(base.join("app"));
@@ -994,9 +1025,83 @@ mod tests {
                 assert_eq!(f["sha256"], digest(&b));
             }
         }
-        assert_eq!(fs::read(head).unwrap(), super::super::tests::triangles(1));
+        assert_eq!(fs::read(&head).unwrap(), super::super::tests::triangles(1));
         assert_eq!(fs::read(body).unwrap(), super::super::tests::triangles(3));
         assert!(!dir.join("review.json").exists());
+        let run = ready.group_run().unwrap();
+        let fixture = base.join("returns");
+        let req = base.join("returns-request.json");
+        write_json(
+            &req,
+            &json!({"output":fixture,"groups":run.groups.iter().map(|g|
+            json!({"key":g.id,"path":package.join(&g.id).join("group.fbx")})).collect::<Vec<_>>()}),
+        )
+        .unwrap();
+        fs::write(
+            base.join("fixture_texture_returns.py"),
+            include_str!("../../tools/fixture_texture_returns.py"),
+        )
+        .unwrap();
+        let args = [
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--python-exit-code",
+            "2",
+            "--python",
+            "fixture_texture_returns.py",
+            "--",
+            "returns-request.json",
+        ]
+        .map(std::ffi::OsStr::new);
+        run_blender(&base, &args, "fixture.log", Duration::from_secs(60)).unwrap();
+        assert!(
+            ready.ingest(&dir, Slot::Return(0), &head).is_err(),
+            "untextured GLB must not count as a material return"
+        );
+        let mut candidate = ready.clone();
+        let ids = run.groups.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        for (i, key) in ids.iter().enumerate() {
+            candidate = candidate
+                .ingest(
+                    &dir,
+                    Slot::Return(i as u8),
+                    &fixture.join(format!("{key}.glb")),
+                )
+                .unwrap();
+        }
+        let h = ids.iter().position(|k| k == "head").unwrap() as u8;
+        let bad = candidate
+            .ingest(&dir, Slot::Return(h), &fixture.join("bad-head.glb"))
+            .unwrap();
+        assert!(
+            bad.assemble(&dir).is_err(),
+            "moved triangles must fail correspondence"
+        );
+        assert_eq!(Route::open(&dir).unwrap(), bad);
+        candidate = bad
+            .ingest(&dir, Slot::Return(h), &fixture.join("head.glb"))
+            .unwrap();
+        let assembled = candidate.assemble(&dir).unwrap();
+        assert_eq!(assembled.assembly().unwrap().mapped_faces, 4);
+        assert!(assembled.advance(&dir, &src).is_err());
+        let delta = crate::production::FitTransform::parse("0.12 0.02 -0.05, 0 0 5, 1.02").unwrap();
+        let fitted = assembled.fit_head(&dir, delta).unwrap();
+        assert_ne!(
+            fitted.assembly().unwrap().model.sha256,
+            fitted.fitted().unwrap().model.sha256
+        );
+        let evidence = fitted.export_assembly_evidence(&dir, &base).unwrap();
+        let fit = json_read(&evidence.join("head-fit-report.json"), 1 << 20).unwrap();
+        assert_eq!(fit["bodyTransformsPreserved"], true);
+        assert_eq!(fit["boundsBefore"]["body"], fit["boundsAfter"]["body"]);
+        assert_ne!(fit["boundsBefore"]["head"], fit["boundsAfter"]["head"]);
+        assert_eq!(fit["anatomicalFitVerified"], false);
+        assert_eq!(fitted.completed, 9);
+        let ready = fitted.advance(&dir, &src).unwrap();
+        assert_eq!(ready.completed, 10);
+        assert!(!dir.join("review.json").exists());
+
         let snap = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snap).unwrap();
         assert_eq!(
@@ -1008,5 +1113,9 @@ mod tests {
         assert!(reopened.get(Slot::Texture(0, Face::Front)).is_none());
         assert_eq!(reopened.component_count(), Some(4));
         assert_eq!(reopened.groups.runs.len(), 1);
+        assert!(reopened.assembly().is_none());
+        assert!(reopened.fitted().is_none());
+        assert!(reopened.get(Slot::Return(0)).is_none());
+        assert!(!reopened.assembly_artifacts().collect::<Vec<_>>().is_empty());
     }
 }

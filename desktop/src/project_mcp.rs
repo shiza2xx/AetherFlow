@@ -388,6 +388,9 @@ impl Scope {
                         "missingSlotLabels":route.stage_slots(route.completed).iter().filter(|s|route.get(**s).is_none()).map(|s|route.slot_label(*s)).collect::<Vec<_>>(),
                         "componentCount":route.component_count(),
                         "partitionReady":route.group_run().is_some(),
+                        "assemblyReady":route.assembly().is_some(),
+                        "fitCandidateReady":route.fitted().is_some(),
+                        "fitApproved":route.completed>9 && route.fitted().is_some(),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });

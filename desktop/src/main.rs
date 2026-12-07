@@ -102,6 +102,8 @@ enum PathAction {
     ProductionInput(production::Slot),
     ProductionHandoff,
     ProductionGroups(bool),
+    ProductionFit,
+    ProductionAssemblyEvidence,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -813,6 +815,8 @@ impl Studio {
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
             PathAction::ProductionGroups(true) => "Choose component inventory export folder",
             PathAction::ProductionGroups(false) => "Import component assignments.json",
+            PathAction::ProductionFit => "Head placement · Blender axes",
+            PathAction::ProductionAssemblyEvidence => "Choose assembly evidence destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -823,6 +827,7 @@ impl Studio {
             entry.action,
             PathAction::NewCharacter | PathAction::NewProject
         );
+        let fit = entry.action == PathAction::ProductionFit;
         let is_folder = matches!(
             entry.action,
             PathAction::OpenProject
@@ -837,10 +842,12 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if fit {
+                    "Enter X Y Z (scene units), rotation X Y Z (degrees), and scale. Example: 0 0 -0.02 0 0 5 1. Each candidate starts from the original assembly."
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true)
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -915,7 +922,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if is_name { "Paste name" } else { "Paste path" },
+                            if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
                             false,
                             cx,
                             |s, cx| {
@@ -961,6 +968,17 @@ impl Studio {
             self.project_work(project_ui::Work::Create(entry.value), cx);
             return;
         }
+        if entry.action == PathAction::ProductionFit {
+            match production::FitTransform::parse(&entry.value) {
+                Ok(transform) => self.production_fit(transform, cx),
+                Err(message) => {
+                    self.entry = Some(entry);
+                    self.status = Some(message);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let path = PathBuf::from(entry.value.trim().trim_matches('"'));
         if !path.is_absolute() {
             self.entry = Some(entry);
@@ -979,6 +997,7 @@ impl Studio {
             PathAction::ProductionInput(slot) => self.production_input(slot, path, cx),
             PathAction::ProductionHandoff => self.production_handoff(path, cx),
             PathAction::ProductionGroups(export) => self.production_group_file(path, export, cx),
+            PathAction::ProductionAssemblyEvidence => self.production_assembly_export(path, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),
@@ -986,7 +1005,9 @@ impl Studio {
                 self.project_work(project_ui::Work::Backup(Some(path)), cx)
             }
             PathAction::RestoreProject => self.project_work(project_ui::Work::Restore(path), cx),
-            PathAction::NewCharacter | PathAction::NewProject => unreachable!(),
+            PathAction::NewCharacter | PathAction::NewProject | PathAction::ProductionFit => {
+                unreachable!()
+            }
         }
     }
 

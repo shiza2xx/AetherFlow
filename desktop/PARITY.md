@@ -34,7 +34,7 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
-## Native character production, stages 1–9
+## Native character production, stages 1–10
 
 The sixteen legacy keys are retained in the native **Production route**.
 Steps 1–7 cover source references, color views and grayscale depth maps,
@@ -52,7 +52,15 @@ to repartition explicitly; old groups and references remain in history.
 Step 9 saves separate front/back reference pairs per verified group and
 packages them with that group's FBX and guide PNGs. Reference generation is
 manual. Backups preserve originals and derived files with byte checks.
-Steps 10–16 (including textured-return mapping and head fitting) remain gated.
+Step 10 takes explicitly assigned self-contained GLB texture returns. The
+bundled Blender surface tool verifies same-winding triangle correspondence
+and corner UV transfer against the frozen baseline. The head-fit tool moves
+all head-source groups with one explicit transform; the saved candidate is
+reopened and body transforms, mesh geometry and materials are checked. The
+native UI displays separate previews for assembly and fit, and requires a
+human to approve the exact fit before marking the stage complete. Windows and
+live Tripo returns have not been tested for this route. Steps 11–16 remain
+gated; legacy Blender write MCPs are not yet exposed.
 
 ## Remaining dependencies
 
@@ -156,7 +164,7 @@ count as ports of old tool names.
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Not yet |
-| `guided_workflow_get` | Native endpoint: first nine guided stages |
+| `guided_workflow_get` | Native endpoint: first ten guided stages |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |
 | `guided_candidate_restore` | Not yet |

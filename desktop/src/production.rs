@@ -12,7 +12,9 @@ use std::{
 
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
-pub const IMPLEMENTED: usize = 9;
+pub const IMPLEMENTED: usize = 10;
+mod assembly;
+pub use assembly::FitTransform;
 mod groups;
 
 pub const STEPS: [(&str, &str, &str); 16] = [
@@ -90,6 +92,7 @@ pub enum Slot {
     View(Part, Face, bool),
     Mesh(Part, bool),
     Texture(u8, Face),
+    Return(u8),
 }
 impl Slot {
     pub fn key(self) -> String {
@@ -100,6 +103,7 @@ impl Slot {
                 part.key(),
                 face.key()
             ),
+            Self::Return(index) => format!("texture-return-{index}"),
             Self::Texture(index, face) => format!("texture-reference-{index}-{}", face.key()),
             Self::Mesh(part, seg) => {
                 format!("{}-{}", if seg { "segmented" } else { "mesh" }, part.key())
@@ -112,10 +116,11 @@ impl Slot {
             Self::Mesh(_, false) => 4,
             Self::Mesh(_, true) => 6,
             Self::Texture(..) => 8,
+            Self::Return(..) => 9,
         }
     }
     pub fn model(self) -> bool {
-        matches!(self, Self::Mesh(..))
+        matches!(self, Self::Mesh(..) | Self::Return(..))
     }
 }
 pub fn slots(phase: usize) -> Vec<Slot> {
@@ -138,6 +143,10 @@ pub fn slots(phase: usize) -> Vec<Slot> {
     }
 }
 fn slot_for(key: &str) -> Option<Slot> {
+    if let Some(raw) = key.strip_prefix("texture-return-") {
+        let i = raw.parse::<u8>().ok()?;
+        return (i < 48 && Slot::Return(i).key() == key).then_some(Slot::Return(i));
+    }
     if let Some((index, face)) = key
         .strip_prefix("texture-reference-")
         .and_then(|s| s.split_once('-'))
@@ -203,6 +212,8 @@ pub struct Route {
     floors: BTreeMap<String, usize>,
     #[serde(default)]
     groups: groups::GroupState,
+    #[serde(default)]
+    assembly: assembly::AssemblyState,
 }
 impl Default for Route {
     fn default() -> Self {
@@ -214,6 +225,7 @@ impl Default for Route {
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
+            assembly: assembly::AssemblyState::default(),
         }
     }
 }
@@ -310,7 +322,7 @@ impl Route {
         }
     }
     fn validate(&self) -> R<()> {
-        if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 116 {
+        if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 164 {
             return Err("Invalid production state.".into());
         }
         for (key, versions) in &self.items {
@@ -334,6 +346,7 @@ impl Route {
             }
         }
         self.validate_groups()?;
+        self.validate_assembly()?;
         let expected = self.stage_slots(8);
         if self
             .items
@@ -359,10 +372,14 @@ impl Route {
         Ok(())
     }
     pub fn stage_slots(&self, phase: usize) -> Vec<Slot> {
+        let n = self.group_run().map_or(0, |run| run.groups.len()) as u8;
+        if phase == 9 {
+            return (0..n).map(Slot::Return).collect();
+        }
         if phase != 8 {
             return slots(phase);
         }
-        (0..self.group_run().map_or(0, |run| run.groups.len()) as u8)
+        (0..n)
             .flat_map(|i| [Slot::Texture(i, Face::Front), Slot::Texture(i, Face::Back)])
             .collect()
     }
@@ -371,6 +388,11 @@ impl Route {
             && let Some(group) = self.group_run().and_then(|r| r.groups.get(i as usize))
         {
             return format!("{} · {}", group.name, face.key());
+        }
+        if let Slot::Return(i) = slot
+            && let Some(group) = self.group_run().and_then(|r| r.groups.get(i as usize))
+        {
+            return format!("{} · texture return", group.name);
         }
         slot.key()
     }
@@ -397,10 +419,19 @@ impl Route {
             return Ok(Vec::new());
         }
         let mut files = std::collections::BTreeSet::from([dir.join(INDEX)]);
-        if !r.items.is_empty() || r.group_artifacts().next().is_some() {
+        if !r.items.is_empty()
+            || r.group_artifacts().next().is_some()
+            || r.assembly_artifacts().next().is_some()
+        {
             owned_dir(&dir.join(FILES), false)?;
         }
-        for a in r.items.values().flatten().chain(r.group_artifacts()) {
+        for a in r
+            .items
+            .values()
+            .flatten()
+            .chain(r.group_artifacts())
+            .chain(r.assembly_artifacts())
+        {
             let p = a.path(dir);
             if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
                 return Err("Production file size changed.".into());
@@ -478,6 +509,19 @@ impl Route {
                 return Err("This native step accepts one self-contained GLB per slot; unpack Tripo ZIP first.".into());
             }
             let scene = glb::load_stream(path.into(), file, None)?;
+            if matches!(slot, Slot::Return(_))
+                && !scene.parts.iter().any(|p| {
+                    scene
+                        .materials
+                        .get(p.mat)
+                        .is_some_and(|m| m.albedo.is_some())
+                })
+            {
+                return Err(
+                    "A textured return needs an embedded Base Color map used by its mesh.".into(),
+                );
+            }
+
             let n = scene.triangles;
             (scene.bytes, "glb", Some(n))
         } else {
@@ -543,6 +587,9 @@ impl Route {
         }
         store_bytes(dir, &a, &bytes)?;
         versions.push(a);
+        if matches!(slot, Slot::Return(_)) {
+            next.invalidate_assembly();
+        }
         next.save(dir)?;
         drop(lock);
         Ok(next)
@@ -563,6 +610,7 @@ impl Route {
                 }
             }
             7 => self.verify_partition(dir)?,
+            9 => self.verify_fitted(dir)?,
             8 => {
                 return Err(
                     "Create the Tripo texture packages after reviewing the front/back pairs."
@@ -595,6 +643,9 @@ impl Route {
         let mut next = self.clone();
         next.completed = phase;
         next.reopen_groups(phase);
+        if phase < 9 {
+            next.invalidate_assembly();
+        }
         for (key, records) in &next.items {
             if slot_for(key).is_some_and(|slot| slot.phase() > phase) {
                 next.floors.insert(key.clone(), records.len());

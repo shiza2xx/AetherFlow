@@ -15,6 +15,7 @@ pub struct ProductionUi {
     chosen: usize,
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
+    assembly_view: Option<bool>,
     confirm: bool,
     group: usize,
     overview: usize,
@@ -30,10 +31,15 @@ enum Job {
     Advance,
     Reopen(usize),
     Preview(Slot),
+    Assemble,
+    Fit(production::FitTransform),
+    PreviewAssembly(bool),
+    ExportAssembly(PathBuf),
 }
 enum Output {
     State(Route, String),
     Preview(Slot, Box<glb::Scene>),
+    AssemblyPreview(bool, Box<glb::Scene>),
 }
 
 impl Studio {
@@ -63,6 +69,8 @@ impl Studio {
             if let Some(surface) = self.production_ui.preview.take() {
                 self.retired = Some(surface);
             }
+            self.production_ui.assembly_view = None;
+            self.production_ui.confirm = false;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
@@ -125,6 +133,19 @@ impl Studio {
                         format!("Inventory and assignment template saved: {}", p.display()),
                     )
                 }),
+                Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
+                    "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
+                Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
+                    "Head-fit candidate saved. Only the head groups moved; inspect the join before approval.".into())),
+                Job::PreviewAssembly(fitted) => {
+                    let file = if fitted { initial.fitted().map(|a| &a.preview) } else { initial.assembly().map(|a| &a.preview) }
+                        .ok_or("Assembly preview has not been generated.")?;
+                    let scene=glb::load_reusing(&file.path(&root),None)?;
+                    if !file.matches(&scene.bytes) { return Err("Saved assembly preview checksum mismatch.".into()); }
+                    Ok(Output::AssemblyPreview(fitted,Box::new(scene)))
+                }
+                Job::ExportAssembly(path) => initial.export_assembly_evidence(&root,&path).map(|p| Output::State(initial,
+                    format!("Assembly and proof copies saved: {}",p.display()))),
                 Job::Advance => initial
                     .advance(&root, &source)
                     .map(|s| Output::State(s, "Stage approved.".into())),
@@ -171,6 +192,7 @@ impl Studio {
                         }
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
+                            s.production_ui.assembly_view = None;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
                             }
@@ -184,6 +206,17 @@ impl Studio {
                         }
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = Some(slot);
+                        s.production_ui.assembly_view = None;
+                        s.production_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                    }
+                    Ok(Output::AssemblyPreview(fitted, scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.review = None;
+                        s.production_ui.assembly_view = Some(fitted);
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
@@ -211,6 +244,19 @@ impl Studio {
             },
             cx,
         )
+    }
+    pub fn production_fit(&mut self, transform: production::FitTransform, cx: &mut Context<Self>) {
+        if self.production_ui.assembly_view != Some(false)
+            && self.production_ui.assembly_view != Some(true)
+        {
+            self.production_ui.note = Some("Open a saved assembly preview before fitting.".into());
+            cx.notify();
+            return;
+        }
+        self.production_job(Job::Fit(transform), cx);
+    }
+    pub fn production_assembly_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.production_job(Job::ExportAssembly(path), cx);
     }
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
@@ -269,6 +315,7 @@ impl Studio {
         }
         self.production_ui.review = None;
         self.production_ui.chosen = phase;
+        self.production_ui.assembly_view = None;
         self.production_ui.confirm = false;
         self.entry = None;
         cx.notify();
@@ -375,6 +422,8 @@ impl Studio {
             stage_view = stage_view.child(self.partition_stage(&root, active, cx));
         } else if phase == 8 {
             stage_view = stage_view.child(self.texture_stage(&root, active, cx));
+        } else if phase == 9 {
+            stage_view = stage_view.child(self.assembly_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
                 stage_view=stage_view.child(small("Import one self-contained GLB per slot. If Tripo returns ZIP, unpack it first. Preview files never replace the character's Current model."));
@@ -477,8 +526,15 @@ impl Studio {
                 .stage_slots(8)
                 .iter()
                 .all(|slot| ui.route.get(*slot).is_some());
-        let can_advance =
-            active && !matches!(phase, 3 | 5 | 8) && (phase != 7 || ui.route.group_run().is_some());
+        let can_advance = active
+            && !matches!(phase, 3 | 5 | 8 | 9)
+            && (phase != 7 || ui.route.group_run().is_some());
+        let fit_review_ready = active
+            && phase == 9
+            && ui.route.fitted().is_some()
+            && ui.assembly_view == Some(true)
+            && ui.preview.is_some()
+            && !self.import_busy;
         div()
             .flex()
             .flex_col()
@@ -517,69 +573,91 @@ impl Studio {
                     .child(panel().w(px(250.)).flex_shrink_0().min_h_0().child(steps))
                     .child(panel().flex_1().min_w_0().min_h_0().p_2().child(stage_view)),
             )
-            .children((earlier || can_advance || texture_ready).then(|| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .p_2()
-                    .items_center()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .children(can_advance.then(|| {
-                        button(
-                            "guided-advance",
-                            if phase == 2 {
-                                "Approve images"
-                            } else {
-                                "Confirm stage"
-                            },
-                            true,
-                            cx,
-                            |s, cx| s.production_job(Job::Advance, cx),
-                        )
-                    }))
-                    .children(texture_ready.then(|| {
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(button(
-                                "textures-handoff",
-                                "Approve pairs and create Tripo packages",
+            .children(
+                (earlier || can_advance || texture_ready || fit_review_ready).then(|| {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .p_2()
+                        .items_center()
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .children(can_advance.then(|| {
+                            button(
+                                "guided-advance",
+                                if phase == 2 {
+                                    "Approve images"
+                                } else {
+                                    "Confirm stage"
+                                },
                                 true,
                                 cx,
-                                |s, cx| s.production_picker(None, cx),
-                            ))
-                            .child(button(
-                                "textures-handoff-path",
-                                "Destination by path",
+                                |s, cx| s.production_job(Job::Advance, cx),
+                            )
+                        }))
+                        .children(texture_ready.then(|| {
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(button(
+                                    "textures-handoff",
+                                    "Approve pairs and create Tripo packages",
+                                    true,
+                                    cx,
+                                    |s, cx| s.production_picker(None, cx),
+                                ))
+                                .child(button(
+                                    "textures-handoff-path",
+                                    "Destination by path",
+                                    false,
+                                    cx,
+                                    |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
+                                ))
+                        }))
+                        .children(fit_review_ready.then(|| {
+                            button(
+                                "approve-fitted",
+                                if ui.confirm {
+                                    "Confirm this exact neck fit"
+                                } else {
+                                    "Approve fitted assembly"
+                                },
+                                true,
+                                cx,
+                                |s, cx| {
+                                    if s.production_ui.confirm {
+                                        s.production_job(Job::Advance, cx);
+                                    } else {
+                                        s.production_ui.confirm = true;
+                                        cx.notify();
+                                    }
+                                },
+                            )
+                        }))
+                        .children(earlier.then(|| {
+                            button(
+                                "guided-reopen",
+                                if ui.confirm {
+                                    "Confirm reopen and reset later stages"
+                                } else {
+                                    "Reopen completed stage"
+                                },
                                 false,
                                 cx,
-                                |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
-                            ))
-                    }))
-                    .children(earlier.then(|| {
-                        button(
-                            "guided-reopen",
-                            if ui.confirm {
-                                "Confirm reopen and reset later stages"
-                            } else {
-                                "Reopen completed stage"
-                            },
-                            false,
-                            cx,
-                            move |s, cx| {
-                                if s.production_ui.confirm {
-                                    s.production_job(Job::Reopen(phase), cx);
-                                } else {
-                                    s.production_ui.confirm = true;
-                                    cx.notify();
-                                }
-                            },
-                        )
-                    }))
-            }))
+                                move |s, cx| {
+                                    if s.production_ui.confirm {
+                                        s.production_job(Job::Reopen(phase), cx);
+                                    } else {
+                                        s.production_ui.confirm = true;
+                                        cx.notify();
+                                    }
+                                },
+                            )
+                        }))
+                }),
+            )
     }
     fn partition_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
@@ -743,6 +821,147 @@ impl Studio {
                 "{have} of {} color references saved.",
                 all.len()
             )));
+        }
+        view
+    }
+    fn assembly_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let ui = &self.production_ui;
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
+            .child(small("Import one self-contained textured GLB per group. Blender matches every returned triangle and UV corner to its saved group without replacing the base geometry."));
+        let Some(run) = ui.route.group_run() else {
+            return view.child(small(
+                "Complete the group partition and the texture handoff first.",
+            ));
+        };
+        let count = run.groups.len();
+        let entered = ui
+            .route
+            .stage_slots(9)
+            .iter()
+            .filter(|s| ui.route.get(**s).is_some())
+            .count();
+        let mut actions = div().flex().flex_wrap().gap_2();
+        if active && entered == count && ui.route.assembly().is_none() {
+            actions = actions.child(button(
+                "assemble-returns",
+                "Build verified assembly",
+                true,
+                cx,
+                |s, cx| s.production_job(Job::Assemble, cx),
+            ));
+        }
+        if let Some(assembly) = ui.route.assembly() {
+            view = view.child(small(format!(
+                "{} matched triangles · Immutable BLEND and surface report saved.",
+                assembly.mapped_faces
+            )));
+            actions = actions
+                .child(button(
+                    "preview-assembly",
+                    "Preview texture assembly",
+                    ui.assembly_view == Some(false),
+                    cx,
+                    |s, cx| s.production_job(Job::PreviewAssembly(false), cx),
+                ))
+                .child(button(
+                    "assembly-evidence",
+                    "Export BLEND + reports",
+                    false,
+                    cx,
+                    |s, cx| s.show_path(PathAction::ProductionAssemblyEvidence, cx),
+                ));
+            if ui.route.fitted().is_some() {
+                actions = actions.child(button(
+                    "preview-fitted",
+                    "Preview fitted candidate",
+                    ui.assembly_view == Some(true),
+                    cx,
+                    |s, cx| s.production_job(Job::PreviewAssembly(true), cx),
+                ));
+            }
+            if active && ui.assembly_view.is_some() {
+                actions = actions
+                    .child(button(
+                        "fit-adjust",
+                        "Adjust head placement",
+                        false,
+                        cx,
+                        |s, cx| s.show_path(PathAction::ProductionFit, cx),
+                    ))
+                    .child(button(
+                        "fit-keep",
+                        "Use original head placement",
+                        false,
+                        cx,
+                        |s, cx| s.production_fit(production::FitTransform::default(), cx),
+                    ));
+            }
+            if let Some(surface) = &ui.preview
+                && let Some(fitted) = ui.assembly_view
+            {
+                let mut cameras = div().flex().flex_wrap().gap_2();
+                for (id, label, yaw) in [
+                    ("assembly-front", "Front", 0.),
+                    ("assembly-left", "Left", -std::f32::consts::FRAC_PI_2),
+                    ("assembly-right", "Right", std::f32::consts::FRAC_PI_2),
+                    ("assembly-back", "Back", std::f32::consts::PI),
+                ] {
+                    cameras = cameras.child(button(id, label, false, cx, move |s, cx| {
+                        if let Some(preview) = &s.production_ui.preview {
+                            preview.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                        }
+                    }));
+                }
+                let pane = panel().p_2().gap_2()
+                    .child(small(if fitted {"Candidate · inspect the neck join and hair placement from multiple angles."}
+                        else {"Unfitted assembly · review the transferred materials before placing the head."}))
+                    .child(cameras)
+                    .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone()));
+                view = view.child(actions).child(pane);
+            } else {
+                view = view.child(actions);
+            }
+        } else {
+            view = view.child(actions);
+        }
+        view = view.child(small(format!(
+            "{entered} of {count} textured groups saved."
+        )));
+        for (i, g) in run.groups.iter().enumerate() {
+            let slot = Slot::Return(i as u8);
+            let current = ui.route.get(slot);
+            let mut row = panel().p_2().gap_2().flex_row().items_center().child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(small(g.name.clone()))
+                    .child(small(current.map_or_else(
+                        || "No GLB imported".into(),
+                        |a| a.original.clone(),
+                    ))),
+            );
+            if active {
+                row = row
+                    .child(button(
+                        ("return-pick", i),
+                        if current.is_some() {
+                            "Replace GLB"
+                        } else {
+                            "Import GLB"
+                        },
+                        false,
+                        cx,
+                        move |s, cx| s.production_picker(Some(slot), cx),
+                    ))
+                    .child(button(
+                        ("return-path", i),
+                        "By path",
+                        false,
+                        cx,
+                        move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
+                    ));
+            }
+            view = view.child(row);
         }
         view
     }
