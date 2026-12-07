@@ -68,7 +68,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   `task_link_concept` requires `projectId`, scoped task `id`, board
   `expectedRevision` and an exact local `conceptId` or null. Task context
   returns `target.data.conceptId` and a separate `conceptLink` state.
-  This does not start production or imply a valid source image for a job.
+  **Choose source…** pins one exact image from that concept and verifies
+  managed original and preview. **Verify source** rechecks both and is
+  independent of task prerequisite status. Detaching the image from the
+  linked concept invalidates the pin even if another concept retains the
+  same bytes. Renaming a concept does not invalidate its images; changing
+  the link clears the pin. Native `task_pin_source` checks the board and
+  concept revisions; `plan_get_context` reports `productionSource`
+  separately from `productionBlocker`. No tool here starts production.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.

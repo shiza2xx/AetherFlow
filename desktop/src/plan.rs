@@ -74,6 +74,20 @@ pub struct Step {
     pub name: String,
     pub done: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePin {
+    pub image_sha256: String,
+    pub preview_sha256: String,
+}
+
+impl SourcePin {
+    fn valid(&self) -> bool {
+        crate::characters::valid_digest(&self.image_sha256)
+            && crate::characters::valid_digest(&self.preview_sha256)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -95,7 +109,37 @@ pub struct Task {
     pub character_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concept_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourcePin>,
 }
+impl Task {
+    pub(crate) fn verify_source(
+        &self,
+        root: &Path,
+    ) -> Result<crate::gallery::AssetReference, String> {
+        let id = self
+            .concept_id
+            .as_deref()
+            .ok_or("Link a Gallery concept first.")?;
+        let pin = self
+            .source
+            .as_ref()
+            .ok_or("Choose a Gallery source image.")?;
+        let book = crate::gallery::Gallery::open(root)?;
+        let concept = book.get(id).ok_or("Linked Gallery concept is missing.")?;
+        let source = book.verify_concept_image(root, id, concept.revision, &pin.image_sha256)?;
+        if source.preview_sha256 != pin.preview_sha256 {
+            return Err("Managed Gallery preview does not match the pinned SHA-256.".into());
+        }
+        if crate::gallery::Gallery::open(root)?.get(id) != Some(concept) {
+            return Err(
+                "The linked Gallery concept changed during verification; verify again.".into(),
+            );
+        }
+        Ok(source)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Milestone {
@@ -342,7 +386,59 @@ impl Board {
             if task.archived || matches!(task.status, Status::Done | Status::Cancelled) {
                 return Err("Cannot change a concept link on an archived or closed task.".into());
             }
-            task.concept_id = concept.map(str::to_owned);
+            if task.concept_id.as_deref() != concept {
+                task.source = None;
+                task.concept_id = concept.map(str::to_owned);
+            }
+            Ok(())
+        })
+        .map(|(board, ())| board)
+    }
+
+    pub(crate) fn update_source(
+        &self,
+        root: &Path,
+        expected_revision: u64,
+        task: Id,
+        concept: &str,
+        selection: Option<(&str, u64)>,
+    ) -> Result<Self, String> {
+        if self.revision != expected_revision {
+            return Err("Plan changed. Reload the task and choose again.".into());
+        }
+        let task_state = self.task(task).ok_or("Task no longer exists.")?;
+        if task_state.concept_id.as_deref() != Some(concept) {
+            return Err("The requested concept is not linked to this task.".into());
+        }
+        if task_state.archived || matches!(task_state.status, Status::Done | Status::Cancelled) {
+            return Err("Cannot change a source on an archived or closed task.".into());
+        }
+        let guarded = match selection {
+            Some((digest, revision)) => {
+                if !crate::characters::valid_digest(digest) {
+                    return Err("Supply the exact source SHA-256.".into());
+                }
+                Some(crate::gallery::Gallery::locked_source(
+                    root, concept, revision, digest,
+                )?)
+            }
+            None => None, // Clearing a broken pin does not require Gallery.
+        };
+        self.update(root, |draft| {
+            let item = draft.task_mut(task)?;
+            let source = guarded.as_ref().map(|(_, r)| SourcePin {
+                image_sha256: r.image.sha256.clone(),
+                preview_sha256: r.preview_sha256.clone(),
+            });
+            if let (Some(prior), Some(next)) = (&item.source, &source)
+                && prior.image_sha256 == next.image_sha256
+                && prior != next
+            {
+                return Err(
+                    "Preview bytes changed; repair the original Gallery preview instead.".into(),
+                );
+            }
+            item.source = source;
             Ok(())
         })
         .map(|(board, ())| board)
@@ -482,6 +578,13 @@ impl Board {
                 .is_some_and(|id| !crate::gallery::valid_concept_id(id))
             {
                 return Err("Invalid task Gallery concept ID.".into());
+            }
+            if task
+                .source
+                .as_ref()
+                .is_some_and(|s| task.concept_id.is_none() || !s.valid())
+            {
+                return Err("Invalid task Gallery source pin.".into());
             }
             if task.checklist.len() > MAX_RECORDS {
                 return Err("Too many checklist items.".into());

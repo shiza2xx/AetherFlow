@@ -173,6 +173,23 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "task_pin_source",
+            "Set or clear the source image of a task's already-linked Gallery concept. Supply scoped project/task/concept IDs, latest board revision and image SHA-256 (or null). Selecting also requires the latest conceptRevision. Never starts production.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},"conceptId":{"type":"string"},
+                    "imageSha256":{"type":["string","null"]},"conceptRevision":{"type":"integer","minimum":1},
+                    "expectedRevision":{"type":"integer","minimum":0}}),
+                &[
+                    "projectId",
+                    "id",
+                    "conceptId",
+                    "imageSha256",
+                    "expectedRevision",
+                ],
+            ),
+        ),
+        tool(
             "plan_create",
             "Create a native plan. Supply an idempotency key before retrying.",
             false,
@@ -427,6 +444,7 @@ impl Scope {
         json!({"id":self.id("task",t.id),"kind":"task","name":t.name,"revision":b.revision(),"data":{
             "description":t.description,"status":t.status.label(),"priority":t.priority.label(),
             "characterId":t.character_id,"conceptId":t.concept_id,
+            "sourceImageSha256":t.source.as_ref().map(|p| &p.image_sha256),
             "dueDate":t.due,"progress":t.progress,"archived":t.archived,
             "planId":t.plan_id.map(|x|self.id("plan",x)),"milestoneId":t.milestone_id.map(|x|self.id("milestone",x)),
             "parentId":t.parent_id.map(|x|self.id("task",x)),
@@ -759,6 +777,23 @@ impl Scope {
                 let next = board.update_concept_link(&self.root, board.revision(), id, concept)?;
                 Ok(self.task(&next, next.task(id).ok_or("Task no longer exists.")?))
             }
+            "task_pin_source" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                Self::revision(&board, args)?;
+                let id = self.task_id(&board, required(args, "id")?)?;
+                let concept = required(args, "conceptId")?;
+                let concept_version = int_arg(args, "conceptRevision")?;
+                let selection = match (args.get("imageSha256"), concept_version) {
+                    (Some(J::Null), None) => None,
+                    (Some(J::String(digest)), Some(version)) if version > 0 => Some((digest.as_str(), version)),
+                    _ => return Err("Select an exact SHA-256 with conceptRevision, or null without conceptRevision.".into()),
+                };
+                let next =
+                    board.update_source(&self.root, board.revision(), id, concept, selection)?;
+                Ok(self.task(&next, next.task(id).ok_or("Task no longer exists.")?))
+            }
             "plan_create" | "plan_update" => self.edit_plan(&board, name, args),
             "task_create" | "task_update" | "task_update_progress" | "task_link" => {
                 self.edit_task(&board, name, args)
@@ -935,8 +970,20 @@ impl Scope {
                         Err(_) => json!({"state":"unavailable","id":id}),
                     }
                 });
+                let source = match t.source.as_ref() {
+                    Some(pin) => match t.verify_source(&self.root) {
+                        Ok(r) => json!({"state":"verified","conceptId":r.concept_id,
+                            "name":r.image.name,"imageSha256":r.image.sha256,
+                            "conceptRevision":r.concept_revision}),
+                        Err(reason) => {
+                            json!({"state":"blocked","imageSha256":pin.image_sha256,"reason":reason})
+                        }
+                    },
+                    None => json!({"state":"unselected"}),
+                };
                 Ok(
-                    json!({"found":true,"target":self.task(b,t),"conceptLink":concept_link,"productionBlocker":b.check_character_handoff(t).err(),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                    json!({"found":true,"target":self.task(b,t),"conceptLink":concept_link,"productionSource":source,
+                        "productionBlocker":b.check_character_handoff(t).err(),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
                 )
             }
             _ => Err("kind must be plan or task.".into()),

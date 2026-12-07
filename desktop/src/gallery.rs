@@ -559,31 +559,54 @@ impl Gallery {
         asset_id: &str,
     ) -> Result<(crate::assets_catalog::Catalog, bool), String> {
         let (root, _lock) = self.lock(root)?;
+        let source = self.verify_concept_image(&root, concept_id, revision, sha256)?;
+        assets.attach_gallery_reference(&root, asset_id, source)
+    }
+
+    /// Check exact active membership and the anchored original/preview pair.
+    pub(crate) fn verify_concept_image(
+        &self,
+        root: &Path,
+        concept_id: &str,
+        revision: u64,
+        sha256: &str,
+    ) -> Result<AssetReference, String> {
         let c = self.get(concept_id).ok_or("Gallery concept is missing.")?;
-        if c.archived || c.revision != revision {
-            return Err("The concept changed or is archived. Reload Gallery.".into());
+        if c.archived {
+            return Err("The linked Gallery concept is archived.".into());
+        }
+        if c.revision != revision {
+            return Err("The Gallery concept changed. Reload before selecting a source.".into());
         }
         let image = c
             .images
             .iter()
             .find(|i| i.sha256 == sha256)
-            .ok_or("This image is not attached to the selected concept.")?;
-        let original = managed_asset_media_hash(&root, &image.path(&root), MAX_IMAGE)?;
+            .ok_or("The source image is not attached to the linked concept.")?;
+        let original = managed_asset_media_hash(root, &image.path(root), MAX_IMAGE)?;
         if original != image.sha256 {
             return Err("Managed Gallery original does not match its saved SHA-256.".into());
         }
-        let preview_sha256 = managed_asset_media_hash(&root, &image.thumb(&root), 8 * 1024 * 1024)?;
-        assets.attach_gallery_reference(
-            &root,
-            asset_id,
-            AssetReference {
-                concept_id: c.id.clone(),
-                concept_name: c.name.clone(),
-                concept_revision: c.revision,
-                image: image.clone(),
-                preview_sha256,
-            },
-        )
+        let preview_sha256 = managed_asset_media_hash(root, &image.thumb(root), 8 * 1024 * 1024)?;
+        Ok(AssetReference {
+            concept_id: c.id.clone(),
+            concept_name: c.name.clone(),
+            concept_revision: c.revision,
+            image: image.clone(),
+            preview_sha256,
+        })
+    }
+
+    pub(crate) fn locked_source(
+        root: &Path,
+        concept_id: &str,
+        revision: u64,
+        sha256: &str,
+    ) -> Result<(File, AssetReference), String> {
+        let book = Self::open(root)?;
+        let (root, guard) = book.lock(root)?;
+        let source = book.verify_concept_image(&root, concept_id, revision, sha256)?;
+        Ok((guard, source))
     }
 
     /// Create once or reopen the linked character. Original Gallery images are

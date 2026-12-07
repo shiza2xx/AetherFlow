@@ -1,4 +1,4 @@
-use crate::gallery::Gallery;
+use crate::gallery::{Concept, Gallery};
 use crate::{
     BG, LINE, MUTED, PANEL, Page, Studio, WHITE, button, panel,
     plan::{Board, Id, Milestone, Plan, Priority, Status, Step, Task, View},
@@ -87,14 +87,23 @@ enum Choose {
     TaskDependencies(Id),
     TaskCharacter(Id, u64),
     TaskConcept(Id, u64),
+    TaskSource(Id, u64, u64),
     MilestoneDependencies(Id, Id),
 }
+struct VerifiedSource {
+    task: Id,
+    board_revision: u64,
+    concept_revision: u64,
+    result: Result<(), String>,
+}
+
 #[derive(Default)]
 pub struct PlannerUi {
     watching: bool,
     root: Option<PathBuf>,
     board: Option<Board>,
     concepts: Option<Result<Gallery, String>>,
+    source_check: Option<VerifiedSource>,
     plan: Option<Id>,
     view: View,
     query: String,
@@ -986,12 +995,233 @@ impl Studio {
                 cx,
             ));
         }
+        let concept = gallery
+            .and_then(|g| g.as_ref().ok())
+            .and_then(|g| linked.and_then(|id| g.get(id)));
         panel()
             .p_2()
             .gap_1()
             .child(small("GALLERY CONCEPT"))
             .child(small(label))
             .child(actions)
+            .children(linked.map(|_| self.task_source_panel(b, task, concept, cx)))
+    }
+
+    fn task_source_panel(
+        &self,
+        b: &Board,
+        t: &Task,
+        concept: Option<&Concept>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let task = t.id;
+        let board_revision = b.revision();
+        let image = t.source.as_ref().and_then(|p| {
+            concept
+                .filter(|c| !c.archived)?
+                .images
+                .iter()
+                .find(|i| i.sha256 == p.image_sha256)
+        });
+        let checked = self
+            .planner
+            .source_check
+            .as_ref()
+            .filter(|check| {
+                check.task == task
+                    && check.board_revision == board_revision
+                    && concept.is_some_and(|c| !c.archived && c.revision == check.concept_revision)
+            })
+            .map(|check| &check.result);
+        let label = match (t.source.as_ref(), image, checked) {
+            (None, _, _) => "No source image selected".into(),
+            (Some(p), None, _) => format!("Pinned source unavailable · {}…", &p.image_sha256[..12]),
+            (_, Some(i), Some(Ok(()))) => format!(
+                "Verified at last check · {} · {}…",
+                clip(&i.name, 32),
+                &i.sha256[..12]
+            ),
+            (_, Some(i), Some(Err(e))) => {
+                format!("Source failed verification · {} · {e}", clip(&i.name, 32))
+            }
+            (_, Some(i), None) => format!(
+                "Not verified this session · {} · {}…",
+                clip(&i.name, 32),
+                &i.sha256[..12]
+            ),
+        };
+        let mut actions = div().flex().gap_1().flex_wrap();
+        if let Some(c) = concept.filter(|c| !c.archived) {
+            let version = c.revision;
+            if !t.archived
+                && !matches!(t.status, Status::Done | Status::Cancelled)
+                && !c.images.is_empty()
+            {
+                actions = actions.child(choose_button(
+                    "choose-task-source",
+                    if t.source.is_some() {
+                        "Change source…"
+                    } else {
+                        "Choose source…"
+                    },
+                    Choose::TaskSource(task, board_revision, version),
+                    cx,
+                ));
+            }
+            if image.is_some() {
+                actions = actions.child(button(
+                    "verify-task-source",
+                    "Verify source",
+                    true,
+                    cx,
+                    move |s, cx| s.check_task_source(task, board_revision, version, cx),
+                ));
+            }
+        }
+        if t.source.is_some()
+            && !t.archived
+            && !matches!(t.status, Status::Done | Status::Cancelled)
+        {
+            actions = actions.child(button(
+                "clear-task-source",
+                "Clear source",
+                false,
+                cx,
+                move |s, cx| s.write_task_source(task, board_revision, None, cx),
+            ));
+        }
+        let blocker = b
+            .check_character_handoff(t)
+            .err()
+            .map(|reason| format!("Start blocked: {reason}"));
+        let source_missing = if t.source.is_some() && image.is_none() {
+            Some("The pinned frame no longer belongs to an active linked concept.")
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_1()
+            .child(small(label))
+            .children(source_missing.map(small))
+            .children(blocker.map(small))
+            .child(actions)
+    }
+
+    fn plan_source_scope(&self, task: Id, revision: u64) -> Option<(PathBuf, &Board)> {
+        let root = self.project.as_ref()?.root.clone();
+        let board = self.planner.board.as_ref()?;
+        (self.page == Page::Tasks
+            && self.planner.root.as_ref() == Some(&root)
+            && self.planner.inspected == Some(Inspect::Task(task))
+            && board.revision() == revision
+            && !self.import_busy
+            && !self.chat.busy())
+        .then_some((root, board))
+    }
+
+    fn check_task_source(&mut self, task: Id, revision: u64, version: u64, cx: &mut Context<Self>) {
+        let Some((root, _)) = self.plan_source_scope(task, revision) else {
+            return;
+        };
+        let scope = root.clone();
+        self.import_busy = true;
+        self.planner.note = Some("Verifying source image and preview…".into());
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let b = Board::load(&root)?;
+            if b.revision() != revision {
+                return Err("Plan changed. Reload the task.".into());
+            }
+            let t = b.task(task).ok_or("Task no longer exists.")?;
+            let r = t.verify_source(&root)?;
+            if r.concept_revision != version {
+                return Err("Gallery changed during verification. Verify again.".into());
+            }
+            Ok(())
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.plan_source_scope(task, revision)
+                    .is_some_and(|(root, _)| root == scope)
+                {
+                    s.planner.note = None;
+                    s.planner.source_check = Some(VerifiedSource {
+                        task,
+                        board_revision: revision,
+                        concept_revision: version,
+                        result,
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn write_task_source(
+        &mut self,
+        task: Id,
+        revision: u64,
+        selection: Option<(String, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((root, board)) = self.plan_source_scope(task, revision) else {
+            return;
+        };
+        let Some(id) = board.task(task).and_then(|t| t.concept_id.clone()) else {
+            return;
+        };
+        if let Some((_, version)) = &selection
+            && self.planner.choose != Some(Choose::TaskSource(task, revision, *version))
+        {
+            return;
+        }
+        let version = selection.as_ref().map(|(_, v)| *v);
+        let board = board.clone();
+        let scope = root.clone();
+        self.import_busy = true;
+        self.planner.note = Some("Checking the exact Gallery source…".into());
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            board.update_source(
+                &root,
+                revision,
+                task,
+                &id,
+                selection.as_ref().map(|(sha, v)| (sha.as_str(), *v)),
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.plan_source_scope(task, revision)
+                    .is_some_and(|(root, _)| root == scope)
+                {
+                    match result {
+                        Ok(next) => {
+                            s.planner.source_check = version.map(|v| VerifiedSource {
+                                task,
+                                board_revision: next.revision(),
+                                concept_revision: v,
+                                result: Ok(()),
+                            });
+                            s.planner.board = Some(next);
+                            s.planner.choose = None;
+                            s.planner.note = None;
+                        }
+                        Err(e) => s.planner.note = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_task_concept(
@@ -1577,6 +1807,7 @@ impl Studio {
             Choose::TaskParent(_) => "SELECT PARENT",
             Choose::TaskCharacter(..) => "SELECT EXISTING CHARACTER",
             Choose::TaskConcept(..) => "SELECT ACTIVE GALLERY CONCEPT",
+            Choose::TaskSource(..) => "SELECT ONE SOURCE IMAGE",
             Choose::TaskDependencies(_) | Choose::MilestoneDependencies(_, _) => {
                 "TOGGLE DEPENDENCIES"
             }
@@ -1593,6 +1824,80 @@ impl Studio {
                     cx.notify();
                 })),
         );
+        if let Choose::TaskSource(task, revision, concept_revision) = mode {
+            if revision != b.revision() {
+                return rows.child(small("Plan changed. Close the picker and choose again."));
+            }
+            let Some(t) = b.task(task) else { return rows };
+            let concept = self
+                .planner
+                .concepts
+                .as_ref()
+                .and_then(|g| g.as_ref().ok())
+                .and_then(|g| g.get(t.concept_id.as_deref()?));
+            let Some(c) = concept.filter(|c| !c.archived && c.revision == concept_revision) else {
+                return rows.child(small(
+                    "The linked concept changed. Close the picker and choose again.",
+                ));
+            };
+            let q = self.planner.link_query.trim().to_lowercase();
+            rows = rows.child(edit_button(
+                "find-task-source",
+                "Find image by name or SHA-256…",
+                false,
+                Edit::FindLink,
+                self.planner.link_query.clone(),
+                cx,
+            ));
+            let mut matching = c
+                .images
+                .iter()
+                .filter(|i| i.name.to_lowercase().contains(&q) || i.sha256.contains(&q))
+                .peekable();
+            if matching.peek().is_none() {
+                rows = rows.child(small("No matching images in the linked concept."));
+            }
+            for i in matching.by_ref().take(24) {
+                let key = i.sha256.clone();
+                let preview = self
+                    .planner
+                    .root
+                    .as_deref()
+                    .and_then(|r| Gallery::preview_path(r, i));
+                let selected = t.source.as_ref().is_some_and(|p| p.image_sha256 == key);
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(42.))
+                                .h(px(38.))
+                                .flex_shrink_0()
+                                .child(Self::photo(preview, "", true)),
+                        )
+                        .child(button(
+                            gpui::SharedString::from(format!("task-source-{key}")),
+                            format!("{} · {}…", clip(&i.name, 30), &key[..12]),
+                            selected,
+                            cx,
+                            move |s, cx| {
+                                s.write_task_source(
+                                    task,
+                                    revision,
+                                    Some((key.clone(), concept_revision)),
+                                    cx,
+                                )
+                            },
+                        )),
+                );
+            }
+            if matching.next().is_some() {
+                rows = rows.child(small("Showing 24 matches. Narrow the search."));
+            }
+            return rows;
+        }
         if let Choose::TaskConcept(task, revision) = mode {
             if revision != b.revision() {
                 return rows.child(small("Plan changed. Close the picker and choose again."));
@@ -1755,7 +2060,9 @@ impl Studio {
             ));
         }
         let options: Vec<(Id, &str, bool)> = match mode {
-            Choose::TaskCharacter(..) | Choose::TaskConcept(..) => unreachable!(),
+            Choose::TaskCharacter(..) | Choose::TaskConcept(..) | Choose::TaskSource(..) => {
+                unreachable!()
+            }
             Choose::TaskPlan(id) => b
                 .task(id)
                 .map(|t| {
@@ -1861,7 +2168,9 @@ impl Studio {
             .plan_change(
                 |b| {
                     match mode {
-                        Choose::TaskCharacter(..) | Choose::TaskConcept(..) => unreachable!(),
+                        Choose::TaskCharacter(..)
+                        | Choose::TaskConcept(..)
+                        | Choose::TaskSource(..) => unreachable!(),
                         Choose::TaskPlan(task) => {
                             let t = b.task_mut(task)?;
                             if t.plan_id != id {
