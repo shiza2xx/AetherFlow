@@ -122,7 +122,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "review_list_versions",
-            "List Current, Candidate and up to one Previous saved slot on an exact native card in this project. Digests are recorded values; bytes are not checked. Not a version archive.",
+            "List saved Review slots and the bounded archive of displaced accepted versions on one exact native card. Digests are recorded, not verified.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"}}),
@@ -131,11 +131,11 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "review_get_manifest",
-            "Verify the bytes of one exact native Review slot by project, card, slot and SHA-256. Returns metadata only, without GLB decoding, paths or mutation.",
+            "Verify the bytes of one exact native Review slot or registered archived revision by project, card, slot and SHA-256. Returns metadata only; no GLB decoding, paths or mutation.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                "slot":{"enum":["current","candidate","previous"]},
+                "slot":{"enum":["current","candidate","previous","archived"]},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId", "id", "slot", "expectedSha256"],
             ),
@@ -370,6 +370,10 @@ fn catalog() -> Vec<Tool> {
     ]
 }
 
+fn live_review(review: crate::workspace::Review) -> J {
+    json!({"current":review.current,"candidate":review.candidate,"previous":review.previous})
+}
+
 fn as_json(v: impl Serialize) -> R<J> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
@@ -534,8 +538,8 @@ impl Scope {
             return if name == "review_list_versions" {
                 crate::viewer_inspect::list_versions(&self.root, &self.id, id)
             } else {
-                let slot = crate::workspace::Slot::parse(required(args, "slot")?)
-                    .ok_or("Choose current, candidate, or previous.")?;
+                let slot = crate::viewer_inspect::ManifestSlot::parse(required(args, "slot")?)
+                    .ok_or("Choose current, candidate, previous, or archived.")?;
                 crate::viewer_inspect::get_manifest(
                     &self.root,
                     &self.id,
@@ -645,10 +649,10 @@ impl Scope {
                         json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))
                         .collect::<Vec<_>>());
                     out["fileVersions"] = as_json(&route.items)?;
-                    out["reviewSlots"] = as_json(crate::viewer_inspect::review(
+                    out["reviewSlots"] = live_review(crate::viewer_inspect::review(
                         &self.root,
                         &ch.path(&self.root),
-                    )?)?;
+                    )?);
                     out["textureGroups"] = json!(route.group_run().map(|r|r.groups.iter().enumerate()
                         .map(|(i,g)|json!({"index":i,"id":g.id,"name":g.name,"source":g.source,"components":g.components,
                             "slots":[crate::production::Slot::Texture(i as u8,crate::production::Face::Front).key(),
@@ -660,7 +664,7 @@ impl Scope {
                 let cats = assets_catalog::Catalog::open(&self.root)?;
                 let record = |a: &assets_catalog::Asset| -> R<J> {
                     Ok(
-                        json!({"asset":a,"review":crate::workspace::Review::open(&a.path(&self.root))?}),
+                        json!({"asset":a,"review":live_review(crate::workspace::Review::open(&a.path(&self.root))?)}),
                     )
                 };
                 if name == "asset_get" {

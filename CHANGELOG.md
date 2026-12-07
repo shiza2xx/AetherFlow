@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Retain up to 16 displaced accepted Review versions per workspace, without changing ordinary Previous restore. Scoped MCP reads and portable backups include only registered archive entries, never merely orphaned GLBs.
+
 - Added read-only project MCP queries for the three saved Review slots and an exact model byte manifest. The manifest checks SHA-256 without decoding the model or returning file paths; older unbound objects remain inaccessible.
 
 - Added source-resolution texture inspection around a saved map note. Bounded crops retain original pixel coordinates and offer exact 1×/2×/3× display.

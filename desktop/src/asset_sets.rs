@@ -578,7 +578,9 @@ mod tests {
         let (next, _) = state.stage(&ap, "Lantern v3.glb", &triangle(4.)).unwrap();
         let next = next.accept(&ap).unwrap();
         assert!(next.previous.as_ref().is_some_and(|p| p.id() == mid.id()));
-        fs::remove_file(old).unwrap(); // Frozen history is not just a reference into the review slots.
+        assert_eq!(next.archived()[0].id(), first.id());
+        let archived_bytes = fs::read(&old).unwrap();
+        fs::remove_file(&old).unwrap(); // The frozen set has its own independent bytes.
         let delivery = t.path().join("delivery");
         fs::create_dir(&delivery).unwrap();
         let folder = book.export(root, &id, 1, &delivery).unwrap();
@@ -597,6 +599,8 @@ mod tests {
         );
         assert_eq!(book.snapshot(&id, 1).unwrap(), &one);
         assert!(book.export(root, &id, 1, root).is_err());
+        assert!(lib.backup(&project, None).is_err()); // Do not publish an incomplete Review archive.
+        fs::write(&old, archived_bytes).unwrap();
         let backup = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&backup).unwrap();
         let book2 = Book::open(&restored.root).unwrap();

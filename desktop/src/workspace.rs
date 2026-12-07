@@ -2,12 +2,14 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
 };
 
 pub(crate) const INDEX: &str = "review.json";
+pub(crate) const ARCHIVE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
@@ -22,6 +24,10 @@ pub struct Review {
     pub current: Option<Revision>,
     pub candidate: Option<Revision>,
     pub previous: Option<Revision>,
+    // Newest displaced Previous first. Keep only the model identity and name;
+    // no workflow approval or job provenance is implied by an archive entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    archived: Vec<Revision>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +158,10 @@ impl Review {
         }
     }
 
+    pub(crate) fn archived(&self) -> &[Revision] {
+        &self.archived
+    }
+
     pub fn open(root: &Path) -> Result<Self, String> {
         let index = root.join(INDEX);
         let file = match File::open(index) {
@@ -174,13 +184,29 @@ impl Review {
             serde_json::from_slice(&bytes).map_err(|e| format!("Cannot read review index: {e}"))?;
         if m.format != 1
             || (m.review.current.is_none()
-                && (m.review.candidate.is_some() || m.review.previous.is_some()))
+                && (m.review.candidate.is_some()
+                    || m.review.previous.is_some()
+                    || !m.review.archived.is_empty()))
         {
             return Err("Unsupported review index format or missing current revision.".into());
+        }
+        let visible = [&m.review.current, &m.review.previous]
+            .into_iter()
+            .flatten()
+            .map(|r| r.id());
+        let mut known = visible.collect::<HashSet<_>>();
+        if m.review.archived.len() > ARCHIVE_LIMIT
+            || m.review
+                .archived
+                .iter()
+                .any(|r| r.prop_return.is_some() || !known.insert(r.id()))
+        {
+            return Err("Invalid or duplicate archived Review revision.".into());
         }
         for r in [&m.review.current, &m.review.candidate, &m.review.previous]
             .into_iter()
             .flatten()
+            .chain(&m.review.archived)
         {
             if r.name.is_empty()
                 || r.name.chars().count() > 160
@@ -302,9 +328,40 @@ impl Review {
     pub fn accept(&self, root: &Path) -> Result<Self, String> {
         let mut state = self.clone();
         let candidate = state.candidate.take().ok_or("No pending candidate.")?;
+        let _lock = self.lock(root)?;
         candidate.verify_file(root)?;
+        let displaced = state.previous.take();
         state.previous = state.current.replace(candidate);
-        state.commit_from(root, self)
+        let visible = |id: &str| {
+            [&state.current, &state.previous]
+                .into_iter()
+                .flatten()
+                .any(|r| r.id() == id)
+        };
+        // Re-importing a previously accepted hash must not create duplicates.
+        state.archived.retain(|r| !visible(r.id()));
+        if let Some(mut old) = displaced.filter(|r| !visible(r.id())) {
+            let stream = crate::projects::open_regular_member(root, &old.path(Path::new("")))
+                .map_err(|_| "Cannot open the Previous GLB for archiving.")?;
+            let len = stream
+                .metadata()
+                .map_err(|_| "Cannot read the Previous GLB size.")?
+                .len();
+            if len == 0
+                || len > crate::glb::MAX_FILE
+                || crate::projects::stream(stream, std::io::sink(), len)
+                    .map_err(|_| "Cannot verify the Previous GLB for archiving.")?
+                    .1
+                    != old.id
+            {
+                return Err("Cannot archive Previous: its saved GLB does not match.".into());
+            }
+            old.prop_return = None;
+            state.archived.insert(0, old);
+            state.archived.truncate(ARCHIVE_LIMIT);
+        }
+        state.write(root)?;
+        Ok(state)
     }
 
     pub fn keep(&self, root: &Path) -> Result<Self, String> {
@@ -459,6 +516,76 @@ mod tests {
         assert_eq!(two.keep(p).unwrap(), one);
         assert!(candidate.is_file());
     }
+    #[test]
+    fn archive_is_bounded_and_reimporting_a_digest_keeps_one_accepted_binding() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let names = (0..ARCHIVE_LIMIT + 5)
+            .map(|i| format!("version {i}"))
+            .collect::<Vec<_>>();
+        let mut state = Review::default()
+            .stage(p, "Model.glb", names[0].as_bytes())
+            .unwrap()
+            .0;
+        let evicted = state.current.as_ref().unwrap().clone();
+        assert!(
+            !fs::read_to_string(p.join(INDEX))
+                .unwrap()
+                .contains(r#""archived""#)
+        );
+        for name in &names[1..] {
+            state = state
+                .stage(p, "Model.glb", name.as_bytes())
+                .unwrap()
+                .0
+                .accept(p)
+                .unwrap();
+        }
+        let saved = Review::open(p).unwrap();
+        assert_eq!(saved.archived.len(), ARCHIVE_LIMIT);
+        assert!(saved.archived.iter().all(|r| r.id() != evicted.id()));
+        assert!(evicted.path(p).is_file()); // retention never cleans up blobs
+        let recalled = saved.archived[0].clone();
+        let bytes = fs::read(recalled.path(p)).unwrap();
+        let old_previous = saved.previous.as_ref().unwrap().clone();
+        let pending = saved.stage(p, "Reimport.glb", &bytes).unwrap().0;
+        assert_eq!(pending.archived, saved.archived); // it was already accepted
+        let accepted = pending.accept(p).unwrap();
+        assert_eq!(accepted.current.as_ref().unwrap().id(), recalled.id());
+        assert_eq!(accepted.archived.len(), ARCHIVE_LIMIT);
+        assert_eq!(accepted.archived[0].id(), old_previous.id());
+        assert!(accepted.archived.iter().all(|r| r.id() != recalled.id()));
+        assert_eq!(Review::open(p).unwrap(), accepted);
+        assert_eq!(accepted.restore(p).unwrap().archived, accepted.archived);
+    }
+
+    #[test]
+    fn refusing_a_corrupt_previous_keeps_the_candidate_and_archive_atomic() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let first = Review::default().stage(p, "First.glb", b"first").unwrap().0;
+        let second = first
+            .stage(p, "Second.glb", b"second")
+            .unwrap()
+            .0
+            .accept(p)
+            .unwrap();
+        let pending = second.stage(p, "Third.glb", b"third").unwrap().0;
+        let old = pending.previous.as_ref().unwrap().path(p);
+        fs::write(&old, b"First").unwrap();
+        let before = fs::read(p.join(INDEX)).unwrap();
+        assert!(
+            pending
+                .accept(p)
+                .unwrap_err()
+                .contains("Cannot archive Previous")
+        );
+        assert_eq!(fs::read(p.join(INDEX)).unwrap(), before);
+        assert_eq!(Review::open(p).unwrap(), pending);
+        fs::write(&old, b"first").unwrap();
+        assert_eq!(pending.accept(p).unwrap().archived[0].path(p), old);
+    }
+
     #[test]
     fn stale_editor_and_corrupt_candidate_cannot_overwrite_index() {
         let d = tempfile::tempdir().unwrap();

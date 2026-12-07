@@ -1,7 +1,7 @@
 //! Scoped reads of saved Review slots. No live viewer command is sent.
 use crate::{
     assets_catalog, characters, glb, projects,
-    workspace::{Review, Revision, Slot},
+    workspace::{ARCHIVE_LIMIT, Review, Revision, Slot},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -101,13 +101,13 @@ fn card_binding(card: &Card) -> Value {
     json!({"id":id,"kind":kind})
 }
 
-fn revision_metadata(slot: Slot, rev: &Revision) -> Value {
+fn revision_metadata(slot: &str, rev: &Revision) -> Value {
     let name = if rev.name.contains(['/', '\\', ':']) || matches!(rev.name.as_str(), "." | "..") {
         "Model.glb"
     } else {
         &rev.name
     };
-    json!({"slot":slot.label(),"sha256":rev.id(),"name":name})
+    json!({"slot":slot,"sha256":rev.id(),"name":name})
 }
 
 pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<Value, String> {
@@ -121,11 +121,21 @@ pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<V
     }
     let slots: Vec<_> = [Slot::Current, Slot::Candidate, Slot::Previous]
         .into_iter()
-        .filter_map(|slot| saved.get(slot).map(|rev| revision_metadata(slot, rev)))
+        .filter_map(|slot| {
+            saved
+                .get(slot)
+                .map(|rev| revision_metadata(slot.label(), rev))
+        })
+        .collect();
+    let archived: Vec<_> = saved
+        .archived()
+        .iter()
+        .map(|r| revision_metadata("archived", r))
         .collect();
     Ok(json!({
         "scope":"savedReviewSlots","projectId":project_id,"card":card_binding(&card),
-        "history":"currentCandidateAndOnePrevious","slots":slots,"byteVerification":"notChecked",
+        "history":"currentCandidatePreviousAndApprovedArchive","slots":slots,
+        "archived":archived,"archiveLimit":ARCHIVE_LIMIT,"byteVerification":"notChecked",
     }))
 }
 
@@ -151,22 +161,56 @@ fn same_object(before: &Metadata, after: &Metadata) -> bool {
             .is_ok_and(|t| after.modified().is_ok_and(|u| t == u))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ManifestSlot {
+    Live(Slot),
+    Archived,
+}
+
+impl ManifestSlot {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        if text == "archived" {
+            Some(Self::Archived)
+        } else {
+            Slot::parse(text).map(Self::Live)
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Live(slot) => slot.label(),
+            Self::Archived => "archived",
+        }
+    }
+
+    fn resolve(self, review: &Review, digest: &str) -> Result<Revision, String> {
+        let rev = match self {
+            Self::Live(slot) => review.get(slot).ok_or("That review slot is empty.")?,
+            Self::Archived => review
+                .archived()
+                .iter()
+                .find(|r| r.id() == digest)
+                .ok_or("That SHA-256 is not a registered archive revision on this card.")?,
+        };
+        if rev.id() != digest {
+            return Err("The requested slot does not match this revision SHA-256.".into());
+        }
+        Ok(rev.clone())
+    }
+}
+
 pub(crate) fn get_manifest(
     root: &Path,
     project_id: &str,
     id: &str,
-    slot: Slot,
+    slot: ManifestSlot,
     digest: &str,
 ) -> Result<Value, String> {
     if !characters::valid_digest(digest) {
         return Err("Pass the exact 64-character revision SHA-256.".into());
     }
     let card = Card::open(root, id)?;
-    let saved = recorded(root, &card)?;
-    let revision = saved.get(slot).ok_or("That review slot is empty.")?;
-    if revision.id() != digest {
-        return Err("The requested slot does not match this revision SHA-256.".into());
-    }
+    let revision = slot.resolve(&recorded(root, &card)?, digest)?;
     let relative = revision.path(card.relative(root)?);
     let open = || {
         projects::open_regular_member(root, &relative)
@@ -186,7 +230,7 @@ pub(crate) fn get_manifest(
     }
     if !is_current_project(root, project_id)
         || Card::open(root, id)? != card
-        || recorded(root, &card)?.get(slot) != Some(revision)
+        || slot.resolve(&recorded(root, &card)?, digest).ok().as_ref() != Some(&revision)
         || !same_object(
             &old,
             &open()?
@@ -199,7 +243,7 @@ pub(crate) fn get_manifest(
 
     Ok(json!({
         "scope":"savedReviewRevision","projectId":project_id,"card":card_binding(&card),
-        "revision":revision_metadata(slot,revision),
+        "revision":revision_metadata(slot.label(),&revision),
         "object":{"format":"glb","sizeBytes":bytes,"byteVerification":"sha256Matched"},
     }))
 }

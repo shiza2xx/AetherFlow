@@ -51,16 +51,26 @@ which stays usable until its replacement has passed the acceptance scenarios.
   exclusively from registered handlers. The separate Review endpoint still
   provides selection, checkout and candidate submission; acceptance stays manual.
 - **Native Review read-only MCP:** `review_list_versions(projectId, id)`
-  returns up to three saved slot bindings, in Current/Candidate/Previous order,
-  from exactly one native asset or character card. Its digests are recorded,
-  not verified. `review_get_manifest(projectId, id, slot, expectedSha256)`
-  streams the managed object's SHA-256 (up to 384 MiB), then rechecks the
-  project, card, slot and file. It returns the verified digest, byte count and
-  recorded GLB format, not a parse/geometry check, paths, or provenance.
-  Only one Previous can be rolled back; an older blob's presence on disk
-  does not grant access. Both calls ignore the active project/card and never
-  change selections or write files. The query requires a connection bound to
-  the explicitly named project.
+  returns up to three saved slot bindings in Current/Candidate/Previous order
+  and a distinct `archived` list, newest displaced version first. Digests are
+  recorded, not verified. On **Accept Candidate**, the old Previous drops
+  into this card's archive in the same manifest update. It keeps at most 16
+  distinct versions outside Current and Previous; the oldest link drops
+  at capacity, without deleting its blob. **Keep Current** does not register
+  a rejected candidate; **Restore Previous** still swaps the two active
+  accepted slots. Older native manifests have an empty archive; existing
+  unbound objects are not scanned or reconstructed. The archive is about
+  Review decisions only, not production approval, export readiness or job
+  provenance. Portable backup/restore includes and verifies registered
+  archival GLBs, not rejected or unbound copies.
+  `review_get_manifest(projectId, id, slot, expectedSha256)` supports
+  `slot="archived"` for an explicitly registered digest, without falling
+  back from a mismatched live slot. It streams the managed object's SHA-256
+  (up to 384 MiB), then rechecks the project, card, binding and file. It
+  returns the verified digest, byte count and recorded GLB format, not a
+  parse/geometry check, paths, or provenance. Both calls ignore the active
+  project/card and never change selections or write files. The query requires
+  a connection bound to the explicitly named project.
 - **Unity MCP evidence:** place inputs in that project's
   `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
   report evidence is copied to managed media and backed up. For an external
@@ -491,8 +501,8 @@ Review endpoint is not included in that count.
 | `task_link` | Native endpoint (see scope below) |
 | `task_update_progress` | Native endpoint (see scope below) |
 | `artifact_register_version` | Not yet |
-| `artifact_list_versions` | Limited native equivalent `review_list_versions`; only live Review bindings, not Electron artifact lineage, searches or pagination |
-| `artifact_get_manifest` | Limited native equivalent `review_get_manifest`; scoped GLB byte verification, not Electron artifact entities, links or dependencies |
+| `artifact_list_versions` | Limited native equivalent `review_list_versions`; native Review slots and bounded accepted-version archive, not Electron artifact lineage, searches or pagination |
+| `artifact_get_manifest` | Limited native equivalent `review_get_manifest`; scoped verification of active/archived GLB bytes, not Electron artifact entities, links or dependencies |
 | `operation_begin` | Not yet |
 | `operation_finish` | Not yet |
 | `blender_export` | Not yet |

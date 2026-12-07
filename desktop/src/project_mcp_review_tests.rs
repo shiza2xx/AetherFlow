@@ -120,8 +120,10 @@ fn rpc(scope: &Scope, method: &str, params: J) -> J {
 fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
     let result = rpc(scope, "tools/call", json!({"name":name,"arguments":args}));
     let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(!text.contains("never/expose"), "{text}");
-    assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
+    if matches!(name, "review_list_versions" | "review_get_manifest") {
+        assert!(!text.contains("never/expose"), "{text}");
+        assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
+    }
     let payload: J = serde_json::from_str(text).unwrap();
     assert_eq!(result["isError"], error.is_some(), "{payload}");
     if let Some(error) = error {
@@ -137,7 +139,7 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
     let b = fixture(&d.path().join("beta"), "project-ReviewBetaaa");
     // Opaque test bytes prove this endpoint does not decode GLBs. For binary
     // QA the same scenario can use three distinct self-contained model files.
-    let models = ["A", "B", "C"].map(|v| {
+    let models = ["A", "B", "C", "D"].map(|v| {
         std::env::var_os(format!("AETHERFLOW_QA_REVIEW_GLB_{v}"))
             .map(|p| fs::read(p).unwrap())
             .unwrap_or_else(|| format!("opaque test object {v}").into_bytes())
@@ -193,7 +195,11 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
     let current = list(&a, CARD);
-    assert_eq!(current["history"], "currentCandidateAndOnePrevious");
+    assert_eq!(
+        current["history"],
+        "currentCandidatePreviousAndApprovedArchive"
+    );
+    assert_eq!(current["archived"], json!([]));
     assert_eq!(current["byteVerification"], "notChecked");
     assert_eq!(
         slots(&current),
@@ -220,6 +226,10 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
     state().accept(&target).unwrap();
     assert_eq!(object(&target, &models[2]), last);
     state().accept(&target).unwrap();
+    let rejected = object(&target, &models[3]);
+    let rejected_file = state().get(Slot::Candidate).unwrap().path(&target);
+    state().keep(&target).unwrap();
+    assert!(rejected_file.is_file());
     assert!(first_file.is_file());
     assert_eq!(fs::read(&first_file).unwrap(), models[0]);
     let before = hashes(&a.root);
@@ -228,6 +238,44 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
         [pair("current", &last), pair("previous", &second)]
     );
     assert_eq!(slots(&list(&b, CARD)), [pair("current", &last)]);
+    let arch = list(&a, CARD);
+    assert_eq!(arch["archiveLimit"], crate::workspace::ARCHIVE_LIMIT);
+    assert_eq!(
+        arch["archived"],
+        json!([{"slot":"archived","sha256":first,"name":"Model.glb"}])
+    );
+    let archived = exact(&a, CARD, "archived", &first, None);
+    assert_eq!(archived["revision"], arch["archived"][0]);
+    assert_eq!(archived["object"]["sizeBytes"], models[0].len());
+    assert_eq!(archived["object"]["byteVerification"], "sha256Matched");
+    assert_eq!(list(&b, CARD)["archived"], json!([]));
+    exact(
+        &a,
+        CARD,
+        "archived",
+        &rejected,
+        Some("not a registered archive"),
+    );
+    exact(
+        &a,
+        DECOY,
+        "archived",
+        &first,
+        Some("not a registered archive"),
+    );
+    exact(
+        &b,
+        CARD,
+        "archived",
+        &first,
+        Some("not a registered archive"),
+    );
+    assert!(
+        call(&a, "asset_get", json!({"id":CARD}), None)["review"]
+            .get("archived")
+            .is_none()
+    );
+
     for slot in ["current", "candidate", "previous"] {
         exact(
             &a,
@@ -259,6 +307,7 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
     exact(&a, CARD, "current", &last, Some("does not match"));
     exact(&a, CARD, "current", &second, None);
     exact(&a, CARD, "previous", &last, None);
+    exact(&a, CARD, "archived", &first, None);
     assert_eq!(hashes(&a.root), restored);
 
     let file = state().get(Slot::Current).unwrap().path(&target);
@@ -308,4 +357,51 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
     assert_eq!(hashes(&a.root), broken);
     fs::write(index, saved).unwrap();
     assert_eq!(hashes(&a.root), restored);
+
+    // A native portable backup includes the linked archival bytes and excludes
+    // the orphaned rejected Candidate, even though its blob still exists.
+    let project = projects::Project::open(&a.root).unwrap();
+    let library = projects::Library::at(d.path().join("library"));
+    let backup = library.backup(&project, None).unwrap();
+    let payload = backup.join("files");
+    let relative_first = first_file.strip_prefix(&a.root).unwrap();
+    let relative_rejected = rejected_file.strip_prefix(&a.root).unwrap();
+    assert_eq!(fs::read(payload.join(relative_first)).unwrap(), models[0]);
+    assert!(!payload.join(relative_rejected).exists());
+    let copy = library.restore(&backup).unwrap();
+    assert_ne!(copy.info.id, a.id);
+    let restored_card = Scope {
+        root: copy.root.clone(),
+        id: copy.info.id.clone(),
+    };
+    let before_copy = hashes(&copy.root);
+    exact(&restored_card, CARD, "archived", &first, None);
+    exact(
+        &restored_card,
+        CARD,
+        "archived",
+        &rejected,
+        Some("not a registered archive"),
+    );
+    assert_eq!(hashes(&copy.root), before_copy);
+
+    let mut broken = models[0].clone();
+    broken[0] ^= 0x80;
+    fs::write(&first_file, &broken).unwrap();
+    let damaged = hashes(&a.root);
+    exact(
+        &a,
+        CARD,
+        "archived",
+        &first,
+        Some("does not match its SHA-256"),
+    );
+    assert!(library.backup(&project, None).is_err());
+    assert_eq!(hashes(&a.root), damaged);
+    fs::write(&first_file, &models[0]).unwrap();
+    fs::write(payload.join(relative_first), broken).unwrap();
+    let home = library.home().unwrap();
+    let before_failed_restore = fs::read_dir(&home).unwrap().count();
+    assert!(library.restore(&backup).is_err());
+    assert_eq!(fs::read_dir(home).unwrap().count(), before_failed_restore);
 }

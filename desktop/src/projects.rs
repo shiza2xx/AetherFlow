@@ -793,6 +793,9 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
             }
         }
     }
+    for r in review.archived() {
+        add(plan, root, &r.path(folder), false, Some(r.id()))?;
+    }
     Ok(())
 }
 
