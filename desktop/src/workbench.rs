@@ -7,7 +7,7 @@ use crate::{
 use serde::Deserialize;
 
 mod map_preview;
-pub use map_preview::{MapPreview, MapRequest, preview_map};
+pub use map_preview::{MapPreview, MapRequest, preview_map, verify_map_source};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -82,7 +82,7 @@ pub struct MaterialRow {
     pub binding_note: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MapRole {
     BaseColor,

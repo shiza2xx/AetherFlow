@@ -43,6 +43,7 @@ mod unity_report;
 mod unity_ui;
 mod viewer_inspect;
 mod workbench;
+mod workbench_map_notes;
 mod workbench_marks;
 mod workbench_packet;
 mod workbench_ui;
@@ -134,6 +135,7 @@ enum PathAction {
     WorkbenchSource,
     WorkbenchFrame(usize),
     WorkbenchMark,
+    WorkbenchMapNote,
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -893,6 +895,7 @@ impl Studio {
             PathAction::WorkbenchSource => "Open BLEND, FBX, OBJ or animated GLB",
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
+            PathAction::WorkbenchMapNote => "Describe this texture defect",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -926,7 +929,10 @@ impl Studio {
         );
         let fit = entry.action == PathAction::ProductionFit;
         let is_frame = matches!(entry.action, PathAction::WorkbenchFrame(_));
-        let is_mark = entry.action == PathAction::WorkbenchMark;
+        let is_mark = matches!(
+            entry.action,
+            PathAction::WorkbenchMark | PathAction::WorkbenchMapNote
+        );
         let is_folder = matches!(
             entry.action,
             PathAction::OpenProject
@@ -1086,6 +1092,8 @@ impl Studio {
         if let Some(entry) = self.entry.take() {
             if entry.action == PathAction::WorkbenchMark {
                 self.cancel_pending_workbench_mark(cx);
+            } else if entry.action == PathAction::WorkbenchMapNote {
+                self.cancel_pending_map_note(cx);
             } else if matches!(
                 entry.action,
                 PathAction::AssetJobTitle | PathAction::AssetJobGoal
@@ -1123,6 +1131,10 @@ impl Studio {
         }
         if entry.action == PathAction::WorkbenchMark {
             self.save_workbench_mark(&entry.value, cx);
+            return;
+        }
+        if entry.action == PathAction::WorkbenchMapNote {
+            self.save_workbench_map_note(&entry.value, cx);
             return;
         }
         if let PathAction::WorkbenchFrame(index) = entry.action {
@@ -1214,6 +1226,7 @@ impl Studio {
             | PathAction::AssetJobGoal
             | PathAction::WorkbenchFrame(_)
             | PathAction::WorkbenchMark
+            | PathAction::WorkbenchMapNote
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
             | PathAction::AssetLayoutTransform(_) => unreachable!(),

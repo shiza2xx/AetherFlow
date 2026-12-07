@@ -325,6 +325,16 @@ downsampled 8-bit display. It does not evaluate UVs, shading or Blender
 color management. A replaced same-name source requires reinspection.
 Closing the panel or changing the context discards its pending result.
 No original, Review slot, project file or external texture is written.
+
+**Mark texture** adds a short note at a point on the fitted 2D image.
+Blank margins cannot be marked. The point uses upper-left normalized image
+coordinates, not mesh UVs; changing the window or sampling another pose
+of the same source does not relocate it. Notes are project-local, bound to
+the source, material/channel/node and packed map, and included in project
+backups as vectors/text only. A changed source or conflicting edit is
+rejected before write. Selecting a note highlights its position and allows
+explicit removal. No mask, response job or texture modification is implied.
+
 If the exported pose references a UV set beyond the viewer's UV0 support,
 the preview shows neutral geometry with an explicit notice while the inspector
 still reports the source bindings. Exported review HTML also labels this case.

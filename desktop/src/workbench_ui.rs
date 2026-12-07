@@ -5,9 +5,11 @@ use crate::{
     workbench_marks::{Book, Target},
 };
 use gpui::{
-    Context, Div, Entity, MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, RenderImage,
-    div, img, prelude::*, px, rgb,
+    Context, Div, Entity, MouseButton, MouseDownEvent, PathPromptOptions, RenderImage, div,
+    prelude::*, px, rgb,
 };
+mod map_notes;
+
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -38,11 +40,13 @@ struct MapSelection {
 struct MapPixels {
     image: Arc<RenderImage>,
     thumbnail: Option<(u32, u32)>,
+    dimensions: (u32, u32),
 }
 
 struct MapView {
     selection: Arc<MapSelection>,
     result: Option<Result<MapPixels, String>>,
+    notes: map_notes::MapNotes,
 }
 
 #[derive(Default)]
@@ -81,6 +85,13 @@ impl WorkbenchUi {
 
 impl Studio {
     pub(crate) fn close_workbench_map(&mut self) {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|e| e.action == PathAction::WorkbenchMapNote)
+        {
+            self.entry = None;
+        }
         let ui = &mut self.workbench_ui;
         if let Some(Ok(pixels)) = ui.map_view.take().and_then(|view| view.result) {
             ui.retired_map_images.push(pixels.image);
@@ -120,6 +131,7 @@ impl Studio {
                 project: self.catalog_root.clone(),
             }),
             result: None,
+            notes: Default::default(),
         });
         self.start_workbench_map(cx);
         cx.notify();
@@ -137,7 +149,8 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             workbench::preview_map(&job.source, &job.request).map(|p: workbench::MapPreview| {
                 let mut pixels = p.pixels;
-                let thumbnail = p.downsampled.then(|| pixels.dimensions());
+                let dimensions = pixels.dimensions();
+                let thumbnail = p.downsampled.then_some(dimensions);
                 // GPUI's direct RenderImage path expects BGRA bytes.
                 for pixel in pixels.pixels_mut() {
                     pixel.0.swap(0, 2);
@@ -145,6 +158,7 @@ impl Studio {
                 MapPixels {
                     image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
                     thumbnail,
+                    dimensions,
                 }
             })
         });
@@ -156,6 +170,9 @@ impl Studio {
                 if let Some(view) = &mut ui.map_view
                     && Arc::ptr_eq(&view.selection, &selection)
                 {
+                    if result.is_ok() {
+                        view.notes.load(selection.project.as_deref());
+                    }
                     view.result = Some(result);
                 }
                 // A superseded or closed job can never supply pixels to the
@@ -216,22 +233,8 @@ impl Studio {
                     Some((w, h)) => format!("Downsampled preview: {w}×{h} (8-bit display)"),
                     None => "Original resolution (8-bit display; fits the pane)".into(),
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .bg(rgb(0x161616))
-                        .overflow_hidden()
-                        .child(
-                            img(p.image.clone())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                ),
+                .child(self.workbench_map_image(view, p, cx))
+                .child(self.workbench_map_controls(view, cx)),
         }
     }
 

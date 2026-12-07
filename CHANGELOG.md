@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added project-local point notes on exact packed texture maps, with shared image-fit coordinates, checksum revalidation and backup/restore.
+
 - Added a read-only 2D preview of exact packed Base Color and Tangent Normal bindings, with source and image hash revalidation and bounded PNG/JPEG decoding.
 
 - Added read-only packed BLEND material evidence with exact Base Color and Tangent Normal image digests, separate per-mesh sampling/tangent UVs, and visible mismatch or unsupported states.

@@ -680,7 +680,8 @@ fn allowed_payload(path: &Path) -> bool {
             | "unity-reports.json"
             | "private-notebook.json"
             | "gallery.json"
-            | crate::workbench_marks::INDEX,
+            | crate::workbench_marks::INDEX
+            | crate::workbench_map_notes::INDEX,
         ] => true,
         ["unity-report-media", file] => [".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webp"]
             .iter()
@@ -813,12 +814,14 @@ fn plan(root: &Path) -> Result<Plan> {
         "plan.json",
         "private-notebook.json",
         crate::workbench_marks::INDEX,
+        crate::workbench_map_notes::INDEX,
     ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     crate::plan::Board::load(root)?;
     crate::notebook::validate(root).map_err(err)?;
     crate::workbench_marks::Book::load(root)?;
+    crate::workbench_map_notes::Book::load(root)?;
     for folder in ["unity-report-media", "gallery-media"] {
         safe_storage_dir(root, &root.join(folder))?;
     }
@@ -1216,6 +1219,19 @@ mod tests {
                 "Local surface proof",
             )
             .unwrap();
+        let map = crate::workbench_map_notes::tests::fixture_map("base-color", 'e');
+        crate::workbench_map_notes::Book::load(&project.root)
+            .unwrap()
+            .write(
+                &project.root,
+                &map,
+                crate::workbench_map_notes::Edit::Add(
+                    crate::workbench_map_notes::ImagePoint { u: 0.21, v: 0.15 },
+                    "Weave".into(),
+                ),
+                || Ok(()),
+            )
+            .unwrap();
         let snapshot = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snapshot).unwrap();
         for file in [
@@ -1224,6 +1240,7 @@ mod tests {
             "gallery.json",
             "unity-reports.json",
             crate::workbench_marks::INDEX,
+            crate::workbench_map_notes::INDEX,
         ] {
             assert_eq!(
                 fs::read(project.root.join(file)).unwrap(),

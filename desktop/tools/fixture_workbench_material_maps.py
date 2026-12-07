@@ -94,6 +94,32 @@ unused, _, _ = material("D Unused Slot")
 a.data.materials.append(unused) # no polygon uses index 1
 
 bpy.ops.wm.save_as_mainfile(filepath=str(root / "UV-Evidence.blend"), compress=True, check_existing=False)
+# Asymmetric wide maps reveal a flipped V or a letterbox offset even when
+# a centered mark would look correct. The 1200px thumbnail rounds the height.
+def landmarks(name, top, bottom, non_color=False):
+    width, height = 2048, 1025
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+    rows = bytearray()
+    for y in range(height):
+        marker = top if 94 <= y < 214 else bottom if 810 <= y < 930 else (40, 48, 62)
+        rows.extend(b"\0" + bytes((40, 48, 62)) * 300 + bytes(marker) * 220 + bytes((40, 48, 62)) * (width - 520))
+    path = root / (name + ".png")
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    image = bpy.data.images.load(str(path))
+    image.name = name
+    if non_color:
+        image.colorspace_settings.name = "Non-Color"
+    image.pack()
+    return image
+
+base.image = landmarks("QA Wide Base", (210, 41, 58), (224, 142, 35))
+img.image = landmarks("QA Wide Normal", (91, 126, 229), (79, 156, 214), True)
+bpy.ops.wm.save_as_mainfile(filepath=str(root / "UV-Landmarks.blend"), compress=True, check_existing=False)
+base.image = base_image
+img.image = normal_image
 # This negative fixture refers only to an intentionally absent file.
 bad = bpy.data.images.new("QA Unpacked External", 4, 4)
 bad.source = "FILE"

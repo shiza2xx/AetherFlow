@@ -8,7 +8,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const PREVIEW_EDGE: u32 = 1200;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MapRequest {
     source_sha256: String,
@@ -56,7 +56,7 @@ impl MapRequest {
         }
     }
 
-    fn bounded(&self) -> bool {
+    pub(crate) fn bounded(&self) -> bool {
         valid_digest(&self.source_sha256)
             && valid_digest(&self.payload_sha256)
             && [&self.material, &self.node, &self.image, &self.color_space]
@@ -106,6 +106,51 @@ fn decode(bytes: &[u8], request: &MapRequest) -> R<MapPreview> {
         pixels,
         downsampled,
     })
+}
+
+/// The completed preview established the binding and packed digest. Identical
+/// source bytes preserve that proof; no additional Blender process is needed.
+pub fn verify_map_source(path: &Path, request: &MapRequest) -> R<VerifiedMapSource> {
+    let (file, len) = regular(path)?;
+    if Format::source(path)? != Format::Blend
+        || !(17..=MAX_SOURCE).contains(&len)
+        || !request.bounded()
+    {
+        return Err("The selected source no longer qualifies as a packed map.".into());
+    }
+    let before = file.metadata().map_err(err)?;
+    if stream(file, io::sink(), len)?.1 != request.source_sha256 {
+        return Err("The inspected BLEND changed. Reinspect the source.".into());
+    }
+    let proof = VerifiedMapSource(before);
+    proof.check(path)?;
+    Ok(proof)
+}
+
+pub struct VerifiedMapSource(fs::Metadata);
+
+impl VerifiedMapSource {
+    pub fn check(&self, path: &Path) -> R<()> {
+        let meta = fs::symlink_metadata(path).map_err(err)?;
+        let old = &self.0;
+        #[cfg(unix)]
+        let same_identity = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+                == (old.dev(), old.ino(), old.ctime(), old.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let same_identity = meta.created().map_err(err)? == old.created().map_err(err)?;
+        if !ordinary(&meta)
+            || !meta.is_file()
+            || meta.len() != old.len()
+            || meta.modified().map_err(err)? != old.modified().map_err(err)?
+            || !same_identity
+        {
+            return Err("The inspected BLEND changed. Reinspect the source.".into());
+        }
+        Ok(())
+    }
 }
 
 pub fn preview_map(path: &Path, request: &MapRequest) -> R<MapPreview> {
