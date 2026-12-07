@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped `task_prepare_character` MCP handoff for an existing linked card. It verifies and reuses the pinned Gallery original and returns the saved stage without changing active selection, Review, or production progress.
+
 - Added confirmed single-character creation from a Planner task's verified Gallery source. Retrying an interrupted Planner link recovers the exact existing card without creating a duplicate.
 
 - Added explicit Planner handoff to an existing linked character: verify and reuse one exact Gallery source and open the saved stage without altering the route or review.

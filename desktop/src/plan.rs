@@ -200,6 +200,22 @@ impl View {
     ];
 }
 
+pub(crate) struct CharacterPreparation<'a> {
+    pub task_id: Id,
+    pub board_revision: u64,
+    pub card_id: &'a str,
+    pub concept_id: &'a str,
+    pub concept_revision: u64,
+    pub source_digest: &'a str,
+}
+
+pub(crate) struct PreparedCharacter {
+    pub catalog: crate::characters::Catalog,
+    pub added: bool,
+    pub route_revision: u64,
+    pub completed: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CharacterCreation {
     pub task_id: Id,
@@ -466,13 +482,17 @@ impl Board {
     pub(crate) fn prepare_character(
         root: &Path,
         project_id: &str,
-        task_id: Id,
-        board_revision: u64,
-        card_id: &str,
-        concept_id: &str,
-        concept_revision: u64,
-        source_digest: &str,
-    ) -> Result<(crate::characters::Catalog, bool), String> {
+        request: CharacterPreparation<'_>,
+        select: bool,
+    ) -> Result<PreparedCharacter, String> {
+        let CharacterPreparation {
+            task_id,
+            board_revision,
+            card_id,
+            concept_id,
+            concept_revision,
+            source_digest,
+        } = request;
         let (canonical, info) = crate::projects::inspect_project(root)?;
         if canonical != root || info.id != project_id {
             return Err("The task belongs to another project.".into());
@@ -518,7 +538,13 @@ impl Board {
                     return Err("The production route already uses a different source. No references were changed.".into());
                 }
             }
-            catalog.adopt_planner_source(root, card_id, &source, !frozen)
+            let (catalog, added) = catalog.adopt_planner_source(root, card_id, &source, !frozen, select)?;
+            Ok(PreparedCharacter {
+                catalog,
+                added,
+                route_revision: route.revision,
+                completed: route.completed,
+            })
         }).map(|(_, prepared)| prepared)
     }
 
@@ -1066,12 +1092,15 @@ mod tests {
             Board::prepare_character(
                 root,
                 &project.info.id,
-                task_id,
-                current.revision(),
-                card,
-                &concept,
-                v,
-                digest,
+                CharacterPreparation {
+                    task_id,
+                    board_revision: current.revision(),
+                    card_id: card,
+                    concept_id: &concept,
+                    concept_revision: v,
+                    source_digest: digest,
+                },
+                true,
             )
         };
         assert!(
@@ -1084,12 +1113,15 @@ mod tests {
             Board::prepare_character(
                 &other.root,
                 &project.info.id,
-                task_id,
-                pinned.revision(),
-                &wanted,
-                &concept,
-                v,
-                &a
+                CharacterPreparation {
+                    task_id,
+                    board_revision: pinned.revision(),
+                    card_id: &wanted,
+                    concept_id: &concept,
+                    concept_revision: v,
+                    source_digest: &a,
+                },
+                true
             )
             .is_err()
         );
@@ -1112,8 +1144,10 @@ mod tests {
         assert!(run(&ready, &wanted, &a).is_err());
         assert_eq!(Catalog::open(root).unwrap(), catalog);
         std::fs::write(&source_path, &original).unwrap();
-        let (prepared, added) = run(&ready, &wanted, &a).unwrap();
-        assert!(added);
+        let prepared = run(&ready, &wanted, &a).unwrap();
+        assert!(prepared.added);
+        assert_eq!(prepared.completed, 0);
+        let prepared = prepared.catalog;
         assert_eq!(prepared.active.as_deref(), Some(wanted.as_str()));
         assert_eq!(prepared.get(&decoy), catalog.get(&decoy));
         let sources = &prepared.get(&wanted).unwrap().references;
@@ -1133,7 +1167,13 @@ mod tests {
             .unwrap()
             .advance(&target_path, &[a.clone()])
             .unwrap();
-        assert_eq!(run(&ready, &wanted, &a).unwrap(), (prepared.clone(), false));
+        let replay = run(&ready, &wanted, &a).unwrap();
+        assert_eq!(replay.catalog, prepared);
+        assert!(!replay.added);
+        assert_eq!(
+            (replay.route_revision, replay.completed),
+            (route.revision, 1)
+        );
         let switched = ready
             .update_source(root, ready.revision(), task_id, &concept, Some((&b, v)))
             .unwrap();

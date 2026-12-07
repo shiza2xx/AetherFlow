@@ -190,6 +190,25 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "task_prepare_character",
+            "Prepare the saved production route of the task's already-linked character using its exact pinned Gallery source. Attach only that verified reference if needed. Does not select a card in the app, create a character, advance a stage, edit Review, or start generation.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},"characterId":{"type":"string"},
+                    "conceptId":{"type":"string"},"imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
+                &[
+                    "projectId",
+                    "id",
+                    "characterId",
+                    "conceptId",
+                    "imageSha256",
+                    "conceptRevision",
+                    "expectedRevision",
+                ],
+            ),
+        ),
+        tool(
             "plan_create",
             "Create a native plan. Supply an idempotency key before retrying.",
             false,
@@ -474,6 +493,14 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "task_prepare_character" {
+            return self.prepare_character(args).map_err(|error| {
+                // Storage errors may include a manifest's path. Expose only its
+                // project-relative location, not the machine's directory.
+                let root = self.root.to_string_lossy();
+                error.replace(root.as_ref(), "<project>")
+            });
+        }
         // Re-check the marker on every call; never route a stale connection to
         // a different project that later appeared at the same path.
         let (real, info) = projects::inspect_project(&self.root)?;
@@ -800,6 +827,55 @@ impl Scope {
             }
             _ => Err("Tool unavailable in this native project endpoint.".into()),
         }
+    }
+
+    fn prepare_character(&self, args: &Map<String, J>) -> R<J> {
+        if required(args, "projectId")? != self.id {
+            return Err("The requested project does not match this session.".into());
+        }
+        let (real, info) = projects::inspect_project(&self.root)?;
+        if real != self.root || info.id != self.id {
+            return Err("The MCP project has changed. Reconnect.".into());
+        }
+        let board = plan::Board::load(&self.root)?;
+        Self::revision(&board, args)?;
+        let task = required(args, "id")?;
+        let task_id = self.task_id(&board, task)?;
+        let character = required(args, "characterId")?;
+        let concept = required(args, "conceptId")?;
+        let source = required(args, "imageSha256")?;
+        if source.len() != 64
+            || !source
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("Provide the exact pinned source SHA-256.".into());
+        }
+        let concept_revision = int_arg(args, "conceptRevision")?
+            .filter(|rev| *rev > 0)
+            .ok_or("conceptRevision must be a positive integer.")?;
+        let prepared = plan::Board::prepare_character(
+            &self.root,
+            &self.id,
+            plan::CharacterPreparation {
+                task_id,
+                board_revision: board.revision(),
+                card_id: character,
+                concept_id: concept,
+                concept_revision,
+                source_digest: source,
+            },
+            false,
+        )?;
+        let stage = crate::production::STEPS
+            .get(prepared.completed)
+            .map(|(key, label, _)| json!({"key":key, "label":label}));
+        Ok(json!({
+            "projectId":self.id,"taskId":task,"characterId":character,
+            "conceptId":concept,"imageSha256":source,"referenceAdded":prepared.added,
+            "boardRevision":board.revision(),"routeRevision":prepared.route_revision,
+            "completed":prepared.completed,"stage":stage
+        }))
     }
 
     fn unity_draft(&self, name: &str, args: &Map<String, J>) -> R<J> {

@@ -86,8 +86,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   one exact reference and opens Source artwork without accepting it. The
   card's creation receipt makes retries recover that exact card if saving
   the Planner link was interrupted. Existing same-name cards are not used.
-  Neither operation launches an agent or implements the legacy
-  `plan_start` MCP endpoint.
+  Native `task_prepare_character` is the attach-only counterpart for an
+  existing linked card. It requires `projectId`, scoped task `id`,
+  `expectedRevision`, `characterId`, `conceptId`, `conceptRevision`, and
+  the exact pinned `imageSha256`. It returns `referenceAdded`, board and
+  saved route revisions, completed stage count and the next saved stage
+  (null when finished). It never changes active selection, the task,
+  Review, or route progress. Neither path launches an agent or implements
+  the legacy `plan_start` MCP endpoint.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -470,7 +476,8 @@ count as ports of old tool names.
 | `asset_job_delete` | Not yet |
 | `asset_job_restore` | Not yet |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial user workflow via the task inspector; native `task_link_character` and `task_link_concept` only store task links. The legacy tool is not registered. |
+| `plan_start` | Partial user workflow via the task inspector and the separate native `task_prepare_character` for existing cards; the legacy tool is not registered. |
+| `task_prepare_character` | Scoped native reference handoff to an existing linked character, with saved stage receipt and no UI selection or route transition. |
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

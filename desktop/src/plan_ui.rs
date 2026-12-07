@@ -1424,12 +1424,15 @@ impl Studio {
             Board::prepare_character(
                 &root,
                 &project_id,
-                task,
-                revision,
-                &card,
-                &concept,
-                version,
-                &digest,
+                crate::plan::CharacterPreparation {
+                    task_id: task,
+                    board_revision: revision,
+                    card_id: &card,
+                    concept_id: &concept,
+                    concept_revision: version,
+                    source_digest: &digest,
+                },
+                true,
             )
         });
         cx.spawn(async move |entity, cx| {
@@ -1441,8 +1444,9 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((catalog, added)) => {
-                        s.catalog = catalog;
+                    Ok(prepared) => {
+                        let added = prepared.added;
+                        s.catalog = prepared.catalog;
                         s.planner.note = None;
                         s.activate_character(&chosen, cx);
                         if s.page == Page::Characters

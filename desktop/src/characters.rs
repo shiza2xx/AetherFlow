@@ -400,7 +400,7 @@ impl Catalog {
                 return Err("A character was already created for this task with different inputs. Link that card explicitly; no new card was created.".into());
             }
             let id = card.id.clone();
-            let (catalog, _) = self.adopt_planner_source(root, &id, source, false)?;
+            let (catalog, _) = self.adopt_planner_source(root, &id, source, false, true)?;
             return Ok((catalog, id, false));
         }
         let bytes = verified_gallery_bytes(root, source)?;
@@ -464,14 +464,15 @@ impl Catalog {
         Ok((next, id, true))
     }
 
-    /// One manifest commit adopts the exact verified original and selects the
-    /// requested card. Does not touch its model slots or production route.
+    /// One manifest commit adopts the exact verified original. A GUI handoff
+    /// also selects the card; an MCP handoff leaves selection alone.
     pub(crate) fn adopt_planner_source(
         &self,
         root: &Path,
         id: &str,
         source: &crate::gallery::AssetReference,
         allow_new: bool,
+        select: bool,
     ) -> Result<(Self, bool), String> {
         let _lock = self.lock(root)?;
         let mut next = self.clone();
@@ -546,7 +547,9 @@ impl Catalog {
             card.references.push(reference);
             added = true;
         }
-        next.active = Some(id.to_owned());
+        if select {
+            next.active = Some(id.to_owned());
+        }
         if next != *self {
             next.write(root)?;
         }
