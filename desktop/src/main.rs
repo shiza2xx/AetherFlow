@@ -133,6 +133,7 @@ enum PathAction {
     ProductionTextureEvidence,
     ProductionWeightsEvidence,
     ProductionFinalExport,
+    ProductionFinalFbx,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -872,6 +873,7 @@ impl Studio {
             PathAction::ProductionTextureEvidence => "Choose texture evidence destination folder",
             PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::ProductionFinalExport => "Choose final package destination folder",
+            PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -915,7 +917,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1118,6 +1120,7 @@ impl Studio {
             PathAction::ProductionTextureEvidence => self.production_texture_path(None, path, cx),
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
+            PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),

@@ -49,6 +49,7 @@ enum Job {
     PrepareFinal,
     PreviewFinal,
     ExportFinal(PathBuf),
+    ExportFinalFbx(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
@@ -233,6 +234,8 @@ impl Studio {
                 },
                 Job::ExportFinal(path) => initial.export_final(&root,&path).map(|p|
                     Output::State(initial,format!("Final GLB, editable BLEND and audit saved: {}",p.display()))),
+                Job::ExportFinalFbx(path) => initial.export_final_fbx(&root,&path).map(|p|
+                    Output::State(initial,format!("Verified FBX and PBR map reference saved: {}",p.display()))),
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -494,6 +497,10 @@ impl Studio {
     pub fn production_final_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::ExportFinal(path), cx);
     }
+    pub fn production_final_fbx(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.production_job(Job::ExportFinalFbx(path), cx);
+    }
+
     fn production_picker(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
@@ -1597,11 +1604,25 @@ impl Studio {
                     cx,
                     |s, cx| s.show_path(PathAction::ProductionFinalExport, cx),
                 )
+            }))
+            .children((ui.route.completed == 16 && c.checked_clips == 0).then(|| {
+                button(
+                    "export-final-fbx",
+                    "Export bind-pose FBX",
+                    false,
+                    cx,
+                    |s, cx| s.show_path(PathAction::ProductionFinalFbx, cx),
+                )
             }));
         view = view.child(panel().p_3().gap_2()
             .child(title(if ui.route.completed == 16 { "Final approved" } else { "Independently verified candidate" }))
             .child(small(format!("{} triangles · {} bones · {} clips · {} sampled frames",c.triangles,c.bones,c.checked_clips,c.sampled_frames)))
             .child(small("Includes a separately reopened, byte-identical editable BLEND. The in-app preview shows the bind mesh, not motion."))
+            .children((ui.route.completed==16).then(|| small(if c.checked_clips==0 {
+                "Optional FBX: rest geometry, skin and embedded base maps. Extra PBR maps are provided separately; Unity is not run."
+            } else {
+                "This approved character has clips. Use GLB; bind-pose FBX will not silently omit animation."
+            })))
             .child(row));
         if ui.final_view
             && let Some(surface) = &ui.preview

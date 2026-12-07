@@ -15,6 +15,7 @@ pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
 mod assembly;
 mod final_export;
+mod final_fbx;
 mod polish;
 mod rig;
 mod weights;

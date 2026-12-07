@@ -91,8 +91,17 @@ artifacts and evidence survive backup; reopening an earlier stage invalidates
 approval, not historical bytes. The weight exporter pins a reviewed glTF
 module hash (native QA: Blender 5.3.1 RC); it fails closed on other unreviewed
 builds. This is format and Blender validation, not a Unity editor test.
-Final FBX/OBJ, playback in the native viewer and legacy Blender write MCPs
-are not available here.
+After Stage 16 approval, **Export bind-pose FBX** offers a separate
+unanimated interchange package without changing the existing GLB delivery.
+The exact weight master is preflighted and copied, then Blender independently
+reopens the FBX. The verifier checks world-space geometry, winding, per-corner
+UVs/normals/material assignments/skin weights, the armature hierarchy and
+its rest transforms, and base-color/normal image content. The package also
+includes a JSON material reference and exact embedded GLB PBR map bytes for
+manual use, since FBX nodes are not a full PBR interchange. A currently
+approved revision with clips is refused rather than silently dropping them.
+The package includes SHA-256 evidence; Unity import was not tested.
+Final OBJ and legacy Blender write MCPs remain unported.
 
 ## Native asset batch intake
 
@@ -153,9 +162,9 @@ This is not a combined BLEND/FBX or an import test in Unity.
 The layout work does not yet include mouse gizmos or material/geometry
 production tools from Electron.
 
-## Native read-only BLEND / FBX Workbench
+## Native read-only 3D Workbench
 
-**3D Workbench → Open BLEND / FBX** inspects an explicit source in a
+**3D Workbench → Open model** inspects an explicit source in a
 background Blender 5.3 job. The original and Current/Candidate review slots
 are never written. The Workbench hashes a disposable copy, checks closed
 BLEND dependencies from file blocks before opening it, and clears driver
@@ -213,7 +222,7 @@ is exported. The original source and unrelated notes are not copied.
 The export validates its files before publishing and refuses stale
 notes. It does not send anything to a third party.
 
-A separate **Open BLEND / FBX / GLB** route plays a self-contained
+A separate **Open model → GLB** route plays a self-contained
 animated GLB with one scene, one skin, and one clip. It supports STEP
 and LINEAR translation, rotation, and scale channels, with four
 weights per vertex and no morph targets. Play/Pause, ±0.25 s, Reset,
