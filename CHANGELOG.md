@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added local Planner task packets scoped to a verified Workbench source and pose, with just that task's live notes, three PNGs, HTML and checksums. No model or external session is included.
+
 - Added explicit Workbench mark handoff to existing Planner tasks, with source and pose identity, saved notes, and visible stale links after deletion. Does not copy or modify the model.
 
 - Added scoped `task_prepare_character` MCP handoff for an existing linked card. It verifies and reuses the pinned Gallery original and returns the saved stage without changing active selection, Review, or production progress.

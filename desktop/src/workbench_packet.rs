@@ -40,6 +40,54 @@ pub struct Source {
     pub driver_lists_disabled: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskScope {
+    pub project_id: String,
+    pub task_id: crate::plan::Id,
+    pub board_revision: u64,
+    pub task_name: String,
+    pub target: Target,
+}
+
+impl TaskScope {
+    fn board(&self, root: &Path) -> R<crate::plan::Board> {
+        let (canonical, info) = projects::inspect_project(root)?;
+        if canonical != root || info.id != self.project_id {
+            return Err("The repair packet belongs to another project.".into());
+        }
+        let board = crate::plan::Board::load(root)?;
+        if board.revision() != self.board_revision {
+            return Err("The plan changed. Prepare the task packet again.".into());
+        }
+        Ok(board)
+    }
+
+    fn current_marks(&self, root: &Path, board: &crate::plan::Board) -> R<Vec<Mark>> {
+        use crate::plan::Status;
+        let task = board
+            .task(self.task_id)
+            .ok_or("The task no longer exists.")?;
+        if task.archived || matches!(task.status, Status::Done | Status::Cancelled) {
+            return Err("Choose an active task for the repair packet.".into());
+        }
+        if task.name != self.task_name {
+            return Err("The selected task changed. Prepare the task packet again.".into());
+        }
+        let book = Book::load(root)?;
+        let mut marks = Vec::new();
+        for e in task.workbench.iter().filter(|e| e.target == self.target) {
+            let mark = book.matching(&self.target).find(|m| m.id == e.mark_id && m.text == e.text)
+                .ok_or("A linked mark for this exact pose is stale. Review the task marks before exporting.")?;
+            marks.push(mark.clone());
+        }
+        if marks.is_empty() {
+            return Err("The selected task has no marks for this exact model and pose.".into());
+        }
+        Ok(marks)
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Placement {
@@ -99,7 +147,7 @@ fn label(shape: &str) -> bool {
     !shape.is_empty() && shape.chars().count() <= 180 && !shape.chars().any(char::is_control)
 }
 
-fn html(source: &Source, marks: &[Mark], pictures: &[Picture]) -> String {
+fn html(source: &Source, marks: &[Mark], pictures: &[Picture], task: Option<&TaskScope>) -> String {
     use std::fmt::Write as _;
     let mut page = String::new();
     let pose = match (&source.clip, source.target.frame) {
@@ -116,6 +164,17 @@ fn html(source: &Source, marks: &[Mark], pictures: &[Picture]) -> String {
         if marks.len() == 1 { "mark" } else { "marks" },
         source.target.source
     );
+    if let Some(task) = task {
+        let _ = write!(
+            page,
+            "<p><strong>Planner task #{}:</strong> {} · Project <code>{}</code> · Plan revision {}</p><p><strong>Geometry SHA-256:</strong> <code>{}</code></p><p>Local repair handoff only. Nothing has been sent to an agent or another service.</p>",
+            task.task_id,
+            escape(&task.task_name),
+            escape(&task.project_id),
+            task.board_revision,
+            source.target.geometry
+        );
+    }
     if source.driver_lists_disabled > 0 {
         page.push_str("<p>Blender drivers are disabled in this preview; driver-based correctives are not evaluated.</p>");
     }
@@ -293,6 +352,44 @@ pub fn export(
     scene: &Scene,
     marks: Vec<Mark>,
 ) -> R<PathBuf> {
+    export_verified(root, to, source, scene, marks, None, || Ok(()))
+}
+
+pub(crate) fn export_task(
+    root: &Path,
+    to: &Path,
+    source: Source,
+    scene: &Scene,
+    task: TaskScope,
+) -> R<PathBuf> {
+    export_task_checked(root, to, source, scene, task, || Ok(()))
+}
+
+fn export_task_checked(
+    root: &Path,
+    to: &Path,
+    source: Source,
+    scene: &Scene,
+    task: TaskScope,
+    before_publish: impl FnOnce() -> R<()>,
+) -> R<PathBuf> {
+    if source.target != task.target {
+        return Err("Open the exact model and pose before exporting this task.".into());
+    }
+    let board = task.board(root)?;
+    let marks = task.current_marks(root, &board)?;
+    export_verified(root, to, source, scene, marks, Some(&task), before_publish)
+}
+
+fn export_verified(
+    root: &Path,
+    to: &Path,
+    source: Source,
+    scene: &Scene,
+    marks: Vec<Mark>,
+    task: Option<&TaskScope>,
+    before_publish: impl FnOnce() -> R<()>,
+) -> R<PathBuf> {
     let to = projects::directory(to)?;
     if to.starts_with(projects::directory(root)?) || projects::reserved_storage(&to) {
         return Err("Choose a folder outside the source project and its backups.".into());
@@ -312,7 +409,7 @@ pub fn export(
     {
         return Err("The notes do not match the exact displayed source and pose.".into());
     }
-    let check = || -> R<()> {
+    let check_generic = || -> R<()> {
         if Book::load(root)?.matching(&source.target).ne(marks.iter()) {
             return Err(
                 "These Workbench notes changed. Reopen the source before exporting.".into(),
@@ -320,7 +417,9 @@ pub fn export(
         }
         Ok(())
     };
-    check()?;
+    if task.is_none() {
+        check_generic()?;
+    }
     let staged = tempfile::Builder::new()
         .prefix(".Workbench-Review-")
         .tempdir_in(&to)
@@ -351,26 +450,50 @@ pub fn export(
             visible_marks,
         });
     }
-    let html = html(&source, &marks, &pictures);
+    let html = html(&source, &marks, &pictures, task);
     let html_hash = write_checked(staged.path(), "review.html", html.as_bytes())?;
     let notes: Vec<_> = marks
         .iter()
         .enumerate()
         .map(|(i, m)| serde_json::json!({"number":i+1,"id":m.id,"note":m.text,"anchor":m.anchor}))
         .collect();
-    let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+    let mut manifest = serde_json::json!({
         "format":1, "kind":"aetherflow-workbench-review", "source":source,
         "reviewHtml":{"file":"review.html","sha256":html_hash},
         "notes":notes,"views":pictures,
-    }))
-    .map_err(err)?;
-    write_checked(staged.path(), "review.json", &manifest)?;
-    let _lock = projects::lease(root, workbench_marks::LOCK)?;
-    check()?;
-    if projects::directory(&to)? != to {
-        return Err("Destination changed before publishing the review.".into());
+    });
+    if let Some(task) = task {
+        manifest["kind"] = serde_json::json!("aetherflow-workbench-task");
+        manifest["task"] = serde_json::to_value(task).map_err(err)?;
+        manifest["originalIncluded"] = false.into();
+        manifest["sent"] = false.into();
     }
-    publish_package(staged, &to)
+    let manifest = serde_json::to_vec_pretty(&manifest).map_err(err)?;
+    write_checked(staged.path(), "review.json", &manifest)?;
+    before_publish()?;
+    let _lock = projects::lease(root, workbench_marks::LOCK)?;
+    let publish = || {
+        if projects::directory(&to)? != to || projects::reserved_storage(&to) {
+            return Err("Destination changed before publishing the review.".into());
+        }
+        publish_package(staged, &to)
+    };
+    if let Some(task) = task {
+        let board = task.board(root)?;
+        // Same lock order as attaching a mark: mark book, then plan. The
+        // read-only board callback holds its lease through publication.
+        board
+            .update(root, |checked| {
+                if task.current_marks(root, checked)? != marks {
+                    return Err("The selected task marks changed during export.".into());
+                }
+                publish()
+            })
+            .map(|(_, path)| path)
+    } else {
+        check_generic()?;
+        publish()
+    }
 }
 
 #[cfg(test)]
@@ -520,5 +643,163 @@ mod tests {
         marks.remove(&project, &target, selected[0].id).unwrap();
         assert!(export(&project, &target_folder, source(), &scene, selected).is_err());
         assert_eq!(fs::read_dir(&target_folder).unwrap().count(), count);
+    }
+    #[test]
+    fn exact_task_subset_exports_and_rechecks_at_publication() {
+        use crate::plan::{Board, Task, WorkbenchEvidence};
+        let dirs = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(dirs.path().join("projects"));
+        let project = lib.create("North").unwrap();
+        let other = lib.create("South").unwrap();
+        let root = &project.root;
+        let to = dirs.path().join("out");
+        fs::create_dir(&to).unwrap();
+        let scene = test_scene();
+
+        let anchor = raster::pick(
+            &scene,
+            View {
+                yaw: 0.,
+                pitch: 0.,
+                zoom: 1.,
+                pan: Vec2::ZERO,
+                look: Look::Material,
+                frame: None,
+            },
+            WIDTH,
+            HEIGHT,
+            Vec2::new(420., 480.),
+        )
+        .unwrap();
+        let target = Target {
+            source: "a".repeat(64),
+            geometry: geometry_digest(&scene),
+            frame: Some((0, 40)),
+        };
+        let build_source = |target: Target| Source {
+            name: "R16.blend".into(),
+            format: "blend".into(),
+            target,
+            preview_sha256: sha(&scene.bytes),
+            clip: Some("Pose".into()),
+            driver_lists_disabled: 1,
+        };
+        let book = Book::load(root)
+            .unwrap()
+            .add(root, target.clone(), anchor, "Selected sleeve")
+            .unwrap()
+            .add(root, target.clone(), anchor, "Unrelated same-pose cuff")
+            .unwrap();
+        let linked = |mark: &Mark| WorkbenchEvidence {
+            mark_id: mark.id,
+            text: mark.text.clone(),
+            source_name: "R16.blend".into(),
+            clip: Some("Pose".into()),
+            target: target.clone(),
+        };
+        let (board, a) = Board::default()
+            .update(root, |b| {
+                let mut ids = vec![];
+                for mark in book.matching(&target) {
+                    let id = b.new_id()?;
+                    b.tasks.push(Task {
+                        id,
+                        name: "Same <name>".into(),
+                        workbench: vec![linked(mark)],
+                        ..Task::default()
+                    });
+                    ids.push(id);
+                }
+                Ok(ids[0])
+            })
+            .unwrap();
+        let request = TaskScope {
+            project_id: project.info.id.clone(),
+            task_id: a,
+            board_revision: board.revision(),
+            task_name: "Same <name>".into(),
+            target: target.clone(),
+        };
+        let run = |root, to, target, request| {
+            export_task(root, to, build_source(target), &scene, request)
+        };
+        assert!(run(&other.root, &to, target.clone(), request.clone()).is_err());
+        assert!(run(root, root, target.clone(), request.clone()).is_err());
+        assert!(
+            run(
+                root,
+                &to,
+                Target {
+                    frame: Some((0, 41)),
+                    ..target.clone()
+                },
+                request.clone()
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        let scoped = run(root, &to, target.clone(), request.clone()).unwrap();
+        let read = |folder: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(folder.join("review.json")).unwrap()).unwrap()
+        };
+        let output = read(&scoped);
+        assert_eq!(output["task"]["taskId"], a);
+        assert_eq!(output["task"]["projectId"], project.info.id);
+        assert_eq!(output["sent"], false);
+        assert_eq!(output["originalIncluded"], false);
+        assert_eq!(output["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(output["notes"][0]["note"], "Selected sleeve");
+        assert_eq!(
+            output["views"][0]["visibleMarks"].as_array().unwrap().len(),
+            1
+        );
+        let html = fs::read_to_string(scoped.join("review.html")).unwrap();
+        assert!(
+            html.contains("Same &lt;name&gt;") && html.contains("Blender drivers are disabled")
+        );
+        assert!(!html.contains("Unrelated same-pose cuff"));
+        let generic = export(
+            root,
+            &to,
+            build_source(target.clone()),
+            &scene,
+            book.matching(&target).cloned().collect(),
+        )
+        .unwrap();
+        assert_eq!(read(&generic)["notes"].as_array().unwrap().len(), 2);
+
+        let err = export_task_checked(
+            root,
+            &to,
+            build_source(target.clone()),
+            &scene,
+            request.clone(),
+            || {
+                board.update(root, |b| {
+                    b.task_mut(a)?.progress = 12;
+                    Ok(())
+                })?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("plan changed"), "{err}");
+        let mut revised = request;
+        revised.board_revision = Board::load(root).unwrap().revision();
+        let err = export_task_checked(
+            root,
+            &to,
+            build_source(target.clone()),
+            &scene,
+            revised.clone(),
+            || {
+                book.remove(root, &target, book.matching(&target).next().unwrap().id)?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("stale"), "{err}");
+        assert!(run(root, &to, target, revised).is_err());
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 2);
     }
 }

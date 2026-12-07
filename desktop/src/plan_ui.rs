@@ -1832,6 +1832,34 @@ impl Studio {
                 ));
             }
         }
+        if draft.is_none()
+            && !task.workbench.is_empty()
+            && !task.archived
+            && !matches!(task.status, Status::Done | Status::Cancelled)
+        {
+            if let (Some(project), Some(target)) = (&self.project, self.workbench_packet_target())
+                && task.workbench.iter().any(|e| e.target == target)
+            {
+                let request = crate::workbench_packet::TaskScope {
+                    project_id: project.info.id.clone(),
+                    task_id: id,
+                    board_revision: board.revision(),
+                    task_name: task.name.clone(),
+                    target,
+                };
+                panel = panel.child(button(
+                    "prepare-task-packet",
+                    "Prepare task packet…",
+                    true,
+                    cx,
+                    move |s, cx| s.prepare_workbench_task_packet(request.clone(), cx),
+                ));
+            } else {
+                panel = panel.child(small(
+                    "Open the exact model and pose in 3D Workbench to prepare this task packet.",
+                ));
+            }
+        }
         for mark in &task.workbench {
             let mark_id = mark.mark_id;
             let state = match self.planner.mark_book.as_ref() {

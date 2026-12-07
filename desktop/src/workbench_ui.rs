@@ -42,6 +42,7 @@ pub struct WorkbenchUi {
     pending: Option<raster::Anchor>,
     focused_pin: Option<u64>,
     selected_marks: BTreeSet<u64>,
+    packet_task: Option<crate::workbench_packet::TaskScope>,
     motion: Option<Motion>,
     parked_preview: Option<Entity<ModelSurface>>,
 }
@@ -238,6 +239,7 @@ impl Studio {
         ui.marking = false;
         ui.focused_pin = None;
         ui.selected_marks.clear();
+        ui.packet_task = None;
         ui.marks_issue = None;
         ui.book = None;
         if let Some(root) = ui.marks_root.as_ref() {
@@ -429,15 +431,61 @@ impl Studio {
         self.begin_workbench_task_link(project.info.id.clone(), marks, cx);
     }
 
-    fn choose_workbench_packet_destination(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn workbench_packet_target(&self) -> Option<Target> {
+        let ui = &self.workbench_ui;
+        (self.catalog_root.is_some() && self.catalog_root == ui.marks_root && ui.motion.is_none())
+            .then(|| ui.target())
+            .flatten()
+    }
+
+    pub(crate) fn prepare_workbench_task_packet(
+        &mut self,
+        task: crate::workbench_packet::TaskScope,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workbench_packet_target().as_ref() != Some(&task.target)
+            || self
+                .project
+                .as_ref()
+                .is_none_or(|p| p.info.id != task.project_id)
+        {
+            return;
+        }
+        self.navigate(Page::Workbench, cx);
+        if self.page == Page::Workbench {
+            self.workbench_ui.packet_task = Some(task);
+            self.workbench_ui.details = Details::Marks;
+            self.status = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_workbench_packet_task(&mut self) {
+        self.workbench_ui.packet_task = None;
+    }
+
+    fn choose_workbench_packet_destination(&mut self, task_only: bool, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let task = task_only
+            .then(|| self.workbench_ui.packet_task.clone())
+            .flatten();
+        if task_only && task.is_none() {
             return;
         }
         let result = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose a folder for the Workbench review".into()),
+            prompt: Some(
+                if task_only {
+                    "Choose a folder for the task packet"
+                } else {
+                    "Choose a folder for the Workbench review"
+                }
+                .into(),
+            ),
         });
         let origin = self.catalog_root.clone();
         let target = self.workbench_ui.target();
@@ -449,22 +497,35 @@ impl Studio {
                     || s.chat.busy()
                     || s.catalog_root != origin
                     || s.workbench_ui.target() != target
+                    || (task_only && s.workbench_ui.packet_task != task)
                 {
                     return;
                 }
                 match result {
                     Ok(Ok(Some(mut p))) if p.len() == 1 => {
-                        s.export_workbench_packet(p.remove(0), cx)
+                        s.export_workbench_packet(p.remove(0), task_only, cx)
                     }
                     Ok(Ok(_)) => (),
-                    _ => s.show_path(PathAction::WorkbenchReviewExport, cx),
+                    _ => s.show_path(
+                        if task_only {
+                            PathAction::WorkbenchTaskExport
+                        } else {
+                            PathAction::WorkbenchReviewExport
+                        },
+                        cx,
+                    ),
                 }
             });
         })
         .detach();
     }
 
-    pub fn export_workbench_packet(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
+    pub fn export_workbench_packet(
+        &mut self,
+        destination: PathBuf,
+        task_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
             return;
         }
@@ -481,8 +542,16 @@ impl Studio {
         if self.catalog_root.as_ref() != Some(root) {
             return;
         }
-        let marks: Vec<_> = book.matching(&target).cloned().collect();
-        if marks.is_empty() {
+        let task = task_only.then(|| ui.packet_task.clone()).flatten();
+        if task_only && task.as_ref().is_none_or(|task| task.target != target) {
+            return;
+        }
+        let marks = if task_only {
+            vec![]
+        } else {
+            book.matching(&target).cloned().collect()
+        };
+        if !task_only && marks.is_empty() {
             return;
         }
         let scene = surface.read(cx).snapshot();
@@ -501,10 +570,15 @@ impl Studio {
         let origin = root.clone();
         self.entry = None;
         self.import_busy = true;
-        self.status = Some("Rendering and verifying three views for the review package…".into());
+        self.status = Some("Rendering and verifying three views…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            crate::workbench_packet::export(&root, &destination, source, &scene, marks)
+            match task {
+                Some(task) => {
+                    crate::workbench_packet::export_task(&root, &destination, source, &scene, task)
+                }
+                None => crate::workbench_packet::export(&root, &destination, source, &scene, marks),
+            }
         });
         cx.spawn(async move |e, cx| {
             let result = task.await;
@@ -515,10 +589,20 @@ impl Studio {
                     return;
                 }
                 s.status = Some(match result {
-                    Ok(path) => format!(
-                        "Review package exported: {}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ),
+                    Ok(path) => {
+                        if task_only {
+                            s.clear_workbench_packet_task();
+                        }
+                        format!(
+                            "{} exported: {}",
+                            if task_only {
+                                "Task packet"
+                            } else {
+                                "Review package"
+                            },
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        )
+                    }
                     Err(e) => e,
                 });
                 cx.notify();
@@ -1135,6 +1219,23 @@ impl Studio {
                 if let Some(issue) = &ui.marks_issue {
                     rows = rows.child(small(issue.clone()));
                 }
+                if let Some(task) = &ui.packet_task {
+                    rows = rows.child(panel().p_2().gap_1()
+                        .child(title(format!("Task #{}", task.task_id)))
+                        .child(small(task.task_name.clone()))
+                        .child(small("Only marks linked to this task and pose. No model is included or sent."))
+                        .children((!self.import_busy && !self.chat.busy()).then(|| {
+                            div().flex().flex_wrap().gap_1()
+                                .child(button("export-task-packet", "Export task packet", true, cx,
+                                    |s, cx| s.choose_workbench_packet_destination(true, cx)))
+                                .child(button("export-task-path", "Task folder path", false, cx,
+                                    |s, cx| s.show_path(PathAction::WorkbenchTaskExport, cx)))
+                                .child(button("cancel-task-packet", "Cancel", false, cx, |s, cx| {
+                                    s.clear_workbench_packet_task();
+                                    cx.notify();
+                                }))
+                        })));
+                }
                 if !marks.is_empty() && !self.import_busy && !self.chat.busy() {
                     rows = rows.child(
                         div()
@@ -1147,7 +1248,7 @@ impl Studio {
                                 true,
                                 cx,
                                 |s, cx| {
-                                    s.choose_workbench_packet_destination(cx);
+                                    s.choose_workbench_packet_destination(false, cx);
                                 },
                             ))
                             .child(button(

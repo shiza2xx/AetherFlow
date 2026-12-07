@@ -333,6 +333,14 @@ is exported. The original source and unrelated notes are not copied.
 The export validates its files before publishing and refuses stale
 notes. It does not send anything to a third party.
 
+With the matching source and pose open, use **Planner → Prepare task
+packet… → Export task packet** to export only the live marks of one
+selected task. The packet identifies the project, task ID, plan revision,
+source, geometry, and pose; it contains the three marked PNGs, local HTML
+and JSON checksums, but not the original model. It refuses to publish
+if selected marks or the confirmed plan change during rendering. Generic
+**Export review** still captures all marks for the current pose.
+
 A separate **Open model → GLB** route plays a self-contained
 animated GLB with one scene, one skin, and one clip. It supports STEP
 and LINEAR translation, rotation, and scale channels, with four

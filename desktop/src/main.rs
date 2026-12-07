@@ -135,6 +135,7 @@ enum PathAction {
     WorkbenchFrame(usize),
     WorkbenchMark,
     WorkbenchReviewExport,
+    WorkbenchTaskExport,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -893,6 +894,7 @@ impl Studio {
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
+            PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -956,7 +958,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1204,7 +1206,8 @@ impl Studio {
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
-            PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, cx),
+            PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, false, cx),
+            PathAction::WorkbenchTaskExport => self.export_workbench_packet(path, true, cx),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle
@@ -1248,6 +1251,9 @@ impl Studio {
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
+        }
+        if self.page == Page::Workbench && page != Page::Workbench {
+            self.clear_workbench_packet_task();
         }
         if self.page == Page::Tasks && page != Page::Tasks {
             self.clear_workbench_task_draft();
