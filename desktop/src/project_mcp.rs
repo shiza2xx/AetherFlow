@@ -141,6 +141,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_rig_handoff_verify",
+            "Verify the registered local Rig handoff receipt and FBX for one native character. Use guided_workflow_get for revision and receipt SHA-256. No provider, export folder or rig-quality checks; read only.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "characterId",
+                    "expectedRevision",
+                    "expectedReceiptSha256",
+                ],
+            ),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -525,6 +541,18 @@ impl Scope {
                 error.replace(root.as_ref(), "<project>")
             });
         }
+        if name == "guided_rig_handoff_verify" {
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            return crate::production::verify_saved_handoff(
+                &self.root,
+                &self.id,
+                required(args, "characterId")?,
+                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
+                required(args, "expectedReceiptSha256")?,
+            );
+        }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -638,6 +666,12 @@ impl Scope {
                            "approved":route.completed>14,"deformationQualityVerified":false})),
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
+                });
+                // Available even after the last stage, where 'next' is null.
+                out["savedRigHandoff"] = route.rig_handoff_receipt().map_or(J::Null, |r| {
+                    json!({
+                        "receiptSha256":r.sha256, "byteVerification":"notChecked",
+                    })
                 });
                 out["finalCandidate"] = json!(route.final_candidate().map(|c| json!({
                     "glbSha256":c.glb.sha256,"auditSha256":c.report.sha256,"triangles":c.triangles,
@@ -1644,6 +1678,8 @@ mod tests {
         assert!(names.contains(&"review_get_manifest"));
         assert!(!names.contains(&"artifact_list_versions"));
         assert!(!names.contains(&"artifact_get_manifest"));
+        assert!(names.contains(&"guided_rig_handoff_verify"));
+        assert!(!names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));

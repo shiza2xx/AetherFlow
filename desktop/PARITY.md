@@ -79,6 +79,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   parse/geometry check, paths, or provenance. Both calls ignore the active
   project/card and never change selections or write files. The query requires
   a connection bound to the explicitly named project.
+- **Verify a saved Rig handoff:** use `guided_workflow_get(id)` for the
+  current route `revision` and recorded `savedRigHandoff.receiptSha256`. Call
+  `guided_rig_handoff_verify(projectId, characterId, expectedRevision,
+  expectedReceiptSha256)` for that exact active receipt. It streams the
+  checksums of the managed recipe and mesh-only FBX and confirms that the
+  recipe matches the route's saved fit and partition. It does not open an
+  output directory, submit anything, analyze the FBX, or check a returned
+  rig. The receipt is still discoverable after the last stage; it is not
+  usable after a new revision or a source-reference change. Reopening an
+  earlier stage does not make an older on-disk receipt active again.
 - **Unity MCP evidence:** place inputs in that project's
   `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
   report evidence is copied to managed media and backed up. For an external
@@ -486,7 +496,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 33
+count as ports of old tool names. The native project endpoint lists 34
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -573,7 +583,7 @@ Review endpoint is not included in that count.
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |
 | `guided_candidate_restore` | Not yet |
-| `guided_handoff_inspect` | Not yet |
+| `guided_handoff_inspect` | Limited native equivalent `guided_rig_handoff_verify`; local managed Rig receipt and FBX only, not Electron delivery paths or other stage packages |
 | `guided_handoff_export_directory` | Not yet |
 | `guided_output_batch_submit` | Not yet |
 | `guided_manual_image_prompts_save` | Not yet |

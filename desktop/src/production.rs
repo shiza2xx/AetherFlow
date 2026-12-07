@@ -18,6 +18,7 @@ mod final_export;
 mod final_fbx;
 mod polish;
 mod rig;
+pub(crate) use rig::verify_saved_handoff;
 mod weights;
 pub use assembly::FitTransform;
 mod groups;
@@ -335,20 +336,21 @@ impl Route {
         match fs::symlink_metadata(&p) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(err(e)),
-            Ok(_) => {
-                let mut bytes = Vec::new();
-                marked(&p)?
-                    .take(MAX_INDEX + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(err)?;
-                if bytes.len() as u64 > MAX_INDEX {
-                    return Err("Production index is too large.".into());
-                }
-                let state: Self = serde_json::from_slice(&bytes).map_err(err)?;
-                state.validate()?;
-                Ok(state)
-            }
+            Ok(_) => Self::from_stream(marked(&p)?),
         }
+    }
+
+    fn from_stream(file: impl Read) -> R<Self> {
+        let mut bytes = Vec::new();
+        file.take(MAX_INDEX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err("Production index is too large.".into());
+        }
+        let state: Self = serde_json::from_slice(&bytes).map_err(err)?;
+        state.validate()?;
+        Ok(state)
     }
     fn validate(&self) -> R<()> {
         if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 164 {
