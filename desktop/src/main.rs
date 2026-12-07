@@ -114,6 +114,7 @@ enum PathAction {
     AssetLayoutExport,
     AssetSceneGlbExport,
     WorkbenchSource,
+    WorkbenchFrame(usize),
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -851,6 +852,7 @@ impl Studio {
             PathAction::WorkbenchSource => {
                 "Open self-contained BLEND or binary FBX for read-only inspection"
             }
+            PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -878,6 +880,7 @@ impl Studio {
                 | PathAction::NewAssetSet
         );
         let fit = entry.action == PathAction::ProductionFit;
+        let is_frame = matches!(entry.action, PathAction::WorkbenchFrame(_));
         let is_folder = matches!(
             entry.action,
             PathAction::OpenProject
@@ -892,6 +895,8 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if is_frame {
+                    "Enter a whole frame number from the selected clip. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetBatchPaths {
                     "Paste one absolute GLB path per line. Enter adds them to the queue."
                 } else if matches!(entry.action, PathAction::AssetLayoutTransform(_)) {
@@ -924,6 +929,8 @@ impl Studio {
                         .child(if entry.value.is_empty() {
                             if is_name {
                                 "Name…".to_string()
+                            } else if is_frame {
+                                "Frame number…".to_string()
                             } else {
                                 "Path…".to_string()
                             }
@@ -976,7 +983,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
+                            if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
                             false,
                             cx,
                             |s, cx| {
@@ -987,7 +994,7 @@ impl Studio {
                                         s.status = None;
                                     }
                                     (_, None) => {
-                                        s.status = Some("Clipboard has no text path.".into())
+                                        s.status = Some("Clipboard has no text.".into())
                                     }
                                     _ => {}
                                 }
@@ -1024,6 +1031,10 @@ impl Studio {
         }
         if let PathAction::AssetLayoutTransform(id) = entry.action {
             self.write_layout_transform(id, &entry.value, cx);
+            return;
+        }
+        if let PathAction::WorkbenchFrame(index) = entry.action {
+            self.sample_workbench_frame(index, &entry.value, cx);
             return;
         }
         if entry.action == PathAction::NewAssetSet {
@@ -1088,6 +1099,7 @@ impl Studio {
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::AssetBatchPaths
+            | PathAction::WorkbenchFrame(_)
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
             | PathAction::AssetLayoutTransform(_) => unreachable!(),

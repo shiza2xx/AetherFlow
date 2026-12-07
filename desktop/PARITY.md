@@ -170,7 +170,7 @@ sandbox for untrusted Blender binaries.
 Only visible evaluated meshes in the active view layer are rendered as a
 separate verified static rest-pose GLB. The native inspector inventories
 source objects, materials, bones and actions, including a count when the
-list is truncated. Source actions are not played, and procedural Blender
+list is truncated. No real-time playback is offered, and procedural Blender
 shaders are not guaranteed to match a glTF preview. The local Workbench
 fixture tests require Blender 5.3 and can be created with
 `desktop/tools/fixture_workbench_blend.py`; they cover driver suppression
@@ -185,8 +185,17 @@ Missing or ambiguous sidecars, ASCII FBX, and other image formats fail
 closed. The FBX inspector lists the source rig and clip ranges; preview
 is a static rest pose and imported FBX shaders may not match the authoring
 application. Fixture generator: `desktop/tools/fixture_workbench_fbx.py`.
-No Windows run, OBJ Workbench route, annotation UI, or new MCP tools are
-claimed.
+For packed BLEND, Actions → Sample frame redraws the mesh at an exact
+integer frame. The sampled snapshot can step ±1 or return to rest pose.
+Only a single armature and a verified active slot or exact dormant slot
+identity are eligible; multi-slot clips, NLA and mixed-scene animation
+are inventory only. All pose jobs verify the inspected SHA and retain the
+previous preview on failure. The original, drivers and review revisions
+are not modified. Driver-based corrective shapes are not evaluated.
+Fixture generator: `desktop/tools/fixture_workbench_pose.py`.
+
+No real-time playback, FBX frame sampling, Windows run, OBJ Workbench
+route, annotation UI, or new MCP tools are claimed.
 
 ## Remaining dependencies
 

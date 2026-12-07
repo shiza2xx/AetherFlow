@@ -39,6 +39,7 @@ pub struct Inspection {
     pub blender_version: String,
     scripts_disabled: bool,
     rest_pose: bool,
+    pub sampled: Option<SampledFrame>,
     source_saved: bool,
 }
 #[derive(Debug, Deserialize)]
@@ -68,10 +69,46 @@ pub struct BoneRow {
     pub parent: Option<String>,
 }
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionRow {
     pub name: String,
     pub first: f32,
     pub last: f32,
+    pub sample_rig: Option<String>,
+}
+
+const FRAME_LIMIT: i32 = 1_048_574;
+
+impl ActionRow {
+    pub fn frame_range(&self) -> Option<(i32, i32)> {
+        let first = self.first.ceil();
+        let last = self.last.floor();
+        if self.sample_rig.is_none()
+            || !first.is_finite()
+            || !last.is_finite()
+            || first > last
+            || first < -(FRAME_LIMIT as f32)
+            || last > FRAME_LIMIT as f32
+        {
+            return None;
+        }
+        Some((first as i32, last as i32))
+    }
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FrameRequest {
+    action_index: usize,
+    frame: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SampledFrame {
+    pub action_index: usize,
+    pub frame: i32,
+    pub rig: String,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -222,7 +259,6 @@ impl Inspection {
             && valid_digest(&self.preview_sha256)
             && !self.source_saved
             && self.scripts_disabled
-            && self.rest_pose
             && self
                 .blender_version
                 .split_whitespace()
@@ -279,19 +315,69 @@ impl Inspection {
                 .iter()
                 .all(|b| label(&b.rig) && label(&b.name) && b.parent.as_deref().is_none_or(label))
             && self.actions.iter().all(|a| {
-                label(&a.name) && a.first.is_finite() && a.last.is_finite() && a.last >= a.first
+                label(&a.name)
+                    && a.first.is_finite()
+                    && a.last.is_finite()
+                    && a.last >= a.first
+                    && a.sample_rig.as_deref().is_none_or(label)
+                    && (a.sample_rig.is_none() || a.frame_range().is_some())
             })
     }
 }
 
 pub fn inspect(path: &Path) -> R<(Inspection, Scene)> {
+    inspect_inner(path, None)
+}
+
+pub fn sample_frame(
+    path: &Path,
+    hash: &str,
+    action_index: usize,
+    frame: i32,
+) -> R<(Inspection, Scene)> {
+    if !valid_digest(hash)
+        || action_index >= MAX_ROWS
+        || !(-FRAME_LIMIT..=FRAME_LIMIT).contains(&frame)
+    {
+        return Err("Invalid frame preview request.".into());
+    }
+    inspect_inner(
+        path,
+        Some((
+            hash,
+            FrameRequest {
+                action_index,
+                frame,
+            },
+        )),
+    )
+}
+
+fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspection, Scene)> {
     let format = Format::source(path)?;
+    if request.is_some() && format != Format::Blend {
+        return Err("Frame preview currently requires a packed BLEND.".into());
+    }
     let temp = tempfile::Builder::new()
         .prefix("aetherflow-inspect-")
         .tempdir()
         .map_err(err)?;
     let work = temp.path().canonicalize().map_err(err)?;
     let (original_len, original_hash) = copy_source(path, &work)?;
+    if let Some((expected, frame)) = request {
+        if expected != original_hash {
+            return Err("The inspected BLEND changed. Reopen it before sampling.".into());
+        }
+        fs::write(
+            work.join("frame.json"),
+            serde_json::to_vec(&frame).map_err(err)?,
+        )
+        .map_err(err)?;
+        fs::write(work.join("pose.py"), include_str!("workbench/pose.py")).map_err(err)?;
+    } else if format == Format::Blend {
+        fs::write(work.join("pose.py"), include_str!("workbench/pose.py")).map_err(err)?;
+    }
+
     fs::write(
         work.join("preflight.py"),
         include_str!("workbench/preflight.py"),
@@ -331,6 +417,27 @@ pub fn inspect(path: &Path) -> R<(Inspection, Scene)> {
     if !inspection.hash_shape(&original_hash, format, original_len) {
         return Err("Inspection report does not match the read-only request.".into());
     }
+    let request_matches = match (request, &inspection.sampled) {
+        (None, None) => inspection.rest_pose,
+        (Some((_, wanted)), Some(actual)) => {
+            !inspection.rest_pose
+                && actual.action_index == wanted.action_index
+                && actual.frame == wanted.frame
+                && inspection
+                    .actions
+                    .get(actual.action_index)
+                    .is_some_and(|clip| {
+                        clip.sample_rig.as_deref() == Some(actual.rig.as_str())
+                            && clip
+                                .frame_range()
+                                .is_some_and(|(lo, hi)| (lo..=hi).contains(&actual.frame))
+                    })
+        }
+        _ => false,
+    };
+    if !request_matches {
+        return Err("Blender did not confirm the exact requested preview pose.".into());
+    }
     let preview = work.join("preview.glb");
     let (f, _) = regular(&preview)?;
     let scene = glb::load_stream(preview, f, None)?;
@@ -346,7 +453,7 @@ pub fn inspect(path: &Path) -> R<(Inspection, Scene)> {
         return Err("The derived preview is not a single isolated static scene.".into());
     }
     if !inspection.scene_shape(&scene) {
-        return Err("Reopened rest preview did not match its topology or checksum report.".into());
+        return Err("Reopened preview did not match its topology or checksum report.".into());
     }
     let (file, len) = regular(path)?;
     if len != original_len || stream(file, io::sink(), len)?.1 != original_hash {
@@ -379,6 +486,61 @@ mod tests {
         assert_eq!(copy_source(&binary, &work).unwrap().1, digest);
         assert_eq!(fs::read(work.join("source.fbx")).unwrap(), bytes);
         assert_eq!(fs::read(original).unwrap(), bytes);
+    }
+
+    #[test]
+    fn refuses_changed_source_before_attempting_to_run_blender() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("changed.blend");
+        fs::write(&p, b"Different file after the initial inspection.").unwrap();
+        let msg = sample_frame(&p, &"0".repeat(64), 0, 1)
+            .err()
+            .expect("stale frame request was accepted");
+        assert!(msg.contains("inspected BLEND changed"), "{msg}");
+    }
+
+    #[test]
+    #[ignore = "requires local Blender 5.3 and fixtures generated by fixture_workbench_pose.py"]
+    fn real_frame_sample_matches_skinned_geometry_and_refuses_unsafe_binding() {
+        let dir =
+            PathBuf::from(std::env::var_os("AETHERFLOW_QA_POSE").expect("absolute fixture folder"));
+        let file = dir.join("frames.blend");
+        let before = fs::read(&file).unwrap();
+        let (proof, rest) = inspect(&file).unwrap();
+        assert_eq!(
+            proof
+                .actions
+                .iter()
+                .map(ActionRow::frame_range)
+                .collect::<Vec<_>>(),
+            [Some((1, 11)), None, Some((1, 11))]
+        );
+        assert!((rest.min.x + 1.0).abs() < 1e-5);
+        for (index, frame, expected_min) in [(0, 11, 1.0), (2, 6, 2.0), (2, 11, 5.0)] {
+            let (sample, posed) = sample_frame(&file, &proof.source_sha256, index, frame).unwrap();
+            let stamp = sample.sampled.unwrap();
+            assert_eq!((stamp.action_index, stamp.frame), (index, frame));
+            assert_eq!(stamp.rig, "FrameProof");
+            assert_eq!(posed.triangles, 12);
+            assert!((posed.min.x - expected_min).abs() < 1e-5, "{:?}", posed.min);
+            assert!(
+                (posed.max.x - 2.0 - expected_min).abs() < 1e-5,
+                "{:?}",
+                posed.max
+            );
+        }
+        let issue = |path: &Path, hash: &str, action, frame| {
+            sample_frame(path, hash, action, frame)
+                .err()
+                .expect("Unsupported frame accepted")
+        };
+        assert!(issue(&file, &proof.source_sha256, 1, 11).contains("unambiguous armature slot"));
+        assert!(issue(&file, &proof.source_sha256, 2, 12).contains("outside this clip"));
+        assert_eq!(fs::read(&file).unwrap(), before);
+        let mixed = dir.join("mixed-nla.blend");
+        let (stack, _) = inspect(&mixed).unwrap();
+        assert!(stack.actions.iter().all(|a| a.frame_range().is_none()));
+        assert!(issue(&mixed, &stack.source_sha256, 2, 8).contains("unambiguous armature slot"));
     }
 
     #[test]

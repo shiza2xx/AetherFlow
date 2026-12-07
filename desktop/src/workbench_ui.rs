@@ -17,6 +17,7 @@ enum Details {
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
+    source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
     preview: Option<Entity<ModelSurface>>,
     name: String,
@@ -70,6 +71,7 @@ impl Studio {
             Some("Checking source dependencies and building a read-only rest preview…".into());
         self.import_busy = true;
         cx.notify();
+        let opened = path.clone();
         let task = cx
             .background_executor()
             .spawn(async move { workbench::inspect(&path) });
@@ -87,6 +89,7 @@ impl Studio {
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
                         s.workbench_ui.inspection = Some(inspection);
                         s.workbench_ui.name = name;
+                        s.workbench_ui.source = Some(opened);
                         s.workbench_ui.details = Details::Objects;
                         s.status = None;
                     }
@@ -97,6 +100,78 @@ impl Studio {
                             e
                         });
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sample_workbench_frame(&mut self, index: usize, input: &str, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let ui = &self.workbench_ui;
+        let (Some(proof), Some(path)) = (&ui.inspection, &ui.source) else {
+            return;
+        };
+        let Some((lo, hi)) = proof.actions.get(index).and_then(|a| a.frame_range()) else {
+            self.status = Some("This clip has no supported, unambiguous armature slot.".into());
+            cx.notify();
+            return;
+        };
+        let Ok(frame) = input.trim().parse::<i32>() else {
+            self.status = Some(format!(
+                "Enter a whole frame from {lo} to {hi}. Previous preview unchanged."
+            ));
+            cx.notify();
+            return;
+        };
+        if !(lo..=hi).contains(&frame) {
+            self.status = Some(format!(
+                "Frame is outside {lo}–{hi}. Previous preview unchanged."
+            ));
+            cx.notify();
+            return;
+        }
+        if proof
+            .sampled
+            .as_ref()
+            .is_some_and(|s| s.action_index == index && s.frame == frame)
+        {
+            self.status = None;
+            cx.notify();
+            return;
+        }
+        let path = path.clone();
+        let hash = proof.source_sha256.clone();
+        self.import_busy = true;
+        self.status = Some(format!("Sampling frame {frame} from the inspected source…"));
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { workbench::sample_frame(&path, &hash, index, frame) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                match result {
+                    Ok((inspection, model)) => {
+                        let view = s
+                            .workbench_ui
+                            .preview
+                            .as_ref()
+                            .map(|p| p.read(cx).camera_view())
+                            .unwrap_or_else(|| guide(0., 0.));
+                        if let Some(old) = s.workbench_ui.preview.take() {
+                            s.retired = Some(old);
+                        }
+                        let model = Arc::new(model);
+                        s.workbench_ui.preview = Some(cx.new(|_| ModelSurface::new(model, view)));
+                        s.workbench_ui.inspection = Some(inspection);
+                        s.status = None;
+                    }
+                    Err(e) => s.status = Some(format!("{e} Previous preview unchanged.")),
                 }
                 cx.notify();
             });
@@ -137,10 +212,57 @@ impl Studio {
                 }
             }));
         }
+        let mut pose_tools = div().flex().flex_wrap().gap_1();
+        if let Some(sample) = &proof.sampled {
+            let idx = sample.action_index;
+            let frame = sample.frame;
+            if let Some((lo, hi)) = proof.actions[idx].frame_range() {
+                if frame > lo {
+                    pose_tools = pose_tools.child(button(
+                        "frame-prev",
+                        "−1 frame",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.sample_workbench_frame(idx, &(frame - 1).to_string(), cx);
+                        },
+                    ));
+                }
+                if frame < hi {
+                    pose_tools = pose_tools.child(button(
+                        "frame-next",
+                        "+1 frame",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.sample_workbench_frame(idx, &(frame + 1).to_string(), cx);
+                        },
+                    ));
+                }
+            }
+            pose_tools =
+                pose_tools.child(button("return-rest", "Rest pose", false, cx, |s, cx| {
+                    if let Some(path) = s.workbench_ui.source.clone() {
+                        s.inspect_workbench_source(path, cx);
+                    }
+                }));
+        }
+        let pose_label = proof
+            .sampled
+            .as_ref()
+            .map(|sample| {
+                format!(
+                    "Frame {} · {}",
+                    sample.frame, proof.actions[sample.action_index].name
+                )
+            })
+            .unwrap_or_else(|| "rest pose".into());
         let viewer=panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
-            .child(small(format!("{} visible meshes · {} triangles · rest pose",proof.visible_meshes,proof.triangles)))
+            .child(small(format!("{} visible meshes · {} triangles · {pose_label}",proof.visible_meshes,proof.triangles)))
             .child(views)
+            .children(proof.sampled.is_some().then_some(pose_tools))
+            .children((proof.sampled.is_some() && proof.preflight.driver_lists_disabled > 0).then(|| small("Drivers are disabled. Driver-based pose correctives are not included.")))
             .child(div().flex_1().min_h_0().child(surface.clone()))
             .child(small("Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."));
 
@@ -218,13 +340,38 @@ impl Studio {
                 proof.bone_count
             }
             Details::Actions => {
-                rows = rows.child(small(
-                    "Source action inventory only. No motion is played in this preview.",
-                ));
-                for a in &proof.actions {
-                    rows = rows.child(row(
-                        a.name.clone(),
-                        format!("Frames {:.1}–{:.1}", a.first, a.last),
+                rows = rows.child(small(if proof.source_format == "blend" {
+                    "Sample an exact frame for supported single-rig clips. No live playback."
+                } else {
+                    "Source action inventory only. Frame preview currently requires a packed BLEND."
+                }));
+                for (i, a) in proof.actions.iter().enumerate() {
+                    let facts = if let Some((lo, hi)) = a.frame_range() {
+                        format!(
+                            "Frames {lo}–{hi} · {}",
+                            a.sample_rig.as_deref().unwrap_or("")
+                        )
+                    } else {
+                        format!("Frames {:.1}–{:.1} · inventory only", a.first, a.last)
+                    };
+                    let selected = proof
+                        .sampled
+                        .as_ref()
+                        .is_some_and(|sample| sample.action_index == i);
+                    rows = rows.child(row(a.name.clone(), facts).children(
+                        (a.sample_rig.is_some() && !self.import_busy && !self.chat.busy()).then(
+                            || {
+                                button(
+                                    ("sample-frame", i),
+                                    "Sample frame",
+                                    selected,
+                                    cx,
+                                    move |s, cx| {
+                                        s.show_path(PathAction::WorkbenchFrame(i), cx);
+                                    },
+                                )
+                            },
+                        ),
                     ));
                 }
                 proof.action_count

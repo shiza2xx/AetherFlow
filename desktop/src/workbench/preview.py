@@ -73,20 +73,40 @@ def inspect_and_preview(root, source_hash):
         raise ValueError("The active view layer needs 1–512 visible mesh objects.")
     actions = sorted(bpy.data.actions, key=lambda a: a.name)
     source_materials = sorted({m for o in all_meshes for m in o.data.materials if m}, key=lambda m: m.name)
+    frame_path = root / "frame.json"
+    request = json.loads(frame_path.read_text(encoding="utf-8")) if frame_path.is_file() else None
+    if request is not None and fmt != "blend":
+        raise ValueError("Frame preview currently requires a packed BLEND.")
+    if fmt == "blend":
+        from pose import isolated_rig, binding, sample
+        rig = isolated_rig(rigs, scene)
+    else:
+        rig = None
     clips = []
+    slots = []
     for a in actions[:MAX_ROWS]:
         first, last = map(float, a.frame_range)
         if not math.isfinite(first) or not math.isfinite(last):
             raise ValueError("Source contains an invalid action range.")
-        clips.append({"name": label(a.name), "first": first, "last": last})
+        slot = binding(rig, a) if rig is not None else None
+        slots.append(slot)
+        clips.append({"name": label(a.name), "first": first, "last": last,
+                      "sampleRig": label(rig.name) if slot else None})
     bones = []
-    for rig in rigs:
-        for bone in rig.data.bones:
+    for obj in rigs:
+        for bone in obj.data.bones:
             if len(bones) < MAX_ROWS:
-                bones.append({"rig": label(rig.name), "name": label(bone.name),
+                bones.append({"rig": label(obj.name), "name": label(bone.name),
                               "parent": label(bone.parent.name) if bone.parent else None})
-        rig.data.pose_position = "REST"
+        obj.data.pose_position = "REST"
     layer.update()
+    sampled = None
+    if request is not None:
+        index, frame = request["actionIndex"], request["frame"]
+        if type(index) is not int or not 0 <= index < len(slots) or slots[index] is None:
+            raise ValueError("The clip has no supported, unambiguous armature slot.")
+        sample(scene, layer, rig, actions[index], slots[index], frame)
+        sampled = {"actionIndex": index, "frame": frame, "rig": label(rig.name)}
     deps = bpy.context.evaluated_depsgraph_get()
     preview_scene = bpy.data.scenes.new("Workbench rest-pose preview")
     triangles = 0
@@ -130,7 +150,7 @@ def inspect_and_preview(root, source_hash):
             "objectCount": len(objects), "visibleMeshes": len(kept), "materialCount": len(source_materials),
             "boneCount": sum(len(r.data.bones) for r in rigs), "actionCount": len(actions),
             "objects": item_rows, "materials": mat_rows, "bones": bones, "actions": clips, "preflight": facts,
-            "blenderVersion": bpy.app.version_string, "scriptsDisabled": True, "restPose": True,
+            "blenderVersion": bpy.app.version_string, "scriptsDisabled": True, "restPose": sampled is None, "sampled": sampled,
             "sourceSaved": False, "sourceFormat": fmt}
 
 
