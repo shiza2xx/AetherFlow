@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from guided_surface_tools import group_surface_signature, rig_signature
 from preservation_fingerprint import material_graph_snapshot
 from stage13_verify import active_materials, inspect_skin, read_blend, sha
+from texture_graph import color_image, surface_shader, tangent_map
 
 
 def graph(material):
@@ -20,34 +21,26 @@ def graph(material):
 def texture_slots(materials):
     targets = []
     for m in sorted(materials, key=lambda a: a.name):
-        if not m.use_nodes:
+        shader = surface_shader(m)
+        if not shader:
             continue
         tree = m.node_tree
-        active = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output]
-        if len(active) != 1:
-            continue
-        surface = active[0].inputs.get("Surface")
-        if not surface or len(surface.links) != 1:
-            continue
-        shader = surface.links[0].from_node
-        if shader.type != "BSDF_PRINCIPLED":
-            continue
         found = []
         base = shader.inputs.get("Base Color")
         if base and len(base.links) == 1:
             found.append(("base-color", base.links[0]))
         normal = shader.inputs.get("Normal")
         if normal and len(normal.links) == 1:
-            normal_node = normal.links[0].from_node
-            if normal_node.type == "NORMAL_MAP" and normal_node.space == "TANGENT":
+            normal_node = tangent_map(normal.links[0])
+            if normal_node:
                 color = normal_node.inputs.get("Color")
                 if color and len(color.links) == 1:
                     found.append(("normal", color.links[0]))
         for role, link in found:
-            node = link.from_node
+            node = color_image(link)
             # A node shared with alpha/roughness or another map is deliberately
             # not a single-channel repair target.
-            if node.type != "TEX_IMAGE" or link.from_socket.name != "Color" or sum(
+            if not node or sum(
                 len(o.links) for o in node.outputs
             ) != 1:
                 continue

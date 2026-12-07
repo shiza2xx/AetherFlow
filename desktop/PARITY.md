@@ -307,6 +307,18 @@ previous preview on failure. The original, drivers and review revisions
 are not modified. Driver-based corrective shapes are not evaluated.
 Fixture generator: `desktop/tools/fixture_workbench_pose.py`.
 
+For a packed BLEND, **Materials** distinguishes image names from direct,
+verified Base Color and Tangent Normal bindings on visible preview faces.
+It shows the packed map dimensions, color space and original-byte SHA-256,
+and resolves sampling and tangent UVs separately for each used mesh.
+It flags a mismatch, unsupported node graph, ambiguous UV or unused slot
+without claiming that the binding caused a visual defect. No texture is
+written or unpacked, and Stage 14 retains its independent replacement filter.
+If the exported pose references a UV set beyond the viewer's UV0 support,
+the preview shows neutral geometry with an explicit notice while the inspector
+still reports the source bindings. Exported review HTML also labels this case.
+Fixture generator: `desktop/tools/fixture_workbench_material_maps.py`.
+
 **Mark defect** adds a short note to the visible surface of the displayed
 3D snapshot. The saved anchor records the exact source SHA, triangle
 geometry digest, clip/frame (or rest), primitive, triangle, barycentric

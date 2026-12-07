@@ -565,6 +565,7 @@ impl Studio {
                 .as_ref()
                 .map(|p| proof.actions[p.action_index].name.clone()),
             driver_lists_disabled: proof.preflight.driver_lists_disabled,
+            neutral_preview: proof.neutral_preview,
         };
         let root = root.clone();
         let origin = root.clone();
@@ -1067,6 +1068,7 @@ impl Studio {
         let viewer=panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
             .child(small(format!("{} visible meshes · {} triangles · {pose_label}",proof.visible_meshes,proof.triangles)))
+            .children(proof.neutral_preview.then(|| small("Neutral preview: this renderer cannot sample the model’s additional UV set. The Materials inspector still reads the original packed bindings.")))
             .child(views)
             .children(proof.sampled.is_some().then_some(pose_tools))
             .children((proof.sampled.is_some() && proof.preflight.driver_lists_disabled > 0).then(|| small("Drivers are disabled. Driver-based pose correctives are not included.")))
@@ -1139,19 +1141,88 @@ impl Studio {
                 proof.object_count
             }
             Details::Materials => {
-                for m in &proof.materials {
-                    rows = rows.child(row(
-                        m.name.clone(),
-                        if m.images.is_empty() {
-                            if proof.source_format == "obj" {
-                                "Declared name only; no MTL file loaded".into()
-                            } else {
-                                "No direct image nodes".into()
-                            }
+                if proof.source_format == "blend" {
+                    rows = rows.child(small("Direct packed connections on visible preview faces. This does not diagnose a visual defect."));
+                }
+                for (i, m) in proof.materials.iter().enumerate() {
+                    let facts = if m.images.is_empty() {
+                        if proof.source_format == "obj" {
+                            "Declared name only; no MTL file loaded".into()
                         } else {
-                            m.images.join(", ")
-                        },
-                    ));
+                            "No direct image nodes".into()
+                        }
+                    } else if proof.source_format == "blend" {
+                        format!("{} image node reference(s)", m.images.len())
+                    } else {
+                        m.images.join(", ")
+                    };
+                    let mut entry = row(m.name.clone(), facts);
+                    if let Some(note) = &m.binding_note {
+                        entry = entry.child(small(note.clone()));
+                    }
+                    for (j, b) in m.bindings.iter().enumerate() {
+                        let channel = match b.channel {
+                            workbench::MapRole::BaseColor => "Base Color",
+                            workbench::MapRole::Normal => "Tangent Normal",
+                        };
+                        let verdict = match b.status {
+                            workbench::MapStatus::None => "None",
+                            workbench::MapStatus::Unsupported => "Unsupported",
+                            workbench::MapStatus::Ambiguous => "Ambiguous UV",
+                            workbench::MapStatus::Mismatch => "Mismatch",
+                            workbench::MapStatus::Verified => "Verified per mesh",
+                        };
+                        let mut info = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_1()
+                            .child(small(format!("{channel} · {verdict}")))
+                            .child(small(b.note.clone()));
+                        if let (Some(node), Some(image)) = (&b.node, &b.image) {
+                            info = info.child(small(format!("{node} → {image}")));
+                        }
+                        if let (Some(w), Some(h), Some(color), Some(sha)) =
+                            (b.width, b.height, &b.color_space, &b.payload_sha256)
+                        {
+                            let full = sha.clone();
+                            info = info
+                                .child(small(format!("{w}×{h} · {color} · SHA-256 {}", &sha[..12])))
+                                .child(button(
+                                    ("packed-map-sha", i * 2 + j),
+                                    "Copy map SHA-256",
+                                    false,
+                                    cx,
+                                    move |_, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            full.clone(),
+                                        ))
+                                    },
+                                ));
+                        }
+                        for uv in &b.uv {
+                            let sample = uv.sampling.as_deref().unwrap_or("unresolved");
+                            let facts = if b.channel == workbench::MapRole::Normal {
+                                format!(
+                                    "{}: sampling {sample} / tangent {}",
+                                    uv.mesh,
+                                    uv.tangent.as_deref().unwrap_or("unresolved")
+                                )
+                            } else {
+                                format!("{}: sampling {sample}", uv.mesh)
+                            };
+                            info = info.child(small(facts));
+                        }
+                        if b.mesh_count > b.uv.len() {
+                            info = info.child(small(format!(
+                                "Showing {} of {} used meshes",
+                                b.uv.len(),
+                                b.mesh_count
+                            )));
+                        }
+                        entry = entry.child(info);
+                    }
+                    rows = rows.child(entry);
                 }
                 proof.material_count
             }

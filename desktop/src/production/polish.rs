@@ -141,6 +141,7 @@ pub(super) fn setup_polish(work: &Path) -> R<()> {
     blender_version(work)?;
     for (name, content) in [
         ("stage14_texture.py", TEXTURE),
+        ("texture_graph.py", include_str!("../texture_graph.py")),
         ("stage13_verify.py", RIG_AUDIT),
         ("guided_surface_tools.py", SURFACE),
         ("group_contract.py", CONTRACT),

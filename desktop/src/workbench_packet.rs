@@ -38,6 +38,7 @@ pub struct Source {
     pub preview_sha256: String,
     pub clip: Option<String>,
     pub driver_lists_disabled: usize,
+    pub neutral_preview: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -174,6 +175,9 @@ fn html(source: &Source, marks: &[Mark], pictures: &[Picture], task: Option<&Tas
             task.board_revision,
             source.target.geometry
         );
+    }
+    if source.neutral_preview {
+        page.push_str("<p>Neutral geometry preview: additional UV texture sampling is unavailable in this renderer.</p>");
     }
     if source.driver_lists_disabled > 0 {
         page.push_str("<p>Blender drivers are disabled in this preview; driver-based correctives are not evaluated.</p>");
@@ -585,6 +589,7 @@ mod tests {
             preview_sha256: sha(&scene.bytes),
             clip: Some("Stress & test".into()),
             driver_lists_disabled: 1,
+            neutral_preview: false,
         };
         let marks = Book::load(&project)
             .unwrap()
@@ -683,6 +688,7 @@ mod tests {
             preview_sha256: sha(&scene.bytes),
             clip: Some("Pose".into()),
             driver_lists_disabled: 1,
+            neutral_preview: false,
         };
         let book = Book::load(root)
             .unwrap()

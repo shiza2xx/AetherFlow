@@ -2,6 +2,8 @@
 import hashlib
 import json
 import math
+import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -23,6 +25,44 @@ def digest(path):
 
 def label(value):
     return "".join(c for c in str(value) if c.isprintable())[:180]
+
+
+def protect_preview_uv(path):
+    """Use neutral materials if the native renderer cannot sample the exported set."""
+    neutral = path.with_suffix(".neutral")
+    with path.open("rb") as src:
+        magic, version, total, json_size, chunk_type = struct.unpack("<4sIIII", src.read(20))
+        if (magic, version, chunk_type) != (b"glTF", 2, 0x4E4F534A) or not 0 < json_size <= 16 * 1024 * 1024:
+            raise ValueError("Invalid generated preview header.")
+        if path.stat().st_size != total or total < 20 + json_size:
+            raise ValueError("Invalid generated preview size.")
+        doc = json.loads(src.read(json_size))
+        materials = doc.get("materials", [])
+        sockets = [tex for m in materials for tex in (
+            m.get("pbrMetallicRoughness", {}).get("baseColorTexture"),
+            m.get("pbrMetallicRoughness", {}).get("metallicRoughnessTexture"),
+            m.get("normalTexture"), m.get("occlusionTexture"), m.get("emissiveTexture"),
+        ) if tex is not None]
+        if all(tex.get("texCoord", 0) == 0 for tex in sockets):
+            return False
+        # Keep every draw primitive, index, accessor, transform and BIN byte.
+        # Suppress unsupported sampling rather than silently using the wrong UV.
+        doc["materials"] = [
+            {"doubleSided": m.get("doubleSided", False),
+             "pbrMetallicRoughness": {"baseColorFactor": [0.64, 0.64, 0.64, 1],
+                                      "metallicFactor": 0, "roughnessFactor": 0.8}}
+            for m in materials
+        ]
+        for key in ("images", "textures", "samplers"):
+            doc.pop(key, None)
+        data = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        data += b" " * (-len(data) % 4)
+        with neutral.open("xb") as dst:
+            dst.write(struct.pack("<4sIIII", magic, version, total - json_size + len(data), len(data), chunk_type))
+            dst.write(data)
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+    neutral.replace(path)
+    return True
 
 
 def inspect_and_preview(root, source_hash):
@@ -120,6 +160,7 @@ def inspect_and_preview(root, source_hash):
     preview_scene = bpy.data.scenes.new("Workbench rest-pose preview")
     triangles = 0
     kept = []
+    evaluated = []
     for obj in visible:
         ev = obj.evaluated_get(deps)
         copy = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=deps)
@@ -135,6 +176,7 @@ def inspect_and_preview(root, source_hash):
         preview_scene.collection.objects.link(snapshot)
         snapshot.matrix_world = ev.matrix_world.copy()
         kept.append((obj.name, count))
+        evaluated.append((obj.name, copy))
     if not kept:
         raise ValueError("No visible mesh triangles are available.")
     taken = dict(kept)
@@ -145,6 +187,13 @@ def inspect_and_preview(root, source_hash):
                  "images": sorted({label(n.image.name) for n in m.node_tree.nodes
                                    if n.type == "TEX_IMAGE" and n.image})[:32]
                  if m.use_nodes and m.node_tree else []} for m in source_materials[:MAX_ROWS]]
+    if fmt == "blend":
+        from material_maps import inspect_maps
+        # The evaluated polygon indices and layers are those sent to the
+        # preview renderer. Unused source slots do not prove any map is used.
+        audited = inspect_maps(source_materials[:MAX_ROWS], evaluated, label)
+        for material, row in zip(source_materials, mat_rows):
+            row["bindings"], row["bindingNote"] = audited[material]
     bpy.context.window.scene = preview_scene
     bpy.context.view_layer.update()
     result = bpy.ops.export_scene.gltf(
@@ -155,7 +204,8 @@ def inspect_and_preview(root, source_hash):
     )
     if "FINISHED" not in result or not out.is_file() or digest(raw) != source_hash:
         raise ValueError("Preview export failed or the exact source copy changed.")
-    return {"schema": 1, "sourceSha256": source_hash, "previewSha256": digest(out), "triangles": triangles,
+    neutral = protect_preview_uv(out) if fmt == "blend" else False
+    return {"schema": 1, "neutralPreview": neutral, "sourceSha256": source_hash, "previewSha256": digest(out), "triangles": triangles,
             "objectCount": len(objects), "visibleMeshes": len(kept), "materialCount": len(source_materials),
             "boneCount": sum(len(r.data.bones) for r in rigs), "actionCount": len(actions),
             "objects": item_rows, "materials": mat_rows, "bones": bones, "actions": clips, "preflight": facts,

@@ -43,6 +43,7 @@ pub struct Inspection {
     scripts_disabled: bool,
     rest_pose: bool,
     pub sampled: Option<SampledFrame>,
+    pub neutral_preview: bool,
     source_saved: bool,
 }
 #[derive(Debug, Deserialize)]
@@ -72,7 +73,96 @@ pub struct ObjectRow {
 pub struct MaterialRow {
     pub name: String,
     pub images: Vec<String>,
+    #[serde(default)]
+    pub bindings: Vec<MapBinding>,
+    #[serde(default, rename = "bindingNote")]
+    pub binding_note: Option<String>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MapRole {
+    BaseColor,
+    Normal,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MapStatus {
+    None,
+    Unsupported,
+    Ambiguous,
+    Mismatch,
+    Verified,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapUv {
+    pub mesh: String,
+    pub sampling: Option<String>,
+    pub tangent: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MapBinding {
+    pub channel: MapRole,
+    pub status: MapStatus,
+    pub note: String,
+    pub node: Option<String>,
+    pub image: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub color_space: Option<String>,
+    pub payload_sha256: Option<String>,
+    #[serde(default)]
+    pub mesh_count: usize,
+    #[serde(default)]
+    pub uv: Vec<MapUv>,
+}
+impl MapBinding {
+    fn valid(&self) -> bool {
+        let n = self.channel == MapRole::Normal;
+        let complete = matches!(
+            self.status,
+            MapStatus::Verified | MapStatus::Mismatch | MapStatus::Ambiguous
+        );
+        let packed = match (
+            &self.payload_sha256,
+            self.width,
+            self.height,
+            &self.color_space,
+        ) {
+            (Some(d), Some(w), Some(h), Some(c)) => {
+                self.node.is_some()
+                    && self.image.is_some()
+                    && crate::characters::valid_digest(d)
+                    && (1..=8192).contains(&w)
+                    && (1..=8192).contains(&h)
+                    && label(c)
+            }
+            (None, None, None, None) => !complete,
+            _ => false,
+        };
+        packed
+            && label(&self.note)
+            && self.node.as_deref().is_none_or(label)
+            && self.image.as_deref().is_none_or(label)
+            && self.mesh_count <= MAX_ROWS
+            && self.uv.len() == self.mesh_count.min(6)
+            && complete == (self.mesh_count > 0)
+            && self.uv.iter().all(|u| {
+                label(&u.mesh)
+                    && u.sampling.as_deref().is_none_or(label)
+                    && u.tangent.as_deref().is_none_or(label)
+                    && (n || u.tangent.is_none())
+                    && (self.status != MapStatus::Verified
+                        || u.sampling.is_some() && (!n || u.tangent == u.sampling))
+            })
+            && (!n
+                || self.status != MapStatus::Verified
+                || self.color_space.as_deref() == Some("Non-Color"))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct BoneRow {
     pub rig: String,
@@ -300,6 +390,7 @@ impl Inspection {
                 "{:x}",
                 <sha2::Sha256 as sha2::Digest>::digest(&*scene.bytes)
             )
+            && (!self.neutral_preview || self.source_format == "blend" && scene.images.is_empty())
             && scene.bones == 0
             && self.triangles == scene.triangles
             && self.visible_meshes == scene.nodes.len()
@@ -320,7 +411,24 @@ impl Inspection {
                 .iter()
                 .all(|o| label(&o.name) && label(&o.kind))
             && self.materials.iter().all(|m| {
-                label(&m.name) && m.images.len() <= 32 && m.images.iter().all(|s| label(s))
+                label(&m.name)
+                    && m.images.len() <= 32
+                    && m.images.iter().all(|s| label(s))
+                    && if self.source_format == "blend" {
+                        match m.bindings.as_slice() {
+                            [] => m.binding_note.as_deref().is_some_and(label),
+                            [a, b] => {
+                                m.binding_note.is_none()
+                                    && a.channel == MapRole::BaseColor
+                                    && b.channel == MapRole::Normal
+                                    && a.valid()
+                                    && b.valid()
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        m.bindings.is_empty() && m.binding_note.is_none()
+                    }
             })
             && self
                 .bones
@@ -408,6 +516,8 @@ fn inspect_obj(path: &Path) -> R<(Inspection, Scene)> {
             .map(|name| MaterialRow {
                 name,
                 images: vec![],
+                bindings: vec![],
+                binding_note: None,
             })
             .collect(),
         bones: vec![],
@@ -423,6 +533,7 @@ fn inspect_obj(path: &Path) -> R<(Inspection, Scene)> {
         scripts_disabled: true,
         rest_pose: true,
         sampled: None,
+        neutral_preview: false,
         source_saved: false,
         obj: Some(ObjFacts {
             library_records_ignored: parsed.ignored_library_records,
@@ -474,6 +585,16 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
     let (original_len, original_hash) = copy_source(path, &work)?;
     if format == Format::Blend {
         fs::write(work.join("motion.py"), include_str!("workbench/motion.py")).map_err(err)?;
+        fs::write(
+            work.join("material_maps.py"),
+            include_str!("workbench/material_maps.py"),
+        )
+        .map_err(err)?;
+        fs::write(
+            work.join("texture_graph.py"),
+            include_str!("texture_graph.py"),
+        )
+        .map_err(err)?;
     }
     if let Some((expected, frame)) = request {
         if expected != original_hash {
@@ -962,6 +1083,91 @@ mod tests {
                 .zip(y.verts)
                 .any(|(u, v)| u.pos.distance(v.pos) > 0.05)
         }));
+    }
+
+    #[test]
+    fn rejects_inconsistent_map_proof_for_a_verified_normal() {
+        let v = serde_json::json!({
+            "channel":"normal","status":"verified","note":"direct normal",
+            "node":"Texture","image":"Packed","width":24,"height":16,
+            "colorSpace":"Non-Color","payloadSha256":"a".repeat(64),
+            "meshCount":1,"uv":[{"mesh":"Visible","sampling":"UV_Edit","tangent":"UV_Render"}]
+        });
+        let result: MapBinding = serde_json::from_value(v.clone()).unwrap();
+        assert!(!result.valid());
+        let mut mismatch = v;
+        mismatch["status"] = "mismatch".into();
+        let result: MapBinding = serde_json::from_value(mismatch).unwrap();
+        assert!(result.valid());
+    }
+
+    #[test]
+    #[ignore = "requires local Blender 5.3 and fixture_workbench_material_maps.py"]
+    fn real_workbench_map_links_verify_bytes_and_distinguish_uv_roles() {
+        use sha2::{Digest, Sha256};
+        let folder =
+            PathBuf::from(std::env::var_os("AETHERFLOW_QA_MAPS").expect("absolute fixture folder"));
+        let path = folder.join("UV-Evidence.blend");
+        let before = fs::read(&path).unwrap();
+        let (report, _) = inspect(&path).unwrap();
+        let map = |name| report.materials.iter().find(|m| m.name == name).unwrap();
+        let hash = |file| format!("{:x}", Sha256::digest(fs::read(folder.join(file)).unwrap()));
+        let body = map("A Shared UV Evidence");
+        let base = &body.bindings[0];
+        let normal = &body.bindings[1];
+        assert!(
+            report.neutral_preview,
+            "fixture should expose the native multi-UV preview limit"
+        );
+        assert_eq!(base.status, MapStatus::Verified);
+        assert_eq!(base.node.as_deref(), Some("QA Implicit Vector"));
+        assert_eq!(
+            base.payload_sha256.as_deref(),
+            Some(hash("QA Base Packed.png").as_str())
+        );
+        assert_eq!((base.width, base.height), (Some(24), Some(16)));
+        assert_eq!(base.color_space.as_deref(), Some("sRGB"));
+        let rows = |binding: &MapBinding| {
+            binding
+                .uv
+                .iter()
+                .map(|u| (u.mesh.clone(), u.sampling.clone(), u.tangent.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(base),
+            vec![
+                ("QA Visible North".into(), Some("UV_Render".into()), None),
+                ("QA Visible South".into(), Some("UV_Other".into()), None)
+            ]
+        );
+        assert_eq!(normal.status, MapStatus::Mismatch);
+        assert_eq!(normal.color_space.as_deref(), Some("Non-Color"));
+        assert_eq!(
+            normal.payload_sha256.as_deref(),
+            Some(hash("QA Normal Packed.png").as_str())
+        );
+        assert!(
+            normal
+                .uv
+                .iter()
+                .all(|u| u.sampling.as_deref() == Some("UV_Edit")
+                    && u.tangent.as_deref() == Some("UV_Render"))
+        );
+        assert_eq!(
+            map("B Coordinate UV").bindings[0].uv[0].sampling.as_deref(),
+            Some("UV_Other")
+        );
+        assert_eq!(
+            map("C Unsupported Mapping").bindings[0].status,
+            MapStatus::Unsupported
+        );
+        assert!(map("D Unused Slot").bindings.is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        let unsafe_path = folder.join("UV-External.blend");
+        let before = fs::read(&unsafe_path).unwrap();
+        assert!(inspect(&unsafe_path).err().unwrap().contains("Unpacked"));
+        assert_eq!(fs::read(unsafe_path).unwrap(), before);
     }
 
     #[test]
