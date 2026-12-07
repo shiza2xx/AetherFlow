@@ -297,7 +297,7 @@ pub(crate) fn lease(root: &Path, name: &str) -> Result<File> {
 fn valid_name(s: &str) -> bool {
     !s.is_empty() && s == s.trim() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
 }
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.strip_prefix("project-").is_some_and(|suffix| {
         suffix.len() == 12 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
     })
@@ -852,6 +852,21 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
+        let review = Review::open(&a.path(root))?;
+        for origin in [Slot::Current, Slot::Candidate, Slot::Previous]
+            .into_iter()
+            .filter_map(|slot| review.get(slot)?.prop_return.as_ref())
+        {
+            if origin.asset_id != a.id
+                || !a.prop_jobs.iter().any(|j| {
+                    j.id == origin.job_id
+                        && j.reference.image.sha256 == origin.source_sha256
+                        && j.baseline_sha256 == origin.baseline_sha256
+                })
+            {
+                return Err("Manual prop return is missing its exact saved card or job.".into());
+            }
+        }
         for reference in a.gallery_references {
             for (file, hash) in reference.backup_files(root) {
                 add(&mut out, root, &file, false, Some(hash))?;

@@ -38,8 +38,13 @@ which stays usable until its replacement has passed the acceptance scenarios.
   selecting another image or an identically named card does not rebind it.
   **Export manual handoff** creates a new local folder with the byte-exact
   image and `handoff.json` (project, card, job and baseline IDs). A changed
-  Current, pending Candidate or mismatched file blocks export. No
-  generation, model return, approval, or legacy asset-job tool runs.
+  Current, pending Candidate or mismatched file blocks export. **Return
+  GLB…** explicitly stages a validated self-contained static model in
+  Candidate, never Current or Previous. The source, job and baseline IDs
+  are stored in the same review manifest as Candidate and survive reopen
+  and backup. A repeated filename does not choose the target; a pending
+  Candidate must be resolved. No generation, automatic approval or legacy
+  asset-job tool runs.
 - **Native project MCP:** use **Projects → Copy Project MCP config** or
   `aetherflow-desktop --project-mcp /absolute/path/to/native-project`.
   The process is scoped to the explicit project. The tool list is generated

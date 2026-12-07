@@ -35,11 +35,14 @@ fn label(s: &str, limit: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= limit && !s.chars().any(char::is_control)
 }
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.strip_prefix("prop-job-")
+        .is_some_and(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 impl Job {
     pub(crate) fn valid(&self) -> bool {
-        self.id
-            .strip_prefix("prop-job-")
-            .is_some_and(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        valid_id(&self.id)
             && validate_brief(&self.title, &self.goal).is_ok()
             && self.reference.valid()
             && valid_digest(&self.baseline_sha256)
@@ -225,6 +228,72 @@ pub fn export(
     publish_package(staged, &output)
 }
 
+pub(crate) fn return_glb(
+    root: &Path,
+    project_id: &str,
+    asset_id: &str,
+    job: &Job,
+    file: &Path,
+) -> Result<(Review, crate::glb::Scene), String> {
+    let (real, info) = projects::inspect_project(root)?;
+    if real != root || info.id != project_id {
+        return Err("The job belongs to another project.".into());
+    }
+    if !job.valid() {
+        return Err("Invalid prop job.".into());
+    }
+    let catalog = Catalog::from_stream(projects::open_regular_member(
+        root,
+        Path::new(crate::assets_catalog::INDEX),
+    )?)?;
+    let card = catalog
+        .get(asset_id)
+        .filter(|c| c.kind == Kind::Prop && c.prop_jobs.contains(job))
+        .ok_or("The job does not belong to the selected prop card.")?;
+    let review = load_review(root, asset_id)?;
+    check_baseline(&review, &job.baseline_sha256)?;
+    check_reference(root, &job.reference)?;
+    verify_target_bytes(root, asset_id, &job.baseline_sha256)?;
+    if !file.is_absolute()
+        || !file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+    {
+        return Err("Choose an absolute path to a self-contained GLB.".into());
+    }
+    let source = std::fs::symlink_metadata(file).map_err(|e| format!("Cannot read GLB: {e}"))?;
+    if !source.is_file() || !projects::ordinary(&source) {
+        return Err("Choose a regular GLB file, not a link.".into());
+    }
+    let scene = crate::glb::load_stream(
+        file.to_path_buf(),
+        std::fs::File::open(file).map_err(|e| e.to_string())?,
+        None,
+    )?;
+    let document = gltf::Gltf::from_slice(&scene.bytes).map_err(|e| e.to_string())?;
+    if document.document.skins().len() != 0
+        || document.document.animations().len() != 0
+        || document.document.extensions_required().next().is_some()
+    {
+        return Err("Manual prop return supports static GLB without rigs, animation or required extensions.".into());
+    }
+    let _catalog_lock = catalog.lock(root)?;
+    let latest = load_review(root, asset_id)?;
+    if latest != review {
+        return Err("Review changed while checking the returned GLB. Reopen this job.".into());
+    }
+    let origin = workspace::PropReturn {
+        project_id: project_id.into(),
+        asset_id: asset_id.into(),
+        job_id: job.id.clone(),
+        source_sha256: job.reference.image.sha256.clone(),
+        baseline_sha256: job.baseline_sha256.clone(),
+    };
+    let next = latest.stage_prop_candidate(&card.path(root), &scene.name, &scene.bytes, origin)?;
+    Ok((next, scene))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,7 +402,7 @@ mod tests {
         assert!(export(&restored.root, &restored.info.id, &first, &saved, &output).is_ok());
 
         let current_path = reopened.get(&first).unwrap().path(root);
-        first_review
+        let (pending, _) = first_review
             .stage(&current_path, "same-filename.glb", b"new candidate")
             .unwrap();
         assert!(
@@ -341,6 +410,52 @@ mod tests {
                 .unwrap_err()
                 .contains("pending Candidate")
         );
+        let returned = temp.path().join("model.glb");
+        fs::write(&returned, crate::glb::test_triangle(1)).unwrap();
+        let same_name = temp.path().join("alternate");
+        fs::create_dir(&same_name).unwrap();
+        let malformed = same_name.join("model.glb");
+        fs::write(&malformed, b"wrong model").unwrap();
+        assert!(
+            return_glb(root, &project.info.id, &first, &job, &returned)
+                .err()
+                .unwrap()
+                .contains("pending Candidate")
+        );
+        assert_eq!(load_review(root, &first).unwrap(), pending);
+        pending.keep(&current_path).unwrap();
+        assert!(return_glb(root, &project.info.id, &decoy, &job, &returned).is_err());
+        assert!(return_glb(root, &second.info.id, &first, &job, &returned).is_err());
+        assert!(return_glb(root, &project.info.id, &first, &job, &malformed).is_err());
+        assert_eq!(load_review(root, &first).unwrap(), first_review);
+        let (review, scene) = return_glb(root, &project.info.id, &first, &job, &returned).unwrap();
+        assert_eq!(scene.triangles, 1);
+        assert_eq!(review.current, first_review.current);
+        assert_eq!(review.previous, first_review.previous);
+        let candidate = review.candidate.as_ref().unwrap();
+        assert_eq!(candidate.name, "model.glb");
+        assert_eq!(
+            candidate.prop_return.as_ref().unwrap().source_sha256,
+            g.images[0].sha256
+        );
+        assert_eq!(candidate.prop_return.as_ref().unwrap().job_id, job.id);
+        assert_eq!(candidate.prop_return.as_ref().unwrap().asset_id, first);
+        assert_eq!(
+            candidate.prop_return.as_ref().unwrap().project_id,
+            project.info.id
+        );
+        assert_eq!(
+            fs::read(candidate.path(&current_path)).unwrap(),
+            fs::read(&returned).unwrap()
+        );
+        assert_eq!(load_review(root, &first).unwrap(), review);
+        let copy = lib.restore(&lib.backup(&project, None).unwrap()).unwrap();
+        assert_eq!(load_review(&copy.root, &first).unwrap(), review);
+        assert!(return_glb(root, &project.info.id, &first, &job, &returned).is_err());
+        let approved = review.accept(&current_path).unwrap();
+        assert_eq!(approved.current.as_ref(), Some(candidate));
+        assert_eq!(approved.previous, first_review.current);
+        assert!(return_glb(root, &project.info.id, &first, &job, &returned).is_err());
         assert_eq!(load_review(root, &decoy).unwrap(), decoy_review);
     }
 }

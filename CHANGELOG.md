@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added explicit local GLB returns for manual prop jobs. Validated static models become separate Candidates with the project/card/job/source/baseline binding in the review manifest. Existing Candidate, Current and Previous are never replaced automatically.
+
 - Added local manual prop jobs tied to an existing Prop card, an exact Gallery image and the target Current revision. Reopen jobs from the card and export a checksum-verified source image and identity manifest without running generation or touching model review.
 
 - Added explicit Gallery-image links to existing asset cards, with per-card reference previews, checksum-verified storage, deduplication and backup coverage after the source image is detached from its concept. Model revisions are not changed.

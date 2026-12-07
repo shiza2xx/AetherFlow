@@ -118,6 +118,7 @@ enum PathAction {
     AssetJobTitle,
     AssetJobGoal,
     AssetJobExport,
+    AssetJobReturn,
     NewAssetSet,
     AssetSetExport,
     AssetLayoutTransform(u32),
@@ -209,7 +210,7 @@ struct Studio {
     asset_job_open: bool,
     asset_job_index: usize,
     asset_job_draft: Option<asset_ui::PropDraft>,
-    asset_job_export: Option<asset_ui::PropExport>,
+    asset_job_operation: Option<asset_ui::PropOperation>,
     asset_batch_queue: Vec<assets_catalog::PendingAsset>,
     asset_batch_filter: Option<String>,
     sets_ui: asset_set_ui::SetsUi,
@@ -334,7 +335,7 @@ impl Studio {
             asset_job_open: false,
             asset_job_index: usize::MAX,
             asset_job_draft: None,
-            asset_job_export: None,
+            asset_job_operation: None,
             asset_batch_queue: Vec::new(),
             asset_batch_filter: None,
             sets_ui: Default::default(),
@@ -870,6 +871,7 @@ impl Studio {
             PathAction::AssetJobTitle => "Manual prop job · Name",
             PathAction::AssetJobGoal => "Manual prop job · Goal",
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
+            PathAction::AssetJobReturn => "Return a local GLB to this prop job",
             PathAction::NewAssetSet => "New asset set",
             PathAction::AssetSetExport => "Choose asset set export folder",
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
@@ -926,6 +928,8 @@ impl Studio {
                     "Enter a name. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetJobGoal {
                     "Describe the expected prop or change. Enter saves the pinned job; Esc cancels."
+                } else if entry.action == PathAction::AssetJobReturn {
+                    "Choose the response to this exact job. The filename is not used to match it. Return creates a Candidate only."
                 } else if is_mark {
                     "Enter a short, single-line note. Enter saves; Esc cancels."
                 } else if is_frame {
@@ -1038,6 +1042,11 @@ impl Studio {
                                 cx.notify();
                             },
                         ))
+                        .children((entry.action == PathAction::AssetJobReturn).then(|| {
+                            button("browse-prop-return", "Browse GLB…", false, cx, |s, cx| {
+                                s.browse_prop_return(cx);
+                            })
+                        }))
                         .children(is_folder.then(|| {
                             button("browse-project-path", "Browse…", false, cx, |s, cx| {
                                 s.browse_project_path(cx)
@@ -1062,8 +1071,11 @@ impl Studio {
                 PathAction::AssetJobTitle | PathAction::AssetJobGoal
             ) {
                 self.asset_job_draft = None;
-            } else if entry.action == PathAction::AssetJobExport {
-                self.asset_job_export = None;
+            } else if matches!(
+                entry.action,
+                PathAction::AssetJobExport | PathAction::AssetJobReturn
+            ) {
+                self.asset_job_operation = None;
             }
         }
         cx.notify();
@@ -1159,6 +1171,7 @@ impl Studio {
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
+            PathAction::AssetJobReturn => self.return_asset_job(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
@@ -1705,6 +1718,25 @@ impl Studio {
             .flex_shrink_0()
             .gap_2()
             .child(scene)
+            .children(
+                self.slot
+                    .and_then(|slot| self.review_state.get(slot))
+                    .and_then(|revision| revision.prop_return.as_ref())
+                    .map(|origin| {
+                        panel()
+                            .p_2()
+                            .gap_1()
+                            .child(small("Manual prop return"))
+                            .child(small(
+                                self.assets
+                                    .get(&origin.asset_id)
+                                    .and_then(|a| {
+                                        a.prop_jobs.iter().find(|j| j.id == origin.job_id)
+                                    })
+                                    .map_or_else(|| origin.job_id.clone(), |j| j.title.clone()),
+                            ))
+                    }),
+            )
             .child(self.versions(cx));
         let mut controls = div().flex().flex_wrap().gap_1();
         for camera in [Camera::Front, Camera::Side, Camera::Back, Camera::Orbit] {

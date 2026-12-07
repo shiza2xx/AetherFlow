@@ -630,11 +630,14 @@ pub fn export_copy(bytes: &[u8], target: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::triangle as test_triangle;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn triangle(sparse_index: u8) -> Vec<u8> {
+    pub(crate) fn triangle(sparse_index: u8) -> Vec<u8> {
         let doc = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":52}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":1},{"buffer":0,"byteOffset":40,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,1,0],"sparse":{"count":1,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":2}}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0,"translation":[3,0,0]}],"scenes":[{"nodes":[0]}],"scene":0}"#;
         let mut json = doc.as_bytes().to_vec();
         json.resize(json.len().next_multiple_of(4), b' ');

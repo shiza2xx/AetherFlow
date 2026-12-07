@@ -20,7 +20,8 @@ pub(crate) struct PropDraft {
     title: String,
 }
 
-pub(crate) struct PropExport {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PropOperation {
     root: PathBuf,
     project: String,
     asset: String,
@@ -72,7 +73,7 @@ impl Studio {
                     self.asset_job_open = false;
                     self.asset_job_index = usize::MAX;
                     self.asset_job_draft = None;
-                    self.asset_job_export = None;
+                    self.asset_job_operation = None;
                 } else if self.review_state != state {
                     self.consume_workspace_update(state, cx);
                 }
@@ -726,6 +727,16 @@ impl Studio {
     }
 
     pub(crate) fn asset_job_brief_hint(&self, action: PathAction) -> Option<Div> {
+        if matches!(
+            action,
+            PathAction::AssetJobExport | PathAction::AssetJobReturn
+        ) {
+            let p = self.asset_job_operation.as_ref()?;
+            return Some(small(format!(
+                "{} · {} | {}",
+                p.job.title, p.asset, p.job.reference.image.name
+            )));
+        }
         if !matches!(action, PathAction::AssetJobTitle | PathAction::AssetJobGoal) {
             return None;
         }
@@ -856,7 +867,13 @@ impl Studio {
         .detach();
     }
 
-    fn begin_asset_job_export(&mut self, id: &str, job: &asset_jobs::Job, cx: &mut Context<Self>) {
+    fn begin_asset_job_operation(
+        &mut self,
+        id: &str,
+        job: &asset_jobs::Job,
+        action: PathAction,
+        cx: &mut Context<Self>,
+    ) {
         if self.import_busy || self.chat.busy() || self.page != Page::Assets {
             return;
         }
@@ -868,22 +885,20 @@ impl Studio {
         {
             return;
         }
-        self.asset_job_export = Some(PropExport {
+        self.asset_job_operation = Some(PropOperation {
             root: project.root.clone(),
             project: project.info.id.clone(),
             asset: id.into(),
             job: job.clone(),
         });
-        self.show_path(PathAction::AssetJobExport, cx);
+        self.show_path(action, cx);
     }
 
-    pub(crate) fn export_asset_job(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(pending) = self.asset_job_export.take() else {
-            return;
-        };
+    fn take_asset_job_operation(&mut self, cx: &mut Context<Self>) -> Option<PropOperation> {
+        let pending = self.asset_job_operation.take()?;
         if self.import_busy || self.chat.busy() || self.page != Page::Assets || !self.asset_job_open
         {
-            return;
+            return None;
         }
         if self.catalog_root.as_ref() != Some(&pending.root)
             || !self.assets.selected().is_some_and(|a| {
@@ -894,10 +909,18 @@ impl Studio {
                     ) == Some(&pending.job)
             })
         {
-            self.status = Some("The selected prop job changed. Start the export again.".into());
+            self.status =
+                Some("The selected prop job changed. Start again from the intended job.".into());
             cx.notify();
-            return;
+            return None;
         }
+        Some(pending)
+    }
+
+    pub(crate) fn export_asset_job(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(pending) = self.take_asset_job_operation(cx) else {
+            return;
+        };
         self.import_busy = true;
         self.status = Some("Verifying and exporting the pinned Gallery original…".into());
         cx.notify();
@@ -918,6 +941,89 @@ impl Studio {
                     Ok(dir) => format!("Manual handoff exported to {}", dir.display()),
                     Err(err) => err,
                 });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_prop_return(&mut self, cx: &mut Context<Self>) {
+        let Some(operation) = self.asset_job_operation.clone() else {
+            return;
+        };
+        let request = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose the GLB returned for this prop job".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let paths = request.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.asset_job_operation.as_ref() != Some(&operation)
+                    || s.entry.as_ref().map(|e| e.action) != Some(PathAction::AssetJobReturn)
+                {
+                    return;
+                }
+                match paths {
+                    Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                        s.entry = None;
+                        s.return_asset_job(paths[0].clone(), cx);
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => {
+                        s.status = Some(
+                            "Could not open the file picker. Paste the GLB path instead.".into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn return_asset_job(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(pending) = self.take_asset_job_operation(cx) else {
+            return;
+        };
+        let root = pending.root.clone();
+        let card = pending.asset.clone();
+        self.import_busy = true;
+        self.status = Some("Checking the returned GLB before staging a Candidate…".into());
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            asset_jobs::return_glb(
+                &pending.root,
+                &pending.project,
+                &pending.asset,
+                &pending.job,
+                &path,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() != Some(&root) {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok((review, scene)) => {
+                        if s.assets.active.as_deref() == Some(&card) && s.in_asset_scope() {
+                            s.review_state = review.clone();
+                            s.show_revision(Slot::Candidate, std::sync::Arc::new(scene), cx);
+                        } else {
+                            s.asset_reviews.insert(card, review);
+                        }
+                        s.status = Some(
+                            "Manual prop Candidate saved. Current and Previous are unchanged."
+                                .into(),
+                        );
+                    }
+                    Err(err) => s.status = Some(err),
+                }
                 cx.notify();
             });
         })
@@ -981,23 +1087,71 @@ impl Studio {
                     })),
             );
         }
-        if a.kind != Kind::Prop || asset_jobs::check_baseline(state, &job.baseline_sha256).is_err()
+        let matches_job = |r: &crate::workspace::Revision| {
+            r.prop_return.as_ref().is_some_and(|o| {
+                o.asset_id == a.id
+                    && o.job_id == job.id
+                    && o.source_sha256 == job.reference.image.sha256
+                    && o.baseline_sha256 == job.baseline_sha256
+            })
+        };
+        if state.candidate.as_ref().is_some_and(matches_job) {
+            section = section
+                .child(small("Candidate linked to this job. Awaiting your review."))
+                .child(button(
+                    "review-prop-return",
+                    "Review Candidate",
+                    true,
+                    cx,
+                    |s, cx| s.continue_asset(cx),
+                ));
+        } else if state.current.as_ref().is_some_and(matches_job) {
+            section = section.child(small("This job’s returned model is Current."));
+        } else if a.kind != Kind::Prop
+            || asset_jobs::check_baseline(state, &job.baseline_sha256).is_err()
         {
             section = section.child(small("Handoff blocked: Current changed, Candidate is pending, or this is no longer a prop."));
         } else {
             let id = a.id.clone();
             let saved = job.clone();
-            section = section.child(button(
-                "export-prop-handoff",
-                "Export manual handoff",
-                true,
-                cx,
-                move |s, cx| s.begin_asset_job_export(&id, &saved, cx),
-            ));
+            let return_id = id.clone();
+            let return_job = saved.clone();
+            section = section.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(button(
+                        "export-prop-handoff",
+                        "Export handoff",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.begin_asset_job_operation(
+                                &id,
+                                &saved,
+                                PathAction::AssetJobExport,
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(button(
+                        "return-prop-glb",
+                        "Return GLB…",
+                        true,
+                        cx,
+                        move |s, cx| {
+                            s.begin_asset_job_operation(
+                                &return_id,
+                                &return_job,
+                                PathAction::AssetJobReturn,
+                                cx,
+                            );
+                        },
+                    )),
+            );
         }
-        Some(section.child(small(
-            "Manual only. No generator or model return is connected.",
-        )))
+        Some(section.child(small("Manual only. No generator is connected.")))
     }
 
     fn asset_references(&self, a: &Asset, cx: &mut Context<Self>) -> Option<Div> {

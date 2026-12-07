@@ -29,6 +29,29 @@ pub struct Review {
 pub struct Revision {
     pub name: String,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_return: Option<PropReturn>,
+}
+
+/// A manual association, not a claim about the software that produced the GLB.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropReturn {
+    pub project_id: String,
+    pub asset_id: String,
+    pub job_id: String,
+    pub source_sha256: String,
+    pub baseline_sha256: String,
+}
+
+impl PropReturn {
+    fn valid(&self) -> bool {
+        crate::projects::valid_id(&self.project_id)
+            && crate::assets_catalog::valid_id(&self.asset_id)
+            && crate::asset_jobs::valid_id(&self.job_id)
+            && crate::characters::valid_digest(&self.source_sha256)
+            && crate::characters::valid_digest(&self.baseline_sha256)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -167,9 +190,25 @@ impl Review {
                     .id
                     .bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                || r.prop_return
+                    .as_ref()
+                    .is_some_and(|p| !p.valid() || p.baseline_sha256 == r.id)
             {
                 return Err("Invalid revision in the review index.".into());
             }
+        }
+        if let Some(origin) = m
+            .review
+            .candidate
+            .as_ref()
+            .and_then(|r| r.prop_return.as_ref())
+            && !m
+                .review
+                .current
+                .as_ref()
+                .is_some_and(|cur| cur.id() == origin.baseline_sha256)
+        {
+            return Err("Manual prop Candidate does not match the saved Current baseline.".into());
         }
         Ok(m.review)
     }
@@ -193,6 +232,7 @@ impl Review {
                 name
             },
             id,
+            prop_return: None,
         };
         let slot = if updated.current.is_none() {
             updated.current = Some(revision.clone());
@@ -206,6 +246,57 @@ impl Review {
         updated.write(root)?;
         drop(lock);
         Ok((updated, slot))
+    }
+
+    pub(crate) fn stage_prop_candidate(
+        &self,
+        root: &Path,
+        name: &str,
+        bytes: &[u8],
+        origin: PropReturn,
+    ) -> Result<Self, String> {
+        if !origin.valid() || root.file_name().and_then(|n| n.to_str()) != Some(&origin.asset_id) {
+            return Err("The job does not belong to this prop workspace.".into());
+        }
+        crate::asset_jobs::check_baseline(self, &origin.baseline_sha256)?;
+        let id = format!("{:x}", Sha256::digest(bytes));
+        if id == origin.baseline_sha256 {
+            return Err("The returned GLB is identical to Current.".into());
+        }
+        let name: String = name.chars().filter(|c| !c.is_control()).take(160).collect();
+        let revision = Revision {
+            id,
+            name: if name.trim().is_empty() {
+                "Model.glb".into()
+            } else {
+                name
+            },
+            prop_return: Some(origin),
+        };
+        let _lock = self.lock(root)?;
+        if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
+            && !metadata.is_dir()
+        {
+            return Err("Review objects must be stored in a regular directory.".into());
+        }
+        let relative = Path::new("objects").join(format!("{}.glb", revision.id));
+        if crate::projects::checked(root, &relative)?.is_some() {
+            let existing = crate::projects::open_regular_member(root, &relative)?;
+            let len = existing.metadata().map_err(|e| e.to_string())?.len();
+            if len != bytes.len() as u64
+                || crate::projects::stream(existing, std::io::sink(), len)?.1 != revision.id
+            {
+                return Err("The saved GLB object does not match its checksum.".into());
+            }
+        } else {
+            revision.store(root, bytes)?;
+        }
+        let mut next = self.clone();
+        next.candidate = Some(revision);
+        // Blob publication precedes a single manifest commit. An interruption
+        // can leave an unused blob, never a Candidate without its source link.
+        next.write(root)?;
+        Ok(next)
     }
 
     pub fn accept(&self, root: &Path) -> Result<Self, String> {
