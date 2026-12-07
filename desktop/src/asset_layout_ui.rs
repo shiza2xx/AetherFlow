@@ -23,11 +23,13 @@ enum Job {
     Edit(Edit),
     Preview,
     Export(PathBuf),
+    ExportGlb(PathBuf),
 }
 enum Output {
     Saved(Layouts, Option<u32>),
     Preview(Box<glb::Scene>),
     Exported(PathBuf),
+    ExportedGlb(PathBuf),
 }
 
 impl Studio {
@@ -84,6 +86,10 @@ impl Studio {
         self.layout_job(Job::Export(target), cx);
     }
 
+    pub fn export_scene_glb(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        self.layout_job(Job::ExportGlb(target), cx);
+    }
+
     fn layout_job(&mut self, job: Job, cx: &mut Context<Self>) {
         if self.page != Page::Assets || !self.layout_ui.open || self.import_busy || self.chat.busy()
         {
@@ -102,6 +108,7 @@ impl Studio {
                 Job::Edit(_) => "Saving scene layout…",
                 Job::Preview => "Reading frozen GLBs and building 3D preview…",
                 Job::Export(_) => "Writing and validating the layout package…",
+                Job::ExportGlb(_) => "Writing and independently reopening the combined GLB…",
             }
             .into(),
         );
@@ -123,6 +130,9 @@ impl Studio {
                 Job::Export(path) => layouts
                     .export(&root, &set, revision, &path)
                     .map(Output::Exported),
+                Job::ExportGlb(path) => layouts
+                    .export_scene_glb(&root, &set, revision, &path)
+                    .map(Output::ExportedGlb),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -159,6 +169,9 @@ impl Studio {
                         "Verified layout package exported: {}",
                         path.display()
                     )),
+                    Ok(Output::ExportedGlb(path)) => {
+                        Some(format!("Verified scene.glb saved in {}", path.display()))
+                    }
                     Err(e) => Some(e),
                 };
                 cx.notify();
@@ -358,6 +371,19 @@ impl Studio {
                             |s, cx| {
                                 if !s.import_busy {
                                     s.show_path(PathAction::AssetLayoutExport, cx);
+                                }
+                            },
+                        )
+                    }))
+                    .children(row.filter(|r| !r.instances.is_empty()).map(|_| {
+                        button(
+                            "export-combined-layout-glb",
+                            "Export combined GLB",
+                            false,
+                            cx,
+                            |s, cx| {
+                                if !s.import_busy {
+                                    s.show_path(PathAction::AssetSceneGlbExport, cx);
                                 }
                             },
                         )

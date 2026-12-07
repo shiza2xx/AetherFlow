@@ -16,6 +16,7 @@ mod codex_bridge;
 mod gallery;
 mod gallery_ui;
 mod glb;
+mod layout_glb;
 mod mesh;
 mod model_surface;
 mod motion;
@@ -107,6 +108,7 @@ enum PathAction {
     AssetSetExport,
     AssetLayoutTransform(u32),
     AssetLayoutExport,
+    AssetSceneGlbExport,
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -838,6 +840,7 @@ impl Studio {
             PathAction::AssetSetExport => "Choose asset set export folder",
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
             PathAction::AssetLayoutExport => "Choose layout package destination folder",
+            PathAction::AssetSceneGlbExport => "Choose combined GLB destination folder",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -888,7 +891,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport
+                        PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1072,6 +1075,7 @@ impl Studio {
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
+            PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet

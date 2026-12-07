@@ -11,6 +11,8 @@
 
 - Added static modular scene layouts pinned to frozen asset-set revisions, reusable instances, numeric transforms and snapping, pivot-map and material 3D previews, and a checked layout + source GLB package (not a merged model).
 
+- Added separate combined static scene GLB export. Exact embedded source payloads are reused across placements, and reopened transforms, geometry and material channels are checked before publication.
+
 ## 1.0.18
 
 ### Unity reports

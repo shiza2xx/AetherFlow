@@ -122,7 +122,7 @@ historical bytes are covered by native project backup/restore. Drafts are
 editable without rewriting the revision history. No planned generation
 actions or new MCP write endpoints are advertised.
 
-## Native modular layout (not a merged model)
+## Native modular layout and static scene delivery
 
 Open **Edit layout** on a frozen set revision. Each revision has its own
 editable layout. Instances use the exact frozen GLB digest, including reuse of
@@ -134,7 +134,22 @@ static GLB geometry without merging transforms back into source files.
 Native backup/restore preserves layout metadata and the referenced set
 revision files. **Export layout + GLBs** writes exact source GLBs and
 `scene-layout.json`, with explicit relative paths, SHA-256 and column-major
-matrices. It is not a combined GLB/BLEND/FBX or an import test in Unity.
+matrices. **Export combined GLB** is separate and writes one self-contained
+`scene.glb` plus `scene-verification.json`. It keeps instance roots and
+transforms, reuses source meshes for repeated placements, and preserves
+embedded source binary payloads rather than transcoding textures or
+welding geometry. The reopened GLB is checked against the saved layout for
+placement hierarchy/matrices, indices/winding, world positions, normals,
+tangents, UV0, vertex colors, used PBR factors and embedded maps. It
+supports static triangle meshes in the core glTF 2.0 profile with embedded
+PNG/JPEG. Unsupported attachments such as animations, morphs, cameras or
+extension-defined semantics fail closed; use the layout+sources export
+instead. For an independent Blender 5.3 check, use
+`desktop/tools/verify_layout_glb_blender.py` in a fresh background process
+with autoexec disabled, passing the existing layout manifest, the combined
+GLB and a new report path after `--`. The QA run compared a repeated prop
+and a module with separate source imports under the same placements.
+This is not a combined BLEND/FBX or an import test in Unity.
 The layout work does not yet include mouse gizmos or material/geometry
 production tools from Electron.
 

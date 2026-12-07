@@ -525,22 +525,70 @@ impl Layouts {
         })).map_err(err)?;
         f.sync_all().map_err(err)?;
         sync_dir(&assets);
-        sync_dir(staged.path());
-        let name = staged
-            .path()
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("Missing staged package name.")?
-            .trim_start_matches('.');
-        let path = target.join(name);
-        if path.try_exists().map_err(err)? {
-            return Err("Layout package already exists at the destination.".into());
-        }
-        fs::rename(staged.path(), &path).map_err(err)?;
-        let _ = staged.keep();
-        sync_dir(&target);
-        Ok(path)
+        publish_package(staged, &target)
     }
+
+    pub fn export_scene_glb(&self, root: &Path, set: &str, rev: u64, target: &Path) -> R<PathBuf> {
+        let target = directory(target)?;
+        if target.starts_with(directory(root)?) || reserved_storage(&target) {
+            return Err("Choose a folder outside the source project and its backups.".into());
+        }
+        let _lock = self.lock(root)?;
+        let sets = Book::open(root)?;
+        let row = self
+            .get(set, rev)
+            .ok_or("Create the native layout first.")?;
+        let snap = row.source(&sets)?;
+        if row.instances.is_empty() {
+            return Err("Place assets before exporting a combined scene.".into());
+        }
+        let staged = tempfile::Builder::new()
+            .prefix(".Asset-Scene-")
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let name = &sets.get(set)?.name;
+        let audit = crate::layout_glb::write_checked(
+            root,
+            row,
+            snap,
+            name,
+            &staged.path().join("scene.glb"),
+        )?;
+        let layout_sha256 = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(row).map_err(err)?)
+        );
+        let f = File::create(staged.path().join("scene-verification.json")).map_err(err)?;
+        serde_json::to_writer_pretty(
+            &f,
+            &json!({
+                "format":1,"kind":"aetherflow-combined-static-glb","scene":"scene.glb",
+                "set":{"id":set,"name":name,"revision":rev,"snapshot_sha256":row.snapshot_sha256},
+                "layout_sha256":layout_sha256,"audit":audit
+            }),
+        )
+        .map_err(err)?;
+        f.sync_all().map_err(err)?;
+        publish_package(staged, &target)
+    }
+}
+
+fn publish_package(staged: tempfile::TempDir, target: &Path) -> R<PathBuf> {
+    sync_dir(staged.path());
+    let name = staged
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Missing staged package name.")?
+        .trim_start_matches('.');
+    let path = target.join(name);
+    if path.try_exists().map_err(err)? {
+        return Err("Package already exists at the destination.".into());
+    }
+    fs::rename(staged.path(), &path).map_err(err)?;
+    let _ = staged.keep();
+    sync_dir(target);
+    Ok(path)
 }
 
 fn require_static(scene: &Scene, name: &str) -> R<()> {
@@ -727,6 +775,20 @@ mod tests {
             fs::read(out.join(manifest["sources"][1]["path"].as_str().unwrap())).unwrap(),
             triangle(2.)
         );
+        let combined = layout.export_scene_glb(root, &id, 1, &target).unwrap();
+        let checked = crate::glb::load_reusing(&combined.join("scene.glb"), None).unwrap();
+        assert_eq!(checked.triangles, 3);
+        let audit: serde_json::Value =
+            serde_json::from_slice(&fs::read(combined.join("scene-verification.json")).unwrap())
+                .unwrap();
+        assert_eq!(audit["audit"]["source_meshes"], 2);
+        assert_eq!(audit["audit"]["placements"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            audit["audit"]["scene_sha256"],
+            format!("{:x}", Sha256::digest(&*checked.bytes))
+        );
+        assert_eq!(audit["audit"]["reopened"], true);
+        assert_eq!(audit["set"]["revision"], 1);
         let snap = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&snap).unwrap();
         let restored_layout = Layouts::open(&restored.root).unwrap();
@@ -757,6 +819,7 @@ mod tests {
                 .unwrap_err()
                 .contains("checksum")
         );
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        assert!(changed.export_scene_glb(root, &id, 1, &target).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 2);
     }
 }
