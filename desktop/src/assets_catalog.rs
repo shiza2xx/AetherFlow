@@ -127,6 +127,8 @@ fn valid_name(s: &str) -> bool {
 pub struct Catalog {
     pub active: Option<String>,
     pub entries: Vec<Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prop_batches: Vec<crate::prop_batches::Batch>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +168,14 @@ impl Catalog {
         let mut ids = HashSet::new();
         if m.format != 1
             || m.catalog.entries.len() > MAX_ENTRIES
+            || m.catalog.prop_batches.len() > crate::prop_batches::MAX_BATCHES
+            || {
+                let mut ids = HashSet::new();
+                m.catalog
+                    .prop_batches
+                    .iter()
+                    .any(|b| !b.valid() || !ids.insert(&b.id))
+            }
             || m.catalog.entries.iter().any(|a| {
                 !valid_id(&a.id)
                     || !ids.insert(&a.id)
@@ -536,6 +546,52 @@ impl Catalog {
             .push(job);
         next.write(root)?;
         Ok((next, id))
+    }
+
+    pub fn new_prop_batch(&self, root: &Path, name: &str) -> Result<(Self, String), String> {
+        if self.prop_batches.len() >= crate::prop_batches::MAX_BATCHES {
+            return Err("The project has reached the prop batch limit.".into());
+        }
+        let batch = crate::prop_batches::Batch::new(root, name)?;
+        let id = batch.id.clone();
+        let next = self.edit(root, |next| {
+            if next.prop_batches.iter().any(|b| b.id == id) {
+                return Err("Could not allocate a unique batch ID.".into());
+            }
+            next.prop_batches.push(batch);
+            Ok(())
+        })?;
+        Ok((next, id))
+    }
+
+    pub fn toggle_prop_batch_member(
+        &self,
+        root: &Path,
+        id: &str,
+        member: crate::prop_batches::Member,
+    ) -> Result<Self, String> {
+        self.edit(root, |next| {
+            let b = next
+                .prop_batches
+                .iter_mut()
+                .find(|b| b.id == id)
+                .ok_or("The prop batch no longer exists.")?;
+            if let Some(index) = b.members.iter().position(|m| m == &member) {
+                b.members.remove(index);
+                return Ok(());
+            }
+            if b.members.len() >= crate::prop_batches::MAX_MEMBERS {
+                return Err("This prop batch already contains 8 jobs.".into());
+            }
+            if b.members.iter().any(|m| m.asset_id == member.asset_id) {
+                return Err(
+                    "Remove the other job for this card before adding a replacement.".into(),
+                );
+            }
+            member.resolve(self)?;
+            b.members.push(member);
+            Ok(())
+        })
     }
 
     pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {

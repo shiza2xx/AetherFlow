@@ -65,6 +65,20 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
+### Manual Prop batches
+
+**Assets → Prop batches** groups 2–8 saved manual jobs, at most one per
+existing card. Membership pins card ID, job ID, source image hash and
+baseline Current hash. **Export handoff batch** verifies every member
+and publishes one new directory only if all pass; a pending Candidate,
+changed baseline or damaged image blocks the whole batch. Each numbered
+card folder contains its exact image, single-job manifest and separate
+`return/` directory. The top-level `batch.json` maps each exact card/job
+to its inputs and suggested return path. Return still uses each existing
+manual job; files are not watched or autoassigned. This differs from
+published Asset Sets, which freeze finished output models, and does not
+port the legacy prop-set/composite generation and segmentation system.
+
 ### Native manual Prop jobs over MCP
 
 The three asset-job reads return contract `native_manual_prop_v1`, not the

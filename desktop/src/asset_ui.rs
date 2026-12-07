@@ -436,6 +436,9 @@ impl Studio {
     }
 
     pub fn assets_page(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        if self.prop_batch_ui.open {
+            return self.prop_batch_page(cx);
+        }
         if self.layout_ui.open {
             return self.asset_layout_page(cx);
         }
@@ -557,6 +560,15 @@ impl Studio {
             .child(button("open-asset-sets", "Sets", false, cx, |s, cx| {
                 s.open_asset_sets(cx)
             }))
+            .child(button(
+                "open-prop-batches",
+                "Prop batches",
+                false,
+                cx,
+                |s, cx| {
+                    s.open_prop_batches(cx);
+                },
+            ))
             .child(button(
                 "import-asset",
                 "+ Import GLB",

@@ -34,6 +34,8 @@ mod production_ui;
 mod project_mcp;
 mod project_ui;
 mod projects;
+mod prop_batch_ui;
+mod prop_batches;
 mod raster;
 mod review_mcp;
 mod unity_report;
@@ -120,6 +122,8 @@ enum PathAction {
     AssetJobGoal,
     AssetJobExport,
     AssetJobReturn,
+    PropBatchName,
+    PropBatchExport,
     NewAssetSet,
     AssetSetExport,
     AssetLayoutTransform(u32),
@@ -212,6 +216,7 @@ struct Studio {
     asset_job_index: usize,
     asset_job_draft: Option<asset_ui::PropDraft>,
     asset_job_operation: Option<asset_ui::PropOperation>,
+    prop_batch_ui: prop_batch_ui::Ui,
     asset_batch_queue: Vec<assets_catalog::PendingAsset>,
     asset_batch_filter: Option<String>,
     sets_ui: asset_set_ui::SetsUi,
@@ -337,6 +342,7 @@ impl Studio {
             asset_job_index: usize::MAX,
             asset_job_draft: None,
             asset_job_operation: None,
+            prop_batch_ui: Default::default(),
             asset_batch_queue: Vec::new(),
             asset_batch_filter: None,
             sets_ui: Default::default(),
@@ -873,6 +879,8 @@ impl Studio {
             PathAction::AssetJobGoal => "Manual prop job · Goal",
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
+            PathAction::PropBatchName => "New manual prop batch",
+            PathAction::PropBatchExport => "Choose prop batch destination folder",
             PathAction::NewAssetSet => "New asset set",
             PathAction::AssetSetExport => "Choose asset set export folder",
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
@@ -908,6 +916,7 @@ impl Studio {
                 | PathAction::NewProject
                 | PathAction::AssetBatchName(_)
                 | PathAction::AssetJobTitle
+                | PathAction::PropBatchName
                 | PathAction::NewAssetSet
         );
         let fit = entry.action == PathAction::ProductionFit;
@@ -944,7 +953,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
+                        PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1077,6 +1086,8 @@ impl Studio {
                 PathAction::AssetJobExport | PathAction::AssetJobReturn
             ) {
                 self.asset_job_operation = None;
+            } else if entry.action == PathAction::PropBatchExport {
+                self.cancel_prop_batch_export();
             }
         }
         cx.notify();
@@ -1115,6 +1126,10 @@ impl Studio {
             PathAction::AssetJobTitle | PathAction::AssetJobGoal
         ) {
             self.submit_asset_job_brief(entry, cx);
+            return;
+        }
+        if entry.action == PathAction::PropBatchName {
+            self.create_prop_batch(&entry.value, cx);
             return;
         }
         if entry.action == PathAction::AssetBatchPaths {
@@ -1173,12 +1188,14 @@ impl Studio {
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
+            PathAction::PropBatchExport => self.export_prop_batch(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, cx),
             PathAction::AssetBatchPaths
+            | PathAction::PropBatchName
             | PathAction::AssetJobTitle
             | PathAction::AssetJobGoal
             | PathAction::WorkbenchFrame(_)

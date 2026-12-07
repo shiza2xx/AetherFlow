@@ -371,6 +371,7 @@ impl Studio {
                         studio.page = Page::Assets;
                         studio.asset_details_open = true;
                         studio.sets_ui.open = false;
+                        studio.prop_batch_ui.open = false;
                         studio.layout_ui.open = false;
                         studio.asset_workflow_open = false;
                         studio.asset_batch_filter = None;

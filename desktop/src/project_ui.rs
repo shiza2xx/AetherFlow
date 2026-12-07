@@ -68,6 +68,7 @@ impl Studio {
         self.asset_job_index = usize::MAX;
         self.asset_job_draft = None;
         self.asset_job_operation = None;
+        self.prop_batch_ui = Default::default();
         self.asset_workflow_open = false;
         self.project = Some(project);
         self.refresh_character_final();
