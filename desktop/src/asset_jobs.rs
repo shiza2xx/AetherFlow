@@ -285,18 +285,10 @@ pub(crate) fn return_glb(
     if !source.is_file() || !projects::ordinary(&source) {
         return Err("Choose a regular GLB file, not a link.".into());
     }
-    let scene = crate::glb::load_stream(
+    let scene = load_static_return(
         file.to_path_buf(),
         std::fs::File::open(file).map_err(|e| e.to_string())?,
-        None,
     )?;
-    let document = gltf::Gltf::from_slice(&scene.bytes).map_err(|e| e.to_string())?;
-    if document.document.skins().len() != 0
-        || document.document.animations().len() != 0
-        || document.document.extensions_required().next().is_some()
-    {
-        return Err("Manual prop return supports static GLB without rigs, animation or required extensions.".into());
-    }
     let _catalog_lock = catalog.lock(root)?;
     let latest = load_review(root, asset_id)?;
     if latest != review {
@@ -311,6 +303,21 @@ pub(crate) fn return_glb(
     };
     let next = latest.stage_prop_candidate(&card.path(root), &scene.name, &scene.bytes, origin)?;
     Ok((next, scene))
+}
+
+pub(crate) fn load_static_return(
+    source: PathBuf,
+    file: std::fs::File,
+) -> Result<crate::glb::Scene, String> {
+    let scene = crate::glb::load_stream(source, file, None)?;
+    let document = gltf::Gltf::from_slice(&scene.bytes).map_err(|e| e.to_string())?;
+    if document.document.skins().len() != 0
+        || document.document.animations().len() != 0
+        || document.document.extensions_required().next().is_some()
+    {
+        return Err("Manual prop return supports static GLB without rigs, animation or required extensions.".into());
+    }
+    Ok(scene)
 }
 
 #[cfg(test)]

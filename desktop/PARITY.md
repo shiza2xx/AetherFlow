@@ -79,6 +79,15 @@ manual job; files are not watched or autoassigned. This differs from
 published Asset Sets, which freeze finished output models, and does not
 port the legacy prop-set/composite generation and segmentation system.
 
+**Check return folder…** reads a selected exported folder and compares its
+map, each handoff and original hash to the saved batch. It only inspects the
+fixed per-card `return/model.glb` paths and validates static, self-contained
+GLBs. It shows missing, invalid, blocked and ready rows separately, and flags
+identical returned bytes across ready slots. A ready row opens the precise
+manual job or copies the local path; it does not import, approve or modify
+model revisions. This is native UI preflight, not legacy MCP
+`asset_job_return_map` or bulk submission.
+
 ### Native manual Prop jobs over MCP
 
 The three asset-job reads return contract `native_manual_prop_v1`, not the

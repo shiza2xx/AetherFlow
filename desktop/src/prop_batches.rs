@@ -342,5 +342,83 @@ mod tests {
             assert!(return_path.parent().unwrap().is_dir() && !return_path.exists());
         }
         assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+
+        use crate::prop_return_map::{State, scan};
+        let run = || scan(&restored.root, &restored.info.id, saved, &package).unwrap();
+        let initial = run();
+        assert!(initial.rows.iter().all(|r| r.state == State::Missing));
+        assert!(scan(&project.root, &project.info.id, saved, &package).is_err());
+        let file = |i: usize| package.join(&initial.rows[i].relative_return);
+        fs::write(file(0), crate::glb::test_triangle(1)).unwrap();
+        let one = run();
+        assert!(matches!(
+            one.rows[0].state,
+            State::Ready { triangles: 1, .. }
+        ));
+        assert_eq!(one.rows[1].state, State::Missing);
+        fs::copy(file(0), file(1)).unwrap();
+        assert!(
+            run()
+                .rows
+                .iter()
+                .all(|r| matches!(&r.state, State::Blocked(msg) if msg.contains("Identical")))
+        );
+        fs::write(file(1), crate::glb::test_triangle(0)).unwrap();
+        assert!(
+            run()
+                .rows
+                .iter()
+                .all(|r| matches!(&r.state, State::Ready { .. }))
+        );
+
+        let manifest = package.join("batch.json");
+        let bytes = fs::read(&manifest).unwrap();
+        let mut wrong = map.clone();
+        wrong["members"][1]["suggestedReturn"] = serde_json::json!("../another-project/model.glb");
+        fs::write(&manifest, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(matches!(&run().rows[1].state, State::Invalid(msg) if msg.contains("fixed paths")));
+        fs::write(&manifest, bytes).unwrap();
+        let manifest_at = |i: usize| package.join(map["members"][i]["handoff"].as_str().unwrap());
+        let second_note = fs::read(manifest_at(1)).unwrap();
+        fs::copy(manifest_at(0), manifest_at(1)).unwrap();
+        assert!(
+            matches!(&run().rows[1].state, State::Invalid(msg) if msg.contains("different source"))
+        );
+        fs::write(manifest_at(1), second_note).unwrap();
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(file(1)).unwrap();
+            std::os::unix::fs::symlink(file(0), file(1)).unwrap();
+            assert!(matches!(&run().rows[1].state, State::Invalid(msg) if msg.contains("linked")));
+            fs::remove_file(file(1)).unwrap();
+            fs::write(file(1), crate::glb::test_triangle(0)).unwrap();
+        }
+        let first = &saved.members[0].asset_id;
+        let second = &saved.members[1].asset_id;
+        let one_before = asset_jobs::load_review(&restored.root, first).unwrap();
+        let pending = asset_jobs::load_review(&restored.root, second)
+            .unwrap()
+            .stage(
+                &assets.get(second).unwrap().path(&restored.root),
+                "model.glb",
+                b"unrelated pending",
+            )
+            .unwrap()
+            .0;
+        let checked = run();
+        assert!(matches!(checked.rows[0].state, State::Ready { .. }));
+        assert!(
+            matches!(&checked.rows[1].state, State::Blocked(msg) if msg.contains("pending Candidate"))
+        );
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, first).unwrap(),
+            one_before
+        );
+        assert_eq!(
+            asset_jobs::load_review(&restored.root, second).unwrap(),
+            pending
+        );
+        assert_eq!(Catalog::open(&restored.root).unwrap(), assets);
     }
 }

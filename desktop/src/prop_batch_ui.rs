@@ -1,9 +1,10 @@
 use crate::{
     Page, PathAction, Studio, button, panel,
     prop_batches::{self, Batch, Member},
+    prop_return_map::{self, Scan, State},
     small, title,
 };
-use gpui::{Context, Div, SharedString, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, div, prelude::*, px};
 use std::path::PathBuf;
 
 #[derive(Default)]
@@ -12,6 +13,8 @@ pub struct Ui {
     selected: Option<String>,
     page: usize,
     export: Option<(PathBuf, String, Batch)>,
+    scanning: Option<(PathBuf, String, Batch)>,
+    result: Option<Scan>,
 }
 
 impl Studio {
@@ -49,6 +52,7 @@ impl Studio {
         match self.assets.new_prop_batch(&p.root, name) {
             Ok((assets, id)) => {
                 self.assets = assets;
+                self.prop_batch_ui.result = None;
                 self.prop_batch_ui.selected = Some(id);
                 self.prop_batch_ui.page = 0;
                 self.status = None;
@@ -78,6 +82,7 @@ impl Studio {
         {
             Ok(assets) => {
                 self.assets = assets;
+                self.prop_batch_ui.result = None;
                 self.status = None;
             }
             Err(err) => self.status = Some(err),
@@ -138,6 +143,209 @@ impl Studio {
         .detach();
     }
 
+    pub(crate) fn cancel_prop_batch_scan(&mut self) {
+        self.prop_batch_ui.scanning = None;
+    }
+
+    fn choose_prop_batch_scan(&mut self, expected: &Batch, cx: &mut Context<Self>) {
+        if self.page != Page::Assets
+            || !self.prop_batch_ui.open
+            || self.import_busy
+            || self.chat.busy()
+            || self.active_prop_batch() != Some(expected)
+        {
+            return;
+        }
+        let Some(p) = &self.project else { return };
+        self.prop_batch_ui.scanning = Some((p.root.clone(), p.info.id.clone(), expected.clone()));
+        self.show_path(PathAction::PropBatchScan, cx);
+    }
+
+    pub(crate) fn browse_prop_return_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.prop_batch_ui.scanning.clone() else {
+            return;
+        };
+        let request = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the folder containing batch.json".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let paths = request.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.prop_batch_ui.scanning.as_ref() != Some(&pending)
+                    || s.entry.as_ref().map(|e| e.action) != Some(PathAction::PropBatchScan)
+                {
+                    return;
+                }
+                match paths {
+                    Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                        s.entry = None;
+                        s.scan_prop_batch(paths[0].clone(), cx);
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => {
+                        s.status = Some(
+                            "Could not open the folder picker. Paste the folder path instead."
+                                .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn scan_prop_batch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some((root, id, batch)) = self.prop_batch_ui.scanning.take() else {
+            return;
+        };
+        if self.page != Page::Assets
+            || !self.prop_batch_ui.open
+            || self.import_busy
+            || self.chat.busy()
+            || self.catalog_root.as_ref() != Some(&root)
+            || self.active_prop_batch() != Some(&batch)
+        {
+            self.status = Some("The prop batch changed; choose it again before scanning.".into());
+            cx.notify();
+            return;
+        }
+        let scope = root.clone();
+        let wanted = batch.clone();
+        self.import_busy = true;
+        self.prop_batch_ui.result = None;
+        self.status = Some("Checking the saved batch and its fixed return slots…".into());
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { prop_return_map::scan(&root, &id, &batch, &path) });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.catalog_root.as_ref() == Some(&scope) && s.active_prop_batch() == Some(&wanted)
+                {
+                    match result {
+                        Ok(scan) => {
+                            s.prop_batch_ui.result = Some(scan);
+                            s.status = Some("Return scan complete. Nothing was imported.".into());
+                        }
+                        Err(err) => s.status = Some(err),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_prop_return_job(&mut self, batch: &Batch, m: &Member, cx: &mut Context<Self>) {
+        if self.page != Page::Assets
+            || !self.prop_batch_ui.open
+            || self.import_busy
+            || self.chat.busy()
+            || self.active_prop_batch() != Some(batch)
+            || !batch.members.contains(m)
+        {
+            return;
+        }
+        let Ok((card, job)) = m.resolve(&self.assets) else {
+            self.status = Some("The mapped job changed. Scan the batch again.".into());
+            cx.notify();
+            return;
+        };
+        let index = card
+            .prop_jobs
+            .iter()
+            .position(|j| j.id == job.id)
+            .unwrap_or(0);
+        self.activate_asset(&m.asset_id, cx);
+        if self.in_asset_scope() && self.assets.active.as_deref() == Some(&m.asset_id) {
+            self.prop_batch_ui.open = false;
+            self.asset_details_open = true;
+            self.asset_batch_filter = None;
+            self.asset_filter = None;
+            self.asset_search.clear();
+            self.asset_job_index = index;
+            self.asset_job_open = true;
+            self.status = Some(
+                "Opened the mapped job. Use Return GLB to choose the reviewed file explicitly."
+                    .into(),
+            );
+        }
+        cx.notify();
+    }
+
+    fn prop_scan_panel(&self, batch: &Batch, cx: &mut Context<Self>) -> Option<Div> {
+        let scan = self
+            .prop_batch_ui
+            .result
+            .as_ref()
+            .filter(|s| &s.batch == batch)?;
+        let ready = scan
+            .rows
+            .iter()
+            .filter(|row| matches!(row.state, State::Ready { .. }))
+            .count();
+        let mut out = panel()
+            .p_2()
+            .gap_1()
+            .child(small(format!(
+                "RETURN SCAN · {ready} / {} ready",
+                scan.rows.len()
+            )))
+            .child(small(
+                "Read-only. Confirm the mesh belongs to the pictured prop before returning it.",
+            ));
+        for row in &scan.rows {
+            let mut item = panel()
+                .p_2()
+                .gap_1()
+                .child(small(format!(
+                    "{} · {} | {}",
+                    row.asset_name, row.member.asset_id, row.job_title
+                )))
+                .child(small(row.relative_return.to_string_lossy().to_string()))
+                .child(small(row.state.label()));
+            if matches!(row.state, State::Ready { .. }) {
+                let b = batch.clone();
+                let m = row.member.clone();
+                let full = scan
+                    .folder
+                    .join(&row.relative_return)
+                    .to_string_lossy()
+                    .into_owned();
+                item = item.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(button(
+                            SharedString::from(format!("open-mapped-{}", m.asset_id)),
+                            "Open exact job",
+                            true,
+                            cx,
+                            move |s, cx| s.open_prop_return_job(&b, &m, cx),
+                        ))
+                        .child(button(
+                            SharedString::from(format!("copy-path-{}", row.member.asset_id)),
+                            "Copy file path",
+                            false,
+                            cx,
+                            move |_, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))
+                            },
+                        )),
+                );
+            }
+            out = out.child(item);
+        }
+        Some(out)
+    }
+
     pub(crate) fn prop_batch_page(&self, cx: &mut Context<Self>) -> Div {
         let batch = self.active_prop_batch();
         let mut left = panel()
@@ -167,6 +375,7 @@ impl Studio {
                 cx,
                 move |s, cx| {
                     if !s.import_busy && !s.chat.busy() {
+                        s.prop_batch_ui.result = None;
                         s.prop_batch_ui.selected = Some(id.clone());
                         s.prop_batch_ui.page = 0;
                         cx.notify();
@@ -224,15 +433,33 @@ impl Studio {
             }
             if b.members.len() >= 2 {
                 let selected = b.clone();
-                body = body.child(button(
-                    "export-prop-batch",
-                    "Export handoff batch",
-                    true,
-                    cx,
-                    move |s, cx| {
-                        s.choose_prop_batch_export(&selected, cx);
-                    },
-                ));
+                let scan = b.clone();
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .child(button(
+                                "export-prop-batch",
+                                "Export handoff batch",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    s.choose_prop_batch_export(&selected, cx);
+                                },
+                            ))
+                            .child(button(
+                                "check-prop-returns",
+                                "Check return folder…",
+                                true,
+                                cx,
+                                move |s, cx| {
+                                    s.choose_prop_batch_scan(&scan, cx);
+                                },
+                            )),
+                    )
+                    .children(self.prop_scan_panel(b, cx));
             } else {
                 body = body.child(small("Choose at least two existing jobs to export."));
             }

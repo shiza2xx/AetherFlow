@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added read-only return-folder preflight for manual Prop batches. It checks exact project/card/job bindings, verified originals and fixed GLB slots, and opens an exact manual job without importing or altering review state.
+
 - Added saved manual Prop batches with explicit job selection and all-or-nothing verified handoff export. A top-level map identifies the exact card, job, source and baseline for every separate return folder. No automatic import, generation or review changes.
 
 - Added scoped MCP list, metadata and checksum/readiness queries for saved native manual Prop jobs. The tools do not write data or launch production and do not implement legacy composite/prop-set jobs.

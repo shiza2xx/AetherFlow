@@ -36,6 +36,7 @@ mod project_ui;
 mod projects;
 mod prop_batch_ui;
 mod prop_batches;
+mod prop_return_map;
 mod raster;
 mod review_mcp;
 mod unity_report;
@@ -124,6 +125,7 @@ enum PathAction {
     AssetJobReturn,
     PropBatchName,
     PropBatchExport,
+    PropBatchScan,
     NewAssetSet,
     AssetSetExport,
     AssetLayoutTransform(u32),
@@ -881,6 +883,7 @@ impl Studio {
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
             PathAction::PropBatchName => "New manual prop batch",
             PathAction::PropBatchExport => "Choose prop batch destination folder",
+            PathAction::PropBatchScan => "Choose the returned prop batch folder",
             PathAction::NewAssetSet => "New asset set",
             PathAction::AssetSetExport => "Choose asset set export folder",
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
@@ -953,7 +956,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1052,6 +1055,11 @@ impl Studio {
                                 cx.notify();
                             },
                         ))
+                        .children((entry.action == PathAction::PropBatchScan).then(|| {
+                            button("browse-prop-batch", "Browse folder…", false, cx, |s, cx| {
+                                s.browse_prop_return_folder(cx);
+                            })
+                        }))
                         .children((entry.action == PathAction::AssetJobReturn).then(|| {
                             button("browse-prop-return", "Browse GLB…", false, cx, |s, cx| {
                                 s.browse_prop_return(cx);
@@ -1088,6 +1096,8 @@ impl Studio {
                 self.asset_job_operation = None;
             } else if entry.action == PathAction::PropBatchExport {
                 self.cancel_prop_batch_export();
+            } else if entry.action == PathAction::PropBatchScan {
+                self.cancel_prop_batch_scan();
             }
         }
         cx.notify();
@@ -1189,6 +1199,7 @@ impl Studio {
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
             PathAction::PropBatchExport => self.export_prop_batch(path, cx),
+            PathAction::PropBatchScan => self.scan_prop_batch(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
             PathAction::AssetLayoutExport => self.export_asset_layout(path, cx),
             PathAction::AssetSceneGlbExport => self.export_scene_glb(path, cx),
