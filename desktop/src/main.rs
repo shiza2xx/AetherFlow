@@ -97,7 +97,8 @@ enum PathAction {
     Open,
     Export,
     NewCharacter,
-    NewAsset(assets_catalog::Kind),
+    AssetBatchPaths,
+    AssetBatchName(usize),
     Reference,
     ProductionInput(production::Slot),
     ProductionHandoff,
@@ -175,6 +176,8 @@ struct Studio {
     asset_filter: Option<assets_catalog::Kind>,
     asset_workflow_open: bool,
     asset_details_open: bool,
+    asset_batch_queue: Vec<assets_catalog::PendingAsset>,
+    asset_batch_filter: Option<String>,
 }
 impl Studio {
     fn new(
@@ -290,6 +293,8 @@ impl Studio {
             asset_filter: None,
             asset_workflow_open: false,
             asset_details_open: true,
+            asset_batch_queue: Vec::new(),
+            asset_batch_filter: None,
         };
         let worker = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -815,7 +820,8 @@ impl Studio {
             PathAction::Open => "Open local model",
             PathAction::Export => "Export GLB copy",
             PathAction::NewCharacter => "New character",
-            PathAction::NewAsset(_) => "Import new asset GLB",
+            PathAction::AssetBatchPaths => "Queue GLB paths",
+            PathAction::AssetBatchName(_) => "Rename queued asset",
             PathAction::Reference => "Add reference image",
             PathAction::ProductionInput(_) => "Import production input",
             PathAction::ProductionHandoff => "Choose Tripo handoff folder",
@@ -837,7 +843,7 @@ impl Studio {
         };
         let is_name = matches!(
             entry.action,
-            PathAction::NewCharacter | PathAction::NewProject
+            PathAction::NewCharacter | PathAction::NewProject | PathAction::AssetBatchName(_)
         );
         let fit = entry.action == PathAction::ProductionFit;
         let is_folder = matches!(
@@ -854,6 +860,8 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if entry.action == PathAction::AssetBatchPaths {
+                    "Paste one absolute GLB path per line. Enter adds them to the queue."
                 } else if fit {
                     "Enter X Y Z (scene units), rotation X Y Z (degrees), and scale. Example: 0 0 -0.02 0 0 5 1. Each candidate starts from the original assembly."
                 } else if is_folder
@@ -980,6 +988,21 @@ impl Studio {
             self.project_work(project_ui::Work::Create(entry.value), cx);
             return;
         }
+        if entry.action == PathAction::AssetBatchPaths {
+            let paths = entry
+                .value
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| PathBuf::from(s.trim_matches('"')))
+                .collect();
+            self.queue_asset_paths(paths, cx);
+            return;
+        }
+        if let PathAction::AssetBatchName(index) = entry.action {
+            self.rename_queued_asset(index, &entry.value, cx);
+            return;
+        }
         if entry.action == PathAction::ProductionFit {
             match production::FitTransform::parse(&entry.value) {
                 Ok(transform) => self.production_fit(transform, cx),
@@ -1018,7 +1041,7 @@ impl Studio {
             PathAction::ProductionTextureEvidence => self.production_texture_path(None, path, cx),
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
-            PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
+            PathAction::AssetBatchPaths | PathAction::AssetBatchName(_) => unreachable!(),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),
             PathAction::BackupProject => {
@@ -1905,6 +1928,10 @@ impl Render for Studio {
                     s.gallery_import_paths(paths.paths().to_vec(), cx);
                     return;
                 }
+                if s.page == Page::Assets && !paths.paths().is_empty() {
+                    s.queue_asset_paths(paths.paths().to_vec(), cx);
+                    return;
+                }
                 if let [path] = paths.paths() {
                     let is_photo = path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
                         matches!(
@@ -1913,9 +1940,6 @@ impl Render for Studio {
                         )
                     });
                     match s.page {
-                        Page::Assets => {
-                            s.import_asset(path.clone(), s.asset_filter.unwrap_or_default(), cx)
-                        }
                         Page::Characters if s.in_character_scope() && is_photo => {
                             s.import_character_reference(path.clone(), cx)
                         }

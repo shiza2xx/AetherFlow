@@ -1,6 +1,7 @@
 //! Independent prop and modular-piece cards over the native GLB review store.
-use crate::{characters::valid_digest, workspace::Review};
+use crate::{character_ui::save_model_snapshot, characters::valid_digest, glb, workspace::Review};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
@@ -11,6 +12,8 @@ use std::{
 const INDEX: &str = "assets.json";
 const MAX_INDEX: u64 = 512 * 1024;
 const MAX_ENTRIES: usize = 200;
+pub const MAX_BATCH: usize = 16;
+const MAX_BATCH_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +38,8 @@ pub struct Asset {
     pub id: String,
     pub name: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_batch: Option<String>,
     approved: Option<String>,
 }
 
@@ -54,6 +59,59 @@ impl Asset {
                 .as_ref()
                 .is_some_and(|r| self.approved.as_deref() == Some(r.id()))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAsset {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: Kind,
+}
+
+impl PendingAsset {
+    pub fn from_path(path: PathBuf, kind: Kind) -> Result<Self, String> {
+        if !path.is_absolute()
+            || !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            return Err("Choose absolute paths to self-contained GLB files.".into());
+        }
+        let name: String = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        Ok(Self {
+            path,
+            kind,
+            name: if name.trim().is_empty() {
+                "Untitled asset".into()
+            } else {
+                name
+            },
+        })
+    }
+
+    pub fn rename(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return Err(
+                "Enter an asset name of 1–64 characters, without control characters.".into(),
+            );
+        }
+        self.name = name.to_owned();
+        Ok(())
+    }
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 64 && !s.chars().any(|c| c.is_control())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,9 +157,8 @@ impl Catalog {
             || m.catalog.entries.iter().any(|a| {
                 !valid_id(&a.id)
                     || !ids.insert(&a.id)
-                    || a.name.trim().is_empty()
-                    || a.name.chars().count() > 64
-                    || a.name.chars().any(|c| c.is_control())
+                    || !valid_name(&a.name)
+                    || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.approved.as_ref().is_some_and(|id| !valid_digest(id))
             })
             || m.catalog
@@ -181,7 +238,8 @@ impl Catalog {
         Ok(next)
     }
 
-    /// The caller validates the self-contained GLB before creating the card.
+    // Minimal catalog harness for tests that focus on revision state.
+    #[cfg(test)]
     pub fn add(
         &self,
         root: &Path,
@@ -227,11 +285,129 @@ impl Catalog {
                 name
             },
             kind,
+            import_batch: None,
             approved: None,
         });
         next.write(root)?;
         let _ = dir.keep();
         Ok((next, review))
+    }
+
+    /// Publish into the catalog only after all inputs and previews are staged.
+    /// Temporary asset folders have no index entry and are not backed up.
+    pub fn import_batch(
+        &self,
+        root: &Path,
+        entries: &[PendingAsset],
+    ) -> Result<(Self, ReviewIndex), String> {
+        if entries.is_empty()
+            || entries.len() > MAX_BATCH
+            || self.entries.len() + entries.len() > MAX_ENTRIES
+        {
+            return Err(format!(
+                "Choose 1–{MAX_BATCH} files, within the 200-card project limit."
+            ));
+        }
+        let _lock = self.lock(root)?;
+        let folder = root.join("assets");
+        match fs::symlink_metadata(&folder) {
+            Ok(m) if m.is_dir() && crate::projects::ordinary(&m) => (),
+            Ok(_) => return Err("Asset storage is not a regular project directory.".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&folder).map_err(|e| format!("Cannot create asset storage: {e}"))?
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut digests = HashSet::new();
+        for a in &self.entries {
+            let r = Review::open(&a.path(root))?;
+            for rev in [r.current, r.candidate, r.previous].into_iter().flatten() {
+                digests.insert(rev.id().to_owned());
+            }
+        }
+
+        let mut next = self.clone();
+        let mut dirs = Vec::new();
+        let mut reviews = ReviewIndex::new();
+        let mut total = 0u64;
+        let mut batch = None;
+        for entry in entries {
+            let name = &entry.name;
+            let file = (|| {
+                if !valid_name(name) {
+                    return Err("Invalid asset name.".to_string());
+                }
+                PendingAsset::from_path(entry.path.clone(), entry.kind)?;
+                let m = fs::symlink_metadata(&entry.path).map_err(|e| e.to_string())?;
+                if !m.is_file() || !crate::projects::ordinary(&m) {
+                    return Err("Select a regular GLB file, not a link.".into());
+                }
+                let input = File::open(&entry.path).map_err(|e| e.to_string())?;
+                if total.saturating_add(input.metadata().map_err(|e| e.to_string())?.len())
+                    > MAX_BATCH_BYTES
+                {
+                    return Err("Total GLB file size exceeds 1 GiB.".into());
+                }
+                let model = glb::load_stream(entry.path.clone(), input, None)?;
+                total = total.saturating_add(model.bytes.len() as u64);
+                if total > MAX_BATCH_BYTES {
+                    return Err("Total GLB file size exceeds 1 GiB.".into());
+                }
+                if !digests.insert(format!("{:x}", Sha256::digest(&*model.bytes))) {
+                    return Err(
+                        "Duplicate GLB bytes in this queue or in an existing asset revision."
+                            .into(),
+                    );
+                }
+                let dir = tempfile::Builder::new()
+                    .prefix("asset-")
+                    .rand_bytes(6)
+                    .tempdir_in(&folder)
+                    .map_err(|e| format!("Cannot stage asset: {e}"))?;
+                let id = dir
+                    .path()
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| valid_id(s))
+                    .ok_or("Cannot create asset ID.")?
+                    .to_owned();
+                let (review, _) = Review::default().stage(dir.path(), &model.name, &model.bytes)?;
+                let current = review.current.as_ref().ok_or("Missing staged GLB.")?;
+                let preview = dir.path().join(format!("preview-{}.png", current.id()));
+                save_model_snapshot(&model, &preview)?;
+                #[cfg(unix)]
+                File::open(dir.path())
+                    .and_then(|f| f.sync_all())
+                    .map_err(|e| e.to_string())?;
+                Ok((id, dir, review))
+            })()
+            .map_err(|e: String| format!("{name}: {e} Nothing was imported."))?;
+            let (id, dir, review) = file;
+            if entries.len() > 1 && batch.is_none() {
+                batch = Some(id.clone());
+            }
+            if reviews.is_empty() {
+                next.active = Some(id.clone());
+            }
+            next.entries.push(Asset {
+                id: id.clone(),
+                name: name.clone(),
+                kind: entry.kind,
+                import_batch: batch.clone(),
+                approved: None,
+            });
+            reviews.insert(id, review);
+            dirs.push(dir);
+        }
+        #[cfg(unix)]
+        File::open(&folder)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("Cannot sync staged assets: {e}"))?;
+        next.write(root)?;
+        for dir in dirs {
+            let _ = dir.keep();
+        }
+        Ok((next, reviews))
     }
 
     pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {
@@ -279,6 +455,129 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::workspace::Slot;
+
+    fn triangle(w: f32) -> Vec<u8> {
+        let doc = serde_json::json!({
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+              "min":[0,0,0],"max":[w,1,0]}]
+        });
+        let mut j = serde_json::to_vec(&doc).unwrap();
+        while j.len() % 4 != 0 {
+            j.push(b' ');
+        }
+        let mut out = b"glTF".to_vec();
+        let size = (12 + 8 + j.len() + 8 + 36) as u32;
+        for n in [2, size, j.len() as u32, 0x4e4f534a] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(&j);
+        out.extend(36u32.to_le_bytes());
+        out.extend(0x004e4942u32.to_le_bytes());
+        for v in [0., 0., 0., w, 0., 0., 0., 1., 0.] {
+            out.extend(v.to_le_bytes());
+        }
+        out
+    }
+
+    fn input(base: &Path, file: &str, data: &[u8], kind: Kind) -> PendingAsset {
+        let p = base.join(file);
+        fs::write(&p, data).unwrap();
+        PendingAsset::from_path(p, kind).unwrap()
+    }
+
+    #[test]
+    fn batch_rolls_back_after_a_good_model_when_later_input_or_digest_fails() {
+        let t = tempfile::tempdir().unwrap();
+        let a = input(t.path(), "first.glb", &triangle(1.), Kind::Prop);
+        let b = input(t.path(), "duplicate.glb", &triangle(1.), Kind::Modular);
+        let bad = input(t.path(), "broken.glb", b"glTF", Kind::Modular);
+        let root = t.path().join("project");
+        fs::create_dir(&root).unwrap();
+
+        for (next, message) in [(bad, "broken:"), (b, "Duplicate GLB")] {
+            let failure = Catalog::default()
+                .import_batch(&root, &[a.clone(), next])
+                .unwrap_err();
+            assert!(failure.contains(message), "{failure}");
+            assert!(failure.contains("Nothing was imported."));
+            assert!(!root.join(INDEX).exists());
+            assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 0);
+        }
+        assert!(PendingAsset::from_path(PathBuf::from("a.glb"), Kind::Prop).is_err());
+    }
+
+    #[test]
+    fn batch_survives_backup_with_distinct_reviews_and_rejects_stale_or_existing_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Asset batch").unwrap();
+        let mut a = input(t.path(), "Lantern.glb", &triangle(1.), Kind::Prop);
+        a.rename("Лампа").unwrap();
+        assert!(
+            a.rename(
+                "foo
+bar"
+            )
+            .is_err()
+        );
+        let b = input(t.path(), "Arch.glb", &triangle(2.), Kind::Modular);
+        let root = &project.root;
+        let (catalog, reviews) = Catalog::default()
+            .import_batch(root, &[a.clone(), b.clone()])
+            .unwrap();
+        assert_eq!(catalog.selected().unwrap().name, "Лампа");
+        let (first, second) = (&catalog.entries[0], &catalog.entries[1]);
+        assert_eq!(first.import_batch, second.import_batch);
+        assert!(first.import_batch.is_some());
+        assert_eq!((first.kind, second.kind), (Kind::Prop, Kind::Modular));
+        assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 2);
+
+        for (asset, from) in [(first, &a), (second, &b)] {
+            let revision = reviews[&asset.id].current.as_ref().unwrap();
+            assert!(asset.preview_path(root, revision.id()).exists());
+            assert_eq!(
+                fs::read(revision.path(&asset.path(root))).unwrap(),
+                fs::read(&from.path).unwrap()
+            );
+            assert!(!asset.export_ready(&reviews[&asset.id]));
+        }
+        let c = input(t.path(), "New.glb", &triangle(3.), Kind::Prop);
+        assert!(
+            Catalog::default()
+                .import_batch(root, std::slice::from_ref(&c))
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert!(
+            catalog
+                .import_batch(root, &[c, b])
+                .unwrap_err()
+                .contains("Duplicate GLB")
+        );
+        assert_eq!(Catalog::open(root).unwrap(), catalog);
+        assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 2);
+        let revision = reviews[&second.id].current.as_ref().unwrap();
+        let approved = catalog.approve(root, &second.id, revision.id()).unwrap();
+        let (changed, slot) = reviews[&first.id]
+            .stage(&first.path(root), "Rev.glb", &triangle(4.))
+            .unwrap();
+        assert!(slot == Slot::Candidate);
+        let backup = lib.backup(&project, None).unwrap();
+        let restore = lib.restore(&backup).unwrap();
+        let reopened = Catalog::open(&restore.root).unwrap();
+        assert_eq!(reopened, approved);
+        let states = reopened.summaries(&restore.root);
+        assert_eq!(states[&first.id], changed);
+        assert_eq!(states[&second.id], reviews[&second.id]);
+        assert!(reopened.entries[1].export_ready(&states[&second.id]));
+        assert_eq!(
+            fs::read(revision.path(&second.path(&restore.root))).unwrap(),
+            triangle(2.)
+        );
+    }
 
     #[test]
     fn asset_approval_is_hash_bound_and_requires_no_reference_or_assembly() {

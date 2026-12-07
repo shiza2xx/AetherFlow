@@ -83,7 +83,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn ordinary(m: &Metadata) -> bool {
+pub(crate) fn ordinary(m: &Metadata) -> bool {
     if m.file_type().is_symlink() {
         return false;
     }

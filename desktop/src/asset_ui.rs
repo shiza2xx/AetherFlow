@@ -1,9 +1,7 @@
 use crate::{
     LINE, MUTED, Page, PathAction, Studio, Tab, WHITE, ansi,
-    assets_catalog::{Asset, Kind},
-    button,
-    character_ui::save_model_snapshot,
-    glb, panel, small,
+    assets_catalog::{Asset, Kind, MAX_BATCH, PendingAsset},
+    button, panel, small,
     workspace::{Review, Slot},
 };
 use gpui::{
@@ -133,87 +131,125 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
-        let kind = self.asset_filter.unwrap_or_default();
+        let origin = self.catalog_root.clone();
         let reply = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("Import new asset (.glb)".into()),
+            multiple: true,
+            prompt: Some("Select GLB files to queue".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
             let _ = this.update(cx, |s, cx| {
-                if s.page != Page::Assets || s.import_busy || s.chat.busy() {
+                if s.page != Page::Assets
+                    || s.catalog_root != origin
+                    || s.import_busy
+                    || s.chat.busy()
+                {
                     return;
                 }
                 match choice {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            s.import_asset(path, kind, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => s.show_path(PathAction::NewAsset(kind), cx),
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => s.queue_asset_paths(paths, cx),
+                    Ok(Ok(_)) => (),
+                    _ => s.show_path(PathAction::AssetBatchPaths, cx),
                 }
             });
         })
         .detach();
     }
 
-    pub fn import_asset(&mut self, path: PathBuf, kind: Kind, cx: &mut Context<Self>) {
+    pub fn queue_asset_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.page != Page::Assets || self.import_busy || self.chat.busy() {
             return;
         }
-        if !path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        let result = (|| {
+            if paths.is_empty() || paths.len() + self.asset_batch_queue.len() > MAX_BATCH {
+                return Err(format!("Queue 1–{MAX_BATCH} GLB files at a time."));
+            }
+            let kind = self.asset_filter.unwrap_or_default();
+            let pending = paths
+                .into_iter()
+                .map(|p| PendingAsset::from_path(p, kind))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut selected = self
+                .asset_batch_queue
+                .iter()
+                .map(|i| i.path.clone())
+                .collect::<std::collections::HashSet<_>>();
+            if pending.iter().any(|row| !selected.insert(row.path.clone())) {
+                return Err("A path is already present in the queue.".into());
+            }
+            self.asset_batch_queue.extend(pending);
+            Ok(())
+        })();
+        self.status = result.err();
+        cx.notify();
+    }
+
+    pub fn rename_queued_asset(&mut self, index: usize, name: &str, cx: &mut Context<Self>) {
+        if self.page != Page::Assets || self.import_busy || self.chat.busy() {
+            return;
+        }
+        self.status = self
+            .asset_batch_queue
+            .get_mut(index)
+            .map(|p| p.rename(name))
+            .and_then(Result::err);
+        cx.notify();
+    }
+
+    fn import_queued_assets(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Assets
+            || self.import_busy
+            || self.chat.busy()
+            || self.asset_batch_queue.is_empty()
         {
-            self.status = Some("Assets accept self-contained GLB files.".into());
-            cx.notify();
             return;
         }
         let Some(root) = self.catalog_root.clone() else {
-            self.status = Some("No writable asset catalog was configured.".into());
-            cx.notify();
             return;
         };
+        let project_root = root.clone();
+        let entries = self.asset_batch_queue.clone();
+        let count = entries.len();
         let catalog = self.assets.clone();
-        let output_root = root.clone();
         self.entry = None;
         self.import_busy = true;
-        self.status = Some("Importing asset and rendering its preview…".into());
+        self.status = Some(format!("Checking {count} GLB files and building previews…"));
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let model = glb::load_reusing(&path, None)?;
-            let (catalog, state) = catalog.add(&root, &model.name, kind, &model.bytes)?;
-            let asset = catalog.selected().expect("newly added asset");
-            let current = state.current.as_ref().expect("new asset Current");
-            let preview = save_model_snapshot(&model, &asset.preview_path(&root, current.id()));
-            Ok::<_, String>((catalog, state, preview))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog.import_batch(&root, &entries) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.import_busy = false;
+                if s.catalog_root.as_ref() != Some(&project_root) {
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Ok((catalog, state, preview)) => {
+                    Ok((catalog, reviews)) => {
                         s.assets = catalog;
-                        if let Some(asset) = s.assets.selected() {
-                            s.asset_reviews.insert(asset.id.clone(), state.clone());
-                            if s.page == Page::Assets {
-                                s.reset_card_review(asset.path(&output_root), state);
-                                s.asset_workflow_open = false;
-                                s.asset_details_open = true;
-                                s.asset_search.clear();
-                                if s.asset_filter.is_some() {
-                                    s.asset_filter = Some(kind);
-                                }
-                            }
+                        s.asset_reviews.extend(reviews);
+                        s.asset_batch_queue.clear();
+                        s.asset_filter = None;
+                        s.asset_batch_filter = None;
+                        s.asset_search.clear();
+                        s.asset_workflow_open = false;
+                        s.asset_details_open = true;
+                        if let Some(a) = s.assets.selected()
+                            && let Some(review) = s.asset_reviews.get(&a.id).cloned()
+                        {
+                            s.reset_card_review(a.path(&project_root), review);
                         }
-                        s.status = preview
-                            .err()
-                            .map(|e| format!("GLB imported; could not save preview: {e}"));
+                        s.status = Some(if count == 1 {
+                            "Imported one asset.".into()
+                        } else {
+                            format!(
+                                "Imported {count} linked asset cards. Each needs its own review."
+                            )
+                        });
                     }
                     Err(e) => s.status = Some(e),
                 }
@@ -221,6 +257,143 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn asset_import_queue(&self, cx: &mut Context<Self>) -> Div {
+        let mut rows = div()
+            .id("asset-import-queue")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (i, pending) in self.asset_batch_queue.iter().enumerate() {
+            let filename = pending
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            rows = rows.child(
+                panel()
+                    .p_2()
+                    .flex_shrink_0()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(pending.name.clone())
+                            .child(small(filename)),
+                    )
+                    .child(button(
+                        ("batch-kind", i),
+                        pending.kind.label(),
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if !s.import_busy
+                                && let Some(p) = s.asset_batch_queue.get_mut(i)
+                            {
+                                p.kind = if p.kind == Kind::Prop {
+                                    Kind::Modular
+                                } else {
+                                    Kind::Prop
+                                };
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(button(
+                        ("batch-name", i),
+                        "Rename",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if !s.import_busy {
+                                s.show_path(PathAction::AssetBatchName(i), cx);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        ("batch-remove", i),
+                        "Remove",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if !s.import_busy && i < s.asset_batch_queue.len() {
+                                s.asset_batch_queue.remove(i);
+                                s.entry = None;
+                                s.status = None;
+                                cx.notify();
+                            }
+                        },
+                    )),
+            );
+        }
+        panel()
+            .p_3()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(div().text_size(px(20.)).child(format!(
+                "Import queue · {} / {MAX_BATCH}",
+                self.asset_batch_queue.len()
+            )))
+            .child(small(
+                "Each GLB becomes a separate card. If one fails, nothing is imported.",
+            ))
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "run-asset-batch",
+                        "Import queued GLBs",
+                        true,
+                        cx,
+                        |s, cx| s.import_queued_assets(cx),
+                    ))
+                    .child(button(
+                        "add-asset-files",
+                        "+ Add files",
+                        false,
+                        cx,
+                        |s, cx| s.pick_asset(cx),
+                    ))
+                    .child(button(
+                        "add-asset-paths",
+                        "Paste paths",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if !s.import_busy {
+                                s.show_path(PathAction::AssetBatchPaths, cx);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "cancel-asset-batch",
+                        "Cancel queue",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if !s.import_busy {
+                                s.asset_batch_queue.clear();
+                                s.entry = None;
+                                s.status = None;
+                                cx.notify();
+                            }
+                        },
+                    )),
+            )
     }
 
     fn asset_status(asset: &Asset, state: &Review) -> &'static str {
@@ -249,6 +422,15 @@ impl Studio {
             .child(ansi::cathedral())
             .child(div().text_size(px(32.)).child("Assets"))
             .child(small("ASSET WORKSPACE"));
+        if !self.asset_batch_queue.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap_3()
+                .child(header)
+                .child(self.asset_import_queue(cx));
+        }
         let needle = self.asset_search.trim().to_lowercase();
         let shown: Vec<_> = self
             .assets
@@ -256,6 +438,10 @@ impl Studio {
             .iter()
             .filter(|a| {
                 self.asset_filter.is_none_or(|kind| a.kind == kind)
+                    && self
+                        .asset_batch_filter
+                        .as_ref()
+                        .is_none_or(|id| a.import_batch.as_ref() == Some(id))
                     && a.name.to_lowercase().contains(&needle)
             })
             .collect();
@@ -348,10 +534,10 @@ impl Studio {
             ))
             .child(button(
                 "import-asset-path",
-                "Open path",
+                "Paste paths",
                 false,
                 cx,
-                |s, cx| s.show_path(PathAction::NewAsset(s.asset_filter.unwrap_or_default()), cx),
+                |s, cx| s.show_path(PathAction::AssetBatchPaths, cx),
             ));
         let toolbar = if compact && active.is_some() {
             div()
@@ -466,6 +652,23 @@ impl Studio {
             .min_h_0()
             .gap_2()
             .child(toolbar)
+            .children(self.asset_batch_filter.is_some().then(|| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(small("Showing one import batch"))
+                    .child(button(
+                        "clear-asset-batch-filter",
+                        "Show all batches",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.asset_batch_filter = None;
+                            cx.notify();
+                        },
+                    ))
+            }))
             .child(rows);
         div()
             .flex()
@@ -540,6 +743,27 @@ impl Studio {
                     ))
                     .child(small(Self::asset_status(a, state))),
             )
+            .children(a.import_batch.as_ref().map(|id| {
+                let count = self
+                    .assets
+                    .entries
+                    .iter()
+                    .filter(|x| x.import_batch.as_ref() == Some(id))
+                    .count();
+                let id = id.clone();
+                div().flex().child(button(
+                    "focus-asset-batch",
+                    format!("Batch · {count} assets"),
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.asset_batch_filter = Some(id.clone());
+                        s.asset_filter = None;
+                        s.asset_search.clear();
+                        cx.notify();
+                    },
+                ))
+            }))
             .child(
                 div()
                     .h(px(if compact { 150. } else { 245. }))

@@ -94,6 +94,21 @@ builds. This is format and Blender validation, not a Unity editor test.
 Final FBX/OBJ, playback in the native viewer and legacy Blender write MCPs
 are not available here.
 
+## Native asset batch intake
+
+**Assets → Import GLB** accepts multiple files; dragging in files and pasting
+one absolute path per line use the same queue. Rename each row, choose Prop
+or Modular, and confirm once. Importing 1–16 self-contained GLBs (up to 1 GiB
+in total, under 384 MiB each) publishes the catalog only after all inputs and
+their previews are ready. A bad or duplicate model leaves existing cards
+unchanged and keeps the queue open. The duplicate check covers exact bytes in
+the queue and in existing Current/Candidate/Previous slots at import time.
+The source files are not changed. The new asset cards share an import-batch
+ID and can be filtered together, but retain distinct review and export
+histories. Batch membership is backed up as catalog data; the existing
+read-only asset MCP returns the same native cards without local source paths.
+This is not yet a production catalog/scene editor, ZIP intake or FBX/OBJ import.
+
 ## Remaining dependencies
 
 1. **Production:** remaining character parity (source/angle/depth planning,
