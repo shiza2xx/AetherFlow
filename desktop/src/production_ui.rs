@@ -34,6 +34,7 @@ enum Job {
     Ingest(Slot, PathBuf),
     IngestMeshFbx(Slot, PathBuf),
     IngestMeshObj(Slot, PathBuf),
+    IngestMeshGltf(Slot, PathBuf),
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     Handoff(PathBuf),
@@ -170,6 +171,8 @@ impl Studio {
                 Job::Ingest(slot, path) => initial.ingest(&root, slot, &path).map(|s| {
                     Output::State(s, format!("Saved {} as an immutable version.", slot.key()))
                 }),
+                Job::IngestMeshGltf(slot, path) => initial.ingest_mesh_gltf(&root,slot,&path).map(|r|
+                    Output::State(r,format!("Imported glTF into {}. Original package and checked GLB saved; confirm the stage separately.",slot.key()))),
                 Job::IngestMeshObj(slot, path) => initial.ingest_mesh_obj(&root,slot,&path).map(|r|
                     Output::State(r,format!("Imported OBJ into {}. Original package and checked GLB saved; confirm the stage separately.",slot.key()))),
                 Job::IngestMeshFbx(slot, path) => initial.ingest_mesh_fbx(&root,slot,&path).map(|r|
@@ -453,6 +456,8 @@ impl Studio {
             Job::IngestMeshFbx(slot, path)
         } else if matches!(slot, Slot::Mesh(..)) && extension.eq_ignore_ascii_case("obj") {
             Job::IngestMeshObj(slot, path)
+        } else if matches!(slot, Slot::Mesh(..)) && extension.eq_ignore_ascii_case("gltf") {
+            Job::IngestMeshGltf(slot, path)
         } else {
             Job::Ingest(slot, path)
         };
@@ -742,7 +747,7 @@ impl Studio {
             stage_view = stage_view.child(self.final_export_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
-                stage_view=stage_view.child(small("Choose a GLB, binary FBX, OBJ or ZIP, or drop it on its slot. Keep OBJ materials and textures beside the model. If a ZIP contains several models, choose the one for that slot. Confirm the stage separately."));
+                stage_view=stage_view.child(small("Choose a GLB, glTF, binary FBX, OBJ or ZIP, or drop it on its slot. Keep local glTF or OBJ sidecars with the model. If a ZIP contains several models, choose the one for that slot. Confirm the stage separately."));
                 if let Some(zip) = ui.zip.as_ref().filter(|_| active) {
                     let mut selector = panel()
                         .p_2()
@@ -850,7 +855,7 @@ impl Studio {
                                     s.production_input(slot, path.clone(), cx);
                                 } else {
                                     s.production_ui.note = Some(
-                                    "Drop one GLB, binary FBX, OBJ or ZIP onto the intended slot."
+                                    "Drop one GLB, glTF, binary FBX, OBJ or ZIP onto the intended slot."
                                         .into(),
                                 );
                                     cx.notify();

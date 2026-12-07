@@ -127,7 +127,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   a self-contained GLB with checked geometry and exact embedded base-color maps.
   Separate approval is required. Unsafe or missing files, unsupported MTL map
   options and extra map channels fail without changing the saved route. OBJ
-  inside ZIP and external glTF dependencies are not covered by this path.
+  inside ZIP is not covered by this path.
+- **Direct glTF into a mesh slot:** select or drop the local glTF 2.0 JSON
+  itself and keep its referenced relative BIN and PNG/JPEG files beside it.
+  The app packs bytes into a self-contained GLB without remeshing or texture
+  re-encoding. It retains original JSON and dependency paths/bytes per version
+  and includes them in backups. Geometry, material/texture indices, and
+  supported extension data stay in the packed file. The native viewer does
+  not necessarily render every optional material extension. This path does
+  not cover data URIs, compressed/unsupported extensions, or glTF inside ZIP.
+  It never follows remote or escaping paths, and stage approval remains manual.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
   **Import** on the exact head or body row, or drop one file on that row.

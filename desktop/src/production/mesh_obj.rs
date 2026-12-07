@@ -4,10 +4,10 @@ use crate::{projects::open_regular_member, viewer_inspect::same_object};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-const TOTAL: u64 = 192 * 1024 * 1024;
+pub(super) const TOTAL: u64 = 192 * 1024 * 1024;
 const OBJ_LIMIT: u64 = 64 * 1024 * 1024;
 const MTL_LIMIT: u64 = 1024 * 1024;
-const FILES_LIMIT: usize = 32;
+pub(super) const FILES_LIMIT: usize = 32;
 const MAX_TEXELS: u64 = 192_000_000;
 const SCRIPT: &str = "mesh_obj.py";
 
@@ -20,7 +20,7 @@ pub(super) struct ObjInput {
     originals: Vec<Artifact>,
 }
 
-fn relative(value: &str) -> R<String> {
+pub(super) fn relative(value: &str) -> R<String> {
     let path = value.replace('\\', "/");
     if path.len() > 160
         || path
@@ -65,7 +65,7 @@ fn relative(value: &str) -> R<String> {
     }
     Ok(path)
 }
-fn extension(name: &str) -> String {
+pub(super) fn extension(name: &str) -> String {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -80,31 +80,55 @@ fn reference(value: &str) -> R<String> {
         .unwrap_or(value);
     relative(value)
 }
-struct Input {
-    raw: Artifact,
-    bytes: Vec<u8>,
+pub(super) struct Input {
+    pub(super) raw: Artifact,
+    pub(super) bytes: Vec<u8>,
     stamp: fs::Metadata,
 }
-struct Bundle<'a> {
+pub(super) struct Bundle<'a> {
     root: &'a Path,
+    format: &'static str,
     originals: BTreeMap<String, Input>,
     size: u64,
     pixels: u64,
+    max_pixels: u64,
 }
-impl Bundle<'_> {
-    fn read(&mut self, path: &str, ext: &str, limit: u64) -> R<&Input> {
+impl<'a> Bundle<'a> {
+    pub(super) fn new(root: &'a Path, format: &'static str) -> Self {
+        Self {
+            root,
+            format,
+            originals: BTreeMap::new(),
+            size: 0,
+            pixels: 0,
+            max_pixels: MAX_TEXELS,
+        }
+    }
+    pub(super) fn with_pixel_limit(mut self, max_pixels: u64) -> Self {
+        self.max_pixels = max_pixels;
+        self
+    }
+    pub(super) fn contents(&self) -> impl Iterator<Item = &Input> {
+        self.originals.values()
+    }
+    pub(super) fn read(&mut self, path: &str, ext: &str, limit: u64) -> R<&Input> {
         if !self.originals.contains_key(path) {
             if self.originals.len() >= FILES_LIMIT {
-                return Err("OBJ package has more than 32 files.".into());
+                return Err(format!("{} package has more than 32 files.", self.format));
             }
-            let file = open_regular_member(self.root, Path::new(path))
-                .map_err(|_| format!("Required OBJ package file is missing or unsafe: {path}"))?;
+            let file = open_regular_member(self.root, Path::new(path)).map_err(|_| {
+                format!(
+                    "Required {} package file is missing or unsafe: {path}",
+                    self.format
+                )
+            })?;
             let stamp = file.metadata().map_err(err)?;
             let size = stamp.len();
             if size == 0 || size > limit || self.size + size > TOTAL {
-                return Err(
-                    "OBJ package exceeds its input limits or contains an empty file.".into(),
-                );
+                return Err(format!(
+                    "{} package exceeds its input limits or contains an empty file.",
+                    self.format
+                ));
             }
             let mut bytes = Vec::new();
             let (len, hash) = crate::projects::stream(file, &mut bytes, size)?;
@@ -116,7 +140,7 @@ impl Bundle<'_> {
                         .map_err(err)?,
                 )
             {
-                return Err("OBJ package changed while copying.".into());
+                return Err(format!("{} package changed while copying.", self.format));
             }
             if matches!(ext, "png" | "jpg") {
                 let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
@@ -128,12 +152,18 @@ impl Bundle<'_> {
                     image::ImageFormat::Jpeg
                 };
                 if reader.format() != Some(expected) {
-                    return Err("OBJ maps must be genuine PNG or JPEG files.".into());
+                    return Err(format!(
+                        "{} maps must be genuine PNG or JPEG files.",
+                        self.format
+                    ));
                 }
                 let (w, h) = reader.into_dimensions().map_err(err)?;
                 self.pixels += u64::from(w) * u64::from(h);
-                if w == 0 || h == 0 || w > 8192 || h > 8192 || self.pixels > MAX_TEXELS {
-                    return Err("OBJ textures exceed the supported image dimensions or package pixel limit.".into());
+                if w == 0 || h == 0 || w > 8192 || h > 8192 || self.pixels > self.max_pixels {
+                    return Err(format!(
+                        "{} textures exceed the supported image dimensions or package pixel limit.",
+                        self.format
+                    ));
                 }
             }
             self.size += size;
@@ -152,13 +182,20 @@ impl Bundle<'_> {
                 },
             );
         }
-        Ok(&self.originals[path])
+        let item = &self.originals[path];
+        if item.raw.extension != ext || item.raw.bytes > limit {
+            return Err("A package file has incompatible declared uses.".into());
+        }
+        Ok(item)
     }
-    fn check(&self) -> R<()> {
+    pub(super) fn check(&self) -> R<()> {
         for (path, f) in &self.originals {
             let current = open_regular_member(self.root, Path::new(path))?;
             if !same_object(&f.stamp, &current.metadata().map_err(err)?) {
-                return Err("OBJ package changed during conversion; select it again.".into());
+                return Err(format!(
+                    "{} package changed during conversion; select it again.",
+                    self.format
+                ));
             }
         }
         Ok(())
@@ -471,12 +508,7 @@ impl Route {
             .tempdir()
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
-        let mut bundle = Bundle {
-            root: &parent,
-            originals: BTreeMap::new(),
-            size: 0,
-            pixels: 0,
-        };
+        let mut bundle = Bundle::new(&parent, "OBJ");
         let (triangles, expected) = stage(&work, &mut bundle, name)?;
         let originals = bundle
             .originals
@@ -580,12 +612,7 @@ mod tests {
         .unwrap();
     }
     fn snapshot(root: &Path) -> Bundle<'_> {
-        Bundle {
-            root,
-            originals: BTreeMap::new(),
-            size: 0,
-            pixels: 0,
-        }
+        Bundle::new(root, "OBJ")
     }
     #[test]
     fn obj_stage_keeps_graph_but_never_passes_selected_filenames_to_blender() {

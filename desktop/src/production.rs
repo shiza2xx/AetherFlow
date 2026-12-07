@@ -21,6 +21,7 @@ mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
 mod mesh_fbx;
+mod mesh_gltf;
 mod mesh_obj;
 mod mesh_pair_return;
 mod mesh_zip_return;
@@ -240,6 +241,8 @@ pub struct Route {
     fbx_inputs: Vec<mesh_fbx::FbxInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     obj_inputs: Vec<mesh_obj::ObjInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gltf_inputs: Vec<mesh_gltf::GltfInput>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -264,6 +267,7 @@ impl Default for Route {
             items: BTreeMap::new(),
             fbx_inputs: Vec::new(),
             obj_inputs: Vec::new(),
+            gltf_inputs: Vec::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -380,6 +384,7 @@ impl Route {
         }
         self.validate_fbx_inputs()?;
         self.validate_obj_inputs()?;
+        self.validate_gltf_inputs()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -488,6 +493,7 @@ impl Route {
             .flatten()
             .chain(r.fbx_inputs.iter().map(|item| &item.source))
             .chain(r.obj_artifacts())
+            .chain(r.gltf_artifacts())
             .chain(r.group_artifacts())
             .chain(r.assembly_artifacts())
             .chain(r.rig_artifacts())
@@ -715,6 +721,7 @@ impl Route {
                     check_artifact(dir, a)?;
                     self.check_mesh_source(dir, slot)?;
                     self.check_obj_source(dir, slot)?;
+                    self.check_gltf_source(dir, slot)?;
                 }
             }
             7 => self.verify_partition(dir)?,
