@@ -237,9 +237,21 @@ skinning and does not evaluate Blender drivers. **Back to inspection**
 restores the original viewer entity and its marks. No source or review
 files are written.
 
-No FBX real-time playback/frame sampling, Windows run, OBJ Workbench
-route, legacy UV paint/masks, automated texture repair, or new MCP tools
-are claimed.
+**Open model → OBJ** reads polygon meshes natively without Blender.
+Supported inputs include positive/relative corner indices, positions,
+per-corner UVs and authored normals, smoothing groups, and planar
+faces up to 64 corners (including simple concave polygons). Groups
+and declared material names appear in the inspector. The preview
+keeps authored XYZ numbers, uses +Y up and +Z for the front view,
+and assigns no physical units. `mtllib` entries are counted but
+never opened and material names receive a neutral preview. Freeform
+surfaces, file inclusion/commands, invalid faces and non-planar
+polygons fail closed. OBJ marks and review packages use the exact
+source hash and the same project-local validation.
+
+No FBX real-time playback/frame sampling, Windows run, OBJ MTL
+loading, legacy UV paint/masks, automated texture repair, or new
+MCP tools are claimed.
 
 ## Remaining dependencies
 

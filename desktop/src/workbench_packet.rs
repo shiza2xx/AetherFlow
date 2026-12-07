@@ -301,7 +301,7 @@ pub fn export(
         || marks.len() > MAX_MARKS
         || !label(&source.name)
         || !valid_digest(&source.target.source)
-        || !matches!(source.format.as_str(), "blend" | "fbx")
+        || !matches!(source.format.as_str(), "blend" | "fbx" | "obj")
         || source.clip.as_deref().is_some_and(|s| !label(s))
         || source.clip.is_some() != source.target.frame.is_some()
         || source.preview_sha256 != sha(&scene.bytes)

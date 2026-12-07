@@ -23,6 +23,7 @@ mod model_surface;
 mod motion;
 mod notebook;
 mod notebook_ui;
+mod obj_preview;
 mod plan;
 mod plan_ui;
 mod production;
@@ -854,7 +855,7 @@ impl Studio {
             PathAction::AssetLayoutTransform(_) => "Edit placement transform",
             PathAction::AssetLayoutExport => "Choose layout package destination folder",
             PathAction::AssetSceneGlbExport => "Choose combined GLB destination folder",
-            PathAction::WorkbenchSource => "Open packed BLEND, binary FBX or animated GLB",
+            PathAction::WorkbenchSource => "Open BLEND, FBX, OBJ or animated GLB",
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",

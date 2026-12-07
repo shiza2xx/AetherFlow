@@ -65,7 +65,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a packed BLEND, binary FBX or animated GLB".into()),
+            prompt: Some("Open BLEND, FBX, OBJ or animated GLB".into()),
         });
         cx.spawn(async move |this, cx| {
             let choice = reply.await;
@@ -108,8 +108,7 @@ impl Studio {
             .collect::<String>();
         self.entry = None;
         self.workbench_ui.last = Some(path.clone());
-        self.status =
-            Some("Checking source dependencies and building a read-only rest preview…".into());
+        self.status = Some("Checking the source and building a read-only preview…".into());
         self.import_busy = true;
         cx.notify();
         let opened = path.clone();
@@ -814,13 +813,9 @@ impl Studio {
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(button(
-                                "workbench-open",
-                                "Open BLEND / FBX / GLB",
-                                true,
-                                cx,
-                                |s, cx| s.choose_workbench_source(cx),
-                            ))
+                            .child(button("workbench-open", "Open model", true, cx, |s, cx| {
+                                s.choose_workbench_source(cx)
+                            }))
                             .child(button(
                                 "workbench-open-path",
                                 "Open path",
@@ -841,20 +836,28 @@ impl Studio {
                             })),
                     ),
             )
-            .child(small(if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
-                "Read-only · Temporary BLEND clip · Original and review slots untouched"
-            } else if ui.motion.is_some() {
-                "Read-only · Local GLB motion · Original and review slots untouched"
-            } else {
-                "Read-only · Blender 5.3 · Separate preview · Original and review slots untouched"
-            }));
+            .child(small(
+                if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
+                    "Read-only · Temporary BLEND clip · Original and review slots untouched"
+                } else if ui.motion.is_some() {
+                    "Read-only · Local GLB motion · Original and review slots untouched"
+                } else if ui
+                    .inspection
+                    .as_ref()
+                    .is_some_and(|p| p.source_format == "obj")
+                {
+                    "Read-only · Native OBJ geometry · Original and review slots untouched"
+                } else {
+                    "Read-only · Static inspection · Original and review slots untouched"
+                },
+            ));
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
         if let (Some(m), Some(surface)) = (&ui.motion, &ui.preview) {
             return outer.child(self.workbench_motion_panel(m, surface.clone(), cx));
         }
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
             return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
-                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. For motion, open a self-contained animation GLB. External files are never loaded.")));
+                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. For geometry only, open an OBJ. For motion, open an animated GLB. External files are never loaded.")));
         };
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, name, yaw, pitch) in [
@@ -936,7 +939,11 @@ impl Studio {
             .children((proof.sampled.is_some() && proof.preflight.driver_lists_disabled > 0).then(|| small("Drivers are disabled. Driver-based pose correctives are not included.")))
             .child(div().flex_1().min_h_0().child(surface.clone())
                 .on_mouse_down(MouseButton::Left, cx.listener(|s,e,_w,cx| s.pick_workbench_mark(e,cx))))
-            .child(small("Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."));
+            .child(small(if proof.source_format=="obj" {
+                "OBJ coordinates are unchanged: viewer +Y up, +Z front. Units are unspecified. External materials are not loaded."
+            } else {
+                "Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."
+            }));
 
         let target = ui.target();
         let marks: Vec<_> = ui
@@ -1003,7 +1010,11 @@ impl Studio {
                     rows = rows.child(row(
                         m.name.clone(),
                         if m.images.is_empty() {
-                            "No direct image nodes".into()
+                            if proof.source_format == "obj" {
+                                "Declared name only; no MTL file loaded".into()
+                            } else {
+                                "No direct image nodes".into()
+                            }
                         } else {
                             m.images.join(", ")
                         },
@@ -1024,7 +1035,8 @@ impl Studio {
                 rows = rows.child(small(if proof.source_format == "blend" {
                     "Sample an exact frame or play an eligible single-rig clip."
                 } else {
-                    "Source action inventory only. Frame preview currently requires a packed BLEND."
+                    if proof.source_format=="obj" { "OBJ polygon files do not contain rig animation." }
+                    else { "Source action inventory only. Frame preview currently requires a packed BLEND." }
                 }));
                 for (i, a) in proof.actions.iter().enumerate() {
                     let facts = if let Some((lo, hi)) = a.frame_range() {
@@ -1155,12 +1167,24 @@ impl Studio {
             .min_h_0()
             .flex_shrink_0()
             .child(title("Source inspector"))
-            .child(small(format!(
-                "Blender {} · SHA-256 {}",
-                proof.blender_version,
-                &proof.source_sha256[..12]
-            )))
-            .child(small(if proof.source_format == "fbx" {
+            .child(small(if proof.source_format == "obj" {
+                format!("Wavefront OBJ · SHA-256 {}", &proof.source_sha256[..12])
+            } else {
+                format!(
+                    "Blender {} · SHA-256 {}",
+                    proof.blender_version,
+                    &proof.source_sha256[..12]
+                )
+            }))
+            .child(small(if let Some(obj) = &proof.obj {
+                format!(
+                    "{} positions · {} UVs · {} normals · {} ignored MTL links",
+                    obj.source_vertices,
+                    obj.source_uvs,
+                    obj.source_normals,
+                    obj.library_records_ignored
+                )
+            } else if proof.source_format == "fbx" {
                 format!(
                     "FBX {} · {} embedded images",
                     proof.preflight.source_version, proof.preflight.packed_file_images

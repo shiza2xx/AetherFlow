@@ -20,6 +20,7 @@
 - Export a local Workbench review with three occlusion-aware numbered views, a portable HTML index, and a checked JSON manifest; the source model is not copied.
 - Added native Play/Pause and time controls for one-rig, one-clip self-contained GLB animation previews with bounded STEP/LINEAR TRS evaluation.
 - Play an eligible packed BLEND action through a temporary, source-pinned GLB and return to the same inspection and marks. Preserve Volume is approximated by linear skinning.
+- Added native geometry-only OBJ inspection with UVs, normals, object/groups, and no MTL or external-file access.
 
 ## 1.0.18
 

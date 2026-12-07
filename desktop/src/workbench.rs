@@ -39,11 +39,20 @@ pub struct Inspection {
     pub actions: Vec<ActionRow>,
     pub preflight: Preflight,
     pub blender_version: String,
+    pub obj: Option<ObjFacts>,
     scripts_disabled: bool,
     rest_pose: bool,
     pub sampled: Option<SampledFrame>,
     source_saved: bool,
 }
+#[derive(Debug, Deserialize)]
+pub struct ObjFacts {
+    pub library_records_ignored: usize,
+    pub source_vertices: usize,
+    pub source_uvs: usize,
+    pub source_normals: usize,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preflight {
@@ -330,7 +339,102 @@ impl Inspection {
 }
 
 pub fn inspect(path: &Path) -> R<(Inspection, Scene)> {
-    inspect_inner(path, None)
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
+    {
+        inspect_obj(path)
+    } else {
+        inspect_inner(path, None)
+    }
+}
+
+fn inspect_obj(path: &Path) -> R<(Inspection, Scene)> {
+    use crate::obj_preview;
+    use sha2::{Digest, Sha256};
+    if !path.is_absolute() {
+        return Err("Choose an absolute path to the OBJ source.".into());
+    }
+    let (source, size) = regular(path)?;
+    if size == 0 || size > obj_preview::MAX_BYTES {
+        return Err("Choose a nonempty OBJ under 64 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    let (captured, hash) = stream(source, &mut bytes, size)?;
+    if captured != size {
+        return Err("The OBJ changed during capture.".into());
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect::<String>();
+    let parsed = obj_preview::parse(name, bytes)?;
+    let scene = parsed.scene;
+    let (again, len) = regular(path)?;
+    if len != size || stream(again, io::sink(), len)?.1 != hash {
+        return Err("The OBJ changed while it was inspected. Open it again.".into());
+    }
+    let inspection = Inspection {
+        schema: 1,
+        source_format: "obj".into(),
+        source_sha256: hash,
+        geometry_sha256: geometry_digest(&scene),
+        preview_sha256: format!("{:x}", Sha256::digest(&*scene.bytes)),
+        triangles: scene.triangles,
+        object_count: scene.nodes.len(),
+        visible_meshes: scene.nodes.len(),
+        material_count: parsed.declared_materials.len(),
+        bone_count: 0,
+        action_count: 0,
+        objects: scene
+            .nodes
+            .iter()
+            .cloned()
+            .zip(parsed.group_triangles)
+            .map(|(name, triangles)| ObjectRow {
+                name,
+                kind: "OBJ group".into(),
+                triangles,
+            })
+            .collect(),
+        materials: parsed
+            .declared_materials
+            .into_iter()
+            .map(|name| MaterialRow {
+                name,
+                images: vec![],
+            })
+            .collect(),
+        bones: vec![],
+        actions: vec![],
+        preflight: Preflight {
+            source_version: 0,
+            blocks: 0,
+            packed_file_images: 0,
+            driver_lists_disabled: 0,
+            expanded_bytes: size,
+        },
+        blender_version: String::new(),
+        scripts_disabled: true,
+        rest_pose: true,
+        sampled: None,
+        source_saved: false,
+        obj: Some(ObjFacts {
+            library_records_ignored: parsed.ignored_library_records,
+            source_vertices: parsed.source_vertices,
+            source_uvs: parsed.source_uvs,
+            source_normals: parsed.source_normals,
+        }),
+    };
+    if !inspection.scene_shape(&scene) {
+        return Err("Native OBJ geometry did not match its supported shape.".into());
+    }
+    Ok((inspection, scene))
 }
 
 pub fn sample_frame(
@@ -667,6 +771,30 @@ pub(crate) fn geometry_digest(scene: &Scene) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    #[ignore = "requires OBJ exported from the Ruined Arch Blender fixture"]
+    fn real_obj_inspection_keeps_all_source_records_without_mtl() {
+        let path =
+            PathBuf::from(std::env::var_os("AETHERFLOW_QA_OBJ").expect("absolute OBJ fixture"));
+        let before = fs::read(&path).unwrap();
+        let (proof, model) = inspect(&path).unwrap();
+        assert_eq!(proof.source_format, "obj");
+        let facts = proof.obj.unwrap();
+        assert_eq!(model.triangles, 2700);
+        assert_eq!(facts.library_records_ignored, 1);
+        assert!(facts.source_vertices > 0 && facts.source_uvs > 0 && facts.source_normals > 0);
+        assert!(model.nodes.len() > 2 && model.images.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        println!(
+            "OBJ: {} triangles; {} groups; {} positions, {} UVs, {} normals",
+            model.triangles,
+            model.nodes.len(),
+            facts.source_vertices,
+            facts.source_uvs,
+            facts.source_normals
+        );
+    }
 
     #[test]
     fn exact_source_copy_is_separate_and_rejects_unrelated_formats() {
