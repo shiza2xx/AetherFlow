@@ -961,7 +961,7 @@ impl Studio {
                 } else if is_frame {
                     "Enter a whole frame number from the selected clip. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetBatchPaths {
-                    "Paste one absolute GLB or binary FBX path per line. Enter adds them to the queue."
+                    "Paste one absolute GLB, binary FBX or OBJ path per line. Enter adds them to the queue."
                 } else if matches!(entry.action, PathAction::AssetLayoutTransform(_)) {
                     "Enter X Y Z (metres), Rx Ry Rz (degrees), scale; rotation Y × X × Z. Example: -2 0 1 0 90 0 1."
                 } else if fit {

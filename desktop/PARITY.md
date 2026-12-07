@@ -398,17 +398,20 @@ Blender write MCPs remain unported; this UI command is not their equivalent.
 
 ## Native asset batch intake
 
-**Assets → Import models** accepts GLB and static binary FBX; dragging in
-files and pasting one absolute path per line use the same queue. Rename
-each row, choose Prop or Modular, and confirm once. Importing 1–16
-models (up to 1 GiB including FBX originals and derived GLBs) publishes
-the catalog only after all inputs and their previews are ready. A bad or
-duplicate model leaves existing cards unchanged and keeps the queue open.
-The duplicate check covers exact GLB bytes in the queue and the existing
-Current/Candidate/Previous slots. Blender 5.3 verifies the FBX-derived GLB,
-using embedded PNG/JPEG only. The exact original FBX and imported GLB remain
-associated with the asset and in backups, even after a later review
-revision. Approval remains separate. Assets OBJ/ZIP, external FBX textures,
+**Assets → Import models** accepts GLB, static binary FBX, and direct OBJ.
+Dragging in files and pasting one absolute path per line use the same
+queue. Rename each row, choose Prop or Modular, and confirm once. Importing
+1–16 models (up to 1 GiB including originals and derived GLBs) publishes only
+after all inputs and previews are ready. A bad or duplicate model leaves
+existing cards unchanged and keeps the queue open. The duplicate check
+covers exact GLB bytes in the queue and existing Current/Candidate/Previous.
+
+FBX needs embedded PNG/JPEG. OBJ accepts safely referenced local MTL and
+PNG/JPEG base-color maps kept with the selected model, subject to the same
+closed-package MTL subset as Production. Both use a Blender 5.3-verified
+GLB for review and retain the precise original files and their paths in
+the card and backup, even after a later review revision. Approval remains
+separate. Assets ZIP, additional OBJ map channels, external FBX textures,
 rigged FBX and plain glTF are not supported by this route.
 
 The new asset cards share an import-batch ID and can be filtered together,

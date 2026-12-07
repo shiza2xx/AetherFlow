@@ -85,23 +85,25 @@ pub(super) struct Input {
     pub(super) bytes: Vec<u8>,
     stamp: fs::Metadata,
 }
-pub(super) struct Bundle<'a> {
-    root: &'a Path,
+pub(super) struct Bundle {
+    root: PathBuf,
     format: &'static str,
     originals: BTreeMap<String, Input>,
     size: u64,
     pixels: u64,
     max_pixels: u64,
+    max_bytes: u64,
 }
-impl<'a> Bundle<'a> {
-    pub(super) fn new(root: &'a Path, format: &'static str) -> Self {
+impl Bundle {
+    pub(super) fn new(root: &Path, format: &'static str) -> Self {
         Self {
-            root,
+            root: root.into(),
             format,
             originals: BTreeMap::new(),
             size: 0,
             pixels: 0,
             max_pixels: MAX_TEXELS,
+            max_bytes: TOTAL,
         }
     }
     pub(super) fn with_pixel_limit(mut self, max_pixels: u64) -> Self {
@@ -116,7 +118,7 @@ impl<'a> Bundle<'a> {
             if self.originals.len() >= FILES_LIMIT {
                 return Err(format!("{} package has more than 32 files.", self.format));
             }
-            let file = open_regular_member(self.root, Path::new(path)).map_err(|_| {
+            let file = open_regular_member(&self.root, Path::new(path)).map_err(|_| {
                 format!(
                     "Required {} package file is missing or unsafe: {path}",
                     self.format
@@ -124,7 +126,7 @@ impl<'a> Bundle<'a> {
             })?;
             let stamp = file.metadata().map_err(err)?;
             let size = stamp.len();
-            if size == 0 || size > limit || self.size + size > TOTAL {
+            if size == 0 || size > limit || self.size + size > self.max_bytes {
                 return Err(format!(
                     "{} package exceeds its input limits or contains an empty file.",
                     self.format
@@ -135,7 +137,7 @@ impl<'a> Bundle<'a> {
             if len != size
                 || !same_object(
                     &stamp,
-                    &open_regular_member(self.root, Path::new(path))?
+                    &open_regular_member(&self.root, Path::new(path))?
                         .metadata()
                         .map_err(err)?,
                 )
@@ -190,7 +192,7 @@ impl<'a> Bundle<'a> {
     }
     pub(super) fn check(&self) -> R<()> {
         for (path, f) in &self.originals {
-            let current = open_regular_member(self.root, Path::new(path))?;
+            let current = open_regular_member(&self.root, Path::new(path))?;
             if !same_object(&f.stamp, &current.metadata().map_err(err)?) {
                 return Err(format!(
                     "{} package changed during conversion; select it again.",
@@ -218,7 +220,7 @@ fn write_record(out: &mut impl Write, key: &str, args: &str) -> R<()> {
 }
 fn material_package(
     work: &Path,
-    bundle: &mut Bundle<'_>,
+    bundle: &mut Bundle,
     libraries: &BTreeSet<String>,
 ) -> R<(BTreeSet<String>, BTreeMap<String, String>)> {
     let mut rewritten = io::BufWriter::new(File::create(work.join("source.mtl")).map_err(err)?);
@@ -308,7 +310,7 @@ fn material_package(
     rewritten.flush().map_err(err)?;
     Ok((names, maps))
 }
-fn stage(work: &Path, bundle: &mut Bundle<'_>, name: &str) -> R<(usize, BTreeMap<String, String>)> {
+fn stage(work: &Path, bundle: &mut Bundle, name: &str) -> R<(usize, BTreeMap<String, String>)> {
     let f = bundle.read(name, "obj", OBJ_LIMIT)?;
     let source = std::str::from_utf8(&f.bytes).map_err(err)?;
     let mut output = io::BufWriter::new(File::create(work.join("source.obj")).map_err(err)?);
@@ -418,6 +420,151 @@ fn stage(work: &Path, bundle: &mut Bundle<'_>, name: &str) -> R<(usize, BTreeMap
     ))
 }
 
+pub(crate) struct ObjSourceCheck {
+    root: PathBuf,
+    files: Vec<(String, fs::Metadata)>,
+}
+impl ObjSourceCheck {
+    pub fn check(&self) -> R<()> {
+        for (path, stamp) in &self.files {
+            let current = open_regular_member(&self.root, Path::new(path))?;
+            if !same_object(stamp, &current.metadata().map_err(err)?) {
+                return Err("OBJ package changed during conversion; select it again.".into());
+            }
+        }
+        Ok(())
+    }
+}
+pub(crate) struct ObjSourceSnapshot {
+    _scratch: tempfile::TempDir,
+    work: PathBuf,
+    name: String,
+    bundle: Bundle,
+    triangles: usize,
+    expected: BTreeMap<String, String>,
+}
+impl ObjSourceSnapshot {
+    pub fn from_path(path: &Path, budget: u64) -> R<Self> {
+        if !path.is_absolute() {
+            return Err("Select an absolute path to a local OBJ.".into());
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Unsupported OBJ filename.")?;
+        if relative(name)?.as_str() != name || extension(name) != "obj" {
+            return Err("Select a local OBJ.".into());
+        }
+        let root = crate::projects::directory(path.parent().ok_or("Missing OBJ parent folder.")?)?;
+        let temp = tempfile::Builder::new()
+            .prefix("aetherflow-mesh-obj-")
+            .tempdir()
+            .map_err(err)?;
+        let work = temp.path().canonicalize().map_err(err)?;
+        let mut bundle = Bundle::new(&root, "OBJ");
+        bundle.max_bytes = TOTAL.min(budget);
+        let (triangles, expected) = stage(&work, &mut bundle, name)?;
+        Ok(Self {
+            _scratch: temp,
+            work,
+            name: name.into(),
+            bundle,
+            triangles,
+            expected,
+        })
+    }
+    pub fn encoded_size(&self) -> u64 {
+        self.bundle.size
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn originals(&self) -> impl Iterator<Item = (&Artifact, &[u8])> {
+        self.bundle.contents().map(|i| (&i.raw, i.bytes.as_slice()))
+    }
+    pub fn into_source_check(self) -> ObjSourceCheck {
+        ObjSourceCheck {
+            root: self.bundle.root,
+            files: self
+                .bundle
+                .originals
+                .into_iter()
+                .map(|(path, i)| (path, i.stamp))
+                .collect(),
+        }
+    }
+    fn convert(&self) -> R<(glb::Scene, String)> {
+        let work = &self.work;
+        super::groups::blender_version(work)?;
+        fs::write(work.join(SCRIPT), include_str!("mesh_obj.py")).map_err(err)?;
+        fs::write(work.join("mesh_fbx.py"), include_str!("mesh_fbx.py")).map_err(err)?;
+        fs::write(work.join("fbx.py"), include_str!("../workbench/fbx.py")).map_err(err)?;
+        let input = work.join("source.obj");
+        let sanitized = marked(&input)?;
+        let sanitized_len = sanitized.metadata().map_err(err)?.len();
+        if sanitized_len > OBJ_LIMIT + 128 {
+            return Err("Checked OBJ snapshot exceeds its size limit.".into());
+        }
+        let (_, input_hash) = crate::projects::stream(sanitized, io::sink(), sanitized_len)?;
+        let output = work.join("model.glb");
+        let proof = polish_request(
+            work,
+            SCRIPT,
+            "import-mesh-obj",
+            &json!({"input":input,"inputHash":input_hash,"output":output,"baseMaps":self.expected,"triangles":self.triangles}),
+        )?;
+        let proof_hash = super::groups::text(&proof, "outputHash")?;
+        if proof["reopened"] != true
+            || !valid_digest(proof_hash)
+            || proof["baseMaps"] != json!(self.expected)
+        {
+            return Err("Blender did not verify the reconstructed OBJ materials.".into());
+        }
+        let generated = marked(&output)?;
+        let size = generated.metadata().map_err(err)?.len();
+        let mut scene = glb::load_sized_verified_stream(output, generated, size, proof_hash)?;
+        if proof["triangles"] != scene.triangles {
+            return Err("Derived GLB does not match verified OBJ triangle counts.".into());
+        }
+        scene.name = self.name.clone();
+        Ok((scene, proof_hash.into()))
+    }
+    pub fn scene(&self) -> R<glb::Scene> {
+        let (scene, _) = self.convert()?;
+        self.bundle.check()?;
+        Ok(scene)
+    }
+}
+pub(crate) fn valid_obj_originals(originals: &[Artifact]) -> bool {
+    originals.len() <= FILES_LIMIT
+        && originals.iter().filter(|a| a.extension == "obj").count() == 1
+        && originals
+            .iter()
+            .map(|a| a.bytes)
+            .try_fold(0u64, u64::checked_add)
+            .is_some_and(|n| n <= TOTAL)
+        && originals
+            .iter()
+            .map(|a| &a.original)
+            .collect::<BTreeSet<_>>()
+            .len()
+            == originals.len()
+        && originals.iter().all(|a| {
+            let ext = extension(&a.original);
+            let (ty, cap) = match ext.as_str() {
+                "obj" => ("obj", OBJ_LIMIT),
+                "mtl" => ("mtl", MTL_LIMIT),
+                "png" => ("png", MAX_IMAGE),
+                "jpg" | "jpeg" => ("jpg", MAX_IMAGE),
+                _ => return false,
+            };
+            artifact_shape(a, ty)
+                && a.bytes <= cap
+                && relative(&a.original).as_deref() == Ok(a.original.as_str())
+                && (ty != "obj" || !a.original.contains('/'))
+        })
+}
+
 impl Route {
     pub(super) fn obj_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.obj_inputs.iter().flat_map(|r| &r.originals)
@@ -438,32 +585,7 @@ impl Route {
                 || !keys.insert((&r.slot, r.version))
                 || version
                     .is_none_or(|a| a.sha256 != r.model_sha256 || a.original != original.original)
-                || r.originals.len() > FILES_LIMIT
-                || r.originals.iter().filter(|a| a.extension == "obj").count() != 1
-                || r.originals
-                    .iter()
-                    .map(|a| a.bytes)
-                    .try_fold(0u64, u64::checked_add)
-                    .is_none_or(|n| n > TOTAL)
-                || r.originals
-                    .iter()
-                    .map(|a| &a.original)
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    != r.originals.len()
-                || r.originals.iter().any(|a| {
-                    let ext = extension(&a.original);
-                    let (ty, cap) = match ext.as_str() {
-                        "obj" => ("obj", OBJ_LIMIT),
-                        "mtl" => ("mtl", MTL_LIMIT),
-                        "png" => ("png", MAX_IMAGE),
-                        "jpg" | "jpeg" => ("jpg", MAX_IMAGE),
-                        _ => return true,
-                    };
-                    !artifact_shape(a, ty)
-                        || a.bytes > cap
-                        || relative(&a.original).as_deref() != Ok(a.original.as_str())
-                })
+                || !valid_obj_originals(&r.originals)
             {
                 return Err(
                     "OBJ originals are not bound to their exact mesh version and local paths."
@@ -494,26 +616,10 @@ impl Route {
             return Err("Select an OBJ for a head or body mesh slot.".into());
         }
         self.check_stage(slot)?;
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("Unsupported OBJ filename.")?;
-        if relative(name)?.as_str() != name || extension(name) != "obj" {
-            return Err("Select a local OBJ.".into());
-        }
-        let parent =
-            crate::projects::directory(path.parent().ok_or("Missing OBJ parent folder.")?)?;
-        let temp = tempfile::Builder::new()
-            .prefix("aetherflow-mesh-obj-")
-            .tempdir()
-            .map_err(err)?;
-        let work = temp.path().canonicalize().map_err(err)?;
-        let mut bundle = Bundle::new(&parent, "OBJ");
-        let (triangles, expected) = stage(&work, &mut bundle, name)?;
-        let originals = bundle
-            .originals
-            .values()
-            .map(|i| i.raw.clone())
+        let snapshot = ObjSourceSnapshot::from_path(path, TOTAL)?;
+        let originals = snapshot
+            .originals()
+            .map(|(a, _)| a.clone())
             .collect::<Vec<_>>();
         self.revision
             .checked_add(1)
@@ -523,7 +629,7 @@ impl Route {
             .is_some_and(|r| r.originals == originals)
         {
             let _guard = self.guard(dir)?;
-            bundle.check()?;
+            snapshot.bundle.check()?;
             self.check_obj_source(dir, slot)?;
             check_artifact(dir, self.get(slot).ok_or("Missing saved mesh version.")?)?;
             return Ok(self.clone());
@@ -531,41 +637,16 @@ impl Route {
         if self.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
             return Err("This slot has reached its immutable revision limit.".into());
         }
-        super::groups::blender_version(&work)?;
-        fs::write(work.join(SCRIPT), include_str!("mesh_obj.py")).map_err(err)?;
-        fs::write(work.join("mesh_fbx.py"), include_str!("mesh_fbx.py")).map_err(err)?;
-        fs::write(work.join("fbx.py"), include_str!("../workbench/fbx.py")).map_err(err)?;
-        let input = work.join("source.obj");
-        let sanitized = marked(&input)?;
-        let sanitized_len = sanitized.metadata().map_err(err)?.len();
-        if sanitized_len > OBJ_LIMIT + 128 {
-            return Err("Checked OBJ snapshot exceeds its size limit.".into());
-        }
-        let (_, input_hash) = crate::projects::stream(sanitized, io::sink(), sanitized_len)?;
-        let output = work.join("model.glb");
-        let proof = polish_request(
-            &work,
-            SCRIPT,
-            "import-mesh-obj",
-            &json!({"input":input,"inputHash":input_hash,"output":output,"baseMaps":expected,"triangles":triangles}),
-        )?;
-        let proof_hash = super::groups::text(&proof, "outputHash")?;
-        if proof["reopened"] != true
-            || !valid_digest(proof_hash)
-            || proof["baseMaps"] != json!(expected)
-        {
-            return Err("Blender did not verify the reconstructed OBJ materials.".into());
-        }
-        let generated = marked(&output)?;
-        let size = generated.metadata().map_err(err)?.len();
-        let (mut model, bytes) =
-            Self::prepare_ingest(slot, &output, generated, Some(size), Some(proof_hash))?;
-        if Some(proof["triangles"].as_u64().unwrap_or(0)) != model.triangles.map(|x| x as u64) {
-            return Err("Derived GLB does not match verified OBJ triangle counts.".into());
-        }
-        model.original = name.into();
+        let (scene, sha256) = snapshot.convert()?;
+        let model = Artifact {
+            original: snapshot.name().into(),
+            sha256,
+            extension: "glb".into(),
+            bytes: scene.bytes.len() as u64,
+            triangles: Some(scene.triangles),
+        };
         let _guard = self.guard(dir)?;
-        bundle.check()?;
+        snapshot.bundle.check()?;
         let mut next = self.clone();
         let versions = next.items.entry(slot.key()).or_default();
         next.obj_inputs.push(ObjInput {
@@ -576,10 +657,10 @@ impl Route {
         });
         versions.push(model.clone());
         next.validate()?;
-        for entry in bundle.originals.values() {
-            store_bytes(dir, &entry.raw, &entry.bytes)?;
+        for (entry, bytes) in snapshot.originals() {
+            store_bytes(dir, entry, bytes)?;
         }
-        store_bytes(dir, &model, &bytes)?;
+        store_bytes(dir, &model, &scene.bytes)?;
         next.save(dir)?;
         Ok(next)
     }
@@ -611,7 +692,7 @@ mod tests {
         )
         .unwrap();
     }
-    fn snapshot(root: &Path) -> Bundle<'_> {
+    fn snapshot(root: &Path) -> Bundle {
         Bundle::new(root, "OBJ")
     }
     #[test]

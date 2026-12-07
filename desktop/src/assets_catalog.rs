@@ -72,6 +72,50 @@ impl FbxImport {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ObjImport {
+    pub original: String,
+    pub originals: Vec<crate::production::Artifact>,
+    pub model_sha256: String,
+    pub model_bytes: u64,
+}
+impl ObjImport {
+    fn valid(&self) -> bool {
+        (1..=384 * 1024 * 1024).contains(&self.model_bytes)
+            && valid_digest(&self.model_sha256)
+            && crate::production::valid_obj_originals(&self.originals)
+            && self
+                .originals
+                .iter()
+                .any(|a| a.extension == "obj" && a.original == self.original)
+    }
+    pub fn path_for(card: &Path, a: &crate::production::Artifact) -> PathBuf {
+        card.join(SOURCES)
+            .join(format!("{}.{}", a.sha256, a.extension))
+    }
+    pub fn model_path(&self, card: &Path) -> PathBuf {
+        card.join("objects")
+            .join(format!("{}.glb", self.model_sha256))
+    }
+}
+enum SourceSnapshot {
+    Fbx(crate::production::FbxSourceSnapshot),
+    Obj(crate::production::ObjSourceSnapshot),
+}
+enum SourceCheck {
+    Fbx(crate::production::FbxSourceSnapshot),
+    Obj(String, crate::production::ObjSourceCheck),
+}
+impl SourceCheck {
+    fn check(&self) -> Result<(), String> {
+        let (original, result) = match self {
+            Self::Fbx(s) => (&s.original.original, s.check_source()),
+            Self::Obj(name, s) => (name, s.check()),
+        };
+        result.map_err(|e| format!("{original}: {e} Nothing was imported."))
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Asset {
     pub id: String,
     pub name: String,
@@ -80,6 +124,8 @@ pub struct Asset {
     pub import_batch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fbx_import: Option<FbxImport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) obj_import: Option<ObjImport>,
     approved: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gallery_references: Vec<AssetReference>,
@@ -113,20 +159,23 @@ pub struct PendingAsset {
 }
 
 impl PendingAsset {
-    fn is_fbx(&self) -> bool {
+    fn has_extension(&self, kind: &str) -> bool {
         self.path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("fbx"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(kind))
     }
     pub fn from_path(path: PathBuf, kind: Kind) -> Result<Self, String> {
         if !path.is_absolute()
-            || !path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("fbx"))
+            || !path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["glb", "fbx", "obj"]
+                    .iter()
+                    .any(|ext| e.eq_ignore_ascii_case(ext))
+            })
         {
-            return Err("Choose absolute paths to self-contained GLB or binary FBX files.".into());
+            return Err(
+                "Choose absolute paths to self-contained GLB, binary FBX or OBJ files.".into(),
+            );
         }
         let name: String = path
             .file_stem()
@@ -224,6 +273,8 @@ impl Catalog {
                     || !valid_name(&a.name)
                     || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.fbx_import.as_ref().is_some_and(|origin| !origin.valid())
+                    || a.obj_import.as_ref().is_some_and(|origin| !origin.valid())
+                    || a.fbx_import.is_some() && a.obj_import.is_some()
                     || a.approved.as_ref().is_some_and(|id| !valid_digest(id))
                     || a.prop_jobs.len() > crate::asset_jobs::MAX_JOBS
                     || {
@@ -368,6 +419,7 @@ impl Catalog {
             kind,
             import_batch: None,
             fbx_import: None,
+            obj_import: None,
             approved: None,
             gallery_references: Vec::new(),
             prop_jobs: Vec::new(),
@@ -415,7 +467,7 @@ impl Catalog {
         let mut reviews = ReviewIndex::new();
         let mut total = 0u64;
         let mut batch = None;
-        let mut fbx_sources = Vec::new();
+        let mut sources_checks = Vec::new();
         for entry in entries {
             let name = &entry.name;
             let file = (|| {
@@ -423,14 +475,22 @@ impl Catalog {
                     return Err("Invalid asset name.".to_string());
                 }
                 PendingAsset::from_path(entry.path.clone(), entry.kind)?;
-                let (model, snapshot) = if entry.is_fbx() {
+                let (model, snapshot) = if entry.has_extension("fbx") {
                     let source = crate::production::FbxSourceSnapshot::from_path(
                         &entry.path,
                         MAX_BATCH_BYTES - total,
                     )?;
                     let model = source.scene()?;
                     total += source.original.bytes;
-                    (model, Some(source))
+                    (model, Some(SourceSnapshot::Fbx(source)))
+                } else if entry.has_extension("obj") {
+                    let source = crate::production::ObjSourceSnapshot::from_path(
+                        &entry.path,
+                        MAX_BATCH_BYTES - total,
+                    )?;
+                    let model = source.scene()?;
+                    total += source.encoded_size();
+                    (model, Some(SourceSnapshot::Obj(source)))
                 } else {
                     let m = fs::symlink_metadata(&entry.path).map_err(|e| e.to_string())?;
                     if !m.is_file() || !crate::projects::ordinary(&m) {
@@ -474,37 +534,75 @@ impl Catalog {
                 let current = review.current.as_ref().ok_or("Missing staged GLB.")?;
                 let preview = dir.path().join(format!("preview-{}.png", current.id()));
                 save_model_snapshot(&model, &preview)?;
-                let origin = if let Some(source) = snapshot {
-                    let origin = FbxImport {
-                        original: source.original.original.clone(),
-                        source_sha256: source.original.sha256.clone(),
-                        source_bytes: source.original.bytes,
-                        model_sha256: current.id().into(),
-                        model_bytes: model.bytes.len() as u64,
-                    };
-                    if !origin.valid() {
-                        return Err("Invalid asset FBX provenance.".into());
-                    }
-                    let sources = dir.path().join(SOURCES);
+                let sources = dir.path().join(SOURCES);
+                let mut fbx_import = None;
+                let mut obj_import = None;
+                if snapshot.is_some() {
                     fs::create_dir(&sources).map_err(|e| e.to_string())?;
-                    source.copy_original(&origin.source_path(dir.path()))?;
-                    #[cfg(unix)]
+                }
+                match snapshot {
+                    Some(SourceSnapshot::Fbx(source)) => {
+                        let origin = FbxImport {
+                            original: source.original.original.clone(),
+                            source_sha256: source.original.sha256.clone(),
+                            source_bytes: source.original.bytes,
+                            model_sha256: current.id().into(),
+                            model_bytes: model.bytes.len() as u64,
+                        };
+                        if !origin.valid() {
+                            return Err("Invalid asset FBX provenance.".into());
+                        }
+                        source.copy_original(&origin.source_path(dir.path()))?;
+                        sources_checks.push(SourceCheck::Fbx(source));
+                        fbx_import = Some(origin);
+                    }
+                    Some(SourceSnapshot::Obj(source)) => {
+                        let origin = ObjImport {
+                            original: source.name().into(),
+                            originals: source.originals().map(|(a, _)| a.clone()).collect(),
+                            model_sha256: current.id().into(),
+                            model_bytes: model.bytes.len() as u64,
+                        };
+                        if !origin.valid() {
+                            return Err("Invalid asset OBJ provenance.".into());
+                        }
+                        let mut written = HashSet::new();
+                        for (a, bytes) in source.originals() {
+                            let path = ObjImport::path_for(dir.path(), a);
+                            if written.insert(path.clone()) {
+                                OpenOptions::new()
+                                    .create_new(true)
+                                    .write(true)
+                                    .open(path)
+                                    .and_then(|mut f| {
+                                        f.write_all(bytes)?;
+                                        f.sync_all()
+                                    })
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        }
+                        sources_checks.push(SourceCheck::Obj(
+                            origin.original.clone(),
+                            source.into_source_check(),
+                        ));
+                        obj_import = Some(origin);
+                    }
+                    None => (),
+                }
+                #[cfg(unix)]
+                if fbx_import.is_some() || obj_import.is_some() {
                     File::open(&sources)
                         .and_then(|f| f.sync_all())
                         .map_err(|e| e.to_string())?;
-                    fbx_sources.push(source);
-                    Some(origin)
-                } else {
-                    None
-                };
+                }
                 #[cfg(unix)]
                 File::open(dir.path())
                     .and_then(|f| f.sync_all())
                     .map_err(|e| e.to_string())?;
-                Ok((id, dir, review, origin))
+                Ok((id, dir, review, fbx_import, obj_import))
             })()
             .map_err(|e: String| format!("{name}: {e} Nothing was imported."))?;
-            let (id, dir, review, fbx_import) = file;
+            let (id, dir, review, fbx_import, obj_import) = file;
             if entries.len() > 1 && batch.is_none() {
                 batch = Some(id.clone());
             }
@@ -517,6 +615,7 @@ impl Catalog {
                 kind: entry.kind,
                 import_batch: batch.clone(),
                 fbx_import,
+                obj_import,
                 approved: None,
                 gallery_references: Vec::new(),
                 prop_jobs: Vec::new(),
@@ -528,10 +627,8 @@ impl Catalog {
         File::open(&folder)
             .and_then(|f| f.sync_all())
             .map_err(|e| format!("Cannot sync staged assets: {e}"))?;
-        for source in &fbx_sources {
-            source
-                .check_source()
-                .map_err(|e| format!("{}: {e} Nothing was imported.", source.original.original))?;
+        for source in &sources_checks {
+            source.check()?;
         }
         next.write(root)?;
         for dir in dirs {
@@ -993,6 +1090,132 @@ bar"
         assert!(lib.backup(&project, None).is_err());
     }
 
+    #[test]
+    fn asset_obj_missing_and_escaping_maps_roll_back_mixed_queue() {
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("OBJ rejection").unwrap();
+        let glb = input(t.path(), "valid.glb", &triangle(1.), Kind::Prop);
+        let obj = input(
+            t.path(),
+            "fragment.obj",
+            b"mtllib fragment.mtl\no stone\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl stone\nf 1 2 3\n",
+            Kind::Modular,
+        );
+        for (reference, why) in [
+            ("absent.png", "missing or unsafe"),
+            ("../outside.png", "safe local relative paths"),
+        ] {
+            fs::write(
+                t.path().join("fragment.mtl"),
+                format!("newmtl stone\nmap_Kd {reference}\n"),
+            )
+            .unwrap();
+            let failure = Catalog::default()
+                .import_batch(&project.root, &[glb.clone(), obj.clone()])
+                .unwrap_err();
+            assert!(
+                failure.contains(why) && failure.contains("Nothing was imported."),
+                "{failure}"
+            );
+            assert_eq!(Catalog::open(&project.root).unwrap(), Catalog::default());
+            assert_eq!(
+                fs::read_dir(project.root.join("assets")).unwrap().count(),
+                0
+            );
+        }
+        assert!(PendingAsset::from_path(t.path().join("not-supported.gltf"), Kind::Prop).is_err());
+    }
+
+    #[test]
+    #[ignore = "Requires Blender 5.3 and the original OBJ/MTL stage package"]
+    fn real_asset_obj_batch_keeps_exact_layout_and_survives_portable_backup() {
+        use crate::projects::Project;
+        let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_QA_ASSET_OBJ").unwrap());
+        let fbx_source = PathBuf::from(std::env::var_os("AETHERFLOW_QA_MIXED_ASSET_FBX").unwrap());
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("OBJ, FBX and GLB").unwrap();
+        let obj = PendingAsset::from_path(fixture.clone(), Kind::Modular).unwrap();
+        let fbx = PendingAsset::from_path(fbx_source, Kind::Prop).unwrap();
+        let glb = input(t.path(), "native.glb", &triangle(1.), Kind::Modular);
+        let (catalog, reviews) = Catalog::default()
+            .import_batch(&project.root, &[obj, fbx, glb.clone()])
+            .unwrap();
+        let (model, prop, native) = (
+            &catalog.entries[0],
+            &catalog.entries[1],
+            &catalog.entries[2],
+        );
+        assert_eq!(model.import_batch, prop.import_batch);
+        assert_eq!(model.import_batch, native.import_batch);
+        assert!(prop.fbx_import.is_some() && prop.obj_import.is_none());
+        assert!(native.obj_import.is_none() && native.fbx_import.is_none());
+        assert_eq!(
+            fs::read(
+                reviews[&native.id]
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .path(&native.path(&project.root))
+            )
+            .unwrap(),
+            fs::read(glb.path).unwrap()
+        );
+        let origin = model.obj_import.as_ref().unwrap();
+        assert_eq!(model.kind, Kind::Modular);
+        assert_eq!(
+            origin.original,
+            fixture.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(origin.originals.len(), 9);
+        let card = model.path(&project.root);
+        let current = reviews[&model.id].current.as_ref().unwrap();
+        assert_eq!(current.id(), origin.model_sha256);
+        assert!(model.preview_path(&project.root, current.id()).is_file());
+        assert!(!model.export_ready(&reviews[&model.id]));
+        let loaded = glb::load(&origin.model_path(&card)).unwrap();
+        assert_eq!(loaded.triangles, 75764);
+        assert_eq!(loaded.images.len(), 7);
+        for original in &origin.originals {
+            assert_eq!(
+                fs::read(ObjImport::path_for(&card, original)).unwrap(),
+                fs::read(fixture.parent().unwrap().join(&original.original)).unwrap()
+            );
+        }
+        let old_root = project.root.clone();
+        drop(project);
+        let project = Project::open(&old_root).unwrap();
+        let backup = lib.backup(&project, None).unwrap();
+        let portable = t.path().join("portable");
+        fs::rename(backup, &portable).unwrap();
+        let restored = lib.restore(&portable).unwrap();
+        assert_ne!(restored.info.id, project.info.id);
+        assert_eq!(Catalog::open(&restored.root).unwrap(), catalog);
+        let restored_card = model.path(&restored.root);
+        assert_eq!(Review::open(&restored_card).unwrap(), reviews[&model.id]);
+        for original in &origin.originals {
+            assert_eq!(
+                fs::read(ObjImport::path_for(&restored_card, original)).unwrap(),
+                fs::read(ObjImport::path_for(&card, original)).unwrap()
+            );
+        }
+        assert_eq!(
+            fs::read(origin.model_path(&restored_card)).unwrap(),
+            fs::read(origin.model_path(&card)).unwrap()
+        );
+        let texture = origin
+            .originals
+            .iter()
+            .find(|f| f.extension == "png")
+            .unwrap();
+        fs::write(
+            ObjImport::path_for(&card, texture),
+            vec![0; texture.bytes as usize],
+        )
+        .unwrap();
+        assert!(lib.backup(&project, None).is_err());
+    }
     #[test]
     fn asset_approval_is_hash_bound_and_requires_no_reference_or_assembly() {
         let tmp = tempfile::tempdir().unwrap();

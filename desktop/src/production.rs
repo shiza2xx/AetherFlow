@@ -26,6 +26,7 @@ mod mesh_gltf;
 mod mesh_history;
 pub(crate) use mesh_history::{MeshHistory, reject_mesh_revision, restore_mesh_revision};
 mod mesh_obj;
+pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};
 mod mesh_pair_return;
 mod mesh_zip_return;
 pub(crate) use mesh_pair_return::{MESH_PAIR_BYTES, stage_mesh_pair};

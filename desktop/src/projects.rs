@@ -714,9 +714,9 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["assets", id, crate::assets_catalog::SOURCES, file] => {
             named(id, "asset-")
-                && file
-                    .strip_suffix(".fbx")
-                    .is_some_and(characters::valid_digest)
+                && [".fbx", ".obj", ".mtl", ".png", ".jpg"]
+                    .iter()
+                    .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
         ["characters", id, crate::production::FILES, file] => {
             named(id, "character-")
@@ -868,26 +868,42 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
         let review = Review::open(&a.path(root))?;
-        if let Some(origin) = &a.fbx_import {
+        if a.fbx_import.is_some() || a.obj_import.is_some() {
             let dir = a.path(root);
             safe_storage_dir(root, &dir.join(crate::assets_catalog::SOURCES))?;
-            for (file, hash, bytes) in [
-                (
-                    origin.source_path(&dir),
-                    &origin.source_sha256,
-                    origin.source_bytes,
-                ),
-                (
-                    origin.model_path(&dir),
-                    &origin.model_sha256,
-                    origin.model_bytes,
-                ),
-            ] {
+            let mut add_original = |file: PathBuf, hash: &str, bytes: u64| -> Result<()> {
                 add(&mut out, root, &file, false, Some(hash))?;
                 let rel = file.strip_prefix(root).map_err(err)?;
                 if checked(root, rel)?.is_none_or(|m| m.len() != bytes) {
-                    return Err("Saved asset FBX package has changed size.".into());
+                    return Err("Saved asset source package has changed size.".into());
                 }
+                Ok(())
+            };
+            if let Some(origin) = &a.fbx_import {
+                add_original(
+                    origin.source_path(&dir),
+                    &origin.source_sha256,
+                    origin.source_bytes,
+                )?;
+                add_original(
+                    origin.model_path(&dir),
+                    &origin.model_sha256,
+                    origin.model_bytes,
+                )?;
+            }
+            if let Some(origin) = &a.obj_import {
+                for file in &origin.originals {
+                    add_original(
+                        assets_catalog::ObjImport::path_for(&dir, file),
+                        &file.sha256,
+                        file.bytes,
+                    )?;
+                }
+                add_original(
+                    origin.model_path(&dir),
+                    &origin.model_sha256,
+                    origin.model_bytes,
+                )?;
             }
         }
         for origin in [Slot::Current, Slot::Candidate, Slot::Previous]

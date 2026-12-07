@@ -133,7 +133,7 @@ fn mime(ext: &str) -> R<(&'static str, &'static str)> {
         _ => Err("glTF sidecar textures must be PNG or JPEG.".into()),
     }
 }
-fn pack(bundle: &mut Bundle<'_>, source: &str, output: &Path) -> R<()> {
+fn pack(bundle: &mut Bundle, source: &str, output: &Path) -> R<()> {
     let mut doc: Value =
         serde_json::from_slice(&bundle.read(source, "gltf", JSON_LIMIT)?.bytes).map_err(err)?;
     if doc["asset"]["version"] != "2.0" {
