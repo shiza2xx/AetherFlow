@@ -84,6 +84,7 @@ enum Choose {
     TaskMilestone(Id),
     TaskParent(Id),
     TaskDependencies(Id),
+    TaskCharacter(Id, u64),
     MilestoneDependencies(Id, Id),
 }
 #[derive(Default)]
@@ -790,6 +791,139 @@ impl Studio {
         Some(body.id("plan-inspector").overflow_y_scroll())
     }
 
+    fn production_link_panel(&self, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
+        let id = task.id;
+        let revision = b.revision();
+        let card = task.character_id.as_deref();
+        let linked = card.and_then(|id| self.catalog.get(id));
+        let description = match (linked, card) {
+            (Some(card), _) => format!("{} · {}", card.name, card.id),
+            (_, Some(id)) => format!("Linked card unavailable · {id}"),
+            _ => "No character linked".into(),
+        };
+        let section = panel()
+            .p_2()
+            .gap_1()
+            .child(small("CHARACTER PRODUCTION"))
+            .child(small(description));
+        if self.project.is_none() {
+            return section.child(small("Open a managed project to link production."));
+        }
+        if let Err(reason) = b.check_character_handoff(task) {
+            return section.child(small(reason));
+        }
+        section.child(
+            div()
+                .flex()
+                .gap_1()
+                .flex_wrap()
+                .children(card.map(|card| {
+                    let card = card.to_owned();
+                    button(
+                        "open-task-production",
+                        "Open production",
+                        true,
+                        cx,
+                        move |s, cx| {
+                            s.open_task_production(id, revision, &card, cx);
+                        },
+                    )
+                }))
+                .child(choose_button(
+                    "choose-task-character",
+                    if card.is_some() {
+                        "Change character…"
+                    } else {
+                        "Link character…"
+                    },
+                    Choose::TaskCharacter(id, revision),
+                    cx,
+                )),
+        )
+    }
+
+    fn set_task_character(
+        &mut self,
+        task: Id,
+        revision: u64,
+        card: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.page != Page::Tasks
+            || self.planner.root.as_ref() != Some(&root)
+            || self.planner.inspected != Some(Inspect::Task(task))
+            || self.planner.choose != Some(Choose::TaskCharacter(task, revision))
+        {
+            return;
+        }
+        if self
+            .plan_change(
+                |b| {
+                    if b.revision() != revision {
+                        return Err("Plan changed. Close the picker and choose again.".into());
+                    }
+                    b.set_character_link(&root, task, card)
+                },
+                cx,
+            )
+            .is_some()
+        {
+            self.planner.choose = None;
+            cx.notify();
+        }
+    }
+
+    fn open_task_production(
+        &mut self,
+        task: Id,
+        revision: u64,
+        card: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.page != Page::Tasks
+            || self.planner.root.as_ref() != Some(&root)
+            || self.planner.inspected != Some(Inspect::Task(task))
+            || self.import_busy
+            || self.chat.busy()
+        {
+            return;
+        }
+        let result = (|| {
+            let b = Board::load(&root)?;
+            let task = b.task(task).ok_or("Task no longer exists.")?;
+            if b.revision() != revision || task.character_id.as_deref() != Some(card) {
+                return Err("Plan changed. Reload the task before opening production.".into());
+            }
+            b.check_character_handoff(task)?;
+            crate::characters::check_link_target(&root, card)
+        })();
+        match result {
+            Ok(catalog) => {
+                self.catalog = catalog;
+                self.activate_character(card, cx);
+                if self.page == Page::Characters
+                    && self.in_character_scope()
+                    && self.catalog.active.as_deref() == Some(card)
+                {
+                    self.open_production(cx);
+                } else {
+                    self.planner.note = self
+                        .status
+                        .take()
+                        .or_else(|| Some("Could not open the linked character.".into()));
+                }
+            }
+            Err(err) => self.planner.note = Some(err),
+        }
+        cx.notify();
+    }
+
     fn task_inspector(&self, mut body: Div, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
         let id = task.id;
         let done = task.status == Status::Done;
@@ -833,7 +967,10 @@ impl Studio {
         if !task.due.is_empty() {
             metadata = metadata.child(small(task.due.clone()));
         }
-        body = body.child(small(task.description.clone())).child(metadata);
+        body = body
+            .child(small(task.description.clone()))
+            .child(self.production_link_panel(b, task, cx))
+            .child(metadata);
         let mut status = div().flex().gap_1().flex_wrap();
         for (index, (value, label)) in Status::EDITABLE.into_iter().enumerate() {
             status = status.child(button(
@@ -1294,6 +1431,7 @@ impl Studio {
             Choose::TaskPlan(_) => "SELECT PLAN",
             Choose::TaskMilestone(_) => "SELECT MILESTONE",
             Choose::TaskParent(_) => "SELECT PARENT",
+            Choose::TaskCharacter(..) => "SELECT EXISTING CHARACTER",
             Choose::TaskDependencies(_) | Choose::MilestoneDependencies(_, _) => {
                 "TOGGLE DEPENDENCIES"
             }
@@ -1310,6 +1448,59 @@ impl Studio {
                     cx.notify();
                 })),
         );
+        if let Choose::TaskCharacter(task, revision) = mode {
+            if revision != b.revision() {
+                return rows.child(small("Plan changed. Close the picker and choose again."));
+            }
+            let current = b.task(task).and_then(|t| t.character_id.as_deref());
+            if current.is_some() {
+                rows = rows.child(button(
+                    "unlink-task-character",
+                    "Remove link",
+                    false,
+                    cx,
+                    move |s, cx| s.set_task_character(task, revision, None, cx),
+                ));
+            }
+            let query = self.planner.link_query.trim().to_lowercase();
+            rows = rows.child(edit_button(
+                "find-task-character",
+                if query.is_empty() {
+                    "Find character…".to_owned()
+                } else {
+                    format!("Find: {}", clip(&self.planner.link_query, 30))
+                },
+                false,
+                Edit::FindLink,
+                self.planner.link_query.clone(),
+                cx,
+            ));
+            let mut cards = self
+                .catalog
+                .entries
+                .iter()
+                .filter(|c| {
+                    c.name.to_lowercase().contains(&query) || c.id.to_lowercase().contains(&query)
+                })
+                .peekable();
+            if cards.peek().is_none() {
+                return rows.child(small("No matching characters in this project."));
+            }
+            for card in cards.by_ref().take(24) {
+                let key = card.id.clone();
+                rows = rows.child(button(
+                    gpui::SharedString::from(format!("task-link-{key}")),
+                    format!("{} · {}", clip(&card.name, 32), card.id),
+                    current == Some(&card.id),
+                    cx,
+                    move |s, cx| s.set_task_character(task, revision, Some(&key), cx),
+                ));
+            }
+            if cards.next().is_some() {
+                rows = rows.child(small("Showing 24 matches. Narrow the search."));
+            }
+            return rows;
+        }
         if matches!(
             mode,
             Choose::TaskPlan(_) | Choose::TaskMilestone(_) | Choose::TaskParent(_)
@@ -1325,6 +1516,7 @@ impl Studio {
             ));
         }
         let options: Vec<(Id, &str, bool)> = match mode {
+            Choose::TaskCharacter(..) => unreachable!(),
             Choose::TaskPlan(id) => b
                 .task(id)
                 .map(|t| {
@@ -1430,6 +1622,7 @@ impl Studio {
             .plan_change(
                 |b| {
                     match mode {
+                        Choose::TaskCharacter(..) => unreachable!(),
                         Choose::TaskPlan(task) => {
                             let t = b.task_mut(task)?;
                             if t.plan_id != id {

@@ -9,7 +9,11 @@ which stays usable until its replacement has passed the acceptance scenarios.
 
 - **Planner:** local plans and milestones, tasks, dependencies, subtasks,
   checklists, status, priority, progress, dates, filters, archive and restore.
-  Production orchestration from the plan is a separate open item.
+  A task can link to one explicitly selected existing character in the same
+  project and open that card’s saved Production route. Closed, archived, or
+  blocked tasks and unfinished prerequisites prevent the handoff. No new card,
+  stage change, or agent session is started. Plan-level and asset-job
+  orchestration remain separate open items.
 - **Unity Activity:** project-local drafts and verification reports,
   before/after evidence, image/video checks, evidence revision history,
   native previews and portable HTML. Test against local fixtures; this does
@@ -30,6 +34,11 @@ which stays usable until its replacement has passed the acceptance scenarios.
   Unity project path, first save that path in a report in the UI. Neither
   endpoint launches Unity. Planner API uses native project-bound IDs and
   requires the latest board revision for writes (including link changes).
+  Native `task_link_character` takes `projectId`, scoped task `id`,
+  `expectedRevision`, and an exact local `characterId` (or null to unlink).
+  `plan_get_context(kind="task")` returns the link in `target.data.characterId`
+  and a separate `productionBlocker` when the task cannot hand off. Use
+  `guided_workflow_get` for the character’s saved stage, not to launch it.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -372,7 +381,7 @@ count as ports of old tool names.
 | `asset_job_delete` | Not yet |
 | `asset_job_restore` | Not yet |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Not yet |
+| `plan_start` | Partial user workflow via the task inspector; native `task_link_character` stores a link only. The legacy tool is not registered. |
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

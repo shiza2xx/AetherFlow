@@ -124,6 +124,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "task_link_character",
+            "Set or clear an exact existing character card link on a native task. Use the current board revision, project ID, scoped task ID, and an explicit character ID or null. Does not launch production, change task status, or edit the character.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "characterId":{"type":["string","null"]},"expectedRevision":{"type":"integer","minimum":0}}),
+                &["projectId", "id", "characterId", "expectedRevision"],
+            ),
+        ),
+        tool(
             "plan_create",
             "Create a native plan. Supply an idempotency key before retrying.",
             false,
@@ -377,6 +387,7 @@ impl Scope {
     fn task(&self, b: &plan::Board, t: &plan::Task) -> J {
         json!({"id":self.id("task",t.id),"kind":"task","name":t.name,"revision":b.revision(),"data":{
             "description":t.description,"status":t.status.label(),"priority":t.priority.label(),
+            "characterId":t.character_id,
             "dueDate":t.due,"progress":t.progress,"archived":t.archived,
             "planId":t.plan_id.map(|x|self.id("plan",x)),"milestoneId":t.milestone_id.map(|x|self.id("milestone",x)),
             "parentId":t.parent_id.map(|x|self.id("task",x)),
@@ -652,6 +663,22 @@ impl Scope {
             }
             "task_list" => as_json(self.task_list(&board, args)?),
             "plan_get_context" => self.context(&board, args),
+            "task_link_character" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                Self::revision(&board, args)?;
+                let id = self.task_id(&board, required(args, "id")?)?;
+                let character = match args.get("characterId") {
+                    Some(J::Null) => None,
+                    Some(J::String(id)) => Some(id.as_str()),
+                    _ => return Err("Provide an exact character ID or null.".into()),
+                };
+                let (next, ()) = board.update(&self.root, |draft| {
+                    draft.set_character_link(&self.root, id, character)
+                })?;
+                Ok(self.task(&next, next.task(id).ok_or("Task no longer exists.")?))
+            }
             "plan_create" | "plan_update" => self.edit_plan(&board, name, args),
             "task_create" | "task_update" | "task_update_progress" | "task_link" => {
                 self.edit_task(&board, name, args)
@@ -817,7 +844,7 @@ impl Scope {
                 }
                 let t = hits[0];
                 Ok(
-                    json!({"found":true,"target":self.task(b,t),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
+                    json!({"found":true,"target":self.task(b,t),"productionBlocker":b.check_character_handoff(t).err(),"blockers":b.blockers(t).iter().map(|t|self.task(b,t)).collect::<Vec<_>>()}),
                 )
             }
             _ => Err("kind must be plan or task.".into()),

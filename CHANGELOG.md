@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added exact links from Planner tasks to existing character cards and a direct Production route action. Scoped MCP can set or clear the link without opening the UI, starting a session, or changing the task status or character stages.
+
 - Added scoped Gallery MCP intake for manually staged image originals and preview generation, with exact deduplication and a required current concept revision.
 
 - Added read-only MCP inspection of an exact stored card GLB: geometry, bounds, materials, joints and declared clips, without changing review slots or the live viewer.

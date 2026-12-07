@@ -91,6 +91,8 @@ pub struct Task {
     pub parent_id: Option<Id>,
     pub dependencies: Vec<Id>,
     pub checklist: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,6 +282,44 @@ impl Board {
             .filter(|item| item.status != Status::Done)
             .collect()
     }
+    pub fn check_character_handoff(&self, task: &Task) -> Result<(), String> {
+        if task.archived {
+            return Err("Archived tasks cannot hand off to production.".into());
+        }
+        match task.status {
+            Status::Done | Status::Cancelled => {
+                return Err("Closed tasks cannot hand off to production.".into());
+            }
+            Status::Blocked => return Err("This task is marked blocked.".into()),
+            _ => {}
+        }
+        if let Some(dependency) = task
+            .dependencies
+            .iter()
+            .filter_map(|id| self.task(*id))
+            .find(|other| other.status != Status::Done)
+        {
+            return Err(format!(
+                "Complete the dependency first: {}",
+                dependency.name
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn set_character_link(
+        &mut self,
+        root: &Path,
+        task: Id,
+        character: Option<&str>,
+    ) -> Result<(), String> {
+        self.check_character_handoff(self.task(task).ok_or("Task no longer exists.")?)?;
+        if let Some(id) = character {
+            crate::characters::check_link_target(root, id)?;
+        }
+        self.task_mut(task)?.character_id = character.map(str::to_owned);
+        Ok(())
+    }
     pub fn matches(task: &Task, plan: Option<Id>, query: &str, view: View) -> bool {
         if plan.is_some_and(|id| task.plan_id != Some(id)) {
             return false;
@@ -400,6 +440,13 @@ impl Board {
                 })
             {
                 return Err("Task points to a missing plan or milestone.".into());
+            }
+            if task
+                .character_id
+                .as_deref()
+                .is_some_and(|id| !crate::characters::valid_id(id))
+            {
+                return Err("Invalid task character ID.".into());
             }
             if task.checklist.len() > MAX_RECORDS {
                 return Err("Too many checklist items.".into());
@@ -555,6 +602,50 @@ mod tests {
         assert_eq!(Board::load(root).unwrap(), board);
         let second = tempfile::tempdir().unwrap();
         assert!(Board::load(second.path()).unwrap().tasks.is_empty());
+    }
+    #[test]
+    fn exact_character_link_keeps_existing_task_state_and_is_revision_guarded() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let catalog = crate::characters::Catalog::default()
+            .create(root, "Atelier")
+            .unwrap();
+        let character = catalog.active.as_deref().unwrap();
+        let (board, id) = Board::default()
+            .update(root, |b| {
+                let id = task(b, "Rerender models")?;
+                let step = b.new_id()?;
+                let task = b.task_mut(id)?;
+                task.status = Status::InProgress;
+                task.progress = 43;
+                task.checklist.push(Step {
+                    id: step,
+                    name: "Keep original".into(),
+                    done: true,
+                });
+                Ok(id)
+            })
+            .unwrap();
+        let (next, ()) = board
+            .update(root, |b| b.set_character_link(root, id, Some(character)))
+            .unwrap();
+        let mut expected = board.task(id).unwrap().clone();
+        expected.character_id = Some(character.into());
+        assert_eq!(next.task(id), Some(&expected));
+        assert_eq!(Board::load(root).unwrap(), next);
+        assert!(
+            board
+                .update(root, |b| b.set_character_link(root, id, None))
+                .is_err()
+        );
+        let (same, ()) = next
+            .update(root, |b| b.set_character_link(root, id, Some(character)))
+            .unwrap();
+        assert_eq!(same, next);
+        let (unlinked, ()) = same
+            .update(root, |b| b.set_character_link(root, id, None))
+            .unwrap();
+        assert_eq!(unlinked.task(id), board.task(id));
     }
     #[test]
     fn blocks_unfinished_children_and_prerequisites_and_rejects_cycles() {

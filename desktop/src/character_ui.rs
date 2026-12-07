@@ -59,7 +59,7 @@ impl Studio {
         }
     }
 
-    fn activate_character(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn activate_character(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
         }

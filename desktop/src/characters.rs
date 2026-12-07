@@ -124,6 +124,23 @@ pub(crate) fn valid_id(id: &str) -> bool {
         .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+/// Resolve an explicit local card ID without accepting paths or names.
+pub(crate) fn check_link_target(root: &Path, id: &str) -> Result<Catalog, String> {
+    if !valid_id(id) {
+        return Err("Provide an exact character card ID.".into());
+    }
+    let file = crate::projects::open_regular_member(root, Path::new(INDEX))?;
+    let catalog = Catalog::from_stream(file)?;
+    if catalog.get(id).is_none() {
+        return Err("Character no longer exists in this project.".into());
+    }
+    let dir = Path::new("characters").join(id);
+    if !crate::projects::checked(root, &dir)?.is_some_and(|m| m.is_dir()) {
+        return Err("The linked character folder is missing.".into());
+    }
+    Ok(catalog)
+}
+
 impl Catalog {
     pub fn open(root: &Path) -> Result<Self, String> {
         let file = match File::open(root.join(INDEX)) {
