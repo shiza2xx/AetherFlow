@@ -1,13 +1,14 @@
 //! Narrow native counterparts to submitting staged color and depth views.
 //! The caller can name an inbox member; never a source or destination path.
-use super::{Artifact, INDEX, MAX_IMAGE, R, Route, STEPS, Slot, slot_for, valid_digest};
-use crate::{characters, projects, viewer_inspect::same_object};
+use super::staged_return::{Scope, plain_basename};
+use super::{Artifact, MAX_IMAGE, R, Route, STEPS, Slot, slot_for, valid_digest};
+use crate::viewer_inspect::same_object;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::Metadata,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -54,17 +55,8 @@ struct PreparedView {
 }
 
 fn image_basename(name: &str) -> R<(&Path, &str)> {
-    let path = Path::new(name);
-    let mut parts = path.components();
-    if name.trim() != name
-        || name.chars().count() > 160
-        || name.chars().any(char::is_control)
-        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
-        || !matches!(parts.next(), Some(Component::Normal(_)))
-        || parts.next().is_some()
-    {
-        return Err("Use a plain file name from this project's production-image-inbox.".into());
-    }
+    let path = plain_basename(name)
+        .ok_or("Use a plain file name from this project's production-image-inbox.")?;
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
@@ -135,18 +127,17 @@ fn stage(
     inputs: &[ViewInput],
     color_only: bool,
 ) -> R<(Route, Vec<PreparedView>)> {
-    if project_id != session_id {
-        return Err("The requested project does not match this session.".into());
-    }
-    if !characters::valid_id(character_id) {
-        return Err("Use an exact character card ID.".into());
-    }
-    if expected_source.is_empty()
-        || expected_source.len() > 40
-        || !expected_source.iter().all(|sha| valid_digest(sha))
-        || inputs
-            .iter()
-            .any(|view| !valid_digest(&view.expected_sha256))
+    let scope = Scope::new(
+        root,
+        session_id,
+        project_id,
+        character_id,
+        expected_revision,
+        expected_source,
+    )?;
+    if inputs
+        .iter()
+        .any(|view| !valid_digest(&view.expected_sha256))
     {
         return Err("Supply the saved source SHA-256 list and exact inbox SHA-256.".into());
     }
@@ -170,40 +161,7 @@ fn stage(
         specs.push((input, slot, basename, expected_format));
     }
 
-    let relative = Path::new("characters").join(character_id);
-    let folder = root.join(&relative);
-    let check_card = || -> R<()> {
-        let (real, info) = projects::inspect_project(root)
-            .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
-        if real != root || info.id != session_id {
-            return Err("The MCP project has changed. Reconnect.".into());
-        }
-        let catalog = projects::open_regular_member(root, Path::new(characters::INDEX))
-            .and_then(characters::Catalog::from_stream)
-            .map_err(|_| "Cannot read the saved character catalog.")?;
-        let card = catalog
-            .get(character_id)
-            .ok_or("Character not found in this project.")?;
-        if !card
-            .references
-            .iter()
-            .map(|r| r.digest())
-            .eq(expected_source.iter().map(String::as_str))
-        {
-            return Err("The saved source binding changed; read guided_workflow_get again.".into());
-        }
-        Ok(())
-    };
-    let load_route = || {
-        projects::open_regular_member(root, &relative.join(INDEX))
-            .and_then(Route::from_stream)
-            .map_err(|_| "Cannot read the saved production route.")
-    };
     let ensure_empty = |route: &Route| -> R<()> {
-        if route.revision != expected_revision {
-            return Err("The production revision changed; read guided_workflow_get again.".into());
-        }
-        route.check_source(expected_source)?;
         for (input, slot, ..) in &specs {
             route.check_stage(*slot)?;
             if route.get(*slot).is_some() {
@@ -229,13 +187,8 @@ fn stage(
         }
         Ok(())
     };
-    check_card()?;
-    let route = load_route()?;
+    let route = scope.load()?;
     ensure_empty(&route)?;
-    let open = |member: &Path| {
-        projects::open_regular_member(root, member)
-            .map_err(|_| "Inbox image is missing or is not a regular project-local copy.")
-    };
 
     // Check the aggregate using the opened files before any decode. Decode
     // serially with an exact stream length so a growing file cannot exceed
@@ -244,7 +197,9 @@ fn stage(
     let mut total = 0u64;
     for (input, slot, basename, expected_format) in &specs {
         let member = Path::new(INBOX).join(basename);
-        let file = open(&member)?;
+        let file = scope
+            .open_inbox(&member)
+            .map_err(|_| "Inbox image is missing or is not a regular project-local copy.")?;
         let stamp = file.metadata().map_err(|_| "Cannot inspect inbox image.")?;
         if stamp.len() == 0 || stamp.len() > MAX_IMAGE {
             return Err(
@@ -260,8 +215,8 @@ fn stage(
     }
     let mut prepared = Vec::new();
     for (input, &slot, basename, &expected_format, member, file, stamp) in opened {
-        let (artifact, bytes) = Route::prepare_ingest(slot, basename, file, Some(stamp.len()))
-            .map_err(|_| {
+        let (artifact, bytes) =
+            Route::prepare_ingest(slot, basename, file, Some(stamp.len()), None).map_err(|_| {
                 if matches!(slot, Slot::View(_, _, true)) {
                     "Depth image must decode under production limits and be non-flat grayscale."
                 } else {
@@ -280,20 +235,11 @@ fn stage(
         });
     }
 
-    // Same lock as native character edits, followed by the normal production
-    // lock. A UI write cannot switch the source or route between check and save.
-    let _catalog = projects::lease(root, ".characters.lock")
-        .map_err(|_| "Character catalog is busy or its lock is unsafe.")?;
-    check_card()?;
-    if load_route()? != route {
-        return Err("The production revision changed; read guided_workflow_get again.".into());
-    }
-    let _production = route
-        .guard(&folder)
-        .map_err(|_| "The production route changed, is busy or has unsafe storage.")?;
+    let _locks = scope.lock_for_commit(&route)?;
     ensure_empty(&route)?;
     for item in &prepared {
-        let after = open(&item.member)?
+        let after = scope
+            .open_inbox(&item.member)?
             .metadata()
             .map_err(|_| "Cannot recheck inbox image.")?;
         if !same_object(&item.stamp, &after) {
@@ -304,12 +250,14 @@ fn stage(
         .iter()
         .map(|p| (p.slot, &p.artifact, p.bytes.as_slice()))
         .collect::<Vec<_>>();
-    let result = route.record_ingest_set(&folder, &records).map_err(|_| {
-        if color_only {
-            "Could not save the color view in native production storage."
-        } else {
-            "Could not publish the view batch in native production storage."
-        }
-    })?;
+    let result = route
+        .record_ingest_set(&scope.folder, &records)
+        .map_err(|_| {
+            if color_only {
+                "Could not save the color view in native production storage."
+            } else {
+                "Could not publish the view batch in native production storage."
+            }
+        })?;
     Ok((result, prepared))
 }

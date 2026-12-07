@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added atomic MCP staging for an initial head/body GLB pair. Both original files must validate and both production slots must be empty; the stage still requires human review.
+
 - Added atomic MCP staging for up to eight color/depth references in the active views stage. An invalid batch never publishes part of its slot list.
 
 - Added scoped MCP staging of one checksum-verified PNG, JPEG or WebP in an empty native color view slot. The command does not overwrite a view, approve a result, or advance production.

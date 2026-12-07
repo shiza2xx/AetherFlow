@@ -1,0 +1,152 @@
+//! Native return of the initial mesh pair; neither provider nor ZIP support.
+use super::staged_return::{Scope, plain_basename};
+use super::{MAX_MODEL, Part, R, Route, STEPS, Slot, valid_digest};
+use crate::viewer_inspect::same_object;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub(crate) const MESH_PAIR_BYTES: u64 = 192 * 1024 * 1024;
+const INBOX: &str = "production-model-inbox";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    head: Input,
+    body: Input,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Input {
+    file_name: String,
+    expected_sha256: String,
+}
+
+fn glb_name(name: &str) -> R<&Path> {
+    let file = plain_basename(name)
+        .ok_or("Use a plain file name from this project's production-model-inbox.")?;
+    if !file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+    {
+        return Err(
+            "Choose self-contained GLB files; ZIP and other formats are not supported.".into(),
+        );
+    }
+    Ok(file)
+}
+
+pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Value> {
+    let scope = Scope::new(
+        root,
+        session,
+        &req.project_id,
+        &req.character_id,
+        req.expected_revision,
+        &req.expected_source_sha256s,
+    )?;
+    if !valid_digest(&req.head.expected_sha256) || !valid_digest(&req.body.expected_sha256) {
+        return Err("Supply exact SHA-256 values for both GLBs.".into());
+    }
+    if req.head.expected_sha256 == req.body.expected_sha256 {
+        return Err("Head and body must be distinct GLB files.".into());
+    }
+    let inputs = [
+        (
+            Slot::Mesh(Part::Head, false),
+            &req.head,
+            glb_name(&req.head.file_name)?,
+        ),
+        (
+            Slot::Mesh(Part::Body, false),
+            &req.body,
+            glb_name(&req.body.file_name)?,
+        ),
+    ];
+    let route = scope.load()?;
+    let ensure_empty = || -> R<()> {
+        for (slot, ..) in inputs {
+            route.check_stage(slot)?;
+            if route.get(slot).is_some() {
+                return Err("Both mesh slots must be empty; no replacement was made.".into());
+            }
+            if route.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
+                return Err("This slot already has eight immutable revisions.".into());
+            }
+        }
+        if route.revision == u64::MAX {
+            return Err("Production revision limit reached.".into());
+        }
+        Ok(())
+    };
+    ensure_empty()?;
+    let mut opened = Vec::new();
+    let mut total = 0u64;
+    for (slot, input, name) in inputs {
+        let member = Path::new(INBOX).join(name);
+        let file = scope.open_inbox(&member)?;
+        let stamp = file.metadata().map_err(|_| "Cannot inspect inbox GLB.")?;
+        if stamp.len() == 0 || stamp.len() > MAX_MODEL {
+            return Err("An inbox GLB is empty or exceeds production limits.".into());
+        }
+        total += stamp.len();
+        if total > MESH_PAIR_BYTES {
+            return Err("The GLB pair exceeds the 192 MiB total input limit.".into());
+        }
+        opened.push((slot, input, name, member, file, stamp));
+    }
+    let mut prepared = Vec::new();
+    for (slot, input, name, member, file, stamp) in opened {
+        let (artifact, bytes) = Route::prepare_ingest(
+            slot,
+            name,
+            file,
+            Some(stamp.len()),
+            Some(&input.expected_sha256),
+        )
+        .map_err(|error| {
+            if error.contains("SHA-256") {
+                format!("{} inbox GLB SHA-256 or size does not match.", slot.key())
+            } else {
+                format!(
+                    "{} must be a readable self-contained GLB within production limits.",
+                    slot.key()
+                )
+            }
+        })?;
+        prepared.push((slot, artifact, bytes, member, stamp));
+    }
+
+    let _locks = scope.lock_for_commit(&route)?;
+    ensure_empty()?;
+    for (_, _, _, member, stamp) in &prepared {
+        let after = scope
+            .open_inbox(member)?
+            .metadata()
+            .map_err(|_| "Cannot recheck inbox GLB.")?;
+        if !same_object(stamp, &after) {
+            return Err("An inbox GLB changed during verification.".into());
+        }
+    }
+    let records = prepared
+        .iter()
+        .map(|(slot, a, bytes, ..)| (*slot, a, bytes.as_slice()))
+        .collect::<Vec<_>>();
+    let next = route
+        .record_ingest_set(&scope.folder, &records)
+        .map_err(|_| "Could not publish both GLBs in native production storage.")?;
+    Ok(json!({
+        "projectId":session, "characterId":req.character_id, "revision":next.revision,
+        "stage":STEPS[4].0, "models":prepared.iter().map(|(slot, a, ..)| json!({
+            "slot":slot.key(), "artifact":a
+        })).collect::<Vec<_>>(), "byteVerification":"sha256Matched",
+        "reviewApproved":false, "stageAdvanced":false, "providerOriginVerified":false,
+        "anatomicalRoleVerified":false,
+    }))
+}

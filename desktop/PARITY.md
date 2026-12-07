@@ -110,6 +110,21 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and objects unchanged. Interrupted disk I/O may leave unbound
   content-addressed blobs, not partial slot assignments. No replacement,
   acceptance, stage advancement, or legacy asset registry is involved.
+- **Stage the initial mesh pair:** for active `receive-mesh`, read the
+  project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
+  Put two distinct self-contained binary glTFs in `production-model-inbox`.
+  Call `guided_mesh_pair_stage(projectId, characterId, expectedRevision,
+  expectedSourceSha256s, head, body)` with `fileName` and
+  `expectedSha256` for each input and the complete saved source digest
+  list in order. Both slots must be empty. The combined encoded input
+  is limited to 192 MiB; each verified file is parsed in turn by the
+  normal native production importer. Original bytes are published in one
+  route revision, or neither slot is published. A disk interruption may
+  leave unbound objects, not a partial slot assignment. The inbox is
+  unchanged and excluded from backup; registered files are included.
+  The user chooses each role and still reviews and continues manually.
+  No ZIP, segmented returns, provider verification, anatomical checks,
+  or change to Model Review or current selection.
 - **Verify a saved Rig handoff:** use `guided_workflow_get(id)` for the
   current route `revision` and recorded `savedRigHandoff.receiptSha256`. Call
   `guided_rig_handoff_verify(projectId, characterId, expectedRevision,
@@ -539,7 +554,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 37
+count as ports of old tool names. The native project endpoint lists 38
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -628,7 +643,7 @@ Review endpoint is not included in that count.
 | `guided_candidate_restore` | Not yet |
 | `guided_handoff_inspect` | Limited native equivalent `guided_rig_handoff_verify`; local managed Rig receipt and FBX only, not Electron delivery paths or other stage packages |
 | `guided_handoff_export_directory` | Not yet |
-| `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: one locally staged color/depth batch in the active `views` stage; no legacy artifact IDs or replay |
+| `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
 | `guided_manual_image_prompts_save` | Not yet |
 | `guided_handoff_prepare` | Not yet |
 | `guided_source_add` | Not yet |

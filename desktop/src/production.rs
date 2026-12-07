@@ -19,6 +19,9 @@ mod final_fbx;
 mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
+mod mesh_pair_return;
+pub(crate) use mesh_pair_return::{MESH_PAIR_BYTES, stage_mesh_pair};
+mod staged_return;
 mod view_return;
 pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
 mod weights;
@@ -531,7 +534,7 @@ impl Route {
     }
     pub fn ingest(&self, dir: &Path, slot: Slot, path: &Path) -> R<Self> {
         self.check_stage(slot)?;
-        let (a, bytes) = Self::prepare_ingest(slot, path, marked(path)?, None)?;
+        let (a, bytes) = Self::prepare_ingest(slot, path, marked(path)?, None, None)?;
         let _lock = self.guard(dir)?;
         self.record_ingest(dir, slot, a, &bytes)
     }
@@ -541,6 +544,7 @@ impl Route {
         path: &Path,
         mut file: File,
         expected_size: Option<u64>,
+        expected_digest: Option<&str>,
     ) -> R<(Artifact, std::sync::Arc<Vec<u8>>)> {
         let limit = if slot.model() { MAX_MODEL } else { MAX_IMAGE };
         let size = file.metadata().map_err(err)?.len();
@@ -566,7 +570,11 @@ impl Route {
             {
                 return Err("This native step accepts one self-contained GLB per slot; unpack Tripo ZIP first.".into());
             }
-            let scene = glb::load_stream(path.into(), file, None)?;
+            let scene = if let (Some(size), Some(sha)) = (expected_size, expected_digest) {
+                glb::load_sized_verified_stream(path.into(), file, size, sha)?
+            } else {
+                glb::load_stream(path.into(), file, None)?
+            };
             if matches!(slot, Slot::Return(_))
                 && !scene.parts.iter().any(|p| {
                     scene

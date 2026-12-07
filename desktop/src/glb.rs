@@ -141,6 +141,32 @@ pub(crate) fn load_verified_stream(
     load_checked_stream(source, stream, None, Some(sha256))
 }
 
+/// Native staged GLB: the previously budgeted length must still match,
+/// and the exact encoded bytes must match before invoking the scene parser.
+pub(crate) fn load_sized_verified_stream(
+    source: std::path::PathBuf,
+    stream: File,
+    size: u64,
+    sha: &str,
+) -> Result<Scene, String> {
+    let metadata = stream
+        .metadata()
+        .map_err(|_| "Cannot inspect staged GLB.")?;
+    if !metadata.is_file() || size == 0 || size > MAX_FILE || metadata.len() != size {
+        return Err("Staged GLB size changed or exceeds its limit.".into());
+    }
+    let mut bytes = Vec::with_capacity((size + 1) as usize);
+    stream
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read staged GLB.")?;
+    if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != sha {
+        return Err("Staged GLB SHA-256 or size does not match.".into());
+    }
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, None))
+        .map_err(|_| "Invalid GLB data.".to_string())?
+}
+
 fn load_checked_stream(
     source: std::path::PathBuf,
     stream: File,

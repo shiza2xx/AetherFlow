@@ -218,6 +218,33 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_mesh_pair_stage",
+            "Store two distinct self-contained GLBs from production-model-inbox, one for head and one for body, in empty slots of the active receive-mesh stage. No approval or progression.",
+            false,
+            {
+                let input = schema(
+                    json!({"fileName":{"type":"string","maxLength":160},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                    &["fileName", "expectedSha256"],
+                );
+                schema(
+                    json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                        "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "head":input,"body":input}),
+                    &[
+                        "projectId",
+                        "characterId",
+                        "expectedRevision",
+                        "expectedSourceSha256s",
+                        "head",
+                        "body",
+                    ],
+                )
+            },
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -636,6 +663,11 @@ impl Scope {
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
         }
+        if name == "guided_mesh_pair_stage" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid mesh pair staging arguments.")?;
+            return crate::production::stage_mesh_pair(&self.root, &self.id, request);
+        }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -764,6 +796,20 @@ impl Scope {
                         "emptySlots": route.stage_slots(1).into_iter()
                             .filter(|s| matches!(s, crate::production::Slot::View(_, _, false)) && route.get(*s).is_none())
                             .map(|s| s.key()).collect::<Vec<_>>(),
+                    });
+                }
+                if route.completed == 4 && route.check_source(&references).is_ok() {
+                    let slots = route.stage_slots(4);
+                    let empty_slots = slots
+                        .iter()
+                        .filter(|s| route.get(**s).is_none())
+                        .map(|s| s.key())
+                        .collect::<Vec<_>>();
+                    out["meshPairReturn"] = json!({
+                        "expectedSourceSha256s":references,
+                        "bothSlotsEmpty":empty_slots.len() == slots.len(),
+                        "emptySlots":empty_slots,
+                        "maxInputBytes":crate::production::MESH_PAIR_BYTES,
                     });
                 }
                 // Available even after the last stage, where 'next' is null.
@@ -1788,6 +1834,7 @@ mod tests {
         assert!(names.contains(&"guided_rig_return_verify"));
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));
+        assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(!names.contains(&"guided_validate"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
