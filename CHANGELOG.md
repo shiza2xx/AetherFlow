@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped Unity Activity draft creation and atomic before/after PNG/MP4 attachment via MCP. Drafts retain Planner links and are not recorded or exported automatically.
+
 - Persisted visible Codex review history locally per project and card. Reopening does not call Codex, replay notes, or resume a server session. Malformed or stale history is not overwritten.
 
 - Added character component inventory and verified head/body group partitioning in Blender 5.3, with immutable baselines, per-group FBX and orthographic previews.

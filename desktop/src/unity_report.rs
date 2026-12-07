@@ -120,6 +120,40 @@ pub struct Publish {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftRequest {
+    pub name: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub category: Category,
+    #[serde(default)]
+    pub checks: Vec<String>,
+    #[serde(default)]
+    pub task_ids: Vec<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftAttachment {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub expected_revision: u64,
+    pub evidence: BTreeMap<Role, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftOrigin {
+    key: String,
+    fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Replacement {
     pub id: String,
     pub expected_revision: u64,
@@ -232,6 +266,8 @@ pub struct Report {
     pub history: Vec<Revision>,
     publish_key: Option<String>,
     publish_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft_origin: Option<DraftOrigin>,
 }
 
 impl Report {
@@ -295,6 +331,11 @@ impl Report {
             || self.history.len() > 256
             || self.video_views.len() > 8
             || self.publish_key.is_some() != self.publish_fingerprint.is_some()
+            || self.draft_origin.as_ref().is_some_and(|origin| {
+                self.publish_key.is_some()
+                    || !visible(&origin.key, 8, 160, false)
+                    || !valid_hash(&origin.fingerprint)
+            })
             || self
                 .publish_key
                 .as_ref()
@@ -416,9 +457,14 @@ impl Book {
                 }
                 let mut ids = BTreeSet::new();
                 let mut keys = BTreeSet::new();
+                let mut draft_keys = BTreeSet::new();
                 for report in &b.reports {
                     report.validate()?;
                     if !ids.insert(&report.id)
+                        || report
+                            .draft_origin
+                            .as_ref()
+                            .is_some_and(|origin| !draft_keys.insert(&origin.key))
                         || report
                             .publish_key
                             .as_ref()
@@ -806,14 +852,20 @@ fn run(name: &str, args: &[&std::ffi::OsStr], seconds: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn ffprobe(path: &Path) -> Result<serde_json::Value> {
+fn ffprobe(path: &Path, extension: &str) -> Result<serde_json::Value> {
     use std::ffi::OsStr;
+    let format: &[&str] = match extension {
+        "mp4" => &["-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0"],
+        "gif" => &["-f", "gif"],
+        "webp" => &["-f", "webp_pipe"],
+        _ => return Err("Unsupported evidence probe format.".into()),
+    };
     let args: Vec<_> = [
         "-v","error","-threads","1","-protocol_whitelist","file","-count_frames",
         "-select_streams","v:0","-show_entries",
         "stream=codec_name,pix_fmt,width,height,avg_frame_rate,nb_read_frames,duration:format=format_name,duration",
-        "-of","json","-i",
-    ].iter().map(OsStr::new).chain(std::iter::once(path.as_os_str())).collect();
+        "-of","json",
+    ].iter().chain(format).chain(["-i"].iter()).map(OsStr::new).chain(std::iter::once(path.as_os_str())).collect();
     serde_json::from_slice(&run("ffprobe", &args, 15)?).map_err(err)
 }
 fn whole(v: &serde_json::Value) -> Option<u32> {
@@ -835,7 +887,7 @@ fn rate(v: &serde_json::Value) -> Option<f64> {
     number(v)
 }
 fn probe_facts(path: &Path, extension: &str) -> Result<(u32, u32, Option<u32>, Option<u32>)> {
-    let probe = ffprobe(path)?;
+    let probe = ffprobe(path, extension)?;
     let stream = probe["streams"]
         .as_array()
         .and_then(|a| a.first())
@@ -934,7 +986,18 @@ fn stage(root: &Path, role: Role, path: &Path) -> Result<Staged> {
         .map_err(|_| format!("{} evidence was not found.", role.label()))?;
     let max = if role.video() { MAX_VIDEO } else { MAX_IMAGE };
     let size = file_len(&p, max)?;
-    let mut extension = p
+    stage_file(root, role, &p, File::open(&p).map_err(err)?, max, size)
+}
+
+fn stage_file(
+    root: &Path,
+    role: Role,
+    name: &Path,
+    source: File,
+    max: u64,
+    size: u64,
+) -> Result<Staged> {
+    let mut extension = name
         .extension()
         .and_then(|x| x.to_str())
         .unwrap_or_default()
@@ -961,7 +1024,7 @@ fn stage(root: &Path, role: Role, path: &Path) -> Result<Staged> {
         .suffix(&format!(".{extension}"))
         .tempfile_in(&dir)
         .map_err(err)?;
-    let mut source = File::open(&p).map_err(err)?.take(max + 1);
+    let mut source = source.take(max + 1);
     let mut buf = vec![0u8; 128 * 1024];
     let mut digest = Sha256::new();
     let mut total = 0u64;
@@ -986,7 +1049,7 @@ fn stage(root: &Path, role: Role, path: &Path) -> Result<Staged> {
     } else {
         probe_facts(tmp.path(), &extension)?
     };
-    let mut name: String = p
+    let mut name: String = name
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -1094,6 +1157,7 @@ fn manual_report(name: String) -> Report {
         history: Vec::new(),
         publish_key: None,
         publish_fingerprint: None,
+        draft_origin: None,
     }
 }
 
@@ -1339,6 +1403,242 @@ pub fn create_draft(root: &Path, name: String) -> Result<Report> {
     book.reports.insert(0, report.clone());
     book.save(root)?;
     Ok(report)
+}
+
+pub fn create_mcp_draft(root: &Path, request: DraftRequest, allowed: &[String]) -> Result<Receipt> {
+    let id = native_project_id(root)?;
+    if request
+        .project_id
+        .as_ref()
+        .is_some_and(|expected| *expected != id)
+    {
+        return Err("The requested project does not match this session.".into());
+    }
+    let mut report = manual_report(request.name.trim().to_owned());
+    report.summary = request.summary.trim().to_owned();
+    report.category = request.category;
+    report.checks = request.checks;
+    report.task_ids = request.task_ids;
+    validate_tasks(&report.task_ids, allowed)?;
+    if let Some(key) = request.idempotency_key {
+        if !visible(&key, 8, 160, false) {
+            return Err("Use a draft creation key of 8 to 160 characters.".into());
+        }
+        let fingerprint = fingerprint(&(
+            &report.name,
+            &report.summary,
+            report.category,
+            &report.checks,
+            &report.task_ids,
+        ))?;
+        report.id = format!(
+            "unity-{}",
+            &hash(format!("draft:{id}:{key}").as_bytes())[..24]
+        );
+        report.draft_origin = Some(DraftOrigin { key, fingerprint });
+    }
+    report.validate()?;
+    let _locked = lock(root)?;
+    let mut book = Book::open(root)?;
+    if let Some(previous) = book.get(&report.id) {
+        if report.draft_origin.is_none() || previous.draft_origin != report.draft_origin {
+            return Err("This draft creation key was already used with different content.".into());
+        }
+        return Ok(receipt(previous.clone(), true));
+    }
+    book.reports.insert(0, report.clone());
+    book.save(root)?;
+    Ok(receipt(report, false))
+}
+
+const INBOX: &str = "unity-evidence-inbox";
+
+fn inbox_basename(name: &str, role: Role) -> Result<&Path> {
+    let path = Path::new(name);
+    let extension = path
+        .extension()
+        .and_then(|part| part.to_str())
+        .unwrap_or_default();
+    let separate = !name.contains(['/', '\\', ':'])
+        && !name.ends_with(['.', ' '])
+        && matches!(
+            path.components().next(),
+            Some(std::path::Component::Normal(_))
+        );
+    if !visible(name, 1, 200, false) || !separate {
+        return Err(
+            "Use a plain file name directly in this project's unity-evidence-inbox.".into(),
+        );
+    }
+    let expected = match role {
+        Role::Before | Role::After => "png",
+        Role::BeforeVideo | Role::AfterVideo => "mp4",
+        _ => return Err("Draft attach supports before/after PNG and MP4 slots.".into()),
+    };
+    if !extension.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "{} evidence needs a .{expected} file.",
+            role.label()
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(unix)]
+fn open_inbox(root: &Path, name: &Path) -> Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        },
+    };
+    fn child(parent: &File, name: &Path, flags: i32) -> Result<File> {
+        let c = CString::new(name.as_os_str().as_bytes()).map_err(err)?;
+        // Both components are fixed or a validated basename. Never follow a symlink.
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | flags,
+            )
+        };
+        if fd < 0 {
+            return Err("Evidence inbox or file is unavailable or unsafe.".into());
+        }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)
+        .map_err(err)?;
+    let inbox = child(&parent, Path::new(INBOX), libc::O_DIRECTORY)?;
+    child(&inbox, name, libc::O_NONBLOCK)
+}
+
+#[cfg(windows)]
+fn open_inbox(root: &Path, name: &Path) -> Result<File> {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    let inbox = root.join(INBOX);
+    safe_dir(&inbox)?;
+    let requested = inbox.join(name);
+    // Inspect the opened handle before reading, even if a directory was swapped.
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(&requested)
+        .map_err(err)?; // FILE_FLAG_OPEN_REPARSE_POINT
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: std::os::windows::io::RawHandle,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            f.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err("Cannot verify the opened evidence file.".into());
+    }
+    let actual = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
+    if actual.parent() != Some(&inbox) || requested.canonicalize().ok().as_ref() != Some(&actual) {
+        return Err("Evidence must be a regular file in this project's inbox.".into());
+    }
+    Ok(f)
+}
+
+pub fn attach_mcp_draft(root: &Path, request: DraftAttachment) -> Result<Receipt> {
+    let id = native_project_id(root)?;
+    if request
+        .project_id
+        .as_ref()
+        .is_some_and(|expected| *expected != id)
+    {
+        return Err("The requested project does not match this session.".into());
+    }
+    if request.evidence.is_empty() || request.evidence.len() > 4 {
+        return Err("Attach one to four explicit before/after PNG or MP4 slots.".into());
+    }
+    let _locked = lock(root)?;
+    let mut book = Book::open(root)?;
+    let report = book
+        .reports
+        .iter_mut()
+        .find(|r| r.id == request.id)
+        .ok_or("Unity report not found in this project.")?;
+    if !report.draft || report.archived {
+        return Err("New attachments are only accepted for unarchived drafts.".into());
+    }
+    if report.revision != request.expected_revision {
+        return Err("Unity report revision changed; reopen before attaching evidence.".into());
+    }
+    for (role, name) in &request.evidence {
+        inbox_basename(name, *role)?;
+        if report.evidence.contains_key(role) || report.missing_evidence.contains_key(role) {
+            return Err(
+                "This slot is already set. Use evidence replacement for explicit edits.".into(),
+            );
+        }
+        if role.video()
+            && (!report.video_views.is_empty()
+                || report.evidence.contains_key(&Role::Video)
+                || report.missing_evidence.contains_key(&Role::Video))
+        {
+            return Err("Draft attachment cannot mix video layouts.".into());
+        }
+    }
+    let mut staged = Vec::new();
+    let mut artifacts = Vec::new();
+    for (role, name) in request.evidence {
+        let name = inbox_basename(&name, role)?;
+        let file = open_inbox(root, name)?;
+        let metadata = file.metadata().map_err(err)?;
+        let max = if role.video() { MAX_VIDEO } else { MAX_IMAGE };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Err("Stage a regular copy, not a hard link.".into());
+            }
+        }
+        if !is_plain(&metadata)
+            || !metadata.is_file()
+            || metadata.len() == 0
+            || metadata.len() > max
+        {
+            return Err("Evidence must be a regular, nonempty file within its size limit.".into());
+        }
+        let item = stage_file(root, role, name, file, max, metadata.len())?;
+        report.evidence.insert(role, item.media.clone());
+        artifacts.push(Artifact {
+            role,
+            view_id: None,
+            media: item.media.clone(),
+        });
+        staged.push(item);
+    }
+    report.revision = report
+        .revision
+        .checked_add(1)
+        .ok_or("Unity report revision overflow.")?;
+    report.validate()?;
+    let result = Receipt {
+        report: report.clone(),
+        artifacts,
+        replayed: false,
+    };
+    install_and_save(root, &book, staged)?;
+    Ok(result)
 }
 
 pub fn edit(root: &Path, id: &str, expected: u64, change: Edit) -> Result<Report> {
@@ -1606,6 +1906,12 @@ pub fn preview(root: &Path, before: Option<Media>, after: Option<Media>) -> Resu
             "-threads",
             "1",
             "-nostdin",
+            "-f",
+            "mov",
+            "-enable_drefs",
+            "0",
+            "-use_absolute_path",
+            "0",
             "-i",
         ]
         .iter()

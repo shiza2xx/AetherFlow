@@ -71,6 +71,26 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - [Parity ledger](PARITY.md) records the legacy MCP inventory and what still
   needs a native implementation. Advertised tools are not fabricated stubs.
 
+### Unity draft tools
+
+1. Call `task_list` to get any Planner IDs you intend to link, then use
+   `unity_report_create` with `name` and optional `summary`, `category`,
+   `checks`, `taskIds`, `projectId` and `idempotencyKey`.
+2. Manually copy the files to the project's `unity-evidence-inbox`. Call
+   `unity_report_attach` with the returned `report.id`, `expectedRevision`,
+   and an `evidence` map, for example
+   `{"before":"before.png","after":"after.png","beforeVideo":"before.mp4","afterVideo":"after.mp4"}`.
+   Use basenames only. The batch fills empty slots atomically; it does not
+   overwrite evidence. In conflicts, re-read via `unity_report_list`.
+3. Review the draft in **Unity Activity**; use **Refresh** if already open.
+   The tools do not select a Unity folder, capture any evidence, export,
+   record a draft, or publish anything. Recording is a separate action.
+
+These native tools replace the legacy generic data and path-list shapes
+with explicit draft fields and evidence roles. They do not consume legacy
+attachment IDs. The existing `unity_report_publish` remains a separate
+direct recorded-report intake.
+
 ## Native character production
 
 Open a native project and select **Characters → Production route** on a card.

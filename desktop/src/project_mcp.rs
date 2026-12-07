@@ -179,6 +179,32 @@ fn catalog() -> Vec<Tool> {
             list(),
         ),
         tool(
+            "unity_report_create",
+            "Create an unrecorded Unity Activity draft in this project. Links use IDs from task_list. No Unity execution or publication.",
+            false,
+            schema(
+                json!({"name":{"type":"string","maxLength":240},"projectId":{"type":"string"},
+                    "summary":{"type":"string","maxLength":4000},
+                    "category":{"enum":["General","Shader","Mechanic","Scene","Bug fix","Performance","Other"]},
+                    "checks":{"type":"array","maxItems":120,"items":{"type":"string"}},
+                    "taskIds":{"type":"array","maxItems":500,"items":{"type":"string"}},
+                    "idempotencyKey":{"type":"string","minLength":8,"maxLength":160}}),
+                &["name"],
+            ),
+        ),
+        tool(
+            "unity_report_attach",
+            "Fill vacant slots on an unarchived draft at the expected revision. Use only PNG/MP4 file names from the project's manually staged unity-evidence-inbox. No replacement or publication.",
+            false,
+            schema(
+                json!({"id":{"type":"string"},"projectId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1},
+                    "evidence":{"type":"object","minProperties":1,"additionalProperties":false,
+                        "properties":{"before":{"type":"string"},"after":{"type":"string"},
+                         "beforeVideo":{"type":"string"},"afterVideo":{"type":"string"}}}}),
+                &["id", "expectedRevision", "evidence"],
+            ),
+        ),
+        tool(
             "unity_report_publish",
             "Publish a verification report. Evidence must be staged inside the project's unity-evidence-inbox.",
             false,
@@ -482,6 +508,7 @@ impl Scope {
                 )?;
                 return as_json(saved.get(id).ok_or("Saved Gallery concept is missing.")?);
             }
+            "unity_report_create" | "unity_report_attach" => return self.unity_draft(name, args),
             "unity_report_publish" | "unity_report_replace_evidence" => {
                 return self.unity_write(name, args);
             }
@@ -564,6 +591,33 @@ impl Scope {
                 self.edit_task(&board, name, args)
             }
             _ => Err("Tool unavailable in this native project endpoint.".into()),
+        }
+    }
+
+    fn unity_draft(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        use crate::unity_report as report;
+        if str_arg(args, "projectId")?.is_some_and(|id| id != self.id) {
+            return Err("The requested project does not match this session.".into());
+        }
+        if name == "unity_report_create" {
+            let mut input: report::DraftRequest =
+                serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
+            let board = plan::Board::load(&self.root)?;
+            input.task_ids = input
+                .task_ids
+                .iter()
+                .map(|id| self.task_id(&board, id).map(|id| id.to_string()))
+                .collect::<R<Vec<_>>>()?;
+            let allowed = board
+                .tasks
+                .iter()
+                .map(|task| task.id.to_string())
+                .collect::<Vec<_>>();
+            as_json(report::create_mcp_draft(&self.root, input, &allowed)?)
+        } else {
+            let input: report::DraftAttachment =
+                serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
+            as_json(report::attach_mcp_draft(&self.root, input)?)
         }
     }
 
@@ -1227,6 +1281,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names.len(), catalog().len());
         assert!(names.contains(&"unity_report_publish"));
+        assert!(names.contains(&"unity_report_create"));
+        assert!(names.contains(&"unity_report_attach"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
         assert_eq!(replies[2]["result"]["isError"], true);

@@ -342,8 +342,8 @@ count as ports of old tool names.
 | `viewer_seek_animation` | Not yet |
 | `viewer_rest_pose` | Not yet |
 | `viewer_capture` | Not yet |
-| `unity_report_create` | Not yet |
-| `unity_report_attach` | Not yet |
+| `unity_report_create` | Native draft with scoped Planner links (not a recorded report) |
+| `unity_report_attach` | Native revision-guarded draft slots; staged PNG/MP4 basenames only |
 | `unity_report_publish` | Native endpoint (see scope below) |
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native endpoint (see scope below) |
