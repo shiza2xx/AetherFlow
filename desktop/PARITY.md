@@ -79,6 +79,23 @@ which stays usable until its replacement has passed the acceptance scenarios.
   parse/geometry check, paths, or provenance. Both calls ignore the active
   project/card and never change selections or write files. The query requires
   a connection bound to the explicitly named project.
+- **Stage one native color view:** use `guided_workflow_get(id)` for the
+  project ID, exact route revision, `colorViewReturn.expectedSourceSha256s`
+  (in saved order) and `colorViewReturn.emptySlots`. Copy one ordinary file
+  directly into the project's `production-image-inbox` and compute its
+  SHA-256. Call `guided_color_view_stage(projectId, characterId,
+  expectedRevision, expectedSourceSha256s, slot, fileName, expectedSha256)`.
+  Only an empty native head/body color view slot in active `views` accepts
+  an input. The original PNG, JPEG or WebP bytes must match the name and
+  SHA-256, decode under the same production limits (32 MiB, up to 8192 on
+  either axis and a decoder allocation limit), and come from the opened
+  project-local regular file. Source digests pin the saved source list;
+  this operation does not rehash the source artwork. It stores one
+  managed version for human review, never changes selection, accepts a
+  result or advances the route. No depth, batch, correction or legacy
+  artifact ID. Inbox files stay in place and are not backed up. After a
+  lost response, inspect the saved route; a stale revision or an occupied
+  slot is refused even for the same bytes.
 - **Verify a saved Rig handoff:** use `guided_workflow_get(id)` for the
   current route `revision` and recorded `savedRigHandoff.receiptSha256`. Call
   `guided_rig_handoff_verify(projectId, characterId, expectedRevision,
@@ -508,7 +525,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 35
+count as ports of old tool names. The native project endpoint lists 36
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -601,7 +618,7 @@ Review endpoint is not included in that count.
 | `guided_manual_image_prompts_save` | Not yet |
 | `guided_handoff_prepare` | Not yet |
 | `guided_source_add` | Not yet |
-| `guided_output_submit` | Not yet |
+| `guided_output_submit` | Narrow native equivalent `guided_color_view_stage`: one staged PNG/JPEG/WebP in an empty color view slot only; not the legacy artifact contract |
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Not yet |

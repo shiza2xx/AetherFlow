@@ -19,6 +19,8 @@ mod final_fbx;
 mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
+mod view_return;
+pub(crate) use view_return::stage_color_view;
 mod weights;
 pub use assembly::FitTransform;
 mod groups;
@@ -529,7 +531,16 @@ impl Route {
     }
     pub fn ingest(&self, dir: &Path, slot: Slot, path: &Path) -> R<Self> {
         self.check_stage(slot)?;
-        let mut file = marked(path)?;
+        let (a, bytes) = Self::prepare_ingest(slot, path, marked(path)?)?;
+        let _lock = self.guard(dir)?;
+        self.record_ingest(dir, slot, a, &bytes)
+    }
+
+    fn prepare_ingest(
+        slot: Slot,
+        path: &Path,
+        mut file: File,
+    ) -> R<(Artifact, std::sync::Arc<Vec<u8>>)> {
         let limit = if slot.model() { MAX_MODEL } else { MAX_IMAGE };
         let size = file.metadata().map_err(err)?.len();
         if size == 0 || size > limit {
@@ -619,7 +630,12 @@ impl Route {
             bytes: bytes.len() as u64,
             triangles,
         };
-        let lock = self.guard(dir)?;
+        Ok((a, bytes))
+    }
+
+    // Only called while holding this route's guard. The UI can keep its
+    // normal revision behavior; stricter callers set their own slot policy.
+    fn record_ingest(&self, dir: &Path, slot: Slot, a: Artifact, bytes: &[u8]) -> R<Self> {
         let mut next = self.clone();
         if next.get(slot).is_some_and(|v| v.sha256 == a.sha256) {
             return Ok(next);
@@ -628,13 +644,16 @@ impl Route {
         if versions.len() >= 8 {
             return Err("This slot already has eight immutable revisions.".into());
         }
-        store_bytes(dir, &a, &bytes)?;
-        versions.push(a);
+        if next.revision == u64::MAX {
+            return Err("Production revision limit reached.".into());
+        }
+        versions.push(a.clone());
         if matches!(slot, Slot::Return(_)) {
             next.invalidate_assembly();
         }
+        next.validate()?;
+        store_bytes(dir, &a, bytes)?;
         next.save(dir)?;
-        drop(lock);
         Ok(next)
     }
     pub fn advance(&self, dir: &Path, references: &[String]) -> R<Self> {

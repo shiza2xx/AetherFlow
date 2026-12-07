@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added scoped MCP staging of one checksum-verified PNG, JPEG or WebP in an empty native color view slot. The command does not overwrite a view, approve a result, or advance production.
+
 - Added read-only MCP verification for the active returned-rig audit and its linked handoff receipt, FBX and restored BLEND. Valid historical audits cannot stand in for the current candidate.
 
 - Added read-only MCP verification for the active manual Rig handoff receipt and mesh-only FBX. The verifier is pinned to the exact character and route revision, and does not check or launch remote rigging.
