@@ -110,6 +110,17 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and objects unchanged. Interrupted disk I/O may leave unbound
   content-addressed blobs, not partial slot assignments. No replacement,
   acceptance, stage advancement, or legacy asset registry is involved.
+- **Import a downloaded binary FBX manually:** the head/body slot in
+  **Receive head and body** or **Review segmented models** accepts a local
+  FBX via Import, By path, or drop. Blender 5.3 opens a bounded binary FBX
+  without resolving any external image paths, derives a self-contained
+  GLB, and checks the named mesh parts, triangle counts, world bounds,
+  UV layer counts and material assignments after reopening. The exact
+  original FBX and derivative are bound to that slot version and backed up;
+  the other slot and stage approval stay unchanged. PNG and JPEG images
+  must be embedded. Rigged/animated FBX is handled by the separate rig
+  return path; ZIP intake still accepts GLB only. OBJ/glTF companion-file
+  intake and legacy multi-format ZIP are not part of this restore.
 - **Import a manually downloaded ZIP in the character window:** in
   **Receive head and body** or **Review segmented models**, select
   **Import** on the exact head or body row, or drop one file

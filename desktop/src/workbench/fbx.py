@@ -120,7 +120,7 @@ def dims(data):
     raise ValueError("Only embedded PNG and JPEG images are supported in the FBX Workbench.")
 
 
-def collect_media(parsed, directory):
+def collect_media(parsed, directory, max_pixels=MAX_PIXELS):
     objects = first(parsed, b"Objects")
     connections = first(parsed, b"Connections")
     if objects is None or connections is None:
@@ -156,8 +156,8 @@ def collect_media(parsed, directory):
         if key not in embedded:
             ext, w, h = dims(data)
             used_pixels += w * h
-            if not (1 <= w <= 8192 and 1 <= h <= 8192) or used_pixels > MAX_PIXELS:
-                raise ValueError("Embedded FBX textures exceed the Workbench pixel limit.")
+            if not (1 <= w <= 8192 and 1 <= h <= 8192) or used_pixels > max_pixels:
+                raise ValueError("Embedded FBX textures exceed this import's pixel limit.")
             path = directory / (key + "." + ext)
             with path.open("xb") as file:
                 file.write(data)
@@ -186,7 +186,7 @@ def collect_media(parsed, directory):
     return media, embedded
 
 
-def open_closed(raw, directory):
+def open_closed(raw, directory, max_pixels=MAX_PIXELS):
     version, blocks = envelope(raw)
     default_inflate = parse_fbx._decompress_and_insert_array
     try:
@@ -197,7 +197,7 @@ def open_closed(raw, directory):
     if parsed[1] != version:
         raise ValueError("Inconsistent binary FBX version.")
     directory.mkdir()
-    media, embedded = collect_media(parsed[0], directory)
+    media, embedded = collect_media(parsed[0], directory, max_pixels)
     images = {}
 
     def from_embedded(_template, node, _basedir, _settings):

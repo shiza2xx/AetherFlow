@@ -20,6 +20,7 @@ mod final_obj;
 mod polish;
 mod rig;
 pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
+mod mesh_fbx;
 mod mesh_pair_return;
 mod mesh_zip_return;
 pub(crate) use mesh_pair_return::{MESH_PAIR_BYTES, stage_mesh_pair};
@@ -234,6 +235,8 @@ pub struct Route {
     pub revision: u64,
     pub completed: usize,
     pub items: BTreeMap<String, Vec<Artifact>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fbx_inputs: Vec<mesh_fbx::FbxInput>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -256,6 +259,7 @@ impl Default for Route {
             revision: 0,
             completed: 0,
             items: BTreeMap::new(),
+            fbx_inputs: Vec::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -370,6 +374,7 @@ impl Route {
                 return Err("Invalid production artifact history.".into());
             }
         }
+        self.validate_fbx_inputs()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -476,6 +481,7 @@ impl Route {
             .items
             .values()
             .flatten()
+            .chain(r.fbx_inputs.iter().map(|item| &item.source))
             .chain(r.group_artifacts())
             .chain(r.assembly_artifacts())
             .chain(r.rig_artifacts())
@@ -701,6 +707,7 @@ impl Route {
                         .get(slot)
                         .ok_or_else(|| format!("Missing {}.", slot.key()))?;
                     check_artifact(dir, a)?;
+                    self.check_mesh_source(dir, slot)?;
                 }
             }
             7 => self.verify_partition(dir)?,

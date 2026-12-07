@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored manual binary FBX intake into the head/body and segmented slots, retaining the original alongside its checked GLB derivative.
+
 - Restored static Wavefront delivery from approved Stage 16: OBJ, MTL and referenced local textures, checked by Blender reimport.
 
 - Restored FBX delivery for approved skeletal clips, with independent Blender reimport checks of the clip set, duration, and sampled bone transforms.

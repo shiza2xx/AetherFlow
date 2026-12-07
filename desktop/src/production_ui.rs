@@ -32,6 +32,7 @@ pub struct ProductionUi {
 
 enum Job {
     Ingest(Slot, PathBuf),
+    IngestMeshFbx(Slot, PathBuf),
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     Handoff(PathBuf),
@@ -168,6 +169,8 @@ impl Studio {
                 Job::Ingest(slot, path) => initial.ingest(&root, slot, &path).map(|s| {
                     Output::State(s, format!("Saved {} as an immutable version.", slot.key()))
                 }),
+                Job::IngestMeshFbx(slot, path) => initial.ingest_mesh_fbx(&root,slot,&path).map(|r|
+                    Output::State(r,format!("Imported FBX into {}. Original and checked GLB saved; confirm the stage separately.",slot.key()))),
                 Job::OpenMeshZip(slot, path) => {
                     let zip = production::open_user_mesh_zip(&initial, slot, &path)?;
                     if zip.names.len() == 1 {
@@ -437,19 +440,18 @@ impl Studio {
     }
 
     pub fn production_input(&mut self, slot: Slot, path: PathBuf, cx: &mut Context<Self>) {
-        let zip = matches!(slot, Slot::Mesh(..))
-            && path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-        self.production_job(
-            if zip {
-                Job::OpenMeshZip(slot, path)
-            } else {
-                Job::Ingest(slot, path)
-            },
-            cx,
-        );
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let job = if matches!(slot, Slot::Mesh(..)) && extension.eq_ignore_ascii_case("zip") {
+            Job::OpenMeshZip(slot, path)
+        } else if matches!(slot, Slot::Mesh(..)) && extension.eq_ignore_ascii_case("fbx") {
+            Job::IngestMeshFbx(slot, path)
+        } else {
+            Job::Ingest(slot, path)
+        };
+        self.production_job(job, cx);
     }
     pub fn production_handoff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::Handoff(path), cx);
@@ -735,7 +737,7 @@ impl Studio {
             stage_view = stage_view.child(self.final_export_stage(active, cx));
         } else {
             if matches!(phase, 4 | 6) {
-                stage_view=stage_view.child(small("Choose a GLB or ZIP, or drop it on its slot. If a ZIP contains several GLBs, choose the one for that slot. Confirm the stage separately."));
+                stage_view=stage_view.child(small("Choose a GLB, binary FBX or ZIP, or drop it on its slot. If a ZIP contains several GLBs, choose the one for that slot. Confirm the stage separately."));
                 if let Some(zip) = ui.zip.as_ref().filter(|_| active) {
                     let mut selector = panel()
                         .p_2()
@@ -831,24 +833,25 @@ impl Studio {
                         ));
                 }
                 if active && matches!(slot, Slot::Mesh(..)) {
-                    stage_view = stage_view.child(
-                        row.id(SharedString::from(format!(
-                            "production-mesh-drop-{}",
-                            slot.key()
-                        )))
-                        .on_drop(cx.listener(
-                            move |s, paths: &ExternalPaths, _, cx| {
+                    stage_view =
+                        stage_view.child(
+                            row.id(SharedString::from(format!(
+                                "production-mesh-drop-{}",
+                                slot.key()
+                            )))
+                            .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {
                                 cx.stop_propagation();
                                 if let [path] = paths.paths() {
                                     s.production_input(slot, path.clone(), cx);
                                 } else {
-                                    s.production_ui.note =
-                                        Some("Drop one GLB or ZIP onto the intended slot.".into());
+                                    s.production_ui.note = Some(
+                                        "Drop one GLB, binary FBX or ZIP onto the intended slot."
+                                            .into(),
+                                    );
                                     cx.notify();
                                 }
-                            },
-                        )),
-                    );
+                            })),
+                        );
                 } else {
                     stage_view = stage_view.child(row);
                 }
