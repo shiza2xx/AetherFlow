@@ -1249,6 +1249,9 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        if self.page == Page::Tasks && page != Page::Tasks {
+            self.clear_workbench_task_draft();
+        }
         if self.page == Page::Unity && page != Page::Unity {
             self.unity_ui.pause_for_navigation();
         }

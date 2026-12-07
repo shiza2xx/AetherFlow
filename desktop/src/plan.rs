@@ -88,6 +88,38 @@ impl SourcePin {
     }
 }
 
+const MAX_TASK_MARKS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkbenchEvidence {
+    pub mark_id: u64,
+    pub target: crate::workbench_marks::Target,
+    pub source_name: String,
+    pub clip: Option<String>,
+    pub text: String,
+}
+
+impl WorkbenchEvidence {
+    fn valid(&self) -> bool {
+        let label = |s: &str| {
+            !s.trim().is_empty() && s.chars().count() <= 180 && !s.chars().any(char::is_control)
+        };
+        self.mark_id > 0
+            && self.target.valid()
+            && label(&self.source_name)
+            && !self.source_name.contains(['/', '\\'])
+            && self.clip.is_some() == self.target.frame.is_some()
+            && self.clip.as_deref().is_none_or(label)
+            && crate::workbench_marks::text_shape(&self.text)
+    }
+
+    pub(crate) fn present(&self, book: &crate::workbench_marks::Book) -> bool {
+        book.matching(&self.target)
+            .any(|m| m.id == self.mark_id && m.text == self.text)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -111,6 +143,8 @@ pub struct Task {
     pub concept_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourcePin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) workbench: Vec<WorkbenchEvidence>,
 }
 impl Task {
     pub(crate) fn verify_source(
@@ -399,6 +433,66 @@ impl Board {
         self.task_mut(task)?.character_id = character.map(str::to_owned);
         Ok(())
     }
+    pub(crate) fn attach_workbench(
+        root: &Path,
+        project_id: &str,
+        board_revision: u64,
+        task_id: Id,
+        evidence: &[WorkbenchEvidence],
+    ) -> Result<(Self, usize), String> {
+        let (canonical, info) = crate::projects::inspect_project(root)?;
+        if canonical != root || info.id != project_id {
+            return Err("The reviewed marks belong to another project.".into());
+        }
+        let board = Self::load(root)?;
+        if board.revision() != board_revision {
+            return Err("Plan changed. Confirm against the refreshed task first.".into());
+        }
+        let first = evidence.first().ok_or("Select at least one saved mark.")?;
+        let mut ids = BTreeSet::new();
+        if evidence.len() > MAX_TASK_MARKS
+            || !evidence
+                .iter()
+                .all(|e| e.valid() && e.target == first.target && ids.insert(e.mark_id))
+        {
+            return Err("Select distinct marks from one exact source and pose.".into());
+        }
+        // Hold both leases across the single board commit so a concurrent
+        // removal cannot invalidate a mark between validation and attachment.
+        let _guard = crate::projects::lease(root, crate::workbench_marks::LOCK)?;
+        let book = crate::workbench_marks::Book::load(root)?;
+        if evidence.iter().any(|e| !e.present(&book)) {
+            return Err("A selected mark was removed or changed. Select saved marks again.".into());
+        }
+        board.update(root, |draft| {
+            let item = draft.task_mut(task_id)?;
+            if item.archived || matches!(item.status, Status::Done | Status::Cancelled) {
+                return Err("Choose an active task for the Workbench marks.".into());
+            }
+            let mut added = 0;
+            for mark in evidence {
+                match item
+                    .workbench
+                    .iter()
+                    .find(|saved| saved.mark_id == mark.mark_id)
+                {
+                    Some(saved) if saved.target == mark.target && saved.text == mark.text => (),
+                    Some(_) => return Err("A conflicting saved mark already uses this ID.".into()),
+                    None => {
+                        if item.workbench.len() >= MAX_TASK_MARKS {
+                            return Err(
+                                "This task already has the maximum of 16 Workbench marks.".into()
+                            );
+                        }
+                        item.workbench.push(mark.clone());
+                        added += 1;
+                    }
+                }
+            }
+            Ok(added)
+        })
+    }
+
     pub(crate) fn update_concept_link(
         &self,
         root: &Path,
@@ -770,6 +864,15 @@ impl Board {
             {
                 return Err("Invalid task Gallery source pin.".into());
             }
+            let mut marks = BTreeSet::new();
+            if task.workbench.len() > MAX_TASK_MARKS
+                || !task
+                    .workbench
+                    .iter()
+                    .all(|e| e.valid() && marks.insert(e.mark_id))
+            {
+                return Err("Invalid task Workbench marks.".into());
+            }
             if task.checklist.len() > MAX_RECORDS {
                 return Err("Too many checklist items.".into());
             }
@@ -904,6 +1007,132 @@ mod tests {
         });
         Ok(id)
     }
+    #[test]
+    fn exact_workbench_notes_round_trip_and_do_not_cross_poses_or_projects() {
+        use crate::{
+            projects::Library,
+            raster::Anchor,
+            workbench_marks::{Book, Target},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::at(tmp.path().join("projects"));
+        let project = lib.create("North").unwrap();
+        let other = lib.create("South").unwrap();
+        let root = &project.root;
+        let (board, (id, decoy, closed)) = Board::default()
+            .update(root, |b| {
+                let decoy = task(b, "Fix the seam")?;
+                let wanted = task(b, "Fix the seam")?;
+                b.task_mut(wanted)?.progress = 35;
+                let closed = task(b, "Closed")?;
+                b.task_mut(closed)?.status = Status::Done;
+                Ok((wanted, decoy, closed))
+            })
+            .unwrap();
+        let (other_board, _) = Board::default()
+            .update(&other.root, |b| {
+                task(b, "Fix the seam")?;
+                task(b, "Fix the seam")
+            })
+            .unwrap();
+        let frame = Target {
+            source: "a".repeat(64),
+            geometry: "b".repeat(64),
+            frame: Some((0, 40)),
+        };
+        let rest = Target {
+            frame: None,
+            ..frame.clone()
+        };
+        let anchor = Anchor {
+            primitive: 0,
+            triangle: 0,
+            barycentric: [1., 0., 0.],
+            world: [0.; 3],
+        };
+        let add = |b: &Book, t: &Target, note| b.add(root, t.clone(), anchor, note).unwrap();
+        let book = Book::load(root).unwrap();
+        let one = add(&book, &frame, "Шов");
+        let two = add(&one, &frame, "Поверхность");
+        let book = add(&two, &rest, "Rest only");
+        let other_book = Book::load(&other.root)
+            .unwrap()
+            .add(&other.root, rest.clone(), anchor, "Other source")
+            .unwrap();
+        let evidence = |t: &Target| {
+            book.matching(t)
+                .map(|m| WorkbenchEvidence {
+                    mark_id: m.id,
+                    target: m.target.clone(),
+                    text: m.text.clone(),
+                    source_name: "Atelier.blend".into(),
+                    clip: t.frame.map(|_| "Stress pose".into()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let marks = evidence(&frame);
+        let mut mixed = marks.clone();
+        mixed.extend(evidence(&rest));
+        let apply = |rev, task, marks: &[WorkbenchEvidence]| {
+            Board::attach_workbench(root, &project.info.id, rev, task, marks)
+        };
+        assert!(apply(0, id, &marks).is_err());
+        assert!(apply(board.revision(), closed, &marks).is_err());
+        assert!(apply(board.revision(), id, &mixed).is_err());
+        let mut forged = marks.clone();
+        forged[0].target.geometry = "c".repeat(64);
+        forged[1].target.geometry = "c".repeat(64);
+        assert!(apply(board.revision(), id, &forged).is_err());
+        assert!(
+            Board::attach_workbench(
+                &other.root,
+                &project.info.id,
+                other_board.revision(),
+                id,
+                &marks
+            )
+            .is_err()
+        );
+        assert!(
+            Board::attach_workbench(
+                &other.root,
+                &other.info.id,
+                other_board.revision(),
+                id,
+                &marks
+            )
+            .is_err()
+        );
+        assert_eq!(Board::load(root).unwrap(), board);
+        assert_eq!(Board::load(&other.root).unwrap(), other_board);
+        let (saved, 2) = apply(board.revision(), id, &marks).unwrap() else {
+            panic!("both marks should be attached")
+        };
+        assert_eq!(saved.task(decoy), board.task(decoy));
+        let wanted = saved.task(id).unwrap();
+        assert_eq!(wanted.progress, 35);
+        assert_eq!(wanted.workbench, marks);
+        assert_eq!(
+            apply(saved.revision(), id, &marks).unwrap(),
+            (saved.clone(), 0)
+        );
+        assert_eq!(Book::load(root).unwrap(), book);
+        assert_eq!(Book::load(&other.root).unwrap(), other_book);
+        assert_eq!(Board::load(root).unwrap(), saved);
+
+        let after_delete = book.remove(root, &frame, marks[0].mark_id).unwrap();
+        assert!(!wanted.workbench[0].present(&after_delete));
+        assert!(wanted.workbench[1].present(&after_delete));
+        assert!(apply(saved.revision(), id, &marks).is_err());
+        let backup = lib.backup(&project, None).unwrap();
+        let restore = lib.restore(&backup).unwrap();
+        let restored = Board::load(&restore.root).unwrap();
+        assert_eq!(restored, saved);
+        let restored_book = Book::load(&restore.root).unwrap();
+        assert!(!restored.task(id).unwrap().workbench[0].present(&restored_book));
+        assert!(restored.task(id).unwrap().workbench[1].present(&restored_book));
+    }
+
     #[test]
     fn new_planner_character_recovers_catalog_commit_without_a_duplicate() {
         use crate::{characters::Catalog, gallery::Gallery, production::Route, projects::Library};

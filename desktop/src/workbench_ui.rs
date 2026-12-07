@@ -7,7 +7,7 @@ use crate::{
 use gpui::{
     Context, Div, Entity, MouseButton, MouseDownEvent, PathPromptOptions, div, prelude::*, px, rgb,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Details {
@@ -41,6 +41,7 @@ pub struct WorkbenchUi {
     marking: bool,
     pending: Option<raster::Anchor>,
     focused_pin: Option<u64>,
+    selected_marks: BTreeSet<u64>,
     motion: Option<Motion>,
     parked_preview: Option<Entity<ModelSurface>>,
 }
@@ -236,6 +237,7 @@ impl Studio {
         ui.pending = None;
         ui.marking = false;
         ui.focused_pin = None;
+        ui.selected_marks.clear();
         ui.marks_issue = None;
         ui.book = None;
         if let Some(root) = ui.marks_root.as_ref() {
@@ -372,12 +374,59 @@ impl Studio {
             Ok(book) => {
                 ui.book = Some(book);
                 ui.focused_pin = None;
+                ui.selected_marks.remove(&id);
                 ui.marks_issue = None;
             }
             Err(e) => ui.marks_issue = Some(e),
         }
         self.sync_workbench_pins(cx);
         cx.notify();
+    }
+
+    fn handoff_workbench_marks(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench
+            || self.import_busy
+            || self.chat.busy()
+            || self.workbench_ui.motion.is_some()
+        {
+            return;
+        }
+        let ui = &self.workbench_ui;
+        let (Some(project), Some(root), Some(target), Some(book), Some(proof)) = (
+            &self.project,
+            &ui.marks_root,
+            ui.target(),
+            &ui.book,
+            &ui.inspection,
+        ) else {
+            return;
+        };
+        if self.catalog_root.as_ref() != Some(root) || ui.selected_marks.is_empty() {
+            return;
+        }
+        let clip = proof
+            .sampled
+            .as_ref()
+            .and_then(|frame| proof.actions.get(frame.action_index))
+            .map(|a| a.name.clone());
+        let marks: Vec<_> = book
+            .matching(&target)
+            .filter(|m| ui.selected_marks.contains(&m.id))
+            .map(|m| crate::plan::WorkbenchEvidence {
+                mark_id: m.id,
+                target: target.clone(),
+                source_name: ui.name.clone(),
+                clip: clip.clone(),
+                text: m.text.clone(),
+            })
+            .collect();
+        if marks.len() != ui.selected_marks.len() {
+            self.workbench_ui.marks_issue =
+                Some("The marked pose changed. Choose the saved marks again.".into());
+            cx.notify();
+            return;
+        }
+        self.begin_workbench_task_link(project.info.id.clone(), marks, cx);
     }
 
     fn choose_workbench_packet_destination(&mut self, cx: &mut Context<Self>) {
@@ -1112,6 +1161,15 @@ impl Studio {
                             )),
                     );
                 }
+                if !ui.selected_marks.is_empty() && !self.import_busy && !self.chat.busy() {
+                    rows = rows.child(button(
+                        "handoff-workbench-marks",
+                        format!("Attach {} to task…", ui.selected_marks.len()),
+                        true,
+                        cx,
+                        |s, cx| s.handoff_workbench_marks(cx),
+                    ));
+                }
                 for m in &marks {
                     let id = m.id;
                     let coord = m.anchor.world;
@@ -1136,6 +1194,23 @@ impl Studio {
                                     move |s, cx| {
                                         s.workbench_ui.focused_pin = Some(id);
                                         s.sync_workbench_pins(cx);
+                                        cx.notify();
+                                    },
+                                ))
+                                .child(button(
+                                    ("select-mark-for-task", id),
+                                    if ui.selected_marks.contains(&id) {
+                                        "Selected"
+                                    } else {
+                                        "Select for task"
+                                    },
+                                    ui.selected_marks.contains(&id),
+                                    cx,
+                                    move |s, cx| {
+                                        let selected = &mut s.workbench_ui.selected_marks;
+                                        if !selected.remove(&id) {
+                                            selected.insert(id);
+                                        }
                                         cx.notify();
                                     },
                                 ))

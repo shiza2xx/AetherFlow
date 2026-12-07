@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added explicit Workbench mark handoff to existing Planner tasks, with source and pose identity, saved notes, and visible stale links after deletion. Does not copy or modify the model.
+
 - Added scoped `task_prepare_character` MCP handoff for an existing linked card. It verifies and reuses the pinned Gallery original and returns the saved stage without changing active selection, Review, or production progress.
 
 - Added confirmed single-character creation from a Planner task's verified Gallery source. Retrying an interrupted Planner link recovers the exact existing card without creating a duplicate.

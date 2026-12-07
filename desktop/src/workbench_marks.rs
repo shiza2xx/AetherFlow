@@ -16,7 +16,7 @@ pub struct Target {
     pub frame: Option<(usize, i32)>,
 }
 impl Target {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         valid_digest(&self.source)
             && valid_digest(&self.geometry)
             && self.frame.is_none_or(|(index, frame)| {
@@ -32,7 +32,7 @@ pub struct Mark {
     pub anchor: Anchor,
     pub text: String,
 }
-#[derive(Default, Debug, Deserialize, Serialize)]
+#[derive(Default, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Book {
     revision: u64,
@@ -40,7 +40,7 @@ pub struct Book {
 }
 
 type R<T> = Result<T, String>;
-fn text_shape(text: &str) -> bool {
+pub(crate) fn text_shape(text: &str) -> bool {
     !text.is_empty()
         && text.trim() == text
         && text.chars().count() <= 240

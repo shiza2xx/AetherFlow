@@ -315,6 +315,13 @@ camera views and is hidden when occluded or when viewing another pose.
 Project-local marks reopen with the model and are included in backup.
 Background clicks do not create marks and changing projects resets the
 inspection context. Marks neither write the source nor alter review slots.
+**Marks → Select for task → Attach to task…** hands selected saved marks
+from this exact source and pose to Planner for explicit confirmation on
+an existing active task. The task shows stable IDs, notes, clip/frame or
+rest, and source/geometry hashes. Deleting a mark in Workbench leaves its
+task note visible as stale; **Unlink mark** removes only the task link.
+The board and mark book round-trip in project backups. The task does not
+copy or reopen the original model and does not send anything to an agent.
 
 **Marks → Export review** creates a local folder with separate Front,
 Right side and Back PNGs, a standalone HTML index, and JSON. Numbered

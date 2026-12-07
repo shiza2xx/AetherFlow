@@ -99,6 +99,12 @@ struct VerifiedSource {
     result: Result<(), String>,
 }
 
+struct WorkbenchDraft {
+    project: String,
+    revision: u64,
+    marks: Vec<crate::plan::WorkbenchEvidence>,
+}
+
 #[derive(Default)]
 pub struct PlannerUi {
     watching: bool,
@@ -107,6 +113,8 @@ pub struct PlannerUi {
     concepts: Option<Result<Gallery, String>>,
     source_check: Option<VerifiedSource>,
     create_character: Option<crate::plan::CharacterCreation>,
+    workbench_draft: Option<WorkbenchDraft>,
+    mark_book: Option<Result<crate::workbench_marks::Book, String>>,
     plan: Option<Id>,
     view: View,
     query: String,
@@ -120,6 +128,70 @@ pub struct PlannerUi {
 }
 
 impl Studio {
+    pub(crate) fn begin_workbench_task_link(
+        &mut self,
+        project: String,
+        marks: Vec<crate::plan::WorkbenchEvidence>,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Page::Tasks, cx);
+        if self.page != Page::Tasks {
+            return;
+        }
+        self.ensure_planner();
+        self.reload_plan();
+        let Some(board) = &self.planner.board else {
+            return;
+        };
+        self.planner.workbench_draft = Some(WorkbenchDraft {
+            project,
+            revision: board.revision(),
+            marks,
+        });
+        self.planner.plan = None;
+        self.planner.view = View::Active;
+        self.planner.query.clear();
+        self.planner.page = 0;
+        self.planner.inspected = None;
+        self.planner.choose = None;
+        self.planner.editor = None;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_workbench_task_draft(&mut self) {
+        self.planner.workbench_draft = None;
+    }
+
+    fn attach_workbench_task_marks(&mut self, task: Id, cx: &mut Context<Self>) {
+        if self.page != Page::Tasks
+            || self.import_busy
+            || self.chat.busy()
+            || self.planner.inspected != Some(Inspect::Task(task))
+        {
+            return;
+        }
+        let (Some(draft), Some(root)) = (&self.planner.workbench_draft, &self.planner.root) else {
+            return;
+        };
+        if self.catalog_root.as_ref() != Some(root) {
+            return;
+        }
+        match Board::attach_workbench(root, &draft.project, draft.revision, task, &draft.marks) {
+            Ok((board, added)) => {
+                self.planner.board = Some(board);
+                self.planner.mark_book = Some(crate::workbench_marks::Book::load(root));
+                self.planner.workbench_draft = None;
+                self.planner.note = Some(if added == 0 {
+                    "Those marks are already attached to this task.".into()
+                } else {
+                    format!("Attached {added} Workbench mark(s) to this task.")
+                });
+            }
+            Err(e) => self.planner.note = Some(e),
+        }
+        cx.notify();
+    }
+
     fn ensure_planner(&mut self) {
         if self.planner.root != self.catalog_root {
             self.planner = PlannerUi {
@@ -149,19 +221,29 @@ impl Studio {
                             studio.planner.root.clone(),
                             studio.planner.board.as_ref().map(Board::revision),
                             matches!(studio.planner.inspected, Some(Inspect::Task(_))),
+                            match studio.planner.inspected {
+                                Some(Inspect::Task(id)) => studio
+                                    .planner
+                                    .board
+                                    .as_ref()
+                                    .and_then(|b| b.task(id))
+                                    .is_some_and(|t| !t.workbench.is_empty()),
+                                _ => false,
+                            },
                         )
                     })
                 });
                 let Ok(query) = query else { break };
-                let Some((Some(root), revision, read_gallery)) = query else {
+                let Some((Some(root), revision, read_gallery, read_marks)) = query else {
                     continue;
                 };
                 let read = root.clone();
-                let (result, gallery) = worker
+                let (result, gallery, marks) = worker
                     .spawn(async move {
                         (
                             Board::load(&read),
                             read_gallery.then(|| Gallery::open(&read)),
+                            read_marks.then(|| crate::workbench_marks::Book::load(&read)),
                         )
                     })
                     .await;
@@ -177,6 +259,12 @@ impl Studio {
                                 && state.concepts.as_ref() != Some(&gallery)
                             {
                                 state.concepts = Some(gallery);
+                                cx.notify();
+                            }
+                            if let Some(marks) = marks
+                                && state.mark_book.as_ref() != Some(&marks)
+                            {
+                                state.mark_book = Some(marks);
                                 cx.notify();
                             }
                             match result {
@@ -206,6 +294,7 @@ impl Studio {
 
     fn reload_plan(&mut self) {
         self.planner.note = None;
+        self.planner.mark_book = None;
         self.planner.board =
             self.planner
                 .root
@@ -579,6 +668,57 @@ impl Studio {
                     })),
             );
         };
+        if let Some(draft) = &self.planner.workbench_draft {
+            let stale = draft.revision != board.revision();
+            page = page.child(
+                panel()
+                    .p_2()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(title(format!(
+                        "Attach {} Workbench mark(s)",
+                        draft.marks.len()
+                    )))
+                    .child(small(if stale {
+                        "The plan changed. Reload this selection, then choose the task again."
+                    } else {
+                        "Choose the task below, then confirm in its inspector. No model is changed."
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(stale.then(|| {
+                                button(
+                                    "refresh-workbench-draft",
+                                    "Reload selection",
+                                    false,
+                                    cx,
+                                    |s, cx| {
+                                        s.reload_plan();
+                                        if let (Some(b), Some(d)) =
+                                            (&s.planner.board, &mut s.planner.workbench_draft)
+                                        {
+                                            d.revision = b.revision();
+                                        }
+                                        s.planner.inspected = None;
+                                        cx.notify();
+                                    },
+                                )
+                            }))
+                            .child(button(
+                                "cancel-workbench-draft",
+                                "Cancel",
+                                false,
+                                cx,
+                                |s, cx| {
+                                    s.clear_workbench_task_draft();
+                                    cx.notify();
+                                },
+                            )),
+                    ),
+            );
+        }
         let current = self.planner.plan;
         let mut groups = div()
             .id("plan-filter-scroll")
@@ -686,6 +826,16 @@ impl Studio {
                 },
                 if task.archived { " · Archived" } else { "" },
             );
+            let line = if self.planner.workbench_draft.is_some() {
+                let plan = task
+                    .plan_id
+                    .and_then(|id| board.plan(id))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("No plan");
+                format!("{line} · {plan} · Task #{id}")
+            } else {
+                line
+            };
             let selected = self.planner.inspected == Some(Inspect::Task(id));
             list = list.child(
                 panel()
@@ -1648,6 +1798,107 @@ impl Studio {
         cx.notify();
     }
 
+    fn workbench_task_panel(
+        &self,
+        board: &Board,
+        task: &Task,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let draft = self.planner.workbench_draft.as_ref();
+        if draft.is_none() && task.workbench.is_empty() {
+            return None;
+        }
+        let id = task.id;
+        let mut panel = panel().p_2().gap_2().child(small("WORKBENCH MARKS"));
+        if let Some(draft) = draft {
+            let first = &draft.marks[0];
+            panel = panel.child(small(format!(
+                "Task #{id} · {} · {}",
+                first.source_name,
+                workbench_pose(first)
+            )));
+            for mark in &draft.marks {
+                panel = panel.child(small(format!("#{} · {}", mark.mark_id, mark.text)));
+            }
+            if task.archived || matches!(task.status, Status::Done | Status::Cancelled) {
+                panel = panel.child(small("Choose an active task."));
+            } else if draft.revision == board.revision() {
+                panel = panel.child(button(
+                    "attach-workbench-confirm",
+                    "Attach to this task",
+                    true,
+                    cx,
+                    move |s, cx| s.attach_workbench_task_marks(id, cx),
+                ));
+            }
+        }
+        for mark in &task.workbench {
+            let mark_id = mark.mark_id;
+            let state = match self.planner.mark_book.as_ref() {
+                Some(Ok(book)) if mark.present(book) => "Saved mark",
+                Some(Ok(_)) => "Stale · mark removed or changed",
+                Some(Err(_)) => "Could not verify the saved mark",
+                None => "Checking saved mark…",
+            };
+            let ids = format!(
+                "Source SHA-256: {}\nGeometry SHA-256: {}",
+                mark.target.source, mark.target.geometry
+            );
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(small(format!("#{} · {} · {}", mark_id, state, mark.text)))
+                    .child(small(format!(
+                        "{} · {}",
+                        mark.source_name,
+                        workbench_pose(mark)
+                    )))
+                    .child(small(format!(
+                        "Source {} · Geometry {}",
+                        &mark.target.source[..12],
+                        &mark.target.geometry[..12]
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(button(
+                                ("copy-workbench-shas", mark_id),
+                                "Copy hashes",
+                                false,
+                                cx,
+                                move |_, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        ids.clone(),
+                                    ))
+                                },
+                            ))
+                            .child(button(
+                                ("unlink-workbench-mark", mark_id),
+                                "Unlink mark",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    s.plan_change(
+                                        |b| {
+                                            b.task_mut(id)?
+                                                .workbench
+                                                .retain(|e| e.mark_id != mark_id);
+                                            Ok(())
+                                        },
+                                        cx,
+                                    );
+                                },
+                            )),
+                    ),
+            );
+        }
+        Some(panel)
+    }
+
     fn task_inspector(&self, mut body: Div, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
         let id = task.id;
         let done = task.status == Status::Done;
@@ -1693,6 +1944,7 @@ impl Studio {
         }
         body = body
             .child(small(task.description.clone()))
+            .children(self.workbench_task_panel(b, task, cx))
             .child(self.production_link_panel(b, task, cx))
             .child(self.concept_link_panel(b, task, cx))
             .child(metadata);
@@ -2623,4 +2875,13 @@ fn progress_text((done, all): (usize, usize)) -> String {
         "▓".repeat(filled),
         "░".repeat(10 - filled)
     )
+}
+
+fn workbench_pose(mark: &crate::plan::WorkbenchEvidence) -> String {
+    match (mark.clip.as_deref(), mark.target.frame) {
+        (Some(clip), Some((index, frame))) => {
+            format!("{clip} (clip #{}) · frame {frame}", index + 1)
+        }
+        _ => "Rest pose".into(),
+    }
 }
