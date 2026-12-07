@@ -71,6 +71,18 @@ license in `app/src/renderer/assets/fonts/obel-mono/OFL.txt`.
 - [Parity ledger](PARITY.md) records the legacy MCP inventory and what still
   needs a native implementation. Advertised tools are not fabricated stubs.
 
+## Native character production
+
+Open a native project and select **Characters → Production route** on a card.
+The first seven legacy stages are backed by saved files and explicit approvals:
+source, color/depth views, image review, mesh handoff, head/body GLB intake,
+segmentation handoff and review of returned parts. Use **By path** if the system
+picker is unavailable. Handoff outputs are copies for manual Tripo Studio use;
+the app does not submit jobs or charge anything. Unpack a Tripo ZIP first and
+select the self-contained GLBs individually. Previewing a part never changes
+the regular Model Review Current/Candidate slots. Production files and history
+are included in portable project backups. The later stages are labeled pending.
+
 ## Preview scope
 
 - Monochrome dashboard, persistent ANSI wordmark and Gothic cathedral header.

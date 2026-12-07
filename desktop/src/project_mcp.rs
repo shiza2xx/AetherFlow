@@ -68,6 +68,18 @@ fn catalog() -> Vec<Tool> {
             list(),
         ),
         tool(
+            "guided_workflow_get",
+            "Read saved stages and immutable input metadata for one native character.",
+            true,
+            schema(json!({"id":{"type":"string"}}), &["id"]),
+        ),
+        tool(
+            "guided_next_actions_get",
+            "Read the next available character production stage and its missing file slots.",
+            true,
+            schema(json!({"id":{"type":"string"}}), &["id"]),
+        ),
+        tool(
             "asset_list",
             "List native asset cards and their saved review slots.",
             true,
@@ -353,6 +365,37 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "guided_workflow_get" | "guided_next_actions_get" => {
+                let catalog = characters::Catalog::open(&self.root)?;
+                let ch = catalog
+                    .get(required(args, "id")?)
+                    .ok_or("Character not found in this project.")?;
+                let route = crate::production::Route::open(&ch.path(&self.root))?;
+                let references = ch
+                    .references
+                    .iter()
+                    .map(|r| r.digest().to_owned())
+                    .collect::<Vec<_>>();
+                let pending = crate::production::STEPS.get(route.completed);
+                let mut out = json!({
+                    "characterId":ch.id,"revision":route.revision,"completed":route.completed,
+                    "implementedStages":crate::production::IMPLEMENTED,
+                    "sourceChanged":route.check_source(&references).is_err(),
+                    "next":pending.map(|(key,label,owner)|json!({
+                        "key":key,"label":label,"owner":owner,
+                        "available":route.completed<crate::production::IMPLEMENTED,
+                        "missingSlots":crate::production::slots(route.completed).iter().filter(|s|route.get(**s).is_none()).map(|s|s.key()).collect::<Vec<_>>(),
+                        "needsReference":route.completed==0&&references.is_empty()
+                    }))
+                });
+                if name == "guided_workflow_get" {
+                    out["stages"]=json!(crate::production::STEPS.iter().enumerate().map(|(i,(key,label,owner))|
+                        json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))
+                        .collect::<Vec<_>>());
+                    out["fileVersions"] = as_json(&route.items)?;
+                }
+                return Ok(out);
+            }
             "asset_list" | "asset_get" => {
                 let cats = assets_catalog::Catalog::open(&self.root)?;
                 let record = |a: &assets_catalog::Asset| -> R<J> {

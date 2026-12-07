@@ -19,6 +19,8 @@ mod notebook;
 mod notebook_ui;
 mod plan;
 mod plan_ui;
+mod production;
+mod production_ui;
 mod project_mcp;
 mod project_ui;
 mod projects;
@@ -48,6 +50,7 @@ enum Page {
     Dashboard,
     Projects,
     Characters,
+    Production,
     Assets,
     References,
     Notebook,
@@ -62,6 +65,7 @@ impl Page {
             Self::Dashboard => "Studio Dashboard",
             Self::Projects => "Projects",
             Self::Characters => "Characters",
+            Self::Production => "Production route",
             Self::Assets => "Assets",
             Self::References => "Gallery",
             Self::Notebook => "Notebook",
@@ -95,6 +99,8 @@ enum PathAction {
     NewCharacter,
     NewAsset(assets_catalog::Kind),
     Reference,
+    ProductionInput(production::Slot),
+    ProductionHandoff,
     NewProject,
     OpenProject,
     ProjectHome,
@@ -152,6 +158,7 @@ struct Studio {
     char_search_focus: FocusHandle,
     ref_selected: usize,
     workflow_open: bool,
+    production_ui: production_ui::ProductionUi,
     assets: assets_catalog::Catalog,
     asset_reviews: assets_catalog::ReviewIndex,
     asset_search: String,
@@ -266,6 +273,7 @@ impl Studio {
             char_search_focus: cx.focus_handle(),
             ref_selected: 0,
             workflow_open: false,
+            production_ui: Default::default(),
             assets,
             asset_reviews,
             asset_search: String::new(),
@@ -800,6 +808,8 @@ impl Studio {
             PathAction::NewCharacter => "New character",
             PathAction::NewAsset(_) => "Import new asset GLB",
             PathAction::Reference => "Add reference image",
+            PathAction::ProductionInput(_) => "Import production input",
+            PathAction::ProductionHandoff => "Choose Tripo handoff folder",
             PathAction::NewProject => "New project",
             PathAction::OpenProject => "Open native project folder",
             PathAction::ProjectHome => "Change projects folder",
@@ -824,7 +834,7 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
-                } else if is_folder {
+                } else if is_folder || matches!(entry.action, PathAction::ProductionHandoff) {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
                 } else {
                     "Paste a full file path. Enter confirms; Esc cancels."
@@ -958,6 +968,8 @@ impl Studio {
             PathAction::Open => self.load_path(path, cx),
             PathAction::Export => self.write_current_copy(path, cx),
             PathAction::Reference => self.import_character_reference(path, cx),
+            PathAction::ProductionInput(slot) => self.production_input(slot, path, cx),
+            PathAction::ProductionHandoff => self.production_handoff(path, cx),
             PathAction::NewAsset(kind) => self.import_asset(path, kind, cx),
             PathAction::OpenProject => self.project_work(project_ui::Work::Open(path), cx),
             PathAction::ProjectHome => self.project_work(project_ui::Work::SetHome(path), cx),
@@ -1066,7 +1078,9 @@ impl Studio {
             } else {
                 Page::Dashboard
             };
-            let active = self.page == page || (self.page == Page::Review && page == review_parent);
+            let active = self.page == page
+                || (self.page == Page::Review && page == review_parent)
+                || (self.page == Page::Production && page == Page::Characters);
             out = out.child(
                 div()
                     .id(page.title())
@@ -1830,6 +1844,7 @@ impl Render for Studio {
 
             Page::Review => self.review(cx),
             Page::Characters => self.characters_page(cx),
+            Page::Production => self.production_page(cx),
             Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
             _ => self.section(cx),
         };

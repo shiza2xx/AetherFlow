@@ -34,6 +34,18 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
+## Native character production, first seven stages
+
+Open a character in a managed project and select **Production route**.
+Its sixteen step labels retain the legacy keys. The first seven are usable:
+approve source references, add head/body color views and grayscale depth maps,
+review each view, create a local Tripo mesh handoff, receive separate local
+GLBs, create the manual segmentation handoff, and review both returned GLBs.
+Tripo remains manual; this path accepts GLB files, not ZIP/FBX/OBJ bundles.
+The preview renders stored copies independently of the approved Current model.
+Reopening a stage marks later inputs stale while retaining previous bytes in
+the project backup. Steps 8–16 are visible but cannot be advanced yet.
+
 ## Remaining dependencies
 
 1. **Production:** compatible artifact/lineage model, then full 16-stage
@@ -136,8 +148,8 @@ count as ports of old tool names.
 | `guided_components_list` | Not yet |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Not yet |
-| `guided_workflow_get` | Not yet |
-| `guided_next_actions_get` | Not yet |
+| `guided_workflow_get` | Native endpoint: first seven guided stages |
+| `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Not yet |
 | `guided_candidate_restore` | Not yet |
 | `guided_handoff_inspect` | Not yet |

@@ -589,7 +589,9 @@ fn allowed_payload(path: &Path) -> bool {
                 } else {
                     "asset-"
                 },
-            ) && (*file == "review.json" || preview(file))
+            ) && (*file == "review.json"
+                || preview(file)
+                || (*base == "characters" && *file == crate::production::INDEX))
         }
         [base @ ("characters" | "assets"), id, "objects", file] => {
             named(
@@ -600,6 +602,12 @@ fn allowed_payload(path: &Path) -> bool {
                     "asset-"
                 },
             ) && object(file)
+        }
+        ["characters", id, crate::production::FILES, file] => {
+            named(id, "character-")
+                && [".png", ".jpg", ".webp", ".glb"]
+                    .iter()
+                    .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
         ["characters", id, "references", file] => {
             named(id, "character-")
@@ -700,6 +708,14 @@ fn plan(root: &Path) -> Result<Plan> {
     for c in characters::Catalog::open(root)?.entries {
         let dir = c.path(root);
         review_plan(&mut out, root, &dir, true)?;
+        safe_storage_dir(root, &dir.join(crate::production::FILES))?;
+        for path in crate::production::Route::backup_paths(&dir)? {
+            let hash = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| characters::valid_digest(s));
+            add(&mut out, root, &path, false, hash)?;
+        }
         safe_storage_dir(root, &dir.join("references"))?;
         for r in c.references {
             add(&mut out, root, &r.source(&dir), false, Some(r.digest()))?;

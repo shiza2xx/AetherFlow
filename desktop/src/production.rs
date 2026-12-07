@@ -1,0 +1,706 @@
+//! First native portion of the guided workflow. Legacy stage keys remain stable;
+//! unsupported steps are never marked complete merely because a file was picked.
+use crate::{characters::valid_digest, glb};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+pub const INDEX: &str = "production.json";
+pub const FILES: &str = "production-files";
+pub const IMPLEMENTED: usize = 7;
+
+pub const STEPS: [(&str, &str, &str); 16] = [
+    ("source", "Source artwork", "You"),
+    ("views", "Color and depth views", "Codex / manual input"),
+    ("review-images", "Review generated images", "You"),
+    ("generate-mesh", "Prepare mesh handoff", "Tripo Studio"),
+    ("receive-mesh", "Receive head and body", "You"),
+    (
+        "segment-mesh",
+        "Prepare segmentation handoff",
+        "Tripo Studio",
+    ),
+    ("receive-segments", "Review segmented models", "You"),
+    ("prepare-groups", "Prepare component groups", "Codex"),
+    ("texture-references", "Prepare texture references", "Codex"),
+    ("receive-materials", "Assembly and head fit", "You"),
+    ("export-rig-source", "Export rig source baseline", "Codex"),
+    ("rig-manual", "Rig in Tripo Studio", "Tripo Studio"),
+    ("receive-rig", "Review returned rig", "You"),
+    ("texture-repair", "Repair textures", "Codex"),
+    ("weight-cleanup", "Clean weights", "Codex"),
+    ("finish", "Verify and export", "You"),
+];
+
+type R<T> = Result<T, String>;
+const MAX_IMAGE: u64 = 32 * 1024 * 1024;
+const MAX_MODEL: u64 = 384 * 1024 * 1024;
+const MAX_INDEX: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Head,
+    Body,
+}
+impl Part {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Head => "head",
+            Self::Body => "body",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    Front,
+    Back,
+    Left,
+    Right,
+}
+impl Face {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Back => "back",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Slot {
+    View(Part, Face, bool),
+    Mesh(Part, bool),
+}
+impl Slot {
+    pub fn key(self) -> String {
+        match self {
+            Self::View(part, face, depth) => format!(
+                "{}-{}-{}",
+                if depth { "depth" } else { "reference" },
+                part.key(),
+                face.key()
+            ),
+            Self::Mesh(part, seg) => {
+                format!("{}-{}", if seg { "segmented" } else { "mesh" }, part.key())
+            }
+        }
+    }
+    pub fn phase(self) -> usize {
+        match self {
+            Self::View(..) => 1,
+            Self::Mesh(_, false) => 4,
+            Self::Mesh(_, true) => 6,
+        }
+    }
+    pub fn model(self) -> bool {
+        matches!(self, Self::Mesh(..))
+    }
+}
+pub fn slots(phase: usize) -> Vec<Slot> {
+    if phase == 1 || phase == 2 {
+        [Part::Head, Part::Body]
+            .into_iter()
+            .flat_map(|p| {
+                [Face::Front, Face::Back, Face::Left, Face::Right]
+                    .into_iter()
+                    .flat_map(move |f| [Slot::View(p, f, false), Slot::View(p, f, true)])
+            })
+            .collect()
+    } else if matches!(phase, 4 | 6) {
+        [Part::Head, Part::Body]
+            .into_iter()
+            .map(|p| Slot::Mesh(p, phase == 6))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+fn slot_for(key: &str) -> Option<Slot> {
+    [1, 4, 6]
+        .into_iter()
+        .flat_map(slots)
+        .find(|s| s.key() == key)
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub sha256: String,
+    pub original: String,
+    pub extension: String,
+    pub bytes: u64,
+    pub triangles: Option<usize>,
+}
+impl Artifact {
+    pub fn matches(&self, data: &[u8]) -> bool {
+        data.len() as u64 == self.bytes && digest(data) == self.sha256
+    }
+    pub fn path(&self, dir: &Path) -> PathBuf {
+        dir.join(FILES)
+            .join(format!("{}.{}", self.sha256, self.extension))
+    }
+    fn valid(&self, s: Slot) -> bool {
+        valid_digest(&self.sha256)
+            && !self.original.is_empty()
+            && self.original.chars().count() <= 160
+            && !self.original.chars().any(char::is_control)
+            && self.bytes > 0
+            && if s.model() {
+                self.extension == "glb"
+                    && self.bytes <= MAX_MODEL
+                    && self.triangles.is_some_and(|n| n > 0)
+            } else {
+                matches!(self.extension.as_str(), "png" | "jpg" | "webp")
+                    && self.bytes <= MAX_IMAGE
+                    && self.triangles.is_none()
+            }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    format: u8,
+    pub revision: u64,
+    pub completed: usize,
+    pub items: BTreeMap<String, Vec<Artifact>>,
+    pub source: Vec<String>,
+    floors: BTreeMap<String, usize>,
+}
+impl Default for Route {
+    fn default() -> Self {
+        Self {
+            format: 1,
+            revision: 0,
+            completed: 0,
+            items: BTreeMap::new(),
+            source: Vec::new(),
+            floors: BTreeMap::new(),
+        }
+    }
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn marked(path: &Path) -> R<File> {
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    if !m.file_type().is_file() {
+        return Err("Expected a regular file, not a link.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err("Reparse points are not accepted.".into());
+        }
+    }
+    File::open(path).map_err(err)
+}
+fn owned_dir(path: &Path, create: bool) -> R<PathBuf> {
+    if create {
+        match fs::create_dir(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let m = fs::symlink_metadata(path).map_err(err)?;
+    let canonical = path.canonicalize().map_err(err)?;
+    if !m.file_type().is_dir() || canonical != path {
+        return Err("Production data may not point outside its folder.".into());
+    }
+    Ok(canonical)
+}
+fn check_artifact(dir: &Path, a: &Artifact) -> R<()> {
+    let path = a.path(dir);
+    let mut f = marked(&path)?;
+    if f.metadata().map_err(err)?.len() != a.bytes {
+        return Err("Stored production file has changed.".into());
+    }
+    let mut hasher = Sha256::new();
+    if io::copy(&mut f, &mut hasher).map_err(err)? != a.bytes
+        || format!("{:x}", hasher.finalize()) != a.sha256
+    {
+        return Err("Production checksum mismatch.".into());
+    }
+    Ok(())
+}
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = File::open(dir).and_then(|d| d.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+impl Route {
+    pub fn open(dir: &Path) -> R<Self> {
+        let p = dir.join(INDEX);
+        match fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(err(e)),
+            Ok(_) => {
+                let mut bytes = Vec::new();
+                marked(&p)?
+                    .take(MAX_INDEX + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(err)?;
+                if bytes.len() as u64 > MAX_INDEX {
+                    return Err("Production index is too large.".into());
+                }
+                let state: Self = serde_json::from_slice(&bytes).map_err(err)?;
+                state.validate()?;
+                Ok(state)
+            }
+        }
+    }
+    fn validate(&self) -> R<()> {
+        if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 20 {
+            return Err("Invalid production state.".into());
+        }
+        for (key, versions) in &self.items {
+            let s = slot_for(key).ok_or("Unknown production slot.")?;
+            if versions.is_empty() || versions.len() > 8 || versions.iter().any(|a| !a.valid(s)) {
+                return Err("Invalid production artifact history.".into());
+            }
+        }
+        if self.source.iter().any(|id| !valid_digest(id))
+            || self.completed > 0 && self.source.is_empty()
+            || self
+                .floors
+                .iter()
+                .any(|(key, &floor)| self.items.get(key).is_none_or(|v| floor > v.len()))
+        {
+            return Err("Invalid production lineage.".into());
+        }
+        for phase in [1, 4, 6].into_iter().filter(|&p| p < self.completed) {
+            if slots(phase).iter().any(|s| self.get(*s).is_none()) {
+                return Err("Completed production stage is missing input files.".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn get(&self, slot: Slot) -> Option<&Artifact> {
+        let key = slot.key();
+        let data = self.items.get(&key)?;
+        if data.len() > self.floors.get(&key).copied().unwrap_or(0) {
+            data.last()
+        } else {
+            None
+        }
+    }
+    pub fn check_source(&self, references: &[String]) -> R<()> {
+        if self.completed > 0 && self.source != references {
+            return Err(
+                "Source references changed. Reopen Source artwork before continuing.".into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn backup_paths(dir: &Path) -> R<Vec<PathBuf>> {
+        let r = Self::open(dir)?;
+        if !dir.join(INDEX).is_file() {
+            return Ok(Vec::new());
+        }
+        let mut files = std::collections::BTreeSet::from([dir.join(INDEX)]);
+        if !r.items.is_empty() {
+            owned_dir(&dir.join(FILES), false)?;
+        }
+        for a in r.items.values().flatten() {
+            let p = a.path(dir);
+            if marked(&p)?.metadata().map_err(err)?.len() != a.bytes {
+                return Err("Production file size changed.".into());
+            }
+            files.insert(p);
+        }
+        Ok(files.into_iter().collect())
+    }
+    fn guard(&self, dir: &Path) -> R<File> {
+        // Character folders are already owned by the active project; the short
+        // lock also protects against a second integration/process.
+        owned_dir(dir, false)?;
+        let p = dir.join(".production.lock");
+        if let Ok(m) = fs::symlink_metadata(&p)
+            && !m.file_type().is_file()
+        {
+            return Err("Unsafe production lock.".into());
+        }
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(p)
+            .map_err(err)?;
+        f.try_lock()
+            .map_err(|e| format!("Production is busy: {e}"))?;
+        if Self::open(dir)? != *self {
+            return Err("Production changed. Reload before saving.".into());
+        }
+        Ok(f)
+    }
+    fn save(&mut self, dir: &Path) -> R<()> {
+        self.validate()?;
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or("Production revision limit reached.")?;
+        let mut f = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        serde_json::to_writer_pretty(f.as_file_mut(), &self).map_err(err)?;
+        f.as_file().sync_all().map_err(err)?;
+        f.persist(dir.join(INDEX)).map_err(err)?;
+        sync_dir(dir);
+        Ok(())
+    }
+    fn check_stage(&self, slot: Slot) -> R<()> {
+        if self.completed == slot.phase() {
+            Ok(())
+        } else {
+            Err("Open the input's active production stage before changing it.".into())
+        }
+    }
+    pub fn ingest(&self, dir: &Path, slot: Slot, path: &Path) -> R<Self> {
+        self.check_stage(slot)?;
+        let mut file = marked(path)?;
+        let limit = if slot.model() { MAX_MODEL } else { MAX_IMAGE };
+        let size = file.metadata().map_err(err)?.len();
+        if size == 0 || size > limit {
+            return Err("Production input is empty or too large.".into());
+        }
+        let original: String = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        let (bytes, extension, triangles) = if slot.model() {
+            if !path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("glb"))
+            {
+                return Err("This native step accepts one self-contained GLB per slot; unpack Tripo ZIP first.".into());
+            }
+            let scene = glb::load_stream(path.into(), file, None)?;
+            let n = scene.triangles;
+            (scene.bytes, "glb", Some(n))
+        } else {
+            let mut raw = Vec::new();
+            Read::by_ref(&mut file)
+                .take(limit + 1)
+                .read_to_end(&mut raw)
+                .map_err(err)?;
+            if raw.len() as u64 != size {
+                return Err("Image changed during import.".into());
+            }
+            let format = image::guess_format(&raw).map_err(err)?;
+            let ext = match format {
+                image::ImageFormat::Png => "png",
+                image::ImageFormat::Jpeg => "jpg",
+                image::ImageFormat::WebP => "webp",
+                _ => return Err("Choose PNG, JPEG or WebP.".into()),
+            };
+            let mut reader = image::ImageReader::with_format(io::Cursor::new(&raw), format);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(192 * 1024 * 1024);
+            reader.limits(limits);
+            let decoded = reader.decode().map_err(err)?;
+            if matches!(slot, Slot::View(_, _, true)) {
+                let sample = decoded.thumbnail(128, 128).into_rgba8();
+                let (mut seen, mut chromatic, mut light, mut dark) = (0usize, 0usize, 0u8, 255u8);
+                for image::Rgba([r, g, b, a]) in sample.pixels().copied() {
+                    if a < 32 {
+                        continue;
+                    }
+                    seen += 1;
+                    chromatic += usize::from(r.max(g).max(b) - r.min(g).min(b) > 4);
+                    light = light.max(r);
+                    dark = dark.min(r);
+                }
+                if seen == 0 || light - dark < 8 || chromatic.saturating_mul(100) > seen {
+                    return Err("Depth input must be a non-flat grayscale image. Check orientation and depth in Review images.".into());
+                }
+            }
+            (raw.into(), ext, None)
+        };
+        let a = Artifact {
+            sha256: digest(&bytes),
+            original: if original.is_empty() {
+                slot.key()
+            } else {
+                original
+            },
+            extension: extension.into(),
+            bytes: bytes.len() as u64,
+            triangles,
+        };
+        let lock = self.guard(dir)?;
+        let mut next = self.clone();
+        if next.get(slot).is_some_and(|v| v.sha256 == a.sha256) {
+            return Ok(next);
+        }
+        let versions = next.items.entry(slot.key()).or_default();
+        if versions.len() >= 8 {
+            return Err("This slot already has eight immutable revisions.".into());
+        }
+        let output = owned_dir(&dir.join(FILES), true)?;
+        let target = a.path(dir);
+        if target.exists() {
+            check_artifact(dir, &a)?;
+        } else {
+            let mut tmp = tempfile::NamedTempFile::new_in(&output).map_err(err)?;
+            tmp.write_all(&bytes)
+                .and_then(|_| tmp.as_file().sync_all())
+                .map_err(err)?;
+            tmp.persist_noclobber(target).map_err(err)?;
+            sync_dir(&output);
+        }
+        versions.push(a);
+        next.save(dir)?;
+        drop(lock);
+        Ok(next)
+    }
+    pub fn advance(&self, dir: &Path, references: &[String]) -> R<Self> {
+        self.check_source(references)?;
+        let phase = self.completed;
+        match phase {
+            0 if references.is_empty() => {
+                return Err("Add at least one source reference on the character card.".into());
+            }
+            1 | 2 | 4 | 6 => {
+                for slot in slots(phase) {
+                    let a = self
+                        .get(slot)
+                        .ok_or_else(|| format!("Missing {}.", slot.key()))?;
+                    check_artifact(dir, a)?;
+                }
+            }
+            0 => (),
+            3 | 5 => return Err("Generate the actual Tripo handoff folder first.".into()),
+            _ => {
+                return Err(
+                    "The following production stages are not yet available in the native client."
+                        .into(),
+                );
+            }
+        }
+        let _lock = self.guard(dir)?;
+        let mut next = self.clone();
+        if phase == 0 {
+            next.source = references.to_vec();
+        }
+        next.completed += 1;
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub fn reopen(&self, dir: &Path, phase: usize) -> R<Self> {
+        if phase >= self.completed || phase >= IMPLEMENTED {
+            return Err("Only a completed stage can be reopened.".into());
+        }
+        let _lock = self.guard(dir)?;
+        let mut next = self.clone();
+        next.completed = phase;
+        for (key, records) in &next.items {
+            if slot_for(key).is_some_and(|slot| slot.phase() > phase) {
+                next.floors.insert(key.clone(), records.len());
+            }
+        }
+        next.save(dir)?;
+        Ok(next)
+    }
+    pub fn handoff(&self, dir: &Path, destination: &Path) -> R<(Self, PathBuf)> {
+        let phase = self.completed;
+        let inputs = match phase {
+            3 => slots(1),
+            5 => slots(4),
+            _ => return Err("There is no handoff at this stage.".into()),
+        };
+        let target = destination.canonicalize().map_err(err)?;
+        if !destination.is_absolute()
+            || !target.is_dir()
+            || crate::projects::reserved_storage(&target)
+        {
+            return Err("Select an existing folder outside any managed project or backup.".into());
+        }
+        let _lock = self.guard(dir)?;
+        let stage = tempfile::Builder::new()
+            .prefix(if phase == 3 {
+                "Tripo-Mesh-"
+            } else {
+                "Tripo-Segmentation-"
+            })
+            .tempdir_in(&target)
+            .map_err(err)?;
+        let mut manifest = Vec::new();
+        for slot in inputs {
+            let a = self
+                .get(slot)
+                .ok_or_else(|| format!("Missing {}", slot.key()))?;
+            check_artifact(dir, a)?;
+            let name = format!("{}.{}", slot.key(), a.extension);
+            let mut from = marked(&a.path(dir))?;
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(stage.path().join(&name))
+                .map_err(err)?;
+            io::copy(&mut from, &mut out).map_err(err)?;
+            out.sync_all().map_err(err)?;
+            let mut checksum = Sha256::new();
+            if io::copy(
+                &mut File::open(stage.path().join(&name)).map_err(err)?,
+                &mut checksum,
+            )
+            .map_err(err)?
+                != a.bytes
+                || format!("{:x}", checksum.finalize()) != a.sha256
+            {
+                return Err("Exported handoff failed its checksum.".into());
+            }
+            manifest.push(serde_json::json!({"slot":slot.key(),"path":name,"sha256":a.sha256,"bytes":a.bytes}));
+        }
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage.path().join("handoff.json"))
+            .map_err(err)?;
+        serde_json::to_writer_pretty(
+            &mut f,
+            &serde_json::json!({"format":1,"step":STEPS[phase].0,"files":manifest}),
+        )
+        .map_err(err)?;
+        f.sync_all().map_err(err)?;
+        sync_dir(stage.path());
+        let mut next = self.clone();
+        next.completed += 1;
+        next.save(dir)?;
+        let package = stage.keep();
+        sync_dir(&target);
+        Ok((next, package))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn triangle() -> Vec<u8> {
+        let mut j=br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}"#.to_vec();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        let mut out = b"glTF".to_vec();
+        for n in [2, (28 + j.len() + 36) as u32, j.len() as u32] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(j);
+        out.extend(36u32.to_le_bytes());
+        out.extend(b"BIN\0");
+        for x in [0_f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+            out.extend(x.to_le_bytes());
+        }
+        out
+    }
+    #[test]
+    fn native_route_packages_validated_inputs_and_keeps_model_review_untouched() {
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Guided fixture").unwrap();
+        let cat = crate::characters::Catalog::default()
+            .create(&project.root, "Lantern keeper")
+            .unwrap();
+        let card = cat.selected().unwrap();
+        let dir = card.path(&project.root);
+        let image = t.path().join("source.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([1, 60, 120, 255]))
+            .save(&image)
+            .unwrap();
+        let cat = cat
+            .import_reference(&project.root, &card.id, &image)
+            .unwrap();
+        let src = cat
+            .selected()
+            .unwrap()
+            .references
+            .iter()
+            .map(|r| r.digest().to_owned())
+            .collect::<Vec<_>>();
+        let export = t.path().join("handoffs");
+        fs::create_dir(&export).unwrap();
+        let mut r = Route::open(&dir).unwrap();
+        assert!(r.advance(&dir, &[]).is_err());
+        r = r.advance(&dir, &src).unwrap();
+        assert!(r.advance(&dir, &src).is_err());
+        let depth = t.path().join("depth.png");
+        image::GrayImage::from_fn(32, 32, |x, y| image::Luma([(x * 4 + y * 4) as u8]))
+            .save(&depth)
+            .unwrap();
+        assert!(
+            r.ingest(&dir, Slot::View(Part::Head, Face::Front, true), &image)
+                .is_err()
+        );
+        for slot in slots(1) {
+            let path = if matches!(slot, Slot::View(_, _, true)) {
+                &depth
+            } else {
+                &image
+            };
+            r = r.ingest(&dir, slot, path).unwrap();
+        }
+        r = r.advance(&dir, &src).unwrap();
+        assert!(r.advance(&dir, &["f".repeat(64)]).is_err());
+        r = r.advance(&dir, &src).unwrap();
+        let (next, mesh) = r.handoff(&dir, &export).unwrap();
+        assert_eq!(
+            fs::read(mesh.join("depth-head-front.png")).unwrap(),
+            fs::read(&depth).unwrap()
+        );
+        assert_eq!(fs::read_dir(&mesh).unwrap().count(), 17);
+        r = next;
+        let model = t.path().join("tripo.glb");
+        fs::write(&model, triangle()).unwrap();
+        for slot in slots(4) {
+            r = r.ingest(&dir, slot, &model).unwrap();
+        }
+        r = r.advance(&dir, &src).unwrap();
+        let (next, seg) = r.handoff(&dir, &export).unwrap();
+        assert_eq!(
+            fs::read(seg.join("mesh-head.glb")).unwrap(),
+            fs::read(&model).unwrap()
+        );
+        r = next;
+        for slot in slots(6) {
+            r = r.ingest(&dir, slot, &model).unwrap();
+        }
+        r = r.advance(&dir, &src).unwrap();
+        assert_eq!(r.completed, 7);
+        assert!(r.advance(&dir, &src).is_err());
+        assert!(!dir.join("review.json").exists());
+        assert_eq!(Route::open(&dir).unwrap(), r);
+        let snapshot = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&snapshot).unwrap();
+        assert_eq!(Route::open(&card.path(&restored.root)).unwrap(), r);
+        let clean = r.reopen(&dir, 2).unwrap();
+        assert!(clean.get(Slot::Mesh(Part::Head, false)).is_none());
+        assert_eq!(clean.items["mesh-head"].len(), 1);
+        assert!(
+            clean
+                .get(Slot::View(Part::Head, Face::Front, true))
+                .is_some()
+        );
+        assert!(r.reopen(&dir, 0).is_err()); // stale writer must reload
+    }
+}

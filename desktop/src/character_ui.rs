@@ -686,6 +686,13 @@ impl Studio {
                     .border_color(rgb(LINE))
                     .child(Self::photo(photo, "No preview available", false)),
             )
+            .child(button(
+                "open-production-route",
+                "Production route  →",
+                false,
+                cx,
+                |s, cx| s.open_production(cx),
+            ))
             .child(
                 div()
                     .id("toggle-workflow")
