@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Show and copy saved manual prompts from their exact native color-view rows, with stale-reference checks.
+
 - Restored scoped manual prompt context and plain-text saving for native color views over MCP.
 
 - Restored scoped MCP candidate history and explicit pending restore for the four native manual mesh slots.

@@ -292,6 +292,91 @@ fn existing<'a>(route: &'a Route, slot: Slot, recipe: &str) -> Option<&'a str> {
         .map(|r| r.prompt.as_str())
 }
 
+/// A visible saved prompt bound to its exact color slot and project lineage.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct VisibleColorPrompt {
+    pub slot: Slot,
+    lineage: String,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub(crate) struct VisibleColorPrompts {
+    pub current: Vec<VisibleColorPrompt>,
+    pub stale: Vec<Slot>,
+}
+
+/// Immutable scope captured by the desktop when it opens or refreshes Views.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ViewPromptScope {
+    pub root: PathBuf,
+    pub project: String,
+    pub card: String,
+    pub revision: u64,
+    pub source: Vec<String>,
+}
+
+impl ViewPromptScope {
+    fn scope(&self) -> R<Scope<'_>> {
+        Scope::new(
+            &self.root,
+            &self.project,
+            &self.project,
+            &self.card,
+            self.revision,
+            &self.source,
+        )
+    }
+
+    pub(crate) fn visible(&self) -> R<VisibleColorPrompts> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        if route.completed != 1 {
+            return Err("The Views stage is no longer active.".into());
+        }
+        let mut visible = VisibleColorPrompts::default();
+        if route.manual_view_prompts.is_empty() {
+            return Ok(visible);
+        }
+        let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
+        for slot in route.stage_slots(1) {
+            if !route.manual_view_prompts.contains_key(&slot.key()) {
+                continue;
+            }
+            let (recipe, lineage) = recipe(&self.project, &self.card, slot, &inputs)?;
+            if let Some(text) = existing(&route, slot, &recipe) {
+                visible.current.push(VisibleColorPrompt {
+                    slot,
+                    lineage,
+                    text: text.into(),
+                });
+            } else {
+                visible.stale.push(slot);
+            }
+        }
+        if scope.load()? != route {
+            return Err("The production revision changed during prompt verification.".into());
+        }
+        Ok(visible)
+    }
+
+    /// Keep cooperative catalog/route writers out until the UI takes the result.
+    pub(crate) fn checked_copy(&self, expected: &VisibleColorPrompt) -> R<(String, (File, File))> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let guards = scope.lock_for_commit(&route)?;
+        let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
+        let (recipe, lineage) = recipe(&self.project, &self.card, expected.slot, &inputs)?;
+        let text = existing(&route, expected.slot, &recipe)
+            .filter(|text| lineage == expected.lineage && *text == expected.text)
+            .ok_or("The saved prompt or its references changed. Refresh before copying.")?;
+        if scope.load()? != route {
+            return Err("The production revision changed during prompt verification.".into());
+        }
+        Ok((validate_prompt(text)?.to_owned(), guards))
+    }
+}
+
 pub(crate) fn manual_color_prompt_context(
     root: &Path,
     session: &str,
@@ -407,6 +492,116 @@ pub(crate) fn save_manual_color_prompts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_copy_is_bound_to_the_visible_slot_text_project_and_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = "project-ViewCopyTest";
+        let card = "character-AABBCC";
+        let dir = root.join("characters").join(card);
+        let source_folder = dir.join("references");
+        fs::create_dir_all(&source_folder).unwrap();
+        let former = source_folder.join("test.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([17, 34, 51]))
+            .save(&former)
+            .unwrap();
+        let bytes = fs::read(&former).unwrap();
+        let hash = digest(&bytes);
+        let reference = source_folder.join(format!("{hash}.png"));
+        fs::rename(&former, &reference).unwrap();
+        let write = |path: &Path, data: Value| fs::write(path, data.to_string()).unwrap();
+        write(
+            &root.join("aetherflow-project.json"),
+            json!({"format":1,"id":project,"name":"View copy"}),
+        );
+        write(
+            &root.join("characters.json"),
+            json!({"format":1,"catalog":{"active":card,"entries":[{
+                "id":card,"name":"Character","stage":"references","exported":null,
+                "references":[{"name":"test.png","id":hash,"extension":"png"}]
+            }]}}),
+        );
+        let file = dir.join(INDEX);
+        write(
+            &file,
+            json!({"format":1,"revision":7,"completed":1,"items":{},"floors":{},"source":[hash]}),
+        );
+        let mut context = ViewPromptScope {
+            root: root.clone(),
+            project: project.into(),
+            card: card.into(),
+            revision: 7,
+            source: vec![hash],
+        };
+        let scope = context.scope().unwrap();
+        let route = scope.load().unwrap();
+        let inputs = load_inputs(&scope, card, &route, &context.source).unwrap();
+        let head = color_slot("reference-head-front").unwrap();
+        let body = color_slot("reference-body-front").unwrap();
+        let text = "Один ортографический вид.\nСохрани исходный цвет ткани.";
+        let outputs = [head, body]
+            .into_iter()
+            .map(|slot| ViewPromptInput {
+                slot_id: slot.key(),
+                lineage_hash: recipe(project, card, slot, &inputs).unwrap().1,
+                prompt: text.into(),
+            })
+            .collect();
+        save_manual_color_prompts(
+            &root,
+            project,
+            SaveViewPromptsRequest {
+                project_id: project.into(),
+                id: card.into(),
+                expected_revision: 7,
+                expected_source_sha256s: context.source.clone(),
+                outputs,
+            },
+        )
+        .unwrap();
+        assert!(context.visible().is_err());
+        context.revision = 8;
+        let visible = context.visible().unwrap();
+        assert_eq!(visible.current.len(), 2);
+        let hit = visible
+            .current
+            .into_iter()
+            .find(|p| p.slot == head)
+            .unwrap();
+        let wrong_slot = VisibleColorPrompt {
+            slot: body,
+            ..hit.clone()
+        };
+        assert!(context.checked_copy(&wrong_slot).is_err());
+        let wrong_text = VisibleColorPrompt {
+            text: format!("{text} altered"),
+            ..hit.clone()
+        };
+        assert!(context.checked_copy(&wrong_text).is_err());
+        let foreign = ViewPromptScope {
+            project: "project-WrongProject".into(),
+            ..context.clone()
+        };
+        assert!(foreign.checked_copy(&hit).is_err());
+        let other_card = ViewPromptScope {
+            card: "character-DDEEFF".into(),
+            ..context.clone()
+        };
+        assert!(other_card.checked_copy(&hit).is_err());
+        let before = fs::read(&file).unwrap();
+        let (actual, guards) = context.checked_copy(&hit).unwrap();
+        assert_eq!(actual, text);
+        drop(guards);
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&reference, changed).unwrap();
+        assert!(context.checked_copy(&hit).is_err());
+        assert!(context.visible().is_err());
+        fs::write(&reference, &bytes).unwrap();
+        assert_eq!(before, fs::read(&file).unwrap());
+        assert_eq!(bytes, fs::read(&reference).unwrap());
+    }
 
     #[test]
     fn generator_text_does_not_accept_agent_wrappers() {

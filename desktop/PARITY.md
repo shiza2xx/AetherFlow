@@ -818,7 +818,12 @@ the same lineage and keeps up to four prompt lineages per color slot. Changed
 conditioning requires a new context; saving prompts does not fill the image
 slot, approve a candidate, send the text or run a provider. Native color
 only, no old Electron request IDs, depth style, texture projection or prompt
-editing panel.
+editing panel. In the active native **Color and depth views** stage,
+saved prompts are shown only on their exact color rows. **Refresh saved
+prompts** reloads externally saved prompts. **Copy prompt** verifies the
+displayed text, slot, active project, revision and references again before
+writing plain text to the clipboard. Stale prompts cannot be copied;
+there are no copy actions for depth or texture under this implementation.
 
 | Electron tool | Rust status |
 |---|---|
