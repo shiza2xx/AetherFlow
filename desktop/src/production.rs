@@ -14,12 +14,15 @@ pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
 mod asset_copy_audit;
+mod asset_geometry_candidate;
+pub(crate) use asset_geometry_candidate::submit_geometry_candidate;
 mod asset_texture_candidate;
 pub(crate) use asset_texture_candidate::submit_texture_candidate;
 mod asset_fbx;
 mod asset_working_copy;
 pub(crate) use asset_copy_audit::{
-    Audit as AssetCopyTextureAudit, audit_asset_copy_geometry, audit_asset_copy_texture,
+    Audit as AssetCopyTextureAudit, GeometryAudit, audit_asset_copy_geometry,
+    audit_asset_copy_texture,
 };
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;

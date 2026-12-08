@@ -138,6 +138,20 @@ impl Opened {
         })
     }
 
+    pub(crate) fn stage_geometry_edit(
+        &self,
+        bytes: &[u8],
+        origin: crate::workspace::GeometryEdit,
+        verify_package: impl FnOnce() -> Result<(), String>,
+    ) -> Result<crate::workspace::Review, String> {
+        self.with_review_target(|state| {
+            self.check_approved_current()?;
+            verify_package()?;
+            self.check_approved_current()?;
+            state.stage_geometry_candidate_locked(&self.request.folder(), bytes, origin)
+        })
+    }
+
     pub(crate) fn check_approved_current(&self) -> Result<(), String> {
         self.recheck()?;
         let root = &self.request.root;

@@ -1,5 +1,6 @@
 """Audit position-only edits to one named static mesh in a verified working copy."""
 from array import array
+import hashlib
 import json
 import math
 import sys
@@ -96,25 +97,60 @@ def run(cfg):
     mesh.update()
     if snapshot() != a:
         raise ValueError("Geometry audit rejected changes to topology, UV, normals or other meshes.")
+    node = None
+    if cfg.get("prepareReturn"):
+        from asset_geometry_position_map import position_patch
+        node = position_patch(root, glb, name, live, live_state, protected_state,
+                              object_mesh, coordinates, before, after)
     if any(sha(p) != cfg[k] for p, k in inputs):
         raise ValueError("Geometry audit inputs changed during inspection.")
     return {"objectName": name, "meshName": mesh_name,
-            "vertexCount": len(before)//3, "changedVertices": changed,
+            "vertexCount": len(before)//3, "changedVertices": changed, "sourceNode": node,
+            "workingPositionSha256": hashlib.sha256(after).hexdigest(),
             "maxLocalDisplacement": math.sqrt(max(d2)),
             "baselineHash": cfg["baselineHash"], "workingHash": cfg["workingHash"],
             "sourceSceneSha256": live_sha,
             "protectedGeometryAndBindingsUnchanged": True}
+
+def verify_return(cfg):
+    root = Path.cwd().resolve()
+    source, candidate = root / "approved.glb", root / "candidate.glb"
+    if sha(source) != cfg["inputHash"] or sha(candidate) != cfg["candidateHash"]:
+        raise ValueError("Geometry Candidate reopen received a different model.")
+    open_glb(source)
+    base = snapshot()
+    name = cfg["objectName"]
+    src = object_mesh(name)
+    mesh_name = src.name
+    before = coordinates(src)
+    open_glb(candidate)
+    obj = object_mesh(name)
+    after = coordinates(obj)
+    if obj.name != mesh_name or len(after) != len(before) or hashlib.sha256(after).hexdigest() != cfg["workingPositionSha256"]:
+        raise ValueError("Reopened GLB does not contain the exact ordered edited vertices.")
+    # Rust protects the glTF normal bytes. Blender infers smooth faces and
+    # re-encodes corner normals relative to the changed positions at import.
+    # Neither derived field is a separately authored glTF property.
+    obj.vertices.foreach_set("co", before)
+    obj.update()
+    current = snapshot()
+    for scene in (base, current):
+        scene["meshes"][mesh_name].pop("cornerNormals")
+        scene["meshes"][mesh_name].pop("smoothFlags")
+    if current != base or sha(source) != cfg["inputHash"] or sha(candidate) != cfg["candidateHash"]:
+        raise ValueError("Reopened GLB did not preserve the protected scene and materials.")
+    return {"candidateHash": cfg["candidateHash"], "objectName": name,
+            "workingPositionSha256": cfg["workingPositionSha256"], "reopened": True}
 
 
 if __name__ == "__main__":
     cfg = json.loads(Path(sys.argv[-1]).read_text(encoding="utf-8"))
     report = Path(cfg["report"])
     try:
-        if cfg["mode"] != "audit-mesh-positions":
-            raise ValueError("Unexpected geometry audit request.")
+        dispatch = {"audit-mesh-positions": run, "verify-geometry-return": verify_return}
         result = {"format": 1, "mode": cfg["mode"], "autoexec": "disabled",
                   "sourceHash": cfg["inputHash"], "blenderVersion": bpy.app.version_string,
-                  **run(cfg)}
+                  **dispatch[cfg["mode"]](cfg)}
     except Exception as error:
         report.write_text(json.dumps({"error": str(error)}), encoding="utf-8")
         raise

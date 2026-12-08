@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 const SCRIPT: &str = "asset_working_copy.py";
 
-fn closed_static(bytes: &[u8]) -> R<()> {
+pub(super) fn closed_static(bytes: &[u8]) -> R<()> {
     let doc = gltf::Gltf::from_slice(bytes).map_err(err)?;
     if doc.scenes().len() != 1
         || doc.animations().len() != 0

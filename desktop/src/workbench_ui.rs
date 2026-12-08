@@ -56,6 +56,10 @@ pub struct WorkbenchUi {
     asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
     copy_origin: Option<Arc<crate::workbench_asset::Opened>>,
     geometry_audit: Option<(Arc<crate::workbench_asset::Opened>, String)>,
+    geometry_result: Option<(
+        Arc<crate::workbench_asset::Opened>,
+        Arc<crate::production::GeometryAudit>,
+    )>,
     asset_maps: Vec<workbench::ManagedMap>,
     source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
@@ -108,6 +112,7 @@ impl Studio {
         let ui = &mut self.workbench_ui;
         ui.copy_origin = None;
         ui.geometry_audit = None;
+        ui.geometry_result = None;
         if let Some(mut view) = ui.map_view.take() {
             if let Some(Ok(pixels)) = view.result {
                 ui.retired_map_images.push(pixels.image);
@@ -198,6 +203,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.workbench_ui.geometry_result = None;
         self.import_busy = true;
         self.status = Some(format!("Auditing saved vertex edits to {name}…"));
         cx.notify();
@@ -214,11 +220,71 @@ impl Studio {
                     && s.workbench_ui.asset_origin.as_ref().is_some_and(|o| Arc::ptr_eq(o, &origin))
                 {
                     s.status = Some(match result {
-                        Ok(report) => format!(
-                            "Geometry audit passed: {name}, {} / {} vertices moved. No Candidate created.",
-                            report.changed_vertices, report.total_vertices),
+                        Ok(report) => {
+                            let line = format!("Geometry audit passed: {name}, {} / {} vertices moved. No Candidate created.",
+                                report.changed_vertices, report.total_vertices);
+                            s.workbench_ui.geometry_result = Some((origin.clone(), Arc::new(report)));
+                            line
+                        }
                         Err(e) => format!("Geometry audit refused: {e}"),
                     });
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn submit_workbench_geometry_candidate(&mut self, cx: &mut Context<Self>) {
+        if self.entry.is_some()
+            || self.import_busy
+            || self.chat.busy()
+            || self.page != Page::Workbench
+        {
+            return;
+        }
+        let Some((origin, audit)) = self.workbench_ui.geometry_result.clone() else {
+            return;
+        };
+        if !self.can_copy_asset(&origin)
+            || self
+                .workbench_ui
+                .asset_origin
+                .as_ref()
+                .is_none_or(|o| !Arc::ptr_eq(o, &origin))
+        {
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Rechecking the saved mesh and preparing a separate Candidate…".into());
+        cx.notify();
+        let bound = origin.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { crate::production::submit_geometry_candidate(&bound, &audit) });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                match result {
+                    Ok((review, scene)) => {
+                        if s.catalog_root.as_ref() == Some(&origin.request.root) {
+                            s.asset_reviews.insert(origin.request.asset.clone(), review.clone());
+                        }
+                        if s.page == Page::Workbench
+                            && s.catalog_root.as_ref() == Some(&origin.request.root)
+                            && s.workspace.as_ref() == Some(&origin.request.folder())
+                            && s.workbench_ui.asset_origin.as_ref().is_some_and(|o| Arc::ptr_eq(o, &origin))
+                        {
+                            s.review_state = review;
+                            s.close_workbench_map();
+                            s.show_revision(crate::workspace::Slot::Candidate, Arc::new(scene), cx);
+                        }
+                        s.status = Some("Audited geometry Candidate is ready for review. Current was not changed.".into());
+                    }
+                    Err(e) => {
+                        s.workbench_ui.geometry_result = None;
+                        s.status = Some(format!("No geometry Candidate was created: {e}"));
+                    }
                 }
                 cx.notify();
             });
@@ -1649,6 +1715,23 @@ impl Studio {
                             },
                         )
                     }))
+                    .children(
+                        (!self.import_busy
+                            && self.can_copy_asset(o)
+                            && ui
+                                .geometry_result
+                                .as_ref()
+                                .is_some_and(|(bound, _)| Arc::ptr_eq(bound, o)))
+                        .then(|| {
+                            button(
+                                "asset-blend-geometry-submit",
+                                "Submit audited geometry edit",
+                                false,
+                                cx,
+                                |s, cx| s.submit_workbench_geometry_candidate(cx),
+                            )
+                        }),
+                    )
             }))
             .child(small(if ui.asset_origin.is_some() {
                 "Read-only · Exact managed asset GLB · Static preview"

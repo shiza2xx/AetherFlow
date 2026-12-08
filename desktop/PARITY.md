@@ -517,7 +517,14 @@ BLEND files with auto-execution disabled, and reports the number of moved
 vertices only if topology, protected mesh attributes, UVs, material bindings,
 packed images, object transforms and all other meshes are preserved. Shared
 meshes and non-static or external files are refused. This is a scope check,
-not visual quality validation or a geometry Candidate submission.
+not visual quality validation. A separate **Submit audited geometry edit**
+rechecks the package and creates a Candidate only. It supports distinct dense
+position accessors in the approved core GLB. The return maps Blender vertices
+to original primitive identities (not nearest coordinates), appends the edited
+position buffers without touching original BIN bytes, and verifies the exact
+edited vertices by independently reopening the Candidate in Blender. It
+keeps topology, original normal data, UVs and packed textures and refuses
+shared/ambiguous positions. Accept or reject remains a separate decision.
 
 ## Native static asset FBX delivery
 

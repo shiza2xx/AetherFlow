@@ -75,7 +75,7 @@ fn one_image_binding(doc: &gltf::Gltf, map: &ManagedMap) -> R<()> {
     Ok(())
 }
 
-fn extension_bindings(v: &Value) -> bool {
+pub(super) fn extension_bindings(v: &Value) -> bool {
     match v {
         Value::Array(a) => a.iter().any(extension_bindings),
         Value::Object(o) => o.iter().any(|(k, v)| {

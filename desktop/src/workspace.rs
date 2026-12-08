@@ -39,6 +39,8 @@ pub struct Revision {
     pub prop_return: Option<PropReturn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_edit: Option<TextureEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry_edit: Option<GeometryEdit>,
 }
 
 /// A manual association, not a claim about the software that produced the GLB.
@@ -100,6 +102,35 @@ impl TextureEdit {
             && self.tex_coord == 0
             && self.original_image_sha256 != self.edited_image_sha256
             && (1..=16_777_216).contains(&self.changed_pixels)
+    }
+}
+
+/// Provenance of a position-only return from an independently checked BLEND.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryEdit {
+    pub asset_id: String,
+    pub baseline_sha256: String,
+    pub working_blend_sha256: String,
+    pub audit_sha256: String,
+    pub object: String,
+    pub changed_vertices: u64,
+}
+
+impl GeometryEdit {
+    fn valid(&self) -> bool {
+        crate::assets_catalog::valid_id(&self.asset_id)
+            && [
+                &self.baseline_sha256,
+                &self.working_blend_sha256,
+                &self.audit_sha256,
+            ]
+            .into_iter()
+            .all(|sha| crate::characters::valid_digest(sha))
+            && !self.object.trim().is_empty()
+            && self.object.len() <= 255
+            && !self.object.chars().any(char::is_control)
+            && (1..=750_000).contains(&self.changed_vertices)
     }
 }
 
@@ -265,6 +296,12 @@ impl Review {
                 || r.texture_edit.as_ref().is_some_and(|p| {
                     !p.valid() || p.baseline_sha256 == r.id || r.prop_return.is_some()
                 })
+                || r.geometry_edit.as_ref().is_some_and(|p| {
+                    !p.valid()
+                        || p.baseline_sha256 == r.id
+                        || r.prop_return.is_some()
+                        || r.texture_edit.is_some()
+                })
             {
                 return Err("Invalid revision in the review index.".into());
             }
@@ -309,6 +346,7 @@ impl Review {
             id,
             prop_return: None,
             texture_edit: None,
+            geometry_edit: None,
         };
         let slot = if updated.current.is_none() {
             updated.current = Some(revision.clone());
@@ -349,6 +387,7 @@ impl Review {
             },
             prop_return: Some(origin),
             texture_edit: None,
+            geometry_edit: None,
         };
         let _lock = self.lock(root)?;
         if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
@@ -404,7 +443,56 @@ impl Review {
             name: format!("{} · texture edit.glb", origin.material),
             prop_return: None,
             texture_edit: Some(origin),
+            geometry_edit: None,
         };
+        self.stage_audited_candidate_locked(root, bytes, revision)
+    }
+
+    pub(crate) fn stage_geometry_candidate_locked(
+        &self,
+        root: &Path,
+        bytes: &[u8],
+        origin: GeometryEdit,
+    ) -> Result<Self, String> {
+        if !origin.valid()
+            || root.file_name().and_then(|n| n.to_str()) != Some(&origin.asset_id)
+            || self.candidate.is_some()
+            || self
+                .current
+                .as_ref()
+                .is_none_or(|r| r.id() != origin.baseline_sha256)
+        {
+            return Err(
+                "Geometry return requires this exact Current and an empty Candidate slot.".into(),
+            );
+        }
+        let id = format!("{:x}", Sha256::digest(bytes));
+        if id == origin.baseline_sha256 {
+            return Err("The geometry Candidate is identical to Current.".into());
+        }
+        let name = format!(
+            "{} · geometry edit.glb",
+            origin.object.chars().take(128).collect::<String>()
+        );
+        self.stage_audited_candidate_locked(
+            root,
+            bytes,
+            Revision {
+                id,
+                name,
+                prop_return: None,
+                texture_edit: None,
+                geometry_edit: Some(origin),
+            },
+        )
+    }
+
+    fn stage_audited_candidate_locked(
+        &self,
+        root: &Path,
+        bytes: &[u8],
+        revision: Revision,
+    ) -> Result<Self, String> {
         if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
             && !metadata.is_dir()
         {
@@ -417,7 +505,7 @@ impl Review {
             if len != bytes.len() as u64
                 || crate::projects::stream(file, std::io::sink(), len)?.1 != revision.id
             {
-                return Err("The saved texture GLB does not match its checksum.".into());
+                return Err("The saved audited GLB does not match its checksum.".into());
             }
         } else {
             revision.store(root, bytes)?;

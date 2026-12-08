@@ -964,6 +964,23 @@ fn plan(root: &Path) -> Result<Plan> {
                 .join(format!("{}.glb", origin.baseline_sha256));
             add(&mut out, root, &path, false, Some(&origin.baseline_sha256))?;
         }
+        for origin in [Slot::Current, Slot::Candidate, Slot::Previous]
+            .into_iter()
+            .filter_map(|slot| review.get(slot))
+            .chain(review.archived())
+            .filter_map(|r| r.geometry_edit.as_ref())
+        {
+            if origin.asset_id != a.id {
+                return Err("Geometry edit is missing its exact saved asset card.".into());
+            }
+            // Keep the content-addressed source of a geometry edit even after
+            // that baseline leaves the ordinary review/archive slots.
+            let path = a
+                .path(root)
+                .join("objects")
+                .join(format!("{}.glb", origin.baseline_sha256));
+            add(&mut out, root, &path, false, Some(&origin.baseline_sha256))?;
+        }
         for reference in a.gallery_references {
             for (file, hash) in reference.backup_files(root) {
                 add(&mut out, root, &file, false, Some(hash))?;

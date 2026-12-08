@@ -1896,6 +1896,20 @@ impl Studio {
                             .child(small(format!("From {}", &edit.baseline_sha256[..12])))
                     }),
             )
+            .children(
+                self.slot
+                    .and_then(|slot| self.review_state.get(slot))
+                    .and_then(|revision| revision.geometry_edit.as_ref())
+                    .map(|edit| {
+                        panel()
+                            .p_2()
+                            .gap_1()
+                            .child(small("Audited geometry edit"))
+                            .child(small(edit.object.clone()))
+                            .child(small(format!("{} moved vertices", edit.changed_vertices)))
+                            .child(small(format!("From {}", &edit.baseline_sha256[..12])))
+                    }),
+            )
             .child(self.versions(cx));
         let mut controls = div().flex().flex_wrap().gap_1();
         for camera in [Camera::Front, Camera::Side, Camera::Back, Camera::Orbit] {

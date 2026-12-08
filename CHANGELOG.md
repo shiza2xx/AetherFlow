@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored explicit Candidate submission of audited position-only changes to one named Asset mesh.
+
 - Restored read-only audit of a saved position-only edit to one named Asset mesh.
 
 - Restored explicit Candidate submission of one exact audited Asset texture without changing Current.
