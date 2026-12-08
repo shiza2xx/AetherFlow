@@ -39,7 +39,7 @@ def run(binary, parent):
     assert sha(STYLE.read_bytes()) == STYLE_SHA
     with Client(binary, alpha) as a, Client(binary, beta) as b:
         meta = {r["name"]:r for r in a.rpc("tools/list")["tools"]}
-        assert meta[CONTEXT]["inputSchema"]["properties"]["purpose"]["enum"] == ["color", "depth"]
+        assert meta[CONTEXT]["inputSchema"]["properties"]["purpose"]["enum"] == ["color", "depth", "texture-reference"]
         assert a.call("guided_workflow_get", {"id":CHAR})["manualDepthPromptContext"]["purpose"] == "depth"
         request(a, CONTEXT, scope | {"purpose":"texture"}, "Invalid exact native view")
         request(b, CONTEXT, scope | {"purpose":"depth"}, "does not match this session")

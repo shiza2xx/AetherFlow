@@ -841,7 +841,16 @@ is published together, never overwritten, and does not start a provider.
 On color rows, **Reference files** lists verified original artwork and at most
 one current alternate color anchor for the same part, never the target slot.
 Each **Copy file path** and **Open reference folder** rechecks this exact set
-before handing over the local files. Texture prompts are not yet ported.
+before handing over the local files.
+
+At **Prepare texture references**, the same native prompt tools accept
+`purpose: "texture-reference"` and the exact `groupId` for context, then
+that group ID and exact front/back slot lineage on save. The recipe pins the
+current partition manifest and group FBX checksums, the two verified mesh
+projection PNGs, original artwork, and reviewed color views for that group's
+part. Changing the partition, its geometry, or a reference cannot expose
+previous text as current. MCP returns hashes/roles, not paths or file bytes.
+No provider, UI editor or attachment handoff for texture slots is included yet.
 
 | Electron tool | Rust status |
 |---|---|

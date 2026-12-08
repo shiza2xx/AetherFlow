@@ -1,4 +1,4 @@
-//! Original manual-image-prompt behavior for paired native Views slots.
+//! Original manual-image-prompt behavior for native view and texture reference slots.
 //! Prompts are inert text; this module never uses a generator or provider.
 use super::{staged_return::Scope, *};
 use crate::{characters, projects, viewer_inspect::same_object};
@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_PROMPT: usize = 20_000;
-const MAX_VIEW_PROMPTS: usize = 16;
+// Four color and four depth faces per part; front/back for up to 48 texture groups.
+const MAX_MANUAL_PROMPT_SLOTS: usize = 16 + 48 * 2;
 const MAX_PROMPT_BATCH: usize = 8;
 const DEPTH_STYLE: &[u8] = include_bytes!(
     "../../../app/docs/skills/aetherflow-ai-depth-maps/references/depth-style-example.png"
@@ -36,6 +37,7 @@ pub(crate) struct ViewPromptContextRequest {
     expected_source_sha256s: Vec<String>,
     #[serde(default)]
     purpose: PromptPurpose,
+    group_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize)]
@@ -44,6 +46,8 @@ enum PromptPurpose {
     #[default]
     Color,
     Depth,
+    #[serde(rename = "texture-reference")]
+    TextureReference,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +58,7 @@ pub(crate) struct SaveViewPromptsRequest {
     expected_revision: u64,
     expected_source_sha256s: Vec<String>,
     outputs: Vec<ViewPromptInput>,
+    group_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +100,10 @@ impl PromptInputs {
 fn view_slot(slot: &str) -> Option<Slot> {
     slot_for(slot).filter(|s| matches!(s, Slot::View(..)))
 }
+fn prompt_slot(slot: &str) -> Option<Slot> {
+    slot_for(slot).filter(|s| matches!(s, Slot::View(..) | Slot::Texture(..)))
+}
+
 #[cfg(test)]
 fn color_slot(slot: &str) -> Option<Slot> {
     view_slot(slot).filter(|s| matches!(s, Slot::View(.., false)))
@@ -136,12 +145,12 @@ fn validate_prompt(raw: &str) -> R<&str> {
 
 impl Route {
     pub(super) fn validate_view_prompts(&self) -> R<()> {
-        if self.manual_view_prompts.len() > MAX_VIEW_PROMPTS {
+        if self.manual_view_prompts.len() > MAX_MANUAL_PROMPT_SLOTS {
             return Err("Invalid manual view prompt history.".into());
         }
         for (slot, records) in &self.manual_view_prompts {
             let mut hashes = BTreeSet::new();
-            if view_slot(slot).is_none()
+            if prompt_slot(slot).is_none()
                 || records.is_empty()
                 || records.len() > MAX_PROMPT_HISTORY
                 || records.iter().any(|r| {
@@ -236,8 +245,12 @@ fn reference(
     })
 }
 
-fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<PromptInputs> {
-    active_views(route)?;
+fn verified_originals(
+    scope: &Scope,
+    id: &str,
+    source: &[String],
+    total: &mut u64,
+) -> R<Vec<PromptReference>> {
     let catalog = projects::open_regular_member(scope.root, Path::new(characters::INDEX))
         .and_then(characters::Catalog::from_stream)
         .map_err(|_| "Cannot read the character's source-artwork catalog.")?;
@@ -250,9 +263,8 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
         .map(|r| r.digest())
         .eq(source.iter().map(String::as_str))
     {
-        return Err("Source artwork changed; reopen the color prompt context.".into());
+        return Err("Source artwork changed; reopen the manual prompt context.".into());
     }
-    let mut total = 0;
     let mut originals = Vec::new();
     for r in &card.references {
         let path = r.source(&scope.folder);
@@ -265,7 +277,7 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
                 None,
                 "original-source-art",
                 None,
-                &mut total,
+                total,
             )?;
             original.local_name = Some(r.name.clone());
             originals.push(original);
@@ -274,6 +286,13 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
     if originals.is_empty() {
         return Err("The active character has no PNG, JPEG or WebP source artwork.".into());
     }
+    Ok(originals)
+}
+
+fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<PromptInputs> {
+    active_views(route)?;
+    let mut total = 0;
+    let originals = verified_originals(scope, id, source, &mut total)?;
     let mut anchors = BTreeMap::<Part, Vec<PromptReference>>::new();
     for slot in route.stage_slots(1) {
         let Slot::View(part, _, false) = slot else {
@@ -937,6 +956,185 @@ impl ViewPromptScope {
     }
 }
 
+struct TexturePromptInputs {
+    index: u8,
+    group_id: String,
+    part: Part,
+    manifest_sha: String,
+    model_sha: String,
+    references: Vec<PromptReference>,
+}
+
+impl TexturePromptInputs {
+    fn recipe(&self, project: &str, id: &str, slot: Slot) -> R<(String, String)> {
+        let Slot::Texture(index, face @ (Face::Front | Face::Back)) = slot else {
+            return Err("Choose a front or back texture reference slot.".into());
+        };
+        if index != self.index {
+            return Err("The texture prompt does not belong to the requested group.".into());
+        }
+        let recipe = digest(
+            &serde_json::to_vec(&json!({
+                "definitionVersion":1,"id":id,"slot":slot.key(),"purpose":"texture-reference",
+                "groupId":self.group_id,"part":self.part.key(),"face":face.key(),
+                "partitionManifestSha256":self.manifest_sha,"groupGeometrySha256":self.model_sha,
+                "references":self.references,
+            }))
+            .map_err(err)?,
+        );
+        let lineage = digest(
+            &serde_json::to_vec(&json!({"project":project,"recipeSha256":recipe})).map_err(err)?,
+        );
+        Ok((recipe, lineage))
+    }
+}
+
+fn verify_texture_binding(scope: &Scope, artifact: &Artifact, expected: &'static str) -> R<()> {
+    // GroupRun was already validated by Route::load, including the format and size caps.
+    let path = artifact.path(&scope.folder);
+    let member = path.strip_prefix(scope.root).map_err(|_| expected)?;
+    let file = projects::open_regular_member(scope.root, member).map_err(|_| expected)?;
+    let stamp = file.metadata().map_err(|_| expected)?;
+    let mut hash = Sha256::new();
+    if stamp.len() != artifact.bytes
+        || io::copy(&mut file.take(artifact.bytes + 1), &mut hash).map_err(|_| expected)?
+            != artifact.bytes
+        || format!("{:x}", hash.finalize()) != artifact.sha256
+    {
+        return Err(expected.into());
+    }
+    let current = projects::open_regular_member(scope.root, member)
+        .and_then(|f| f.metadata().map_err(err))
+        .map_err(|_| expected)?;
+    if !same_object(&stamp, &current) {
+        return Err(expected.into());
+    }
+    Ok(())
+}
+
+fn texture_inputs(
+    scope: &Scope,
+    id: &str,
+    route: &Route,
+    source: &[String],
+    group_id: &str,
+) -> R<TexturePromptInputs> {
+    if route.completed != 8 {
+        return Err(
+            "Open the active Prepare texture references stage before preparing texture prompts."
+                .into(),
+        );
+    }
+    let run = route
+        .group_run()
+        .ok_or("No verified texture group partition is active.")?;
+    let (index, group) = run
+        .groups
+        .iter()
+        .enumerate()
+        .find(|(_, group)| group.id == group_id)
+        .ok_or("Choose an exact current texture group ID.")?;
+    verify_texture_binding(
+        scope,
+        &run.manifest,
+        "The texture partition manifest is missing or unverified.",
+    )?;
+    verify_texture_binding(
+        scope,
+        &group.model,
+        "The exact group geometry is missing or unverified.",
+    )?;
+    let mut total = 0;
+    let mut references = verified_originals(scope, id, source, &mut total)?;
+    for (face, artifact) in [(Face::Front, &group.front), (Face::Back, &group.back)] {
+        let guide = reference(
+            scope.root,
+            &artifact.path(&scope.folder),
+            "image/png",
+            &artifact.sha256,
+            Some(artifact.bytes),
+            "mesh-projection-guide",
+            Some(format!("texture-guide-{}-{}", group.id, face.key())),
+            &mut total,
+        )
+        .map_err(|_| {
+            format!(
+                "The exact {} mesh projection guide is missing or unverified.",
+                face.key()
+            )
+        })?;
+        references.push(guide);
+    }
+    for slot in route.stage_slots(1) {
+        let Slot::View(part, _, false) = slot else {
+            continue;
+        };
+        if part != group.source {
+            continue;
+        }
+        let artifact = route
+            .get(slot)
+            .ok_or("An accepted same-part color view is missing.")?;
+        references.push(reference(
+            scope.root,
+            &artifact.path(&scope.folder),
+            mime(&artifact.extension).ok_or("Unsupported accepted color view format.")?,
+            &artifact.sha256,
+            Some(artifact.bytes),
+            "accepted-color-reference",
+            Some(slot.key()),
+            &mut total,
+        )?);
+    }
+    Ok(TexturePromptInputs {
+        index: index as u8,
+        group_id: group.id.clone(),
+        part: group.source,
+        manifest_sha: run.manifest.sha256.clone(),
+        model_sha: group.model.sha256.clone(),
+        references,
+    })
+}
+
+fn texture_context(
+    scope: &Scope,
+    session: &str,
+    req: &ViewPromptContextRequest,
+    route: &Route,
+) -> R<Value> {
+    let group_id = req
+        .group_id
+        .as_deref()
+        .ok_or("Choose an exact current texture group ID.")?;
+    let inputs = texture_inputs(
+        scope,
+        &req.id,
+        route,
+        &req.expected_source_sha256s,
+        group_id,
+    )?;
+    let mut targets = Vec::new();
+    for face in [Face::Front, Face::Back] {
+        let slot = Slot::Texture(inputs.index, face);
+        let (recipe, lineage) = inputs.recipe(session, &req.id, slot)?;
+        let prompt = existing(route, slot, &recipe);
+        let occupied = route.get(slot).is_some();
+        targets.push(json!({
+            "slotId":slot.key(),"groupId":inputs.group_id,"part":inputs.part.key(),"view":face.key(),
+            "purpose":"texture-reference","state":if occupied {"occupied"} else if prompt.is_some() {"already-saved"} else {"ready"},
+            "lineageHash":lineage,"references":inputs.references,"savedPrompt":prompt,"blocked":occupied,
+        }));
+    }
+    if &scope.load()? != route {
+        return Err("The production revision changed during texture prompt context read.".into());
+    }
+    Ok(json!({
+        "projectId":session,"characterId":req.id,"workflowRevision":route.revision,"stage":"texture-references",
+        "purpose":"texture-reference","groupId":inputs.group_id,"partitionManifestSha256":inputs.manifest_sha,
+        "groupGeometrySha256":inputs.model_sha,"targets":targets,"generationDispatched":false,
+    }))
+}
+
 pub(crate) fn manual_view_prompt_context(
     root: &Path,
     session: &str,
@@ -951,6 +1149,12 @@ pub(crate) fn manual_view_prompt_context(
         &req.expected_source_sha256s,
     )?;
     let route = scope.load()?;
+    if req.purpose == PromptPurpose::TextureReference {
+        return texture_context(&scope, session, &req, &route);
+    }
+    if req.group_id.is_some() {
+        return Err("A group ID applies only to texture reference prompts.".into());
+    }
     active_views(&route)?;
     if req.purpose == PromptPurpose::Depth {
         return depth_context(&scope, session, &req, &route);
@@ -1047,7 +1251,7 @@ pub(crate) fn save_manual_view_prompts(
     req: SaveViewPromptsRequest,
 ) -> R<Value> {
     if req.outputs.is_empty() || req.outputs.len() > MAX_PROMPT_BATCH {
-        return Err("Supply one to eight color or depth view prompt outputs.".into());
+        return Err("Supply one to eight manual image prompt outputs.".into());
     }
     let scope = Scope::new(
         root,
@@ -1058,26 +1262,39 @@ pub(crate) fn save_manual_view_prompts(
         &req.expected_source_sha256s,
     )?;
     let mut route = scope.load()?;
-    active_views(&route)?;
+    if req.group_id.is_none() {
+        active_views(&route)?;
+    }
     let _locks = scope.lock_for_commit(&route)?;
-    let inputs = req
-        .outputs
-        .iter()
-        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., false))))
-        .then(|| load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s))
+    let texture = req
+        .group_id
+        .as_deref()
+        .map(|group| texture_inputs(&scope, &req.id, &route, &req.expected_source_sha256s, group))
         .transpose()?;
-    let style = req
-        .outputs
-        .iter()
-        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., true))))
-        .then(|| depth_style(DEPTH_STYLE))
-        .transpose()?;
+    let inputs = (texture.is_none()
+        && req
+            .outputs
+            .iter()
+            .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., false)))))
+    .then(|| load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s))
+    .transpose()?;
+    let style = (texture.is_none()
+        && req
+            .outputs
+            .iter()
+            .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., true)))))
+    .then(|| depth_style(DEPTH_STYLE))
+    .transpose()?;
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     let mut saved_count = 0;
     for output in req.outputs {
         let id = output.slot_id;
-        let Some(slot) = view_slot(&id) else {
+        let Some(slot) = prompt_slot(&id).filter(|slot| match (texture.as_ref(), slot) {
+            (Some(t), Slot::Texture(i, Face::Front | Face::Back)) => *i == t.index,
+            (None, Slot::View(..)) => true,
+            _ => false,
+        }) else {
             // Do not echo arbitrary text or paths as a slot identifier.
             results.push(json!({"slotId":null,"status":"stale-or-owner-mismatch"}));
             continue;
@@ -1110,6 +1327,10 @@ pub(crate) fn save_manual_view_prompts(
                     style.as_ref().ok_or("Missing verified depth style.")?,
                 )?
             }
+            Slot::Texture(..) => texture
+                .as_ref()
+                .ok_or("Missing texture context.")?
+                .recipe(session, &req.id, slot)?,
             _ => recipe(
                 session,
                 &req.id,
@@ -1142,6 +1363,22 @@ pub(crate) fn save_manual_view_prompts(
         results.push(json!({"slotId":key,"status":status}));
     }
     if saved_count > 0 {
+        if let Some(texture) = &texture {
+            // Cooperating writers hold the route lease. Recheck physical inputs too.
+            let current = texture_inputs(
+                &scope,
+                &req.id,
+                &route,
+                &req.expected_source_sha256s,
+                &texture.group_id,
+            )?;
+            if current.model_sha != texture.model_sha
+                || current.manifest_sha != texture.manifest_sha
+                || current.references != texture.references
+            {
+                return Err("Texture inputs changed before saving the prompt.".into());
+            }
+        }
         route
             .save(&scope.folder)
             .map_err(|_| "Could not commit the manual prompts to the production route.")?;
@@ -1407,6 +1644,7 @@ mod tests {
                 id: context.card.clone(),
                 expected_revision: context.revision,
                 expected_source_sha256s: context.source.clone(),
+                group_id: None,
                 outputs: vec![ViewPromptInput {
                     slot_id: head.key(),
                     lineage_hash: first.lineage,
@@ -1474,6 +1712,7 @@ mod tests {
                 id: card.into(),
                 expected_revision: 7,
                 expected_source_sha256s: context.source.clone(),
+                group_id: None,
                 outputs,
             },
         )
@@ -1547,6 +1786,7 @@ mod tests {
             id: card.into(),
             expected_revision: revision,
             expected_source_sha256s: context.source.clone(),
+            group_id: None,
             outputs: vec![ViewPromptInput {
                 slot_id: depth.key(),
                 lineage_hash: old_lineage.clone(),
@@ -1595,6 +1835,7 @@ mod tests {
                 id: card.into(),
                 expected_revision: route.revision,
                 expected_source_sha256s: context.source.clone(),
+                group_id: None,
                 purpose: PromptPurpose::Depth,
             },
         )

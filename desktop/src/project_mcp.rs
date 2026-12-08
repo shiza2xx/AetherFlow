@@ -96,6 +96,7 @@ fn manual_view_prompt_schema(save: bool) -> J {
     let mut fields = json!({
         "projectId":{"type":"string"}, "id":{"type":"string","description":"Exact native character card ID"},
         "expectedRevision":{"type":"integer","minimum":0},
+        "groupId":{"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z][a-z0-9_]*$","description":"Required for texture-reference prompts. Exact current native group ID."},
         "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
             "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}
     });
@@ -107,13 +108,14 @@ fn manual_view_prompt_schema(save: bool) -> J {
     ];
     if save {
         fields["outputs"] = json!({"type":"array","minItems":1,"maxItems":8,"items":schema(
-            json!({"slotId":{"type":"string","pattern":"^(reference|depth)-(head|body)-(front|back|left|right)$"},
+            json!({"slotId":{"type":"string","pattern":"^((reference|depth)-(head|body)-(front|back|left|right)|texture-reference-([0-9]|[1-3][0-9]|4[0-7])-(front|back))$"},
                 "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "prompt":{"type":"string","minLength":24,"maxLength":20000}}),
             &["slotId", "lineageHash", "prompt"])});
         required.push("outputs");
     } else {
-        fields["purpose"] = json!({"type":"string","enum":["color","depth"],"default":"color"});
+        fields["purpose"] =
+            json!({"type":"string","enum":["color","depth","texture-reference"],"default":"color"});
     }
     schema(fields, &required)
 }
@@ -302,13 +304,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_manual_image_prompts_context",
-            "Read exact native Views prompt metadata and saved text. Default color context is unchanged; purpose depth verifies the exact current paired color view and the bundled depth-style example. No generation or external services.",
+            "Read exact native color, depth, or texture reference prompt metadata and saved text. Texture reference purpose requires an exact groupId. No generation or external services.",
             true,
             manual_view_prompt_schema(false),
         ),
         tool(
             "guided_manual_image_prompts_save",
-            "Save plain text for one to eight exact empty active native color or depth slots. Use the lineage from guided_manual_image_prompts_context. Preserves already-saved text and reports each supplied slot. No generation, approval or progression.",
+            "Save plain text for one to eight exact empty active native image slots. Use the lineage from guided_manual_image_prompts_context and pass its groupId for texture prompts. Preserves already-saved text and reports each supplied slot. No generation, approval or progression.",
             false,
             manual_view_prompt_schema(true),
         ),
@@ -982,6 +984,17 @@ impl Scope {
                         "emptySlots": route.stage_slots(1).into_iter()
                             .filter(|s| matches!(s, crate::production::Slot::View(_, _, false)) && route.get(*s).is_none())
                             .map(|s| s.key()).collect::<Vec<_>>(),
+                    });
+                }
+                if route.completed == 8
+                    && route.check_source(&references).is_ok()
+                    && let Some(groups) = route.group_run()
+                {
+                    out["manualTexturePromptContext"] = json!({
+                        "id":ch.id,"expectedSourceSha256s":references,"purpose":"texture-reference",
+                        "groupIds":groups.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                        "contextTool":"guided_manual_image_prompts_context",
+                        "saveTool":"guided_manual_image_prompts_save",
                     });
                 }
                 if let Some(options) = crate::production::mesh_slot_options(&route, &references) {
