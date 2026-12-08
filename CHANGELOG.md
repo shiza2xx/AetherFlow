@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Expose read-only MCP context for the exact character Workbench texture source and pending candidate, with byte and ancestry verification. Review stays in the application.
+
 - Preserve an explicitly accepted character Workbench texture correction through Keep current textures and weight cleanup. This portion covers packed Base Color and tangent Normal maps on the returned rig.
 
 - Save restored rig materials before running the separate independent audit; neither action replaces the manual approval.

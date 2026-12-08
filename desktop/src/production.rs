@@ -72,6 +72,7 @@ mod final_export;
 mod final_fbx;
 mod final_obj;
 mod polish;
+pub(crate) use polish::character_workbench_context;
 mod rig;
 pub(crate) use rig::{
     audit_rig_return, file_rig_return, restore_rig_return, verify_saved_handoff,

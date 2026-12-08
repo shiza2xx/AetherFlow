@@ -5,6 +5,7 @@ use std::time::Duration;
 
 mod workbench;
 use workbench::Corrections;
+pub(crate) use workbench::character_workbench_context;
 
 const TEXTURE: &str = include_str!("stage14_texture.py");
 const RIG_AUDIT: &str = include_str!("stage13_verify.py");

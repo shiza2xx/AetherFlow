@@ -58,7 +58,7 @@ pub struct RigHandoff {
     pub receipt: Artifact,
 }
 
-struct RigMcpScope<'a> {
+pub(super) struct RigMcpScope<'a> {
     root: &'a Path,
     project_id: &'a str,
     character_id: &'a str,
@@ -66,7 +66,7 @@ struct RigMcpScope<'a> {
     folder: PathBuf,
 }
 impl<'a> RigMcpScope<'a> {
-    fn new(
+    pub(super) fn new(
         root: &'a Path,
         project_id: &'a str,
         character_id: &'a str,
@@ -84,7 +84,7 @@ impl<'a> RigMcpScope<'a> {
             folder,
         })
     }
-    fn load(&self) -> R<(Vec<String>, Route)> {
+    pub(super) fn load(&self) -> R<(Vec<String>, Route)> {
         let Self {
             root,
             project_id,
@@ -129,7 +129,7 @@ impl<'a> RigMcpScope<'a> {
             .map_err(|_| "Cannot open the registered rig handoff file or return evidence.".into())
     }
 
-    fn verify(&self, a: &Artifact, sink: impl Write, label: &str) -> R<fs::Metadata> {
+    pub(super) fn verify(&self, a: &Artifact, sink: impl Write, label: &str) -> R<fs::Metadata> {
         let file = self.open(a)?;
         let stamp = file
             .metadata()
@@ -161,7 +161,7 @@ impl<'a> RigMcpScope<'a> {
         Ok(stamp)
     }
 
-    fn recheck(
+    pub(super) fn recheck(
         &self,
         references: &[String],
         route: &Route,

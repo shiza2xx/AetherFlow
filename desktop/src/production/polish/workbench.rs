@@ -322,14 +322,15 @@ impl Route {
         Ok(next)
     }
 
-    pub(super) fn verify_character_correction(&self, dir: &Path) -> R<()> {
+    fn accepted_correction_chain(&self) -> R<Vec<&Correction>> {
         let mut cursor = self.accepted_character_correction();
         let c = &self.polish.corrections;
         let mut before = c.current.unwrap_or(0);
+        let mut chain = Vec::new();
         while let Some(version) = cursor {
-            verify_correction(dir, version)?;
+            chain.push(version);
             if version.parent == version.rig {
-                return Ok(());
+                break;
             }
             let (i, parent) = c.versions[..before]
                 .iter()
@@ -343,7 +344,21 @@ impl Route {
             before = i;
             cursor = Some(parent);
         }
+        Ok(chain)
+    }
+
+    pub(super) fn verify_character_correction(&self, dir: &Path) -> R<()> {
+        for version in self.accepted_correction_chain()? {
+            verify_correction(dir, version)?;
+        }
         Ok(())
+    }
+
+    /// Discovery only. The MCP context independently verifies every returned binding.
+    pub(crate) fn character_workbench_source_id(&self) -> Option<&str> {
+        (self.completed == 13)
+            .then(|| self.texture_base().map(|(a, _)| a.sha256.as_str()))
+            .flatten()
     }
 
     pub(crate) fn preview_character_correction(&self, dir: &Path, hash: &str) -> R<glb::Scene> {
@@ -366,6 +381,10 @@ fn verify_correction(dir: &Path, c: &Correction) -> R<()> {
         check_artifact(dir, a)?;
     }
     let report = json_read(&c.proof.path(dir), 2 * 1024 * 1024)?;
+    verify_correction_report(&report, c)
+}
+
+fn verify_correction_report(report: &Value, c: &Correction) -> R<()> {
     if report["outputHash"] != c.model.sha256
         || report["previewHash"] != c.preview.sha256
         || report["sourceHash"] != c.parent
@@ -378,4 +397,103 @@ fn verify_correction(dir: &Path, c: &Correction) -> R<()> {
         return Err("Saved Workbench audit no longer matches the exact correction.".into());
     }
     Ok(())
+}
+
+/// Character/rigged-model context only; this endpoint never creates a correction
+/// operation, reads an arbitrary path, runs Blender or records a review decision.
+pub(crate) fn character_workbench_context(
+    root: &Path,
+    project_id: &str,
+    character_id: &str,
+    revision: u64,
+    artifact_id: &str,
+) -> R<Value> {
+    const MAX_PROOF: u64 = 2 * 1024 * 1024;
+    use crate::production::rig::RigMcpScope;
+
+    if !valid_digest(artifact_id) {
+        return Err("Use the exact Workbench BLEND artifact SHA-256.".into());
+    }
+    let scope = RigMcpScope::new(root, project_id, character_id, revision)?;
+    let (references, route) = scope.load()?;
+    if route.character_workbench_source_id() != Some(artifact_id) {
+        return Err(
+            "Choose the active rigged-model BLEND in Texture repair; refresh guided_workflow_get."
+                .into(),
+        );
+    }
+    let rig = route
+        .returned_rig()
+        .ok_or("Missing approved returned rig.")?;
+    let (model, preview) = route.texture_base().ok_or("Missing Workbench model.")?;
+    // The native default is the approved returned rig; an accepted correction
+    // replaces that input. A pending model is never used as the source.
+    let pending = route.pending_character_correction();
+    let mut stamps = Vec::new();
+    for (a, label) in [
+        (&rig.model, "restored rig BLEND"),
+        (&rig.proof, "returned rig audit"),
+        (&rig.preview, "restored rig preview"),
+    ] {
+        stamps.push((a, scope.verify(a, io::sink(), label)?));
+    }
+    for version in route
+        .accepted_correction_chain()?
+        .into_iter()
+        .chain(pending)
+    {
+        let mut raw = Vec::new();
+        if version.proof.bytes > MAX_PROOF {
+            return Err("Saved Workbench audit is too large.".into());
+        }
+        let audit = scope.verify(&version.proof, &mut raw, "Workbench correction audit")?;
+        let report: Value =
+            serde_json::from_slice(&raw).map_err(|_| "Malformed Workbench correction audit.")?;
+        verify_correction_report(&report, version)?;
+        // A restored backup can have a new project ID, but the reviewed
+        // correction must still name the exact character that owns this route.
+        if report["binding"]["format"] != 1 || report["binding"]["character"] != character_id {
+            return Err("Saved Workbench audit belongs to another character.".into());
+        }
+        stamps.push((&version.proof, audit));
+        for (a, label) in [
+            (&version.model, "Workbench correction BLEND"),
+            (&version.preview, "Workbench correction preview"),
+        ] {
+            stamps.push((a, scope.verify(a, io::sink(), label)?));
+        }
+    }
+    // Reuse the returned-rig receipt and restoration proof verification rather
+    // than treating an indexed BLEND digest as proof of the original rig.
+    crate::production::rig::verify_saved_return(
+        root,
+        project_id,
+        character_id,
+        revision,
+        &rig.proof.sha256,
+    )?;
+    scope.recheck(&references, &route, &stamps)?;
+
+    Ok(json!({
+        "scope":"characterReturnedRigTextureContext",
+        "projectId":project_id,
+        "characterId":character_id,
+        "workflowRevision":revision,
+        "currentStepKey":STEPS[13].0,
+        "slot":"rigged-model",
+        "sourceId":model.sha256,
+        "sourceHash":model.sha256,
+        "sourceKind":if model.sha256 == rig.model.sha256 {"approved-returned-rig"} else {"accepted-workbench-correction"},
+        "source":{"artifactId":model.sha256,"format":"blend","sizeBytes":model.bytes,
+                  "previewSha256":preview.sha256,"byteVerification":"sha256Matched"},
+        "returnedRig":{"artifactId":rig.model.sha256,"auditSha256":rig.proof.sha256},
+        "candidate":pending.map(|c| json!({"artifactId":c.model.sha256,
+            "sourceHash":c.parent,"auditSha256":c.proof.sha256,"previewSha256":c.preview.sha256,
+            "status":"pending-review","byteVerification":"sha256Matched"})),
+        "canReviewInUi":pending.is_some(),
+        "purposes":["textures"],
+        "channels":["base-color","normal"],
+        "readOnly":true,
+        "deformationQualityVerified":false,
+    }))
 }

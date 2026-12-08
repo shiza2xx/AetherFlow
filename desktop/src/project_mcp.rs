@@ -258,6 +258,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "model_workbench_get_context",
+            "Verify the active native character rigged-model BLEND and any pending texture correction. Get the exact artifactId and expectedRevision from guided_workflow_get. Texture repair only. Read only; no Blender run or review decision.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId", "id", "expectedRevision", "artifactId"],
+            ),
+        ),
+        tool(
             "guided_color_view_stage",
             "Store one verified image from production-image-inbox in an empty native color view slot. Read guided_workflow_get for the revision, source digest list, and slot. Does not replace, approve or advance.",
             false,
@@ -797,6 +808,18 @@ impl Scope {
                 required(args, "expectedAuditSha256")?,
             );
         }
+        if name == "model_workbench_get_context" {
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            return crate::production::character_workbench_context(
+                &self.root,
+                &self.id,
+                required(args, "id")?,
+                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
+                required(args, "artifactId")?,
+            );
+        }
         if name == "guided_color_view_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid color view staging arguments.")?;
@@ -1017,6 +1040,16 @@ impl Scope {
                         "bothSlotsEmpty":empty_slots.len() == slots.len(),
                         "emptySlots":empty_slots,
                         "maxInputBytes":crate::production::MESH_PAIR_BYTES,
+                    });
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some(id) = route.character_workbench_source_id()
+                {
+                    out["characterWorkbenchContext"] = json!({
+                        "tool":"model_workbench_get_context","slot":"rigged-model",
+                        "byteVerification":"notChecked",
+                        "arguments":{"projectId":self.id,"id":ch.id,
+                                     "expectedRevision":route.revision,"artifactId":id},
                     });
                 }
                 // Available even after the last stage, where 'next' is null.
