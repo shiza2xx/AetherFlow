@@ -376,17 +376,17 @@ fn active_views(route: &Route) -> R<()> {
     Ok(())
 }
 
-/// A visible saved prompt bound to its exact color slot and project lineage.
+/// A visible saved prompt bound to its exact view slot and project lineage.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct VisibleColorPrompt {
+pub(crate) struct VisibleViewPrompt {
     pub slot: Slot,
     lineage: String,
     pub text: String,
 }
 
 #[derive(Default)]
-pub(crate) struct VisibleColorPrompts {
-    pub current: Vec<VisibleColorPrompt>,
+pub(crate) struct VisibleViewPrompts {
+    pub current: Vec<VisibleViewPrompt>,
     pub stale: Vec<Slot>,
 }
 
@@ -412,30 +412,68 @@ impl ViewPromptScope {
         )
     }
 
-    pub(crate) fn visible(&self) -> R<VisibleColorPrompts> {
+    pub(crate) fn visible(&self) -> R<VisibleViewPrompts> {
         let scope = self.scope()?;
         let route = scope.load()?;
-        if route.completed != 1 {
-            return Err("The Views stage is no longer active.".into());
-        }
-        let mut visible = VisibleColorPrompts::default();
-        if !route
-            .manual_view_prompts
-            .keys()
-            .any(|key| matches!(view_slot(key), Some(Slot::View(.., false))))
-        {
+        active_views(&route)?;
+        let mut visible = VisibleViewPrompts::default();
+        let saved_slots: Vec<_> = route
+            .stage_slots(1)
+            .into_iter()
+            .filter(|slot| {
+                matches!(slot, Slot::View(..))
+                    && route.manual_view_prompts.contains_key(&slot.key())
+            })
+            .collect();
+        let color = saved_slots
+            .iter()
+            .any(|slot| matches!(slot, Slot::View(.., false)));
+        let depth = saved_slots
+            .iter()
+            .any(|slot| matches!(slot, Slot::View(.., true)));
+        if saved_slots.is_empty() {
             return Ok(visible);
         }
-        let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
-        for slot in route.stage_slots(1) {
-            if !matches!(slot, Slot::View(.., false))
-                || !route.manual_view_prompts.contains_key(&slot.key())
-            {
-                continue;
+        let inputs = if color {
+            match load_inputs(&scope, &self.card, &route, &self.source) {
+                Ok(inputs) => Some(inputs),
+                Err(err) if !depth => return Err(err),
+                // Unverified color context must not hide independent depth rows.
+                Err(_) => None,
             }
-            let (recipe, lineage) = recipe(&self.project, &self.card, slot, &inputs)?;
+        } else {
+            None
+        };
+        let style = if depth {
+            depth_style(DEPTH_STYLE).ok()
+        } else {
+            None
+        };
+        for slot in saved_slots {
+            let identity = match slot {
+                Slot::View(.., false) => inputs
+                    .as_ref()
+                    .map(|inputs| recipe(&self.project, &self.card, slot, inputs))
+                    .transpose()?,
+                Slot::View(.., true) => match (style.as_ref(), depth_pair(&scope, &route, slot)) {
+                    (Some(style), Ok(Some(pair))) => Some(depth_recipe(
+                        &self.project,
+                        &self.card,
+                        slot,
+                        &self.source,
+                        &pair,
+                        style,
+                    )?),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((recipe, lineage)) = identity else {
+                visible.stale.push(slot);
+                continue;
+            };
             if let Some(text) = existing(&route, slot, &recipe) {
-                visible.current.push(VisibleColorPrompt {
+                visible.current.push(VisibleViewPrompt {
                     slot,
                     lineage,
                     text: text.into(),
@@ -451,12 +489,31 @@ impl ViewPromptScope {
     }
 
     /// Keep cooperative catalog/route writers out until the UI takes the result.
-    pub(crate) fn checked_copy(&self, expected: &VisibleColorPrompt) -> R<(String, (File, File))> {
+    pub(crate) fn checked_copy(&self, expected: &VisibleViewPrompt) -> R<(String, (File, File))> {
         let scope = self.scope()?;
         let route = scope.load()?;
         let guards = scope.lock_for_commit(&route)?;
-        let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
-        let (recipe, lineage) = recipe(&self.project, &self.card, expected.slot, &inputs)?;
+        active_views(&route)?;
+        let (recipe, lineage) = match expected.slot {
+            Slot::View(.., false) => {
+                let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
+                recipe(&self.project, &self.card, expected.slot, &inputs)?
+            }
+            Slot::View(.., true) => {
+                let style = depth_style(DEPTH_STYLE)?;
+                let pair = depth_pair(&scope, &route, expected.slot)?
+                    .ok_or("The paired color view is missing. Refresh before copying.")?;
+                depth_recipe(
+                    &self.project,
+                    &self.card,
+                    expected.slot,
+                    &self.source,
+                    &pair,
+                    &style,
+                )?
+            }
+            _ => return Err("Choose an exact native view slot.".into()),
+        };
         let text = existing(&route, expected.slot, &recipe)
             .filter(|text| lineage == expected.lineage && *text == expected.text)
             .ok_or("The saved prompt or its references changed. Refresh before copying.")?;
@@ -761,12 +818,12 @@ mod tests {
             .into_iter()
             .find(|p| p.slot == head)
             .unwrap();
-        let wrong_slot = VisibleColorPrompt {
+        let wrong_slot = VisibleViewPrompt {
             slot: body,
             ..hit.clone()
         };
         assert!(context.checked_copy(&wrong_slot).is_err());
-        let wrong_text = VisibleColorPrompt {
+        let wrong_text = VisibleViewPrompt {
             text: format!("{text} altered"),
             ..hit.clone()
         };
@@ -830,6 +887,34 @@ mod tests {
         let success = save_manual_view_prompts(&root, project, request(route.revision)).unwrap();
         assert_eq!(success["saved"], 1);
         let route = Route::open(&dir).unwrap();
+        let live_context = ViewPromptScope {
+            revision: route.revision,
+            ..context.clone()
+        };
+        let visible = live_context.visible().unwrap();
+        let depth_prompt = visible
+            .current
+            .into_iter()
+            .find(|p| p.slot == depth)
+            .unwrap();
+        let wrong_slot = VisibleViewPrompt {
+            slot: view_slot("depth-body-back").unwrap(),
+            ..depth_prompt.clone()
+        };
+        assert!(live_context.checked_copy(&wrong_slot).is_err());
+        assert_eq!(live_context.checked_copy(&depth_prompt).unwrap().0, text);
+
+        let paired_path = route.get(body).unwrap().path(&dir);
+        let clean_pair = fs::read(&paired_path).unwrap();
+        let mut modified = clean_pair.clone();
+        *modified.last_mut().unwrap() ^= 1;
+        fs::write(&paired_path, modified).unwrap();
+        assert!(live_context.checked_copy(&depth_prompt).is_err());
+        let visible = live_context.visible().unwrap();
+        assert!(visible.stale.contains(&depth));
+        assert!(visible.current.iter().all(|p| p.slot != depth));
+        fs::write(&paired_path, clean_pair).unwrap();
+
         let route = route.ingest(&dir, body, &b).unwrap();
         let failed = save_manual_view_prompts(&root, project, request(route.revision)).unwrap();
         assert_eq!(failed["results"][0]["status"], "stale-lineage");
@@ -858,12 +943,13 @@ mod tests {
         assert_eq!(route.completed, 1);
         assert_eq!(route.items[&body.key()].len(), 2);
 
-        // A route may hold both purposes: the previously shipped desktop
-        // reader must still return color rows only, not fail on depth keys.
+        // Both color rows stay current; only the superseded depth row is stale.
         let mut updated_context = context;
         updated_context.revision = route.revision;
         let visible = updated_context.visible().unwrap();
         assert_eq!(visible.current.len(), 2);
+        assert_eq!(visible.stale, vec![depth]);
+        assert!(updated_context.checked_copy(&depth_prompt).is_err());
         assert!(
             visible
                 .current

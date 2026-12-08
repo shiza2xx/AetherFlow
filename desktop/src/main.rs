@@ -1351,7 +1351,7 @@ impl Studio {
         if self.page == Page::Production && page != Page::Production {
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
-            self.production_ui.clear_color_prompts();
+            self.production_ui.clear_view_prompts();
         }
         if self.page == Page::Review && page != Page::Review {
             self.archive_ui = Default::default();

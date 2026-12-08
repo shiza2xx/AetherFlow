@@ -3,8 +3,8 @@ use crate::{
     model_surface::ModelSurface,
     panel,
     production::{
-        self, MeshHistory, Route, Slot, UserMeshZip, ViewPromptScope, VisibleColorPrompt,
-        VisibleColorPrompts,
+        self, MeshHistory, Route, Slot, UserMeshZip, ViewPromptScope, VisibleViewPrompt,
+        VisibleViewPrompts,
     },
     raster, small, title,
 };
@@ -32,16 +32,16 @@ pub struct ProductionUi {
     note: Option<String>,
     pub(crate) zip: Option<Arc<UserMeshZip>>,
     pub(crate) mesh_history: Option<MeshHistory>,
-    color_prompt_job: Arc<()>,
-    color_prompts: Option<(ViewPromptScope, VisibleColorPrompts)>,
-    color_prompt_notice: Option<String>,
+    view_prompt_job: Arc<()>,
+    view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
+    view_prompt_notice: Option<String>,
 }
 
 impl ProductionUi {
-    pub(crate) fn clear_color_prompts(&mut self) {
-        self.color_prompt_job = Arc::new(());
-        self.color_prompts = None;
-        self.color_prompt_notice = None;
+    pub(crate) fn clear_view_prompts(&mut self) {
+        self.view_prompt_job = Arc::new(());
+        self.view_prompts = None;
+        self.view_prompt_notice = None;
     }
 }
 
@@ -134,12 +134,12 @@ impl Studio {
                     ..Default::default()
                 };
             }
-            self.production_ui.clear_color_prompts();
+            self.production_ui.clear_view_prompts();
             match Route::open(&root) {
                 Ok(route) => {
                     self.production_ui.chosen = route.completed;
                     self.production_ui.route = route;
-                    self.load_color_prompts(cx);
+                    self.load_view_prompts(cx);
                 }
                 Err(e) => self.production_ui.note = Some(e),
             }
@@ -147,7 +147,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn active_color_prompt_scope(&self) -> Option<ViewPromptScope> {
+    fn active_view_prompt_scope(&self) -> Option<ViewPromptScope> {
         let ui = &self.production_ui;
         if self.page != Page::Production
             || ui.chosen != 1
@@ -174,12 +174,12 @@ impl Studio {
         })
     }
 
-    fn load_color_prompts(&mut self, cx: &mut Context<Self>) {
-        self.production_ui.clear_color_prompts();
-        let Some(scope) = self.active_color_prompt_scope() else {
+    fn load_view_prompts(&mut self, cx: &mut Context<Self>) {
+        self.production_ui.clear_view_prompts();
+        let Some(scope) = self.active_view_prompt_scope() else {
             return;
         };
-        let epoch = self.production_ui.color_prompt_job.clone();
+        let epoch = self.production_ui.view_prompt_job.clone();
         let work = scope.clone();
         let task = cx
             .background_executor()
@@ -187,14 +187,14 @@ impl Studio {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |studio, cx| {
-                let current = studio.active_color_prompt_scope();
+                let current = studio.active_view_prompt_scope();
                 let ui = &mut studio.production_ui;
-                if !Arc::ptr_eq(&epoch, &ui.color_prompt_job) || current.as_ref() != Some(&scope) {
+                if !Arc::ptr_eq(&epoch, &ui.view_prompt_job) || current.as_ref() != Some(&scope) {
                     return;
                 }
                 match result {
-                    Ok(prompts) => ui.color_prompts = Some((scope, prompts)),
-                    Err(err) => ui.color_prompt_notice = Some(err),
+                    Ok(prompts) => ui.view_prompts = Some((scope, prompts)),
+                    Err(err) => ui.view_prompt_notice = Some(err),
                 }
                 cx.notify();
             });
@@ -202,25 +202,25 @@ impl Studio {
         .detach();
     }
 
-    fn copy_color_prompt(
+    fn copy_view_prompt(
         &mut self,
         scope: ViewPromptScope,
-        expected: VisibleColorPrompt,
+        expected: VisibleViewPrompt,
         cx: &mut Context<Self>,
     ) {
-        let current = self.active_color_prompt_scope();
+        let current = self.active_view_prompt_scope();
         let ui = &mut self.production_ui;
         if current.as_ref() != Some(&scope)
             || !ui
-                .color_prompts
+                .view_prompts
                 .as_ref()
                 .is_some_and(|(pin, prompts)| pin == &scope && prompts.current.contains(&expected))
         {
             return;
         }
-        ui.color_prompt_notice = None;
-        ui.color_prompt_job = Arc::new(());
-        let epoch = ui.color_prompt_job.clone();
+        ui.view_prompt_notice = None;
+        ui.view_prompt_job = Arc::new(());
+        let epoch = ui.view_prompt_job.clone();
         let (work, target) = (scope.clone(), expected.clone());
         let task = cx
             .background_executor()
@@ -228,11 +228,11 @@ impl Studio {
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |studio, cx| {
-                let current = studio.active_color_prompt_scope();
+                let current = studio.active_view_prompt_scope();
                 let ui = &mut studio.production_ui;
-                if !Arc::ptr_eq(&epoch, &ui.color_prompt_job)
+                if !Arc::ptr_eq(&epoch, &ui.view_prompt_job)
                     || current.as_ref() != Some(&scope)
-                    || !ui.color_prompts.as_ref().is_some_and(|(pin, prompts)| {
+                    || !ui.view_prompts.as_ref().is_some_and(|(pin, prompts)| {
                         pin == &scope && prompts.current.contains(&expected)
                     })
                 {
@@ -241,12 +241,12 @@ impl Studio {
                 match result {
                     Ok((text, _guards)) => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        ui.color_prompt_notice =
+                        ui.view_prompt_notice =
                             Some(format!("Copied prompt for {}.", expected.slot.key()));
                     }
                     Err(err) => {
-                        ui.color_prompts = None;
-                        ui.color_prompt_notice = Some(format!("Prompt not copied. {err}"));
+                        ui.view_prompts = None;
+                        ui.view_prompt_notice = Some(format!("Prompt not copied. {err}"));
                     }
                 }
                 cx.notify();
@@ -288,7 +288,7 @@ impl Studio {
         };
         self.entry = None;
         self.production_ui.confirm = false;
-        self.production_ui.clear_color_prompts();
+        self.production_ui.clear_view_prompts();
         self.status = Some("Working on the selected production files…".into());
         self.import_busy = true;
         cx.notify();
@@ -579,7 +579,7 @@ impl Studio {
                     }
                     Err(e) => s.production_ui.note = Some(e),
                 }
-                s.load_color_prompts(cx);
+                s.load_view_prompts(cx);
                 cx.notify();
             });
         })
@@ -762,7 +762,7 @@ impl Studio {
         }
         self.production_ui.review = None;
         self.production_ui.chosen = phase;
-        self.load_color_prompts(cx);
+        self.load_view_prompts(cx);
         self.production_ui.assembly_view = None;
         self.production_ui.rig_view = false;
         self.production_ui.texture_view = None;
@@ -952,9 +952,9 @@ impl Studio {
                 }
             }
             let view_prompts = (active && phase == 1)
-                .then(|| self.active_color_prompt_scope())
+                .then(|| self.active_view_prompt_scope())
                 .flatten()
-                .and_then(|current| ui.color_prompts.as_ref().filter(|(pin, _)| pin == &current));
+                .and_then(|current| ui.view_prompts.as_ref().filter(|(pin, _)| pin == &current));
             if active && phase == 1 {
                 stage_view = stage_view.child(
                     div()
@@ -968,13 +968,13 @@ impl Studio {
                             false,
                             cx,
                             |s, cx| {
-                                if s.active_color_prompt_scope().is_some() {
+                                if s.active_view_prompt_scope().is_some() {
                                     s.refresh_production(cx);
                                 }
                             },
                         ))
                         .children(
-                            ui.color_prompt_notice
+                            ui.view_prompt_notice
                                 .as_ref()
                                 .map(|notice| small(notice.clone())),
                         ),
@@ -1131,7 +1131,7 @@ impl Studio {
                                             {
                                                 let prompt = prompt.clone();
                                                 move |s, cx| {
-                                                    s.copy_color_prompt(
+                                                    s.copy_view_prompt(
                                                         scope.clone(),
                                                         prompt.clone(),
                                                         cx,
