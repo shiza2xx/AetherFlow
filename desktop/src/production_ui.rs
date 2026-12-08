@@ -4,7 +4,7 @@ use crate::{
     notebook_ui::Editor,
     panel,
     production::{
-        self, ColorReferenceFiles, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit,
+        self, LocalReferenceFiles, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit,
         ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
@@ -39,7 +39,7 @@ pub struct ProductionUi {
     view_prompt_notice: Option<String>,
     view_prompt_draft: Option<ViewPromptDraft>,
     reference_job: Arc<()>,
-    color_references: Option<(ViewPromptScope, Slot, ColorReferenceFiles)>,
+    local_references: Option<(ViewPromptScope, Slot, LocalReferenceFiles)>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +50,7 @@ enum DepthReferenceAction {
 }
 
 #[derive(Clone, Copy)]
-enum ColorReferenceAction {
+enum LocalReferenceAction {
     Show,
     Hide,
     OpenFolder,
@@ -82,7 +82,7 @@ impl ProductionUi {
         self.view_prompt_notice = None;
         self.view_prompt_draft = None;
         self.reference_job = Arc::new(());
-        self.color_references = None;
+        self.local_references = None;
     }
 }
 
@@ -404,10 +404,92 @@ impl Studio {
         .detach();
     }
 
-    fn use_color_references(
+    fn local_reference_toggle(
+        &self,
+        slot: Slot,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let scope = self.active_view_prompt_scope()?;
+        let ui = &self.production_ui;
+        if ui.view_prompt_draft.is_some() {
+            return None;
+        }
+        let shown = ui
+            .local_references
+            .as_ref()
+            .is_some_and(|(pin, shown, _)| pin == &scope && *shown == slot);
+        Some(
+            button(
+                SharedString::from(format!("local-ref-show-{}", slot.key())),
+                if shown {
+                    "Hide references"
+                } else {
+                    "Reference files"
+                },
+                false,
+                cx,
+                move |s, cx| {
+                    s.use_local_references(
+                        slot,
+                        if shown {
+                            LocalReferenceAction::Hide
+                        } else {
+                            LocalReferenceAction::Show
+                        },
+                        cx,
+                    )
+                },
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn local_reference_panel(&self, slot: Slot, cx: &mut Context<Self>) -> Option<Div> {
+        let scope = self.active_view_prompt_scope()?;
+        let ui = &self.production_ui;
+        let (pin, shown, files) = ui.local_references.as_ref()?;
+        if ui.view_prompt_draft.is_some() || pin != &scope || *shown != slot {
+            return None;
+        }
+        let mut references = panel().p_2().gap_1().flex_shrink_0().child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(small(format!("Exact reference images · {}", slot.key())))
+                .child(button(
+                    "local-ref-open",
+                    "Open reference folder",
+                    false,
+                    cx,
+                    move |s, cx| s.use_local_references(slot, LocalReferenceAction::OpenFolder, cx),
+                )),
+        );
+        for (index, (label, _)) in files.files.iter().enumerate() {
+            references = references.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(small(label.clone())))
+                    .child(button(
+                        SharedString::from(format!("local-ref-copy-{index}")),
+                        "Copy file path",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.use_local_references(slot, LocalReferenceAction::CopyFile(index), cx)
+                        },
+                    )),
+            );
+        }
+        Some(references)
+    }
+
+    fn use_local_references(
         &mut self,
         slot: Slot,
-        action: ColorReferenceAction,
+        action: LocalReferenceAction,
         cx: &mut Context<Self>,
     ) {
         let Some(scope) = self.active_view_prompt_scope() else {
@@ -417,19 +499,19 @@ impl Studio {
         if ui.view_prompt_draft.is_some() {
             return;
         }
-        if matches!(action, ColorReferenceAction::Hide) {
-            ui.color_references = None;
+        if matches!(action, LocalReferenceAction::Hide) {
+            ui.local_references = None;
             ui.reference_job = Arc::new(());
             cx.notify();
             return;
         }
         let expected = match action {
-            ColorReferenceAction::Show => {
-                ui.color_references = None;
+            LocalReferenceAction::Show => {
+                ui.local_references = None;
                 None
             }
             _ => {
-                let Some((pin, shown, files)) = &ui.color_references else {
+                let Some((pin, shown, files)) = &ui.local_references else {
                     return;
                 };
                 if pin != &scope || *shown != slot {
@@ -443,7 +525,14 @@ impl Studio {
         let epoch = ui.reference_job.clone();
         let task = cx.background_executor().spawn({
             let work = scope.clone();
-            async move { work.prepare_color_reference_files(slot, expected.as_deref()) }
+            async move {
+                match slot {
+                    Slot::Texture(..) => {
+                        work.prepare_texture_reference_files(slot, expected.as_deref())
+                    }
+                    _ => work.prepare_color_reference_files(slot, expected.as_deref()),
+                }
+            }
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -458,16 +547,16 @@ impl Studio {
                 }
                 ui.view_prompt_notice = match result {
                     Ok((files, _guards)) => match action {
-                        ColorReferenceAction::Hide => None,
-                        ColorReferenceAction::Show => {
-                            ui.color_references = Some((scope, slot, files));
+                        LocalReferenceAction::Hide => None,
+                        LocalReferenceAction::Show => {
+                            ui.local_references = Some((scope, slot, files));
                             None
                         }
-                        ColorReferenceAction::OpenFolder => {
+                        LocalReferenceAction::OpenFolder => {
                             cx.open_with_system(&files.directory);
                             Some(format!("Opened reference folder for {}.", slot.key()))
                         }
-                        ColorReferenceAction::CopyFile(index) => {
+                        LocalReferenceAction::CopyFile(index) => {
                             let text = files.files.get(index).and_then(|(_, path)| path.to_str());
                             Some(if let Some(text) = text {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
@@ -478,7 +567,7 @@ impl Studio {
                         }
                     },
                     Err(err) => {
-                        ui.color_references = None;
+                        ui.local_references = None;
                         Some(format!("References not prepared. {err}"))
                     }
                 };
@@ -1455,37 +1544,8 @@ impl Studio {
                         move |studio, cx| studio.open_view_prompt_editor(slot, cx),
                     ));
                 }
-                if active
-                    && phase == 1
-                    && matches!(slot, Slot::View(.., false))
-                    && ui.view_prompt_draft.is_none()
-                    && let Some(scope) = self.active_view_prompt_scope()
-                {
-                    let shown = ui
-                        .color_references
-                        .as_ref()
-                        .is_some_and(|(pin, shown, _)| pin == &scope && *shown == slot);
-                    row = row.child(button(
-                        SharedString::from(format!("color-ref-show-{}", slot.key())),
-                        if shown {
-                            "Hide references"
-                        } else {
-                            "Reference files"
-                        },
-                        false,
-                        cx,
-                        move |s, cx| {
-                            s.use_color_references(
-                                slot,
-                                if shown {
-                                    ColorReferenceAction::Hide
-                                } else {
-                                    ColorReferenceAction::Show
-                                },
-                                cx,
-                            )
-                        },
-                    ));
+                if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
+                    row = row.children(self.local_reference_toggle(slot, cx));
                 }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
@@ -1511,60 +1571,8 @@ impl Studio {
                 } else {
                     stage_view = stage_view.child(row);
                 }
-                if active
-                    && phase == 1
-                    && ui.view_prompt_draft.is_none()
-                    && matches!(slot, Slot::View(.., false))
-                    && let Some(scope) = self.active_view_prompt_scope()
-                {
-                    if let Some((pin, shown, files)) = &ui.color_references
-                        && pin == &scope
-                        && *shown == slot
-                    {
-                        let mut references = panel().p_2().gap_1().flex_shrink_0().child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .child(small(format!("Exact reference images · {}", slot.key())))
-                                .child(button(
-                                    "color-ref-open",
-                                    "Open reference folder",
-                                    false,
-                                    cx,
-                                    move |s, cx| {
-                                        s.use_color_references(
-                                            slot,
-                                            ColorReferenceAction::OpenFolder,
-                                            cx,
-                                        )
-                                    },
-                                )),
-                        );
-                        for (index, (label, _)) in files.files.iter().enumerate() {
-                            references = references.child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(small(label.clone())))
-                                    .child(button(
-                                        SharedString::from(format!("color-ref-copy-{index}")),
-                                        "Copy file path",
-                                        false,
-                                        cx,
-                                        move |s, cx| {
-                                            s.use_color_references(
-                                                slot,
-                                                ColorReferenceAction::CopyFile(index),
-                                                cx,
-                                            )
-                                        },
-                                    )),
-                            );
-                        }
-                        stage_view = stage_view.child(references);
-                    }
+                if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
+                    stage_view = stage_view.children(self.local_reference_panel(slot, cx));
                 }
                 if active
                     && phase == 1
@@ -2286,13 +2294,21 @@ impl Studio {
                 );
             }
             if active_scope.is_some() && ui.view_prompt_draft.is_none() {
-                row = row.child(div().flex().child(button(
-                    SharedString::from(format!("edit-texture-prompt-{}", slot.key())),
-                    "Edit prompt",
-                    false,
-                    cx,
-                    move |s, cx| s.open_view_prompt_editor(slot, cx),
-                )));
+                row = row.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(button(
+                            SharedString::from(format!("edit-texture-prompt-{}", slot.key())),
+                            "Edit prompt",
+                            false,
+                            cx,
+                            move |s, cx| s.open_view_prompt_editor(slot, cx),
+                        ))
+                        .children(self.local_reference_toggle(slot, cx)),
+                );
+                row = row.children(self.local_reference_panel(slot, cx));
             }
             row = row.children(self.manual_prompt_panel(slot, prompts, cx));
             view = view.child(row);

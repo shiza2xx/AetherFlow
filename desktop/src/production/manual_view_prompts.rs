@@ -447,9 +447,9 @@ pub(crate) struct DepthReferenceFiles {
     pub style: PathBuf,
 }
 
-/// Ordered local references for the exact color recipe, never serialized.
+/// Ordered local references for the exact image recipe, never serialized.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ColorReferenceFiles {
+pub(crate) struct LocalReferenceFiles {
     pub directory: PathBuf,
     pub files: Vec<(String, PathBuf)>,
     pub lineage: String,
@@ -459,6 +459,35 @@ struct ReferenceAttachment<'a> {
     name: String,
     reference: &'a PromptReference,
     embedded: Option<&'a [u8]>,
+}
+
+fn local_attachments<'a>(
+    references: impl Iterator<Item = &'a PromptReference>,
+) -> R<Vec<ReferenceAttachment<'a>>> {
+    references
+        .enumerate()
+        .map(|(index, reference)| {
+            let extension = match reference.mime {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => return Err("Unsupported manual image reference format.".into()),
+            };
+            let role = reference
+                .slot_id
+                .as_deref()
+                .unwrap_or("original-source-art");
+            Ok(ReferenceAttachment {
+                name: format!(
+                    "{:02}-{role}-{}.{extension}",
+                    index + 1,
+                    &reference.sha256[..16]
+                ),
+                reference,
+                embedded: None,
+            })
+        })
+        .collect()
 }
 
 fn prepare_reference_folder(
@@ -819,7 +848,7 @@ impl ViewPromptScope {
         &self,
         slot: Slot,
         expected_lineage: Option<&str>,
-    ) -> R<(ColorReferenceFiles, (File, File))> {
+    ) -> R<(LocalReferenceFiles, (File, File))> {
         let Slot::View(part, _, false) = slot else {
             return Err("Choose an exact native color view slot.".into());
         };
@@ -836,30 +865,7 @@ impl ViewPromptScope {
         }
         let anchor = inputs.anchor_for(part, &slot.key());
         let references = inputs.originals.iter().chain(anchor);
-        let attachments = references
-            .enumerate()
-            .map(|(index, reference)| {
-                let extension = match reference.mime {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/webp" => "webp",
-                    _ => return Err("Unsupported manual image reference format.".into()),
-                };
-                let role = reference
-                    .slot_id
-                    .as_deref()
-                    .unwrap_or("original-source-art");
-                Ok(ReferenceAttachment {
-                    name: format!(
-                        "{:02}-{role}-{}.{extension}",
-                        index + 1,
-                        &reference.sha256[..16]
-                    ),
-                    reference,
-                    embedded: None,
-                })
-            })
-            .collect::<R<Vec<_>>>()?;
+        let attachments = local_attachments(references)?;
         let directory = prepare_reference_folder(&scope, slot, &lineage, &attachments, || {
             if scope.load()? != route {
                 return Err(
@@ -889,7 +895,65 @@ impl ViewPromptScope {
             })
             .collect();
         Ok((
-            ColorReferenceFiles {
+            LocalReferenceFiles {
+                directory,
+                files,
+                lineage,
+            },
+            guards,
+        ))
+    }
+
+    pub(crate) fn prepare_texture_reference_files(
+        &self,
+        slot: Slot,
+        expected_lineage: Option<&str>,
+    ) -> R<(LocalReferenceFiles, (File, File))> {
+        let group = self
+            .texture_group
+            .as_deref()
+            .ok_or("Choose an exact texture group.")?;
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let guards = scope.lock_for_commit(&route)?;
+        if !matches!(slot, Slot::Texture(..)) || !route.stage_slots(8).contains(&slot) {
+            return Err("Choose an exact native texture reference slot.".into());
+        }
+        let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group)?;
+        let (_, lineage) = inputs.recipe(&self.project, &self.card, slot)?;
+        if expected_lineage.is_some_and(|expected| expected != lineage) {
+            return Err("The exact reference set changed. Reopen the reference list.".into());
+        }
+        let attachments = local_attachments(inputs.references.iter())?;
+        let directory = prepare_reference_folder(&scope, slot, &lineage, &attachments, || {
+            if scope.load()? != route {
+                return Err(
+                    "The production revision changed during reference verification.".into(),
+                );
+            }
+            let current = texture_inputs(&scope, &self.card, &route, &self.source, group)?;
+            if current != inputs {
+                return Err("The exact texture references changed during verification.".into());
+            }
+            Ok(())
+        })?;
+        let files = attachments
+            .iter()
+            .map(|attachment| {
+                let reference = attachment.reference;
+                let label = match (reference.role, reference.slot_id.as_deref()) {
+                    ("mesh-projection-guide", Some(id)) => format!("Mesh guide · {id}"),
+                    ("accepted-color-reference", Some(id)) => format!("Accepted color · {id}"),
+                    _ => reference
+                        .local_name
+                        .clone()
+                        .unwrap_or_else(|| attachment.name.clone()),
+                };
+                (label, directory.join(&attachment.name))
+            })
+            .collect();
+        Ok((
+            LocalReferenceFiles {
                 directory,
                 files,
                 lineage,
@@ -1003,6 +1067,7 @@ impl ViewPromptScope {
     }
 }
 
+#[derive(Eq, PartialEq)]
 struct TexturePromptInputs {
     index: u8,
     group_id: String,

@@ -43,7 +43,7 @@ pub(crate) use mesh_history::{
 };
 mod manual_view_prompts;
 pub(crate) use manual_view_prompts::{
-    ColorReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
+    LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
     VisibleViewPrompts, manual_view_prompt_context, save_manual_view_prompts,
 };
 mod mesh_obj;

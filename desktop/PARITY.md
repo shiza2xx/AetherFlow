@@ -854,8 +854,13 @@ The native group tabs show saved prompts only for the selected group's exact
 front/back rows. **Edit prompt** starts a blank draft or edits the current
 saved text; **Copy prompt** revalidates the current files before writing the
 clipboard. Save or cancel a draft before switching groups, navigating,
-refreshing, or importing. No provider or attachment handoff for texture slots
-is included yet.
+refreshing, or importing. **Reference files** on the exact front/back row
+lists the original art, both projection PNGs for the selected group, and
+the four accepted color views for its source part, in that order. FBX and
+partition manifests are verified for lineage but are not attachments.
+**Copy file path** and **Open reference folder** recheck the pinned set;
+changed inputs or altered local copies cannot release a stale path. Local
+copies never overwrite an existing folder. No provider is started.
 
 | Electron tool | Rust status |
 |---|---|
