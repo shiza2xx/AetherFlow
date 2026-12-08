@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Save restored rig materials before running the separate independent audit; neither action replaces the manual approval.
+
 - Store a returned binary FBX without launching Blender; restoration and rig verification run separately on the exact saved return.
 
 - Save the local manual-rig package separately from continuing to FBX import; copying the same package does not add another handoff revision.

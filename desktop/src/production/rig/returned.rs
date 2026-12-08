@@ -14,12 +14,24 @@ pub(super) struct ReturnedState {
     submissions: Vec<RigSubmission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submitted: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restorations: Vec<RigRestoration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored: Option<usize>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RigSubmission {
     fbx: Artifact,
     handoff: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RigRestoration {
+    pub model: Artifact,
+    pub proof: Artifact,
+    submission: usize,
+    from_revision: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +91,9 @@ pub(crate) fn verify_saved_return(
         || audit["hashes"]
             != json!({"return":returned.input.sha256,
              "baseline":source.baseline.sha256,"restored":returned.model.sha256})
+        || route
+            .rig_restoration()
+            .is_some_and(|r| audit["restorationProofSha256"] != r.proof.sha256)
         || audit["previewHash"] != returned.preview.sha256
         || audit["bones"] != returned.bones
         || audit["vertices"] != returned.weighted_vertices
@@ -95,16 +110,24 @@ pub(crate) fn verify_saved_return(
     }
     let fbx_stamp = scope.verify(&returned.input, io::sink(), "returned rig FBX")?;
     let model_stamp = scope.verify(&returned.model, io::sink(), "restored rig BLEND")?;
-    scope.recheck(
-        &ref_ids,
-        &route,
-        &[
-            (receipt, receipt_stamp),
-            (&returned.proof, audit_stamp),
-            (&returned.input, fbx_stamp),
-            (&returned.model, model_stamp),
-        ],
-    )?;
+    let mut stamps = vec![
+        (receipt, receipt_stamp),
+        (&returned.proof, audit_stamp),
+        (&returned.input, fbx_stamp),
+        (&returned.model, model_stamp),
+    ];
+    if let Some(saved) = route.rig_restoration() {
+        let stamp = scope.verify(&saved.proof, io::sink(), "material mapping proof")?;
+        route.read_restoration(
+            &scope.root.join(&scope.folder),
+            saved,
+            source,
+            &returned.input,
+            receipt,
+        )?;
+        stamps.push((&saved.proof, stamp));
+    }
+    scope.recheck(&ref_ids, &route, &stamps)?;
     Ok(json!({
         "scope":"savedLocalReturnedRig","projectId":project_id,"characterId":character_id,
         "revision":route.revision,"reviewApproved":route.completed > 12,
@@ -131,7 +154,7 @@ pub(crate) fn file_rig_return(
     scope.load()?.capture_rig_return(&scope.folder, upload)
 }
 
-pub(crate) fn process_rig_return(
+pub(crate) fn restore_rig_return(
     root: &Path,
     project: &str,
     card: &str,
@@ -142,7 +165,21 @@ pub(crate) fn process_rig_return(
     let scope = staged_return::Scope::new(root, project, project, card, revision, references)?;
     scope
         .load()?
-        .verify_staged_rig_with_scope(&scope.folder, expected_sha, Some(&scope))
+        .restore_staged_rig(&scope.folder, expected_sha, Some(&scope))
+}
+
+pub(crate) fn audit_rig_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    revision: u64,
+    references: &[String],
+    expected_proof: &str,
+) -> R<Route> {
+    let scope = staged_return::Scope::new(root, project, project, card, revision, references)?;
+    scope
+        .load()?
+        .audit_restored_rig(&scope.folder, expected_proof, Some(&scope))
 }
 
 fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
@@ -214,6 +251,55 @@ fn bounded_integer(value: &Value, key: &str, max: usize, nonzero: bool) -> R<usi
     Ok(n)
 }
 
+// Python emits 1e-05; the JSON fast parser can differ by a floating-point
+// rounding bit from the decimal literal. This is not a geometric allowance.
+fn matches_fixed_tolerance(value: &Value, expected: f64) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|actual| (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs())
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_tolerance_accepts_equivalent_python_scientific_notation_only() {
+    let same: Value = serde_json::from_str("1e-05").unwrap();
+    let larger: Value = serde_json::from_str("1.00001e-05").unwrap();
+    assert!(matches_fixed_tolerance(&same, 0.00001));
+    assert!(!matches_fixed_tolerance(&larger, 0.00001));
+}
+
+fn validate_restoration_mapping(swap: &Value, source: &RigSource, input: &Artifact) -> R<()> {
+    if swap["baselineHash"] != source.baseline.sha256
+        || swap["schemaVersion"] != 1
+        || swap["ok"] != true
+        || swap["mode"] != "restore-rig-materials"
+        || swap["autoexec"] != "disabled"
+        || swap["inputHashes"] != json!([input.sha256])
+        || swap["sourceHashes"] != json!({"rigged":input.sha256})
+        || !swap["blenderVersion"]
+            .as_str()
+            .and_then(|v| v.split_whitespace().next())
+            .is_some_and(ok_version)
+        || swap["geometryCorrespondenceProven"] != true
+        || swap["mappedFaceCount"] != source.triangles
+        || swap["rigWeightsActionsPreserved"] != true
+        || swap["baselineCornerNormalsRestored"] != true
+        || !matches_fixed_tolerance(&swap["tolerance"], 0.00001)
+        || swap["rigCoreBeforeHash"] != swap["rigCoreAfterHash"]
+        || !swap["rigCoreBeforeHash"].as_str().is_some_and(valid_digest)
+        || !swap["maxPositionError"]
+            .as_f64()
+            .is_some_and(|v| (0.0..=0.00001).contains(&v))
+        || swap["globalAlignment"]["rotationGuessed"] != false
+        || swap["restoredSurfaceHashes"].as_object().is_none_or(|m| {
+            m.is_empty() || m.values().any(|v| !v.as_str().is_some_and(valid_digest))
+        })
+    {
+        return Err("The returned geometry, surface map, or rig-preservation report did not match the frozen baseline.".into());
+    }
+    Ok(())
+}
+
 impl Route {
     pub fn returned_rig(&self) -> Option<&ReturnedRig> {
         self.rig
@@ -228,6 +314,10 @@ impl Route {
     pub(crate) fn staged_rig_fbx(&self) -> Option<&Artifact> {
         self.rig_submission().map(|r| &r.fbx)
     }
+    pub(crate) fn rig_restoration(&self) -> Option<&RigRestoration> {
+        let r = &self.rig.returned;
+        r.restored.and_then(|i| r.restorations.get(i))
+    }
     pub(super) fn returned_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.rig
             .returned
@@ -235,17 +325,28 @@ impl Route {
             .iter()
             .flat_map(ReturnedRig::artifacts)
             .chain(self.rig.returned.submissions.iter().map(|s| &s.fbx))
+            .chain(
+                self.rig
+                    .returned
+                    .restorations
+                    .iter()
+                    .flat_map(|r| [&r.model, &r.proof]),
+            )
     }
     pub(super) fn reopen_returned(&mut self, phase: usize) {
         if phase <= 12 {
             self.rig.returned.current = None;
             self.rig.returned.submitted = None;
+            self.rig.returned.restored = None;
         }
     }
     pub(super) fn validate_returned(&self) -> R<()> {
         let r = &self.rig.returned;
         if r.versions.len() > MAX_RIG_REVISIONS
             || r.submissions.len() > MAX_RIG_REVISIONS
+            || r.restorations.len() > MAX_RIG_REVISIONS
+            || r.restored.is_some() && self.rig_restoration().is_none()
+            || self.completed < 12 && r.restored.is_some()
             || r.submitted.is_some() && self.rig_submission().is_none()
             || self.completed < 12 && r.submitted.is_some()
             || r.current.is_some() && self.returned_rig().is_none()
@@ -275,6 +376,23 @@ impl Route {
             return Err(
                 "Saved rig FBX does not match the active handoff or checked candidate.".into(),
             );
+        }
+        for saved in &r.restorations {
+            if r.submissions.get(saved.submission).is_none()
+                || saved.from_revision >= self.revision
+                || !artifact_shape(&saved.model, "blend")
+                || !artifact_shape(&saved.proof, "json")
+            {
+                return Err("Malformed saved material restoration.".into());
+            }
+        }
+        if let Some(saved) = self.rig_restoration()
+            && (Some(saved.submission) != r.submitted
+                || self
+                    .returned_rig()
+                    .is_some_and(|rig| rig.model != saved.model))
+        {
+            return Err("Material restoration no longer belongs to the active rig return.".into());
         }
         for item in &r.versions {
             let handoff = self
@@ -352,6 +470,7 @@ impl Route {
         let mut next = self.clone();
         let r = &mut next.rig.returned;
         r.current = None;
+        r.restored = None;
         r.submitted = Some(r.submissions.len());
         r.submissions.push(RigSubmission {
             fbx: captured,
@@ -362,19 +481,32 @@ impl Route {
     }
 
     fn copy_saved_return(dir: &Path, a: &Artifact, sink: impl Write) -> R<()> {
+        Self::copy_checked_member(dir, a, sink, "Saved returned FBX")
+    }
+    fn copy_checked_member(dir: &Path, a: &Artifact, sink: impl Write, label: &str) -> R<()> {
         let path = a.path(dir);
         let file = crate::projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
         if crate::projects::stream(file, sink, a.bytes)?.1 != a.sha256 {
-            return Err("Saved returned FBX failed its SHA-256 check.".into());
+            return Err(format!("{label} failed its SHA-256 check."));
         }
         Ok(())
     }
 
     #[cfg(test)]
     pub(crate) fn verify_staged_rig(&self, dir: &Path, expected_sha: &str) -> R<Self> {
-        self.verify_staged_rig_with_scope(dir, expected_sha, None)
+        let restored = self.restore_staged_rig(dir, expected_sha, None)?;
+        if restored.returned_rig().is_some() {
+            return Ok(restored);
+        }
+        let proof = restored
+            .rig_restoration()
+            .ok_or("Missing material restoration.")?
+            .proof
+            .sha256
+            .clone();
+        restored.audit_restored_rig(dir, &proof, None)
     }
-    fn verify_staged_rig_with_scope(
+    fn restore_staged_rig(
         &self,
         dir: &Path,
         expected_sha: &str,
@@ -399,7 +531,14 @@ impl Route {
             self.verify_returned(dir)?;
             return Ok(self.clone());
         }
-        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS {
+        if let Some(saved) = self.rig_restoration() {
+            self.read_restoration(dir, saved, source, input, handoff)?;
+            Self::copy_checked_member(dir, &saved.model, io::sink(), "Restored rig BLEND")?;
+            return Ok(self.clone());
+        }
+        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS
+            || self.rig.returned.restorations.len() >= MAX_RIG_REVISIONS
+        {
             return Err("Rig return history is full.".into());
         }
         let tmp = tempfile::Builder::new()
@@ -428,24 +567,7 @@ impl Route {
             "restore-rig-materials",
             &[("rigged", input.sha256.clone())],
         )?;
-        if swap["baselineHash"] != source.baseline.sha256
-            || swap["geometryCorrespondenceProven"] != true
-            || swap["mappedFaceCount"] != source.triangles
-            || swap["rigWeightsActionsPreserved"] != true
-            || swap["baselineCornerNormalsRestored"] != true
-            || swap["tolerance"] != json!(0.00001)
-            || swap["rigCoreBeforeHash"] != swap["rigCoreAfterHash"]
-            || !swap["rigCoreBeforeHash"].as_str().is_some_and(valid_digest)
-            || !swap["maxPositionError"]
-                .as_f64()
-                .is_some_and(|v| (0.0..=0.00001).contains(&v))
-            || swap["globalAlignment"]["rotationGuessed"] != false
-            || swap["restoredSurfaceHashes"].as_object().is_none_or(|m| {
-                m.is_empty() || m.values().any(|v| !v.as_str().is_some_and(valid_digest))
-            })
-        {
-            return Err("The returned geometry, surface map, or rig-preservation report did not match the frozen baseline.".into());
-        }
+        validate_restoration_mapping(&swap, source, input)?;
         let files = rows(&swap, "outputs")?;
         if files.len() != 1 || files[0]["role"] != "restored-rig-model" {
             return Err("No verified restored rig BLEND.".into());
@@ -457,9 +579,135 @@ impl Route {
         {
             return Err("Unsafe or oversized restored rig output.".into());
         }
+        let _catalog = scope
+            .map(|s| crate::projects::lease(s.root, ".characters.lock"))
+            .transpose()?;
+        if let Some(scope) = scope
+            && scope.load()? != *self
+        {
+            return Err("The production scope changed during material restoration.".into());
+        }
+        let _lock = self.guard(dir)?;
+        self.verify_manual_rig_continue(dir)?;
+        Self::copy_saved_return(dir, input, io::sink())?;
+        let (_, hash) = crate::projects::stream(marked(&raw)?, io::sink(), input.bytes)?;
+        if hash != input.sha256 {
+            return Err("Working FBX changed during material restoration.".into());
+        }
+        let model = store_output(dir, &work, &files[0], "blend")?;
+        let submission = self
+            .rig
+            .returned
+            .submitted
+            .ok_or("Missing raw FBX revision.")?;
+        let mut proof = swap;
+        proof.as_object_mut().unwrap().remove("outputs");
+        proof["restorationBinding"] = json!({
+            "submission":submission, "fromRevision":self.revision, "rawFbxSha256":input.sha256,
+            "modelSha256":model.sha256,"handoffSha256":handoff.sha256,"rigSourceSha256":source.mesh.sha256,
+            "fitSha256":source.fit,"fitReportSha256":source.fit_report,"partitionSha256":source.partition,
+            "geometryBaselineSha256":source.geometry.sha256,"surfaceBaselineSha256":source.surface.sha256,
+        });
+        let proof = store_json(dir, "rig-material-mapping.json", &proof)?;
+        let mut next = self.clone();
+        let r = &mut next.rig.returned;
+        r.restored = Some(r.restorations.len());
+        r.restorations.push(RigRestoration {
+            model,
+            proof,
+            submission,
+            from_revision: self.revision,
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+
+    fn read_restoration(
+        &self,
+        dir: &Path,
+        saved: &RigRestoration,
+        source: &RigSource,
+        input: &Artifact,
+        handoff: &Artifact,
+    ) -> R<Value> {
+        if saved.proof.bytes > MAX_REPORT {
+            return Err("Material mapping proof is too large.".into());
+        }
+        let mut bytes = Vec::new();
+        Self::copy_checked_member(dir, &saved.proof, &mut bytes, "Material mapping proof")?;
+        let swap: Value = serde_json::from_slice(&bytes).map_err(err)?;
+        let binding = json!({
+            "submission":saved.submission, "fromRevision":saved.from_revision,"rawFbxSha256":input.sha256,
+            "modelSha256":saved.model.sha256,"handoffSha256":handoff.sha256,"rigSourceSha256":source.mesh.sha256,
+            "fitSha256":source.fit,"fitReportSha256":source.fit_report,"partitionSha256":source.partition,
+            "geometryBaselineSha256":source.geometry.sha256,"surfaceBaselineSha256":source.surface.sha256,
+        });
+        if swap["restorationBinding"] != binding {
+            return Err(
+                "Material mapping proof does not bind this exact saved restoration.".into(),
+            );
+        }
+        validate_restoration_mapping(&swap, source, input)?;
+        Ok(swap)
+    }
+
+    fn audit_restored_rig(
+        &self,
+        dir: &Path,
+        expected_proof: &str,
+        scope: Option<&staged_return::Scope>,
+    ) -> R<Self> {
+        if self.completed != 12 {
+            return Err("Open the active returned rig stage to run its audit.".into());
+        }
+        let saved = self
+            .rig_restoration()
+            .filter(|r| r.proof.sha256 == expected_proof)
+            .ok_or("Restore materials on the current FBX before auditing this version.")?;
+        let input = self
+            .staged_rig_fbx()
+            .ok_or("Missing the exact FBX revision.")?;
+        let source = self
+            .rig_source()
+            .ok_or("Missing the approved rig-source baseline.")?;
+        let handoff = self
+            .rig_handoff_receipt()
+            .ok_or("Missing manual rig handoff receipt.")?;
+        let preflight = self.guard(dir)?;
+        self.verify_manual_rig_continue(dir)?;
+        let swap = self.read_restoration(dir, saved, source, input, handoff)?;
+        if self.returned_rig().is_some() {
+            self.verify_returned(dir)?;
+            return Ok(self.clone());
+        }
+        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS {
+            return Err("Rig return history is full.".into());
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix("aetherflow-rig-audit-")
+            .tempdir()
+            .map_err(err)?;
+        let work = tmp.path().canonicalize().map_err(err)?;
+        let outputs = work.join("outputs");
+        fs::create_dir(&outputs).map_err(err)?;
+        let raw = work.join("returned.fbx");
+        let baseline = work.join("baseline.blend");
+        let restored = work.join("restored.blend");
+        let create = |path: &Path| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(err)
+        };
+        Self::copy_saved_return(dir, input, create(&raw)?)?;
+        Self::copy_checked_member(dir, &source.baseline, create(&baseline)?, "Rig baseline")?;
+        Self::copy_checked_member(dir, &saved.model, create(&restored)?, "Restored rig BLEND")?;
+        drop(preflight);
+        blender_version(&work)?;
         fs::write(work.join("stage13_verify.py"), VERIFY_RETURN).map_err(err)?;
         let preview_path = outputs.join("restored-preview.glb");
-        let hashes = json!({"return":input.sha256,"baseline":source.baseline.sha256,"restored":files[0]["hash"]});
+        let hashes = json!({"return":input.sha256,"baseline":source.baseline.sha256,"restored":saved.model.sha256});
         let audit_path = work.join("rig-audit.json");
         write_json(
             &work.join("rig-audit-request.json"),
@@ -498,7 +746,7 @@ impl Route {
             || audit["hashes"] != hashes
             || audit["rigCoreHash"] != swap["rigCoreBeforeHash"]
             || audit["triangles"] != source.triangles
-            || audit["weightTolerance"] != json!(0.0001)
+            || !matches_fixed_tolerance(&audit["weightTolerance"], 0.0001)
             || !audit["maxWeightError"]
                 .as_f64()
                 .is_some_and(|v| (0.0..=0.0001).contains(&v))
@@ -560,19 +808,21 @@ impl Route {
         if hash != input.sha256 {
             return Err("Working FBX changed during the rig check.".into());
         }
-        let model = store_output(dir, &work, &files[0], "blend")?;
-        let saved = input.clone();
+        Self::copy_checked_member(dir, &saved.model, io::sink(), "Restored rig BLEND")?;
+        self.read_restoration(dir, saved, source, input, handoff)?;
+        let model = saved.model.clone();
         store_bytes(dir, &preview, &scene.bytes)?;
         let mut proof = audit;
         proof["mapping"] = json!({"triangles":swap["mappedFaceCount"],"maxPositionError":swap["maxPositionError"],
             "tolerance":swap["tolerance"],"alignment":swap["globalAlignment"],"surfaceHashes":swap["restoredSurfaceHashes"]});
+        proof["restorationProofSha256"] = json!(saved.proof.sha256);
         proof["handoffSha256"] = json!(handoff.sha256);
         proof["geometryBaselineSha256"] = json!(source.geometry.sha256);
         proof["surfaceBaselineSha256"] = json!(source.surface.sha256);
         let proof = store_json(dir, "rig-audit.json", &proof)?;
         let mut next = self.clone();
         let returned = ReturnedRig {
-            input: saved,
+            input: input.clone(),
             model,
             proof,
             preview,
@@ -600,6 +850,18 @@ impl Route {
             .ok_or("Missing verified rig-source baseline.")?;
         for a in rig.artifacts().chain(source.artifacts()).chain([handoff]) {
             check_artifact(dir, a)?;
+        }
+        if let Some(saved) = self.rig_restoration() {
+            self.read_restoration(dir, saved, source, &rig.input, handoff)?;
+            let mut bytes = Vec::new();
+            if rig.proof.bytes > 2 * 1024 * 1024 {
+                return Err("Saved rig audit is too large.".into());
+            }
+            Self::copy_checked_member(dir, &rig.proof, &mut bytes, "Saved rig audit")?;
+            let audit: Value = serde_json::from_slice(&bytes).map_err(err)?;
+            if audit["restorationProofSha256"] != saved.proof.sha256 {
+                return Err("Saved rig audit belongs to another material restoration.".into());
+            }
         }
         Ok(())
     }

@@ -74,7 +74,8 @@ mod final_obj;
 mod polish;
 mod rig;
 pub(crate) use rig::{
-    file_rig_return, process_rig_return, verify_saved_handoff, verify_saved_return,
+    audit_rig_return, file_rig_return, restore_rig_return, verify_saved_handoff,
+    verify_saved_return,
 };
 mod mesh_fbx;
 pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
@@ -846,6 +847,8 @@ impl Route {
             self.verify_fitted(dir)?;
         } else if phase == 11 {
             self.verify_manual_rig_continue(dir)?;
+        } else if phase == 12 {
+            self.verify_returned(dir)?;
         }
         let mut next = self.clone();
         if phase == 0 {

@@ -153,7 +153,8 @@ enum Job {
     RejectReturn(ReturnReview),
     PrepareRigSource,
     ReceiveRig(PathBuf),
-    ProcessRigReturn(String),
+    RestoreRigReturn(String),
+    AuditRigReturn(String),
     ScanTextures,
     RepairTexture(Option<(usize, PathBuf)>),
     PreviewTexture(bool),
@@ -901,10 +902,15 @@ impl Studio {
                     production::file_rig_return(project,pid,cid,initial.revision,&source,&path).map(|r|
                         Output::State(r,"Returned FBX saved. No Blender check has run; this did not approve the rig.".into()))
                 }
-                Job::ProcessRigReturn(sha) => {
+                Job::RestoreRigReturn(sha) => {
                     let (project,pid,cid) = managed.as_ref().ok_or("Open a character first.")?;
-                    production::process_rig_return(project,pid,cid,initial.revision,&source,&sha).map(|r|
-                        Output::State(r,"Returned FBX verified. Materials, UVs and normals restored; skeleton and weights preserved.".into()))
+                    production::restore_rig_return(project,pid,cid,initial.revision,&source,&sha).map(|r|
+                        Output::State(r,"Materials restored and mapping proof saved. Run the independent rig audit next.".into()))
+                }
+                Job::AuditRigReturn(sha) => {
+                    let (project,pid,cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    production::audit_rig_return(project,pid,cid,initial.revision,&source,&sha).map(|r|
+                        Output::State(r,"Independent rig audit passed. Inspect the rest pose before approving.".into()))
                 }
                 Job::PreviewRig => {
                     let file=&initial.returned_rig().ok_or("No verified rig candidate.")?.preview;
@@ -3671,11 +3677,22 @@ impl Studio {
                 view = view.child(panel().p_3().gap_2()
                     .child(title("Returned FBX saved"))
                     .child(small(fbx.original.clone()))
-                    .child(small("Awaiting materials restoration and independent rig audit. Not approved."))
-                    .children(active.then(|| div().flex().child(button("process-returned-fbx",
-                        "Restore materials and check rig", true, cx, move |s,cx| {
-                            s.production_job(Job::ProcessRigReturn(sha.clone()),cx);
-                        })))));
+                    .child(small(if ui.route.rig_restoration().is_some() {
+                        "Restored BLEND and surface-mapping proof saved. Independent audit still pending."
+                    } else { "Awaiting material restoration. Not approved." }))
+                    .children(active.then(|| {
+                        let button = if let Some(saved) = ui.route.rig_restoration() {
+                            let proof=saved.proof.sha256.clone();
+                            button("audit-returned-rig","Run independent rig audit",true,cx,move |s,cx| {
+                                s.production_job(Job::AuditRigReturn(proof.clone()),cx)
+                            }).into_any_element()
+                        } else {
+                            button("restore-returned-materials","Restore rig materials",true,cx,move |s,cx| {
+                                s.production_job(Job::RestoreRigReturn(sha.clone()),cx)
+                            }).into_any_element()
+                        };
+                        div().flex().child(button)
+                    })));
                 return view;
             }
             return view.child(small(

@@ -2767,7 +2767,7 @@ mod tests {
                     .contains("Production changed")
             );
             assert!(
-                process_rig_return(
+                restore_rig_return(
                     &view.root,
                     "project-Other",
                     &view.card,
@@ -2781,6 +2781,106 @@ mod tests {
             assert!(
                 saved.contains(&a_store)
                     && saved.contains(&second.staged_rig_fbx().unwrap().path(&dir))
+            );
+            let rr = second.staged_rig_fbx().unwrap();
+            let rs = second.rig_source().unwrap();
+            let pin = |expected: &str, revision| {
+                audit_rig_return(
+                    &view.root,
+                    &view.project,
+                    &view.card,
+                    revision,
+                    &view.source,
+                    expected,
+                )
+            };
+            assert!(
+                pin(&a.sha256, second.revision)
+                    .unwrap_err()
+                    .contains("Restore materials")
+            );
+            let restored_model = stored(
+                "restored-rig.blend",
+                b"synthetic material restoration",
+                None,
+            );
+            let mut proof = json!({
+                "schemaVersion":1,"mode":"restore-rig-materials","ok":true,"autoexec":"disabled","blenderVersion":"5.3.0",
+                "inputHashes":[rr.sha256],"sourceHashes":{"rigged":rr.sha256},"baselineHash":rs.baseline.sha256,
+                "geometryCorrespondenceProven":true,"mappedFaceCount":rs.triangles,"rigWeightsActionsPreserved":true,
+                "baselineCornerNormalsRestored":true,"tolerance":0.00001,"maxPositionError":0.0,
+                "rigCoreBeforeHash":a.sha256,"rigCoreAfterHash":a.sha256,
+                "globalAlignment":{"rotationGuessed":false},"restoredSurfaceHashes":{"head":a.sha256},
+                "restorationBinding":{"submission":1,"fromRevision":second.revision,"rawFbxSha256":rr.sha256,
+                    "modelSha256":restored_model.sha256,"handoffSha256":managed_receipt.sha256,"rigSourceSha256":rs.mesh.sha256,
+                    "fitSha256":fit_model.sha256,"fitReportSha256":fit_proof.sha256,"partitionSha256":manifest.sha256,
+                    "geometryBaselineSha256":rs.geometry.sha256,"surfaceBaselineSha256":rs.surface.sha256}
+            });
+            let evidence = stored(
+                "rig-material-mapping.json",
+                &serde_json::to_vec(&proof).unwrap(),
+                None,
+            );
+            let mut mr = serde_json::to_value(&second).unwrap();
+            mr["revision"] = json!(second.revision + 1);
+            mr["rig"]["returned"]["restored"] = json!(0);
+            mr["rig"]["returned"]["restorations"] = json!([{"model":restored_model,"proof":evidence,
+                "submission":1,"from_revision":second.revision}]);
+            fs::write(dir.join(INDEX), serde_json::to_vec(&mr).unwrap()).unwrap();
+            let restored = Route::open(&dir).unwrap();
+            let unchanged = fs::read(dir.join(INDEX)).unwrap();
+            assert_eq!(restored.completed, 12);
+            assert!(restored.returned_rig().is_none());
+            assert!(restored.advance(&dir, &view.source).is_err());
+            assert_eq!(
+                restore_rig_return(
+                    &view.root,
+                    &view.project,
+                    &view.card,
+                    restored.revision,
+                    &view.source,
+                    &rr.sha256
+                )
+                .unwrap(),
+                restored
+            );
+            for (art, error) in [
+                (&evidence, "Material mapping proof failed"),
+                (&restored_model, "Restored rig BLEND failed"),
+            ] {
+                let path = art.path(&dir);
+                let good = fs::read(&path).unwrap();
+                fs::write(&path, vec![0; good.len()]).unwrap();
+                assert!(
+                    pin(&evidence.sha256, restored.revision)
+                        .unwrap_err()
+                        .contains(error)
+                );
+                assert_eq!(fs::read(dir.join(INDEX)).unwrap(), unchanged);
+                fs::write(path, good).unwrap();
+            }
+            proof["restorationBinding"]["rawFbxSha256"] = json!(a.sha256);
+            let unrelated = stored(
+                "unrelated-rig-mapping.json",
+                &serde_json::to_vec(&proof).unwrap(),
+                None,
+            );
+            let mut wrong = mr.clone();
+            wrong["rig"]["returned"]["restorations"][0]["proof"] = json!(unrelated);
+            fs::write(dir.join(INDEX), serde_json::to_vec(&wrong).unwrap()).unwrap();
+            assert!(
+                pin(&unrelated.sha256, restored.revision)
+                    .unwrap_err()
+                    .contains("does not bind")
+            );
+            fs::write(dir.join(INDEX), unchanged).unwrap();
+            let third = restored.capture_rig_return(&dir, &a_path).unwrap();
+            assert!(third.rig_restoration().is_none() && third.returned_rig().is_none());
+            assert!(pin(&evidence.sha256, third.revision).is_err());
+            assert!(
+                Route::backup_paths(&dir)
+                    .unwrap()
+                    .contains(&restored_model.path(&dir))
             );
             fs::write(dir.join(INDEX), resumed_bytes).unwrap();
             // Old completed routes used this same shape without a new flag.
