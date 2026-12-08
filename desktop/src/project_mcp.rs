@@ -269,6 +269,30 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "model_workbench_begin_correction",
+            "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "purpose":{"enum":["textures"]},"note":{"type":"string","minLength":1,"maxLength":4000},
+                    "targetObjects":{"type":"array","minItems":1,"maxItems":128,"uniqueItems":true,
+                                     "items":{"type":"string","minLength":1,"maxLength":255}}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "artifactId",
+                    "expectedSourceHash",
+                    "purpose",
+                    "note",
+                    "targetObjects",
+                ],
+            ),
+        ),
+        tool(
             "guided_color_view_stage",
             "Store one verified image from production-image-inbox in an empty native color view slot. Read guided_workflow_get for the revision, source digest list, and slot. Does not replace, approve or advance.",
             false,
@@ -819,6 +843,13 @@ impl Scope {
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "artifactId")?,
             );
+        }
+        if name == "model_workbench_begin_correction" {
+            let request: crate::production::BeginCharacterCorrection =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid character Workbench correction arguments.")?;
+            return crate::production::begin_character_correction(&self.root, &self.id, request)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_color_view_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
@@ -1904,7 +1935,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save") {
+                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

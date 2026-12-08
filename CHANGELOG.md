@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Prepare a separate, retry-safe character Workbench texture checkpoint and editable BLEND over MCP. Does not submit or approve corrections.
+
 - Expose read-only MCP context for the exact character Workbench texture source and pending candidate, with byte and ancestry verification. Review stays in the application.
 
 - Preserve an explicitly accepted character Workbench texture correction through Keep current textures and weight cleanup. This portion covers packed Base Color and tangent Normal maps on the returned rig.

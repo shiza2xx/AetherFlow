@@ -1,5 +1,7 @@
 //! Managed texture-only Workbench corrections for the approved returned rig.
 use super::*;
+mod begin;
+pub(crate) use begin::{BeginCharacterCorrection, begin_character_correction};
 
 const MANIFEST: &str = "character-workbench.json";
 const COPY: &str = "working.blend";
