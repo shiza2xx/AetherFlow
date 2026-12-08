@@ -120,6 +120,7 @@ enum Job {
     RestoreMeshVersion(MeshHistory, usize, String),
     RestoreViewVersion(ViewPromptScope, Slot, usize, String, Option<String>),
     RejectMeshVersion(MeshHistory, usize, String),
+    RejectTextureVersion(ViewPromptScope, Slot, usize, String, String),
     Handoff(PathBuf),
     Inventory,
     GroupAssignment(PathBuf),
@@ -777,6 +778,11 @@ impl Studio {
                 Job::RestoreViewVersion(scope, slot, index, hash, lineage) => {
                     let route = scope.restore_view_version(slot, index, &hash, lineage.as_deref())?;
                     Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, initial.slot_label(slot))))
+                }
+                Job::RejectTextureVersion(scope, slot, index, hash, partition) => {
+                    let route = scope.reject_texture_version(slot, index, &hash, &partition)?;
+                    Ok(Output::State(route, format!(
+                        "{} returned for changes. Import or restore a reference before creating packages.", initial.slot_label(slot))))
                 }
                 Job::RejectMeshVersion(selected, index, hash) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
@@ -1450,10 +1456,19 @@ impl Studio {
                 .items_center()
                 .gap_2()
                 .child(small(format!(
-                    "Version {} · {} · {}",
+                    "Version {} · {} · {}{}",
                     index + 1,
                     artifact.original,
-                    &artifact.sha256[..10]
+                    &artifact.sha256[..10],
+                    if self
+                        .production_ui
+                        .route
+                        .texture_version_rejected(slot, index)
+                    {
+                        " · Returned for changes"
+                    } else {
+                        ""
+                    }
                 )))
                 .child(button(
                     ("preview-view-version", index),
@@ -2597,7 +2612,16 @@ impl Studio {
                         )),
                 );
             }
-            if active_scope.is_some() && ui.view_prompt_draft.is_none() {
+            if let Some(rejected) = ui.route.rejected_texture(slot) {
+                row = row.child(small(format!(
+                    "Returned for changes: {}. Import a replacement or restore an image from Versions.",
+                    rejected.original
+                )));
+            }
+            if let Some(scope) = active_scope
+                .as_ref()
+                .filter(|_| ui.view_prompt_draft.is_none())
+            {
                 row = row.child(
                     div()
                         .flex()
@@ -2634,7 +2658,32 @@ impl Studio {
                                         },
                                     )
                                 }),
-                        ),
+                        )
+                        .children(ui.route.rejectable_texture(slot).map(|(index, artifact)| {
+                            let partition = run.manifest.sha256.clone();
+                            let hash = artifact.sha256.clone();
+                            let scope = scope.clone();
+                            button(
+                                SharedString::from(format!("return-texture-{}", slot.key())),
+                                "Return for changes",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    if s.active_view_prompt_scope().as_ref() == Some(&scope) {
+                                        s.production_job(
+                                            Job::RejectTextureVersion(
+                                                scope.clone(),
+                                                slot,
+                                                index,
+                                                hash.clone(),
+                                                partition.clone(),
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            )
+                        })),
                 );
                 row = row
                     .children(self.local_reference_panel(slot, cx))

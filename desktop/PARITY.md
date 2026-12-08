@@ -866,6 +866,12 @@ source images. Repartitioning does not restore candidates from the old group
 at a reused index. Restore puts the exact managed bytes back for review
 without approving or advancing the stage. No MCP command was added.
 
+On a current Front/Back candidate, **Return for changes** marks only that
+version as rejected. It stays in **Versions**, but the required slot is
+empty for package approval until the user imports a replacement or restores
+an image for review. No automatic fallback or stage advance. The action
+requires free revision capacity so it cannot leave the slot unrecoverable.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the

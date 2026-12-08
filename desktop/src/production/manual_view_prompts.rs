@@ -1645,6 +1645,12 @@ mod tests {
             body.key(),
             vec![image("older-body.png", 41), image("latest-body.png", 42)],
         );
+        for (i, slot) in route.stage_slots(8).into_iter().enumerate() {
+            route
+                .items
+                .entry(slot.key())
+                .or_insert_with(|| vec![image(&format!("texture-{i}.png"), 210 + i as u8)]);
+        }
         route.save(&dir).unwrap();
         view.revision = route.revision;
         view.texture_group = Some("head".into());
@@ -1665,6 +1671,24 @@ mod tests {
             .is_err()
         );
         let before = fs::read(dir.join(INDEX)).unwrap();
+        let original_current = fs::read(latest.path(&dir)).unwrap();
+        for (slot, i, hash, partition) in [
+            (front, 1, &latest.sha256, &older.sha256),
+            (front, 0, &older.sha256, &manifest.sha256),
+            (back, 1, &latest.sha256, &manifest.sha256),
+            (
+                body,
+                1,
+                &route.items[&body.key()][1].sha256,
+                &manifest.sha256,
+            ),
+        ] {
+            assert!(
+                view.reject_texture_version(slot, i, hash, partition)
+                    .is_err()
+            );
+        }
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
         assert_eq!(
             view.preview_view_version(front, 0, &older.sha256, Some(&front_pin))
                 .unwrap()
@@ -1674,23 +1698,73 @@ mod tests {
             [30, 51, 62, 255]
         );
         let guide: Artifact = serde_json::from_value(groups[0]["front"].clone()).unwrap();
-        for file in [&manifest, &guide, &older] {
+        for file in [&manifest, &guide, &older, &latest] {
             let path = file.path(&dir);
             let original = fs::read(&path).unwrap();
             let mut bad = original.clone();
             bad[0] ^= 1;
             fs::write(&path, bad).unwrap();
-            assert!(
-                view.preview_view_version(front, 0, &older.sha256, Some(&front_pin))
-                    .is_err()
-            );
-            assert!(
-                view.restore_view_version(front, 0, &older.sha256, Some(&front_pin))
-                    .is_err()
-            );
+            if file != &latest {
+                assert!(
+                    view.preview_view_version(front, 0, &older.sha256, Some(&front_pin))
+                        .is_err()
+                );
+                assert!(
+                    view.restore_view_version(front, 0, &older.sha256, Some(&front_pin))
+                        .is_err()
+                );
+            }
+            if file != &older {
+                assert!(
+                    view.reject_texture_version(front, 1, &latest.sha256, &manifest.sha256)
+                        .is_err()
+                );
+            }
             assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
             fs::write(path, original).unwrap();
         }
+        let rejected = view
+            .reject_texture_version(front, 1, &latest.sha256, &manifest.sha256)
+            .unwrap();
+        assert_eq!(
+            (rejected.completed, rejected.revision),
+            (8, route.revision + 1)
+        );
+        assert_eq!(rejected.items, route.items);
+        assert_eq!(rejected.get(front), None);
+        assert_eq!(rejected.rejected_texture(front), Some(&latest));
+        assert_eq!(rejected.get(back), route.get(back));
+        assert_eq!(rejected.get(body), route.get(body));
+        assert_eq!(
+            rejected
+                .view_history(front)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        assert_eq!(Route::open(&dir).unwrap(), rejected);
+        assert_eq!(fs::read(latest.path(&dir)).unwrap(), original_current);
+        let dest = tempfile::tempdir().unwrap();
+        assert!(
+            rejected
+                .handoff(&dir, dest.path())
+                .unwrap_err()
+                .contains("head · front needs")
+        );
+        assert_eq!(dest.path().read_dir().unwrap().count(), 0);
+        assert!(
+            view.reject_texture_version(front, 1, &latest.sha256, &manifest.sha256)
+                .is_err()
+        );
+        view.revision = rejected.revision;
+        assert_eq!(
+            view.preview_view_version(front, 1, &latest.sha256, Some(&front_pin))
+                .unwrap()
+                .0
+                .get_pixel(0, 0)
+                .0,
+            [31, 51, 62, 255]
+        );
         let updated = view
             .restore_view_version(front, 0, &older.sha256, Some(&front_pin))
             .unwrap();
@@ -1698,6 +1772,9 @@ mod tests {
         let mut expected = route.items.clone();
         expected.get_mut(&front.key()).unwrap().push(older.clone());
         assert_eq!(updated.items, expected);
+        assert_eq!(updated.get(front), Some(&older));
+        assert!(updated.texture_version_rejected(front, 1));
+        assert!(!updated.texture_version_rejected(front, 2));
         assert_eq!(Route::open(&dir).unwrap(), updated);
         assert!(
             view.restore_view_version(front, 0, &older.sha256, Some(&front_pin))
@@ -1748,6 +1825,34 @@ mod tests {
                 .0,
             [150, 51, 62, 255]
         );
+
+        // Importing a replacement is an independent recovery path and does
+        // not modify the old rejection. No rejection at the eighth entry.
+        let new_manifest = recomputed.group_run().unwrap().manifest.sha256.clone();
+        let newest = recomputed.get(front).unwrap().clone();
+        let returned = view
+            .reject_texture_version(front, 4, &newest.sha256, &new_manifest)
+            .unwrap();
+        let replacement = dir.join("replacement.png");
+        image::RgbImage::from_pixel(24, 24, image::Rgb([241, 13, 30]))
+            .save(&replacement)
+            .unwrap();
+        let loaded = returned.ingest(&dir, front, &replacement).unwrap();
+        assert_eq!(loaded.get(front).unwrap().original, "replacement.png");
+        assert!(loaded.texture_version_rejected(front, 4));
+        let mut full = loaded.clone();
+        let candidate = loaded.get(front).unwrap();
+        full.items
+            .get_mut(&front.key())
+            .unwrap()
+            .extend([candidate.clone(), candidate.clone()]);
+        full.save(&dir).unwrap();
+        view.revision = full.revision;
+        assert!(
+            view.reject_texture_version(front, 7, &candidate.sha256, &new_manifest)
+                .is_err()
+        );
+        assert_eq!(Route::open(&dir).unwrap(), full);
     }
 
     #[test]

@@ -861,6 +861,16 @@ impl Route {
         let _lock = self.guard(dir)?;
         self.verify_partition(dir)?;
         let run = self.group_run().ok_or("No prepared texture groups.")?;
+        if let Some(slot) = self
+            .stage_slots(8)
+            .into_iter()
+            .find(|slot| self.get(*slot).is_none())
+        {
+            return Err(format!(
+                "{} needs a texture reference before creating packages.",
+                self.slot_label(slot)
+            ));
+        }
         let package = tempfile::Builder::new()
             .prefix("Tripo-Textures-")
             .tempdir_in(&target)

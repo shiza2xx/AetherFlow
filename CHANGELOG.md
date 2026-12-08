@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Return the current Front or Back texture reference for changes without losing its history.
+
 - Review and restore a previous texture reference for the exact group and side in the active partition.
 
 - Preview and restore previous depth-map versions with the native depth image checks.

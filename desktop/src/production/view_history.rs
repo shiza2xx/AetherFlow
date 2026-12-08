@@ -4,6 +4,60 @@ use super::staged_return::Scope;
 use super::*;
 
 impl Route {
+    pub(super) fn validate_texture_rejections(&self) -> R<()> {
+        for (key, records) in &self.texture_rejections {
+            if !matches!(
+                slot_for(key),
+                Some(Slot::Texture(_, Face::Front | Face::Back))
+            ) || records.is_empty()
+                || records.iter().any(|(&version, sha)| {
+                    // Rejecting the eighth entry would leave no legal way to replace it.
+                    version >= 7
+                        || self
+                            .items
+                            .get(key)
+                            .and_then(|v| v.get(version))
+                            .is_none_or(|artifact| artifact.sha256 != *sha)
+                })
+            {
+                return Err(
+                    "Saved texture rejection is not bound to a replaceable image version.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn texture_version_rejected(&self, slot: Slot, version: usize) -> bool {
+        matches!(slot, Slot::Texture(..))
+            && !self.texture_rejections.is_empty()
+            && self
+                .texture_rejections
+                .get(&slot.key())
+                .is_some_and(|v| v.contains_key(&version))
+    }
+
+    pub(crate) fn rejected_texture(&self, slot: Slot) -> Option<&Artifact> {
+        let key = slot.key();
+        let records = self.items.get(&key)?;
+        let index = records.len().checked_sub(1)?;
+        (index >= self.floors.get(&key).copied().unwrap_or(0)
+            && self.texture_version_rejected(slot, index))
+        .then(|| &records[index])
+    }
+
+    pub(crate) fn rejectable_texture(&self, slot: Slot) -> Option<(usize, &Artifact)> {
+        self.check_stage(slot).ok()?;
+        if !matches!(slot, Slot::Texture(..)) {
+            return None;
+        }
+        let versions = self.items.get(&slot.key())?;
+        if versions.len() >= 8 {
+            return None;
+        }
+        Some((versions.len().checked_sub(1)?, self.get(slot)?))
+    }
+
     pub(crate) fn view_history(&self, slot: Slot) -> impl Iterator<Item = (usize, &Artifact)> {
         let key = slot.key();
         let floor = self.floors.get(&key).copied().unwrap_or(0);
@@ -18,11 +72,12 @@ impl Route {
             _ => false,
         };
         let items = self.items.get(&key).filter(|_| active);
+        let include_last = self.rejected_texture(slot).is_some();
         items.into_iter().flat_map(move |versions| {
             versions
                 .iter()
                 .enumerate()
-                .take(versions.len().saturating_sub(1))
+                .take(versions.len().saturating_sub(usize::from(!include_last)))
                 .skip(floor)
                 .rev()
         })
@@ -36,6 +91,40 @@ impl Route {
 }
 
 impl ViewPromptScope {
+    pub(crate) fn reject_texture_version(
+        &self,
+        slot: Slot,
+        index: usize,
+        sha: &str,
+        partition: &str,
+    ) -> R<Route> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        if self.texture_group.is_none()
+            || route
+                .group_run()
+                .is_none_or(|r| r.manifest.sha256 != partition)
+        {
+            return Err("The active texture partition changed. Reopen this stage.".into());
+        }
+        let (current, artifact) = route.rejectable_texture(slot).ok_or(
+            "Only the current texture reference with room for a replacement can be returned.",
+        )?;
+        if current != index || artifact.sha256 != sha {
+            return Err("The current texture image changed. Reopen this stage.".into());
+        }
+        let _guards = scope.lock_for_commit(&route)?;
+        self.checked_identity(&scope, &route, slot)?;
+        checked_pixels(&scope.folder, slot, artifact)?;
+        let mut next = route.clone();
+        next.texture_rejections
+            .entry(slot.key())
+            .or_default()
+            .insert(index, sha.into());
+        next.save(&scope.folder)?;
+        Ok(next)
+    }
+
     pub(crate) fn texture_history_lineage(&self, slot: Slot) -> R<String> {
         if !matches!(slot, Slot::Texture(..)) || self.texture_group.is_none() {
             return Err("Choose an exact texture history slot.".into());

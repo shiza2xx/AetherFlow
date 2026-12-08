@@ -316,6 +316,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mesh_rejections: Vec<mesh_history::RejectRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    texture_rejections: BTreeMap<String, BTreeMap<usize, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
@@ -344,6 +346,7 @@ impl Default for Route {
             gltf_inputs: Vec::new(),
             mesh_restores: Vec::new(),
             mesh_rejections: Vec::new(),
+            texture_rejections: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
@@ -464,6 +467,7 @@ impl Route {
         self.validate_gltf_inputs()?;
         self.validate_mesh_restores()?;
         self.validate_mesh_rejections()?;
+        self.validate_texture_rejections()?;
         self.validate_view_prompts()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
@@ -539,6 +543,7 @@ impl Route {
         let data = self.items.get(&key)?;
         if data.len() > self.floors.get(&key).copied().unwrap_or(0)
             && !self.mesh_version_rejected(slot, data.len() - 1)
+            && !self.texture_version_rejected(slot, data.len() - 1)
         {
             data.last()
         } else {
