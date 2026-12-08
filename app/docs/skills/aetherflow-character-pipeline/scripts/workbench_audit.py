@@ -154,9 +154,14 @@ def capture(file, allowed_roots):
         else:
             raise ValueError("Pack generated/tiled/movie image dependencies before correction: " + image.name)
     bpy.context.view_layer.update()
+    return capture_loaded(bpy.context.scene.objects)
+
+
+def capture_loaded(objects):
+    """Fingerprint objects after the caller has checked scene dependencies."""
     validator.enforce_blender_memory_budget("workbench model capture")
     rows = {}
-    for obj in bpy.context.scene.objects:
+    for obj in objects:
         item = {"type": obj.type, "world": matrix(obj.matrix_world), "local": matrix(obj.matrix_local),
                 "parentInverse": matrix(obj.matrix_parent_inverse), "parent": obj.parent.name if obj.parent else None,
                 "parentType": obj.parent_type, "parentBone": obj.parent_bone,

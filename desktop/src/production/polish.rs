@@ -149,6 +149,26 @@ pub(super) fn setup_polish(work: &Path) -> R<()> {
     blender_version(work)?;
     for (name, content) in [
         ("stage14_texture.py", TEXTURE),
+        (
+            "scoped_texture_policy.py",
+            include_str!("scoped_texture_policy.py"),
+        ),
+        (
+            "scoped_texture_capture.py",
+            include_str!("scoped_texture_capture.py"),
+        ),
+        (
+            "workbench_audit.py",
+            include_str!(
+                "../../../app/docs/skills/aetherflow-character-pipeline/scripts/workbench_audit.py"
+            ),
+        ),
+        (
+            "validate_workflow.py",
+            include_str!(
+                "../../../app/docs/skills/atelier-character-pipeline/scripts/validate_workflow.py"
+            ),
+        ),
         ("texture_graph.py", include_str!("../texture_graph.py")),
         ("stage13_verify.py", RIG_AUDIT),
         ("guided_surface_tools.py", SURFACE),

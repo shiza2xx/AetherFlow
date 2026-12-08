@@ -59,8 +59,8 @@ def texture_slots(materials):
     return targets
 
 
-def read_checked(path, check_skin=True):
-    objects = read_blend(path)
+def read_checked(path, check_skin=True, opener=read_blend):
+    objects = opener(path)
     meshes = [o for o in objects if o.type == "MESH"]
     active_materials(meshes)  # checks assignments and packed connected image payloads
     materials = {m.name: m for o in meshes for m in o.data.materials if m}
@@ -97,7 +97,19 @@ def run(cfg):
     source = Path(cfg["input"]).resolve()
     if sha(source) != cfg["inputHash"]:
         raise ValueError("Texture source digest changed.")
-    objects, meshes, materials, before, skin = read_checked(source, cfg["mode"] != "scan")
+    scoped = cfg["mode"] == "workbench-scoped-audit"
+    opener = read_blend
+    if scoped:
+        from scoped_texture_capture import evidence, open_packed
+        from scoped_texture_policy import compare, exact_targets
+        targets = cfg.get("targetObjects")
+        exact_targets(targets)
+        operation = cfg.get("operationId")
+        if not isinstance(operation, str) or len(operation) != 64 or any(c not in "0123456789abcdef" for c in operation):
+            raise ValueError("A scoped texture audit requires its exact Workbench operation ID.")
+        opener = open_packed
+    objects, meshes, materials, before, skin = read_checked(source, cfg["mode"] != "scan", opener)
+    scoped_before = evidence(objects) if scoped else None
     slots = texture_slots(materials.values())
     if cfg["mode"] == "scan":
         return {"sourceHash": cfg["inputHash"], "targets": slots}
@@ -124,16 +136,18 @@ def run(cfg):
         if sha(source) != cfg["inputHash"]:
             raise ValueError("Texture source changed while saving.")
         return {"sourceHash": cfg["inputHash"], "outputHash": sha(output), "target": target}
-    if cfg["mode"] not in ("audit", "workbench-audit"):
+    if cfg["mode"] not in ("audit", "workbench-audit", "workbench-scoped-audit"):
         raise ValueError("Unsupported texture operation.")
     original = preserved_state(objects, meshes, skin)
     repaired = cfg.get("target") is not None
-    workbench = cfg["mode"] == "workbench-audit"
+    workbench = scoped or cfg["mode"] == "workbench-audit"
     changes = []
+    scoped_report = {}
     if workbench:
         if output == source or sha(output) != cfg["outputHash"] or cfg["outputHash"] == cfg["inputHash"]:
             raise ValueError("Workbench correction must be a different, exact Blender file.")
-        objects, meshes, materials, after, out_skin = read_checked(output)
+        objects, meshes, materials, after, out_skin = read_checked(output, opener=opener)
+        scoped_after = evidence(objects) if scoped else None
         if preserved_state(objects, meshes, out_skin) != original:
             raise ValueError("Workbench correction changed geometry, UVs, rig, weights, transforms or animations.")
         after_slots = { (a["material"], a["channel"]): a for a in texture_slots(materials.values()) }
@@ -142,11 +156,19 @@ def run(cfg):
             if b is None or identities(a) != identities(b) or a == b:
                 continue
             material, index = a["material"], a["index"]
+            change = {"before": a, "after": b}
+            if scoped:
+                change["imageBefore"] = before[material]["nodes"][index]["image"]["name"]
+                change["imageAfter"] = after[material]["nodes"][index]["image"]["name"]
             before[material]["nodes"][index]["image"] = None
             after[material]["nodes"][index]["image"] = None
-            changes.append({"before": a, "after": b})
+            changes.append(change)
         if not changes or before != after:
             raise ValueError("Only packed Base Color and tangent Normal maps in their original sockets may change.")
+        if scoped:
+            changed_objects = compare(scoped_before, scoped_after, targets, changes)
+            scoped_report = {"operationId": operation, "targetObjects": targets, "changedObjects": changed_objects,
+                             "protectedObjectsVerified": True, "packedOnlyVerified": True}
     elif repaired:
         selected = find_target(slots, cfg["target"])
         if selected != cfg["target"] or output == source or sha(output) != cfg["outputHash"]:
@@ -183,7 +205,7 @@ def run(cfg):
     )
     if "FINISHED" not in result or not preview.is_file() or sha(source) != cfg["inputHash"] or sha(output) != cfg["outputHash"]:
         raise ValueError("Texture audit input or preview did not verify.")
-    return {"sourceHash": cfg["inputHash"], "outputHash": cfg["outputHash"], "previewHash": sha(preview),
+    return {**scoped_report, "sourceHash": cfg["inputHash"], "outputHash": cfg["outputHash"], "previewHash": sha(preview),
             "choice": "workbench" if workbench else ("replaced" if repaired else "keep"), "changedMaps": changes, "selected": cfg.get("target"),
             "mapSha256": cfg.get("pngHash"), "triangles": skin["triangles"], "bones": skin["bones"],
             "geometryUvAndRigPreserved": True, "otherMaterialGraphsPreserved": True,
