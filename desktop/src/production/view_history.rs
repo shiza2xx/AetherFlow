@@ -1,15 +1,23 @@
-//! Review earlier view candidates in the current slot lineage, without
+//! Review earlier image candidates in the current slot lineage, without
 //! giving GPUI a raw path to a file that could change after verification.
+use super::staged_return::Scope;
 use super::*;
 
 impl Route {
     pub(crate) fn view_history(&self, slot: Slot) -> impl Iterator<Item = (usize, &Artifact)> {
         let key = slot.key();
         let floor = self.floors.get(&key).copied().unwrap_or(0);
-        let items = self
-            .items
-            .get(&key)
-            .filter(|_| self.completed == 1 && matches!(slot, Slot::View(..)));
+        let active = match slot {
+            Slot::View(..) => self.completed == 1,
+            Slot::Texture(index, Face::Front | Face::Back) => {
+                self.completed == 8
+                    && self
+                        .group_run()
+                        .is_some_and(|run| run.groups.get(index as usize).is_some())
+            }
+            _ => false,
+        };
+        let items = self.items.get(&key).filter(|_| active);
         items.into_iter().flat_map(move |versions| {
             versions
                 .iter()
@@ -28,11 +36,53 @@ impl Route {
 }
 
 impl ViewPromptScope {
+    pub(crate) fn texture_history_lineage(&self, slot: Slot) -> R<String> {
+        if !matches!(slot, Slot::Texture(..)) || self.texture_group.is_none() {
+            return Err("Choose an exact texture history slot.".into());
+        }
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let _guards = scope.lock_for_commit(&route)?;
+        if route.view_history(slot).next().is_none() {
+            return Err(
+                "That texture slot has no earlier versions in the active partition.".into(),
+            );
+        }
+        Ok(self.checked_identity(&scope, &route, slot)?.1)
+    }
+
+    fn verify_history_inputs(
+        &self,
+        scope: &Scope,
+        route: &Route,
+        slot: Slot,
+        expected: Option<&str>,
+    ) -> R<()> {
+        if matches!(slot, Slot::Texture(..)) {
+            let lineage =
+                expected.ok_or("Open the exact texture history before using a variant.")?;
+            if self.texture_group.is_none()
+                || self.checked_identity(scope, route, slot)?.1 != lineage
+            {
+                return Err(
+                    "This texture history belongs to a different group, face or partition.".into(),
+                );
+            }
+        } else {
+            if self.texture_group.is_some() || expected.is_some() {
+                return Err("This history belongs to a different stage.".into());
+            }
+            self.verify_source_art(scope)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn preview_view_version(
         &self,
         slot: Slot,
         index: usize,
         sha: &str,
+        lineage: Option<&str>,
     ) -> R<(image::RgbaImage, (File, File))> {
         let scope = self.scope()?;
         let route = scope.load()?;
@@ -41,12 +91,18 @@ impl ViewPromptScope {
             .thumbnail(1024, 1024)
             .into_rgba8();
         let guards = scope.lock_for_commit(&route)?;
-        self.verify_source_art(&scope)?;
+        self.verify_history_inputs(&scope, &route, slot, lineage)?;
         checked_bytes(&scope.folder, artifact)?;
         Ok((pixels, guards))
     }
 
-    pub(crate) fn restore_view_version(&self, slot: Slot, index: usize, sha: &str) -> R<Route> {
+    pub(crate) fn restore_view_version(
+        &self,
+        slot: Slot,
+        index: usize,
+        sha: &str,
+        lineage: Option<&str>,
+    ) -> R<Route> {
         let scope = self.scope()?;
         let route = scope.load()?;
         let artifact = route.checked_view_candidate(slot, index, sha)?;
@@ -63,7 +119,7 @@ impl ViewPromptScope {
             .ok_or("Missing view slot.")?
             .push(artifact.clone());
         let _guards = scope.lock_for_commit(&route)?;
-        self.verify_source_art(&scope)?;
+        self.verify_history_inputs(&scope, &route, slot, lineage)?;
         // The decode ran before leasing the route. Re-read the exact bytes
         // under the guard before publishing any new variant.
         checked_bytes(&scope.folder, artifact)?;

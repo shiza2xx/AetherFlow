@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Review and restore a previous texture reference for the exact group and side in the active partition.
+
 - Preview and restore previous depth-map versions with the native depth image checks.
 
 - Preview a previous color candidate and restore it for review in its native slot.

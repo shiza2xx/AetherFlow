@@ -858,6 +858,14 @@ asserted to match it. The legacy Electron validator also checks opaque black
 borders and PNG-specific limits; those rules are not substituted for the
 existing native import and history rules in this slice.
 
+**Versions** on an active texture reference row lists only older image
+candidates for the selected group and face after the current partition's
+history boundary. Opening the list, viewing an image, and restoring it
+verify the current project, revision, partition, group geometry, guides and
+source images. Repartitioning does not restore candidates from the old group
+at a reused index. Restore puts the exact managed bytes back for review
+without approving or advancing the stage. No MCP command was added.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the

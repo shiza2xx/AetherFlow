@@ -49,6 +49,7 @@ struct ViewHistory {
     slot: Slot,
     epoch: Arc<()>,
     shown: Option<(usize, Arc<RenderImage>)>,
+    texture_lineage: Option<String>,
     error: Option<String>,
 }
 
@@ -117,7 +118,7 @@ enum Job {
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     RestoreMeshVersion(MeshHistory, usize, String),
-    RestoreViewVersion(ViewPromptScope, Slot, usize, String),
+    RestoreViewVersion(ViewPromptScope, Slot, usize, String, Option<String>),
     RejectMeshVersion(MeshHistory, usize, String),
     Handoff(PathBuf),
     Inventory,
@@ -773,9 +774,9 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
-                Job::RestoreViewVersion(scope, slot, index, hash) => {
-                    let route = scope.restore_view_version(slot, index, &hash)?;
-                    Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, slot.key())))
+                Job::RestoreViewVersion(scope, slot, index, hash, lineage) => {
+                    let route = scope.restore_view_version(slot, index, &hash, lineage.as_deref())?;
+                    Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, initial.slot_label(slot))))
                 }
                 Job::RejectMeshVersion(selected, index, hash) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
@@ -1262,13 +1263,43 @@ impl Studio {
             return;
         }
         self.production_ui.close_view_history();
+        let epoch = Arc::new(());
         self.production_ui.view_history = Some(ViewHistory {
-            scope,
+            scope: scope.clone(),
             slot,
-            epoch: Arc::new(()),
+            epoch: epoch.clone(),
             shown: None,
             error: None,
+            texture_lineage: None,
         });
+        if matches!(slot, Slot::Texture(..)) {
+            let work = scope.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { work.texture_history_lineage(slot) });
+            cx.spawn(async move |weak, cx| {
+                let result = task.await;
+                let _ = weak.update(cx, |studio, cx| {
+                    if studio.active_view_prompt_scope().as_ref() != Some(&scope) {
+                        return;
+                    }
+                    let Some(panel) = studio
+                        .production_ui
+                        .view_history
+                        .as_mut()
+                        .filter(|h| h.slot == slot && Arc::ptr_eq(&h.epoch, &epoch))
+                    else {
+                        return;
+                    };
+                    match result {
+                        Ok(lineage) => panel.texture_lineage = Some(lineage),
+                        Err(error) => panel.error = Some(error),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -1291,6 +1322,10 @@ impl Studio {
         else {
             return;
         };
+        let lineage = panel.texture_lineage.clone();
+        if matches!(slot, Slot::Texture(..)) && lineage.is_none() {
+            return;
+        }
         let retired = panel.shown.take();
         panel.error = None;
         panel.epoch = Arc::new(());
@@ -1300,7 +1335,8 @@ impl Studio {
         }
         let work = scope.clone();
         let task = cx.background_executor().spawn(async move {
-            let (mut pixels, guards) = work.preview_view_version(slot, index, &sha)?;
+            let (mut pixels, guards) =
+                work.preview_view_version(slot, index, &sha, lineage.as_deref())?;
             for pixel in pixels.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
@@ -1345,14 +1381,22 @@ impl Studio {
         if self.active_view_prompt_scope().as_ref() != Some(&scope) {
             return;
         }
-        if self
+        let Some(panel) = self
             .production_ui
             .view_history
             .as_ref()
-            .is_some_and(|h| h.slot == slot && h.scope == scope)
-        {
-            self.production_job(Job::RestoreViewVersion(scope, slot, index, sha), cx);
+            .filter(|h| h.slot == slot && h.scope == scope)
+        else {
+            return;
+        };
+        let lineage = panel.texture_lineage.clone();
+        if matches!(slot, Slot::Texture(..)) && lineage.is_none() {
+            return;
         }
+        self.production_job(
+            Job::RestoreViewVersion(scope, slot, index, sha, lineage),
+            cx,
+        );
     }
 
     fn view_history_panel(&self, slot: Slot, cx: &mut Context<Self>) -> Option<Div> {
@@ -1362,8 +1406,14 @@ impl Studio {
             .view_history
             .as_ref()
             .filter(|h| h.slot == slot && h.scope == scope)?;
+        let texture = matches!(slot, Slot::Texture(..));
+        let label = if texture {
+            self.production_ui.route.slot_label(slot)
+        } else {
+            slot.key()
+        };
         let mut versions = panel().p_2().flex_col().gap_2().flex_shrink_0()
-            .child(title(format!("Previous versions: {}", slot.key())))
+            .child(title(format!("Previous versions: {label}")))
             .child(small("Restoring puts the selected image back in the slot for review. It does not approve the stage."))
             .child(button("close-view-history", "Close versions", false, cx, |s, cx| {
                 s.production_ui.close_view_history();
@@ -1374,6 +1424,13 @@ impl Studio {
             versions = versions.child(small(
                 "Color pairing was not recorded. Compare the restored map with this slot's color view before approval.",
             ));
+        }
+        if texture && state.texture_lineage.is_none() {
+            if state.error.is_none() {
+                versions =
+                    versions.child(small("Verifying the active partition and reference files…"));
+            }
+            return Some(versions);
         }
         let full = self
             .production_ui
@@ -2553,9 +2610,35 @@ impl Studio {
                             cx,
                             move |s, cx| s.open_view_prompt_editor(slot, cx),
                         ))
-                        .children(self.local_reference_toggle(slot, cx)),
+                        .children(self.local_reference_toggle(slot, cx))
+                        .children(
+                            active_scope
+                                .as_ref()
+                                .filter(|_| ui.route.view_history(slot).next().is_some())
+                                .map(|scope| {
+                                    let scope = scope.clone();
+                                    button(
+                                        SharedString::from(format!(
+                                            "texture-versions-{}",
+                                            slot.key()
+                                        )),
+                                        "Versions",
+                                        false,
+                                        cx,
+                                        move |s, cx| {
+                                            if s.active_view_prompt_scope().as_ref() == Some(&scope)
+                                                && s.production_ui.view_prompt_draft.is_none()
+                                            {
+                                                s.show_view_history(slot, cx);
+                                            }
+                                        },
+                                    )
+                                }),
+                        ),
                 );
-                row = row.children(self.local_reference_panel(slot, cx));
+                row = row
+                    .children(self.local_reference_panel(slot, cx))
+                    .children(self.view_history_panel(slot, cx));
             }
             row = row.children(self.manual_prompt_panel(slot, prompts, cx));
             view = view.child(row);

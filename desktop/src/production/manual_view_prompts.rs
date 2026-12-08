@@ -967,7 +967,12 @@ impl ViewPromptScope {
         ))
     }
 
-    fn checked_identity(&self, scope: &Scope, route: &Route, slot: Slot) -> R<(String, String)> {
+    pub(super) fn checked_identity(
+        &self,
+        scope: &Scope,
+        route: &Route,
+        slot: Slot,
+    ) -> R<(String, String)> {
         if let Some(group) = self.texture_group.as_deref() {
             if !matches!(slot, Slot::Texture(..)) || !route.stage_slots(8).contains(&slot) {
                 return Err("Choose an exact native texture reference slot.".into());
@@ -1561,6 +1566,191 @@ mod tests {
     }
 
     #[test]
+    fn texture_history_pins_face_group_partition_and_ancestry_floor() {
+        let (_temp, mut view, dir, _, _) = fixture();
+        let mut route = Route::open(&dir).unwrap();
+        let stored = |name: &str, bytes: &[u8], triangles| {
+            let a = Artifact {
+                sha256: digest(bytes),
+                bytes: bytes.len() as u64,
+                extension: name.rsplit_once('.').unwrap().1.into(),
+                original: name.into(),
+                triangles,
+            };
+            store_bytes(&dir, &a, bytes).unwrap();
+            a
+        };
+        let image = |name: &str, red: u8| {
+            let mut bytes = io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(32, 24, image::Rgb([red, 51, 62]))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            stored(name, &bytes.into_inner(), None)
+        };
+        for (part, red) in [(Part::Head, 71), (Part::Body, 102)] {
+            for (prefix, segment) in [("mesh", false), ("segmented", true)] {
+                let name = format!("{prefix}-{}.glb", part.key());
+                route.items.insert(
+                    Slot::Mesh(part, segment).key(),
+                    vec![stored(&name, name.as_bytes(), Some(1))],
+                );
+            }
+            for (i, face) in [Face::Front, Face::Back, Face::Left, Face::Right]
+                .into_iter()
+                .enumerate()
+            {
+                let color = Slot::View(part, face, false).key();
+                route.items.insert(
+                    color.clone(),
+                    vec![image(&format!("{color}.png"), red + i as u8)],
+                );
+                let depth = Slot::View(part, face, true).key();
+                route.items.insert(
+                    depth.clone(),
+                    vec![image(&format!("{depth}.png"), 16 + i as u8)],
+                );
+            }
+        }
+        let groups: Vec<_> = ["head", "upper_body", "lower_body"].into_iter().enumerate().map(|(index, name)| {
+            json!({"id":name, "name":name, "source":if index == 0 {"head"} else {"body"}, "components":1,
+                "swatch":[63, 19, 190], "model":stored(&format!("{name}.fbx"), name.as_bytes(), None),
+                "front":image(&format!("{name}-front.png"), 10+2*index as u8),
+                "back":image(&format!("{name}-back.png"), 11+2*index as u8)})
+        }).collect();
+        let baseline = stored("partition.blend", b"synthetic partition", None);
+        let manifest = stored("groups.json", br#"{"run":1}"#, None);
+        let mut group_state = json!({
+            "inventory":[{"sources":[route.get(Slot::Mesh(Part::Head,true)).unwrap().sha256,
+                route.get(Slot::Mesh(Part::Body,true)).unwrap().sha256],
+                "count":3,"model":baseline,"report":stored("inventory.json",br#"{"count":3}"#,None)}],
+            "runs":[{"inventory":0,"manifest":manifest,"baseline":baseline,"groups":groups,
+                "overview":vec![groups[0]["front"].clone();4]}],
+            "inventory_current":0,"run_current":0
+        });
+        route.groups = serde_json::from_value(group_state.clone()).unwrap();
+        route.completed = 8;
+        let front = Slot::Texture(0, Face::Front);
+        let back = Slot::Texture(0, Face::Back);
+        let body = Slot::Texture(1, Face::Front);
+        let older = image("older-head-front.png", 30);
+        let latest = image("latest-head-front.png", 31);
+        route
+            .items
+            .insert(front.key(), vec![older.clone(), latest.clone()]);
+        route.items.insert(
+            back.key(),
+            vec![image("older-back.png", 36), image("latest-back.png", 37)],
+        );
+        route.items.insert(
+            body.key(),
+            vec![image("older-body.png", 41), image("latest-body.png", 42)],
+        );
+        route.save(&dir).unwrap();
+        view.revision = route.revision;
+        view.texture_group = Some("head".into());
+        let front_pin = view.texture_history_lineage(front).unwrap();
+        assert_ne!(front_pin, view.texture_history_lineage(back).unwrap());
+        assert!(view.texture_history_lineage(body).is_err());
+        assert!(
+            view.preview_view_version(front, 0, &older.sha256, None)
+                .is_err()
+        );
+        assert!(
+            view.restore_view_version(
+                back,
+                0,
+                &route.items[&back.key()][0].sha256,
+                Some(&front_pin)
+            )
+            .is_err()
+        );
+        let before = fs::read(dir.join(INDEX)).unwrap();
+        assert_eq!(
+            view.preview_view_version(front, 0, &older.sha256, Some(&front_pin))
+                .unwrap()
+                .0
+                .get_pixel(0, 0)
+                .0,
+            [30, 51, 62, 255]
+        );
+        let guide: Artifact = serde_json::from_value(groups[0]["front"].clone()).unwrap();
+        for file in [&manifest, &guide, &older] {
+            let path = file.path(&dir);
+            let original = fs::read(&path).unwrap();
+            let mut bad = original.clone();
+            bad[0] ^= 1;
+            fs::write(&path, bad).unwrap();
+            assert!(
+                view.preview_view_version(front, 0, &older.sha256, Some(&front_pin))
+                    .is_err()
+            );
+            assert!(
+                view.restore_view_version(front, 0, &older.sha256, Some(&front_pin))
+                    .is_err()
+            );
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+            fs::write(path, original).unwrap();
+        }
+        let updated = view
+            .restore_view_version(front, 0, &older.sha256, Some(&front_pin))
+            .unwrap();
+        assert_eq!(updated.completed, 8);
+        let mut expected = route.items.clone();
+        expected.get_mut(&front.key()).unwrap().push(older.clone());
+        assert_eq!(updated.items, expected);
+        assert_eq!(Route::open(&dir).unwrap(), updated);
+        assert!(
+            view.restore_view_version(front, 0, &older.sha256, Some(&front_pin))
+                .is_err()
+        );
+
+        // Exercise the real upstream reopen boundary; simulate only the
+        // recomputed partition, not a Blender operation.
+        let mut recomputed = updated.reopen(&dir, 7).unwrap();
+        assert_eq!(recomputed.floors[&front.key()], 3);
+        group_state["runs"][0]["groups"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        group_state["runs"][0]["manifest"] = json!(stored("groups.json", br#"{"run":2}"#, None));
+        recomputed.groups = serde_json::from_value(group_state).unwrap();
+        recomputed.completed = 8;
+        recomputed.items.get_mut(&front.key()).unwrap().extend([
+            image("new-body-old.png", 150),
+            image("new-body-current.png", 151),
+        ]);
+        recomputed.save(&dir).unwrap();
+        view.revision = recomputed.revision;
+        view.texture_group = Some("upper_body".into());
+        let new_pin = view.texture_history_lineage(front).unwrap();
+        assert_ne!(new_pin, front_pin);
+        assert_eq!(
+            recomputed
+                .view_history(front)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            [3]
+        );
+        assert!(
+            view.restore_view_version(front, 0, &older.sha256, Some(&new_pin))
+                .is_err()
+        );
+        let new_sha = &recomputed.items[&front.key()][3].sha256;
+        assert!(
+            view.restore_view_version(front, 3, new_sha, Some(&front_pin))
+                .is_err()
+        );
+        assert_eq!(
+            view.preview_view_version(front, 3, new_sha, Some(&new_pin))
+                .unwrap()
+                .0
+                .get_pixel(0, 0)
+                .0,
+            [150, 51, 62, 255]
+        );
+    }
+
+    #[test]
     fn color_version_preview_and_restore_use_exact_current_slot_and_bytes() {
         let (_temp, mut view, dir, source, source_bytes) = fixture();
         let front = view_slot("reference-head-front").unwrap();
@@ -1579,17 +1769,20 @@ mod tests {
         let earlier = &route.items[&front.key()][index];
         let other_sha = &route.items[&other.key()][0].sha256;
         let before = fs::read(dir.join(INDEX)).unwrap();
-        assert!(view.preview_view_version(front, index, other_sha).is_err());
         assert!(
-            view.restore_view_version(depth, index, &earlier.sha256)
+            view.preview_view_version(front, index, other_sha, None)
                 .is_err()
         );
         assert!(
-            view.restore_view_version(other, index, &earlier.sha256)
+            view.restore_view_version(depth, index, &earlier.sha256, None)
+                .is_err()
+        );
+        assert!(
+            view.restore_view_version(other, index, &earlier.sha256, None)
                 .is_err()
         );
         let preview = view
-            .preview_view_version(front, index, &earlier.sha256)
+            .preview_view_version(front, index, &earlier.sha256, None)
             .unwrap()
             .0;
         assert_eq!(preview.get_pixel(0, 0).0, [33, 55, 83, 255]);
@@ -1600,11 +1793,11 @@ mod tests {
         *changed.last_mut().unwrap() ^= 1;
         fs::write(&path, &changed).unwrap();
         assert!(
-            view.preview_view_version(front, index, &earlier.sha256)
+            view.preview_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         assert!(
-            view.restore_view_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), changed);
@@ -1612,12 +1805,12 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         fs::write(&source, &changed).unwrap();
         assert!(
-            view.restore_view_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         fs::write(&source, &source_bytes).unwrap();
         let restored = view
-            .restore_view_version(front, index, &earlier.sha256)
+            .restore_view_version(front, index, &earlier.sha256, None)
             .unwrap();
         assert_eq!(restored.completed, 1);
         assert_eq!(restored.revision, route.revision + 1);
@@ -1626,7 +1819,7 @@ mod tests {
         assert_eq!(restored.items[&other.key()], route.items[&other.key()]);
         assert_eq!(Route::open(&dir).unwrap(), restored);
         assert!(
-            view.restore_view_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         let mut restored = restored;
@@ -1641,11 +1834,11 @@ mod tests {
             vec![1]
         );
         assert!(
-            view.preview_view_version(front, index, &earlier.sha256)
+            view.preview_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         assert!(
-            view.restore_view_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256, None)
                 .is_err()
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
@@ -1761,21 +1954,26 @@ mod tests {
         let valid = route.items[&depth.key()][1].clone();
         let before = fs::read(dir.join(INDEX)).unwrap();
         let err = view
-            .preview_view_version(depth, 0, &invalid.sha256)
+            .preview_view_version(depth, 0, &invalid.sha256, None)
             .unwrap_err();
         assert!(err.contains("non-flat grayscale"));
         assert!(
-            view.restore_view_version(depth, 0, &invalid.sha256)
+            view.restore_view_version(depth, 0, &invalid.sha256, None)
                 .is_err()
         );
-        assert!(view.preview_view_version(other, 1, &valid.sha256).is_err());
+        assert!(
+            view.preview_view_version(other, 1, &valid.sha256, None)
+                .is_err()
+        );
         let preview = view
-            .preview_view_version(depth, 1, &valid.sha256)
+            .preview_view_version(depth, 1, &valid.sha256, None)
             .unwrap()
             .0;
         assert_eq!(preview.get_pixel(0, 0).0, [0, 0, 0, 255]);
         assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
-        let revised = view.restore_view_version(depth, 1, &valid.sha256).unwrap();
+        let revised = view
+            .restore_view_version(depth, 1, &valid.sha256, None)
+            .unwrap();
         assert_eq!(revised.completed, 1);
         assert_eq!(revised.revision, route.revision + 1);
         assert_eq!(revised.get(depth), Some(&valid));
