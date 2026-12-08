@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored verified offline Blender working copies of approved static Asset revisions without changing the source.
+
 - Restored local Asset texture repair request preparation and verified prompt copying without agent dispatch.
 
 - Restored local original-size mask packages for one or all marked textures of a managed Asset revision.

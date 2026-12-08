@@ -145,6 +145,7 @@ enum PathAction {
     WorkbenchMarkupExport(bool),
     WorkbenchTextureIssue,
     WorkbenchTextureRequest,
+    WorkbenchAssetBlendCopy,
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -915,6 +916,7 @@ impl Studio {
             PathAction::WorkbenchMarkupExport(true) => "Choose full texture markup export folder",
             PathAction::WorkbenchTextureIssue => "Describe the texture defect",
             PathAction::WorkbenchTextureRequest => "Choose texture request output folder",
+            PathAction::WorkbenchAssetBlendCopy => "Choose Blender working copy folder",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -965,7 +967,8 @@ impl Studio {
             entry.action,
             PathAction::WorkbenchMarkupExport(_) | PathAction::WorkbenchTextureRequest
         );
-        let is_folder = is_project_folder || is_texture_folder;
+        let is_asset_copy_folder = entry.action == PathAction::WorkbenchAssetBlendCopy;
+        let is_folder = is_project_folder || is_texture_folder || is_asset_copy_folder;
         Some(
             panel()
                 .p_3()
@@ -1113,6 +1116,11 @@ impl Studio {
                                 s.browse_texture_destination(cx)
                             })
                         }))
+                        .children(is_asset_copy_folder.then(|| {
+                            button("browse-blender-copy-destination", "Browse…", false, cx, |s, cx| {
+                                s.browse_asset_copy_folder(cx)
+                            })
+                        }))
                         .child(button("submit-path", "Confirm", true, cx, |s, cx| {
                             s.submit_path(cx)
                         }))
@@ -1129,6 +1137,8 @@ impl Studio {
                 self.cancel_pending_workbench_mark(cx);
             } else if entry.action == PathAction::WorkbenchMapNote {
                 self.cancel_pending_map_note(cx);
+            } else if entry.action == PathAction::WorkbenchAssetBlendCopy {
+                self.cancel_asset_copy_folder();
             } else if matches!(
                 entry.action,
                 PathAction::AssetJobTitle | PathAction::AssetJobGoal
@@ -1263,6 +1273,7 @@ impl Studio {
             PathAction::WorkbenchTaskExport => self.export_workbench_packet(path, true, cx),
             PathAction::WorkbenchMarkupExport(all) => self.export_workbench_markup(path, all, cx),
             PathAction::WorkbenchTextureRequest => self.prepare_workbench_texture_request(path, cx),
+            PathAction::WorkbenchAssetBlendCopy => self.create_asset_workbench_copy(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle

@@ -54,6 +54,7 @@ struct MapView {
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
     asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
+    copy_origin: Option<Arc<crate::workbench_asset::Opened>>,
     asset_maps: Vec<workbench::ManagedMap>,
     source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
@@ -95,11 +96,13 @@ impl Studio {
                     | PathAction::WorkbenchMarkupExport(_)
                     | PathAction::WorkbenchTextureIssue
                     | PathAction::WorkbenchTextureRequest
+                    | PathAction::WorkbenchAssetBlendCopy
             )
         }) {
             self.entry = None;
         }
         let ui = &mut self.workbench_ui;
+        ui.copy_origin = None;
         if let Some(mut view) = ui.map_view.take() {
             if let Some(Ok(pixels)) = view.result {
                 ui.retired_map_images.push(pixels.image);
@@ -111,6 +114,133 @@ impl Studio {
                 ui.retired_map_images.extend(images);
             }
         }
+    }
+
+    fn can_copy_asset(&self, origin: &crate::workbench_asset::Opened) -> bool {
+        origin.request.slot == crate::workspace::Slot::Current
+            && self.catalog_root.as_ref() == Some(&origin.request.root)
+            && self.assets.get(&origin.request.asset).is_some_and(|card| {
+                self.asset_reviews.get(&card.id).is_some_and(|review| {
+                    card.export_ready(review)
+                        && review
+                            .current
+                            .as_ref()
+                            .is_some_and(|r| r.id() == origin.request.digest)
+                })
+            })
+    }
+
+    fn choose_asset_copy_folder(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Workbench
+            || self.import_busy
+            || self.chat.busy()
+            || self.entry.is_some()
+        {
+            return;
+        }
+        let Some(origin) = self.workbench_ui.asset_origin.clone() else {
+            return;
+        };
+        if !self.can_copy_asset(&origin) {
+            return;
+        }
+        self.workbench_ui.copy_origin = Some(origin);
+        self.show_path(PathAction::WorkbenchAssetBlendCopy, cx);
+    }
+
+    pub(crate) fn cancel_asset_copy_folder(&mut self) {
+        self.workbench_ui.copy_origin = None;
+    }
+
+    pub(crate) fn browse_asset_copy_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.workbench_ui.copy_origin.clone() else {
+            return;
+        };
+        if !self
+            .entry
+            .as_ref()
+            .is_some_and(|e| e.action == PathAction::WorkbenchAssetBlendCopy)
+        {
+            return;
+        }
+        let reply = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a folder for the Blender working copy".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = reply.await;
+            let _ = entity.update(cx, |s, cx| {
+                if !s
+                    .entry
+                    .as_ref()
+                    .is_some_and(|e| e.action == PathAction::WorkbenchAssetBlendCopy)
+                    || s.workbench_ui
+                        .copy_origin
+                        .as_ref()
+                        .is_none_or(|o| !Arc::ptr_eq(o, &origin))
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                        s.entry = None;
+                        s.create_asset_workbench_copy(paths.remove(0), cx);
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => {
+                        s.status = Some(
+                            "The folder picker is unavailable. Paste an absolute path instead."
+                                .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn create_asset_workbench_copy(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
+        let Some(origin) = self.workbench_ui.copy_origin.take() else {
+            return;
+        };
+        if self.page != Page::Workbench
+            || self.import_busy
+            || self.chat.busy()
+            || self
+                .workbench_ui
+                .asset_origin
+                .as_ref()
+                .is_none_or(|o| !Arc::ptr_eq(o, &origin))
+            || !self.can_copy_asset(&origin)
+        {
+            self.status = Some("The selected approved Current asset changed.".into());
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Creating and independently reopening the Blender working copy…".into());
+        cx.notify();
+        let job = cx
+            .background_executor()
+            .spawn(async move { crate::production::export_asset_working_copy(&origin, &dest) });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok(dir) => format!(
+                        "Verified Blender working copy: {}",
+                        dir.join("working.blend").display()
+                    ),
+                    Err(e) => format!("Working copy not created: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn release_workbench_map_images(&mut self, window: &mut gpui::Window) {
@@ -1419,6 +1549,15 @@ impl Studio {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(digest.clone()))
                         },
                     ))
+                    .children((self.can_copy_asset(o) && !self.import_busy).then(|| {
+                        button(
+                            "asset-blend-working-copy",
+                            "Create Blender working copy",
+                            false,
+                            cx,
+                            |s, cx| s.choose_asset_copy_folder(cx),
+                        )
+                    }))
             }))
             .child(small(if ui.asset_origin.is_some() {
                 "Read-only · Exact managed asset GLB · Static preview"

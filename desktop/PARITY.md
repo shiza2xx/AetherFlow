@@ -470,6 +470,24 @@ the live source/draft again. No provider, session or agent is started.
 Sending/applying correction requests and 3D surface painting remain separate
 legacy gaps. Standalone BLEND notes are unchanged.
 
+## Native editable asset working copy
+
+From the exact approved **Current** asset in 3D Workbench, **Create Blender
+working copy** writes a separate package outside the project. It includes a
+byte-exact `source.glb`, a pinned `baseline.blend`, a separate initially
+identical editable `working.blend`, a verification report and SHA-256 manifest.
+Use `working.blend` for edits. This does not open a Blender window, change the
+asset, approve anything, or submit a Candidate.
+
+Blender 5.3 imports the closed source with automatic script execution disabled.
+A separate Blender invocation verifies the reopened baseline against the
+imported source: scene object and mesh names, positions, topology, normals,
+UVs, face/material assignments, material node state and exact packed maps.
+Source material image hashes and UV bindings are also compared against the
+GLB; unsupported sources or a changed approval are refused. This slice
+supports static core GLB only and does not restore correction submission,
+editing operations, or their review/acceptance.
+
 ## Native static asset FBX delivery
 
 Once a single Props/Modular Current is approved and there is no Candidate,

@@ -116,6 +116,28 @@ impl Opened {
         finish()
     }
 
+    pub(crate) fn check_approved_current(&self) -> Result<(), String> {
+        self.recheck()?;
+        let root = &self.request.root;
+        let catalog = assets_catalog::Catalog::from_stream(projects::open_regular_member(
+            root,
+            Path::new(assets_catalog::INDEX),
+        )?)?;
+        let state = review(root, &self.request.folder())?;
+        if self.request.slot != Slot::Current
+            || state
+                .current
+                .as_ref()
+                .is_none_or(|rev| rev.id() != self.request.digest)
+            || catalog
+                .get(&self.request.asset)
+                .is_none_or(|card| !card.export_ready(&state))
+        {
+            return Err("Choose an approved Current asset without a pending Candidate.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn encoded(&self) -> &[u8] {
         &self.encoded
     }
