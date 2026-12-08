@@ -461,6 +461,12 @@ a SHA-256 manifest with the material/image binding and source-pixel strokes.
 Empty masks are omitted and an entirely empty package is refused. Up to 16
 targets, 16 Mi texels per map, 32 Mi texels and 100 MiB per package. This is
 not a repaired texture, no model is edited, and nothing is sent to Codex.
+
+**Prepare texture request** adds a defect description and an offline
+`request.md` to a verified all-maps package. The request names the exact
+asset, live revision, annotation snapshot and relative hashed attachments.
+**Copy prompt** reads that saved text only after checking those files and
+the live source/draft again. No provider, session or agent is started.
 Sending/applying correction requests and 3D surface painting remain separate
 legacy gaps. Standalone BLEND notes are unchanged.
 

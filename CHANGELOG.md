@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored local Asset texture repair request preparation and verified prompt copying without agent dispatch.
+
 - Restored local original-size mask packages for one or all marked textures of a managed Asset revision.
 
 - Restored saved paint and erase area markup on managed Asset Workbench texture maps.

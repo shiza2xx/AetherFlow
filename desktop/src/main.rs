@@ -143,6 +143,8 @@ enum PathAction {
     WorkbenchMark,
     WorkbenchMapNote,
     WorkbenchMarkupExport(bool),
+    WorkbenchTextureIssue,
+    WorkbenchTextureRequest,
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -911,6 +913,8 @@ impl Studio {
                 "Choose selected texture markup export folder"
             }
             PathAction::WorkbenchMarkupExport(true) => "Choose full texture markup export folder",
+            PathAction::WorkbenchTextureIssue => "Describe the texture defect",
+            PathAction::WorkbenchTextureRequest => "Choose texture request output folder",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -949,14 +953,19 @@ impl Studio {
             entry.action,
             PathAction::WorkbenchMark | PathAction::WorkbenchMapNote
         );
-        let is_folder = matches!(
+        let is_texture_issue = entry.action == PathAction::WorkbenchTextureIssue;
+        let is_project_folder = matches!(
             entry.action,
             PathAction::OpenProject
                 | PathAction::ProjectHome
                 | PathAction::BackupProject
                 | PathAction::RestoreProject
-                | PathAction::WorkbenchMarkupExport(_)
         );
+        let is_texture_folder = matches!(
+            entry.action,
+            PathAction::WorkbenchMarkupExport(_) | PathAction::WorkbenchTextureRequest
+        );
+        let is_folder = is_project_folder || is_texture_folder;
         Some(
             panel()
                 .p_3()
@@ -968,6 +977,8 @@ impl Studio {
                     "Describe the expected prop or change. Enter saves the pinned job; Esc cancels."
                 } else if entry.action == PathAction::AssetJobReturn {
                     "Choose the response to this exact job. The filename is not used to match it. Return creates a Candidate only."
+                } else if is_texture_issue {
+                    "Describe what is wrong in the masked regions (up to 2,000 characters). Enter continues to the folder; nothing is sent."
                 } else if is_mark {
                     "Enter a short, single-line note. Enter saves; Esc cancels."
                 } else if is_frame {
@@ -1007,6 +1018,8 @@ impl Studio {
                                 "Name…".to_string()
                             } else if entry.action == PathAction::AssetJobGoal {
                                 "What should the returned prop accomplish?".to_string()
+                            } else if is_texture_issue {
+                                "What should change on the marked texture?".to_string()
                             } else if is_mark {
                                 "Defect note…".to_string()
                             } else if is_frame {
@@ -1062,7 +1075,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if is_mark { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
+                            if is_mark || is_texture_issue { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
                             false,
                             cx,
                             |s, cx| {
@@ -1090,9 +1103,14 @@ impl Studio {
                                 s.browse_prop_return(cx);
                             })
                         }))
-                        .children(is_folder.then(|| {
+                        .children(is_project_folder.then(|| {
                             button("browse-project-path", "Browse…", false, cx, |s, cx| {
                                 s.browse_project_path(cx)
+                            })
+                        }))
+                        .children(is_texture_folder.then(|| {
+                            button("browse-texture-destination", "Browse…", false, cx, |s, cx| {
+                                s.browse_texture_destination(cx)
                             })
                         }))
                         .child(button("submit-path", "Confirm", true, cx, |s, cx| {
@@ -1152,6 +1170,10 @@ impl Studio {
         }
         if entry.action == PathAction::WorkbenchMapNote {
             self.save_workbench_map_note(&entry.value, cx);
+            return;
+        }
+        if entry.action == PathAction::WorkbenchTextureIssue {
+            self.submit_texture_issue(&entry.value, cx);
             return;
         }
         if let PathAction::WorkbenchFrame(index) = entry.action {
@@ -1240,6 +1262,7 @@ impl Studio {
             PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, false, cx),
             PathAction::WorkbenchTaskExport => self.export_workbench_packet(path, true, cx),
             PathAction::WorkbenchMarkupExport(all) => self.export_workbench_markup(path, all, cx),
+            PathAction::WorkbenchTextureRequest => self.prepare_workbench_texture_request(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle
@@ -1247,6 +1270,7 @@ impl Studio {
             | PathAction::WorkbenchFrame(_)
             | PathAction::WorkbenchMark
             | PathAction::WorkbenchMapNote
+            | PathAction::WorkbenchTextureIssue
             | PathAction::AssetBatchName(_)
             | PathAction::NewAssetSet
             | PathAction::AssetLayoutTransform(_) => unreachable!(),

@@ -1,0 +1,250 @@
+use super::*;
+use crate::workbench_markup_export;
+use std::path::PathBuf;
+
+impl Studio {
+    pub(super) fn texture_request_controls(
+        &self,
+        v: &MapView,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let n = &v.notes;
+        let origin = &v.selection.managed.as_ref()?.0;
+        let book = n.managed_book.as_ref()?;
+        if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some() {
+            return None;
+        }
+        if book.marked_map_count(origin) == 0 {
+            return None;
+        }
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(button(
+                "prepare-texture-request",
+                "Prepare texture request",
+                false,
+                cx,
+                |s, cx| s.open_texture_issue(cx),
+            ));
+        if n.repair_request.is_some() {
+            row = row.child(button(
+                "copy-texture-request",
+                "Copy prompt",
+                false,
+                cx,
+                |s, cx| s.copy_texture_request(cx),
+            ));
+        }
+        Some(row)
+    }
+
+    fn open_texture_issue(&mut self, cx: &mut Context<Self>) {
+        if self.entry.is_some() {
+            return;
+        }
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        let Some((origin, _)) = &v.selection.managed else {
+            return;
+        };
+        let n = &mut v.notes;
+        if n.writing
+            || n.brush.path().is_some()
+            || n.managed_book
+                .as_ref()
+                .is_none_or(|book| book.marked_map_count(origin) == 0)
+        {
+            return;
+        }
+        let prior = n.repair_issue.clone();
+        self.show_path(PathAction::WorkbenchTextureIssue, cx);
+        if let Some(entry) = &mut self.entry {
+            entry.value = prior;
+        }
+    }
+
+    pub(crate) fn submit_texture_issue(&mut self, value: &str, cx: &mut Context<Self>) {
+        let value = value.replace("\r\n", "\n");
+        let text = value.trim();
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        if v.notes.writing || v.selection.managed.is_none() || v.notes.managed_book.is_none() {
+            return;
+        }
+        if !workbench_markup_export::valid_description(text) {
+            self.show_path(PathAction::WorkbenchTextureIssue, cx);
+            if let Some(entry) = &mut self.entry {
+                entry.value = value;
+            }
+            self.status = Some("Describe the defect in up to 2,000 characters.".into());
+            cx.notify();
+            return;
+        }
+        v.notes.repair_issue = text.into();
+        v.notes.repair_request = None;
+        self.show_path(PathAction::WorkbenchTextureRequest, cx);
+    }
+
+    pub(crate) fn prepare_workbench_texture_request(
+        &mut self,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        let (Some((origin, map)), Some(book)) =
+            (v.selection.managed.clone(), v.notes.managed_book.clone())
+        else {
+            return;
+        };
+        if v.notes.writing || v.notes.brush.path().is_some() || v.notes.repair_issue.is_empty() {
+            return;
+        }
+        let issue = v.notes.repair_issue.clone();
+        let selection = v.selection.clone();
+        self.import_busy = true;
+        self.status = Some("Preparing a local request and checking texture attachments…".into());
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            workbench_markup_export::prepare_request(&origin, &book, &map, &issue, &destination)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok(package) => {
+                        if let Some(v) = &mut s.workbench_ui.map_view
+                            && Arc::ptr_eq(&v.selection, &selection)
+                        {
+                            v.notes.repair_request = package.request.map(Arc::new);
+                        }
+                        format!(
+                            "Texture request saved locally: {}",
+                            package.folder.join("request.md").display()
+                        )
+                    }
+                    Err(e) => format!("Texture request not prepared: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_texture_destination(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.entry.as_ref().map(|e| e.action) else {
+            return;
+        };
+        if !matches!(
+            action,
+            PathAction::WorkbenchMarkupExport(_) | PathAction::WorkbenchTextureRequest
+        ) {
+            return;
+        }
+        let Some(view) = self.active_map_notes() else {
+            return;
+        };
+        let selection = view.selection.clone();
+        let reply = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a texture package folder".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = reply.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.entry.as_ref().map(|e| e.action) != Some(action)
+                    || s.active_map_notes()
+                        .is_none_or(|v| !Arc::ptr_eq(&v.selection, &selection))
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                        s.entry = None;
+                        let path = paths.remove(0);
+                        match action {
+                            PathAction::WorkbenchMarkupExport(all) => {
+                                s.export_workbench_markup(path, all, cx)
+                            }
+                            PathAction::WorkbenchTextureRequest => {
+                                s.prepare_workbench_texture_request(path, cx)
+                            }
+                            _ => (),
+                        }
+                    }
+                    Ok(Ok(_)) => (),
+                    _ => {
+                        s.status = Some(
+                            "The folder picker is unavailable. Paste an absolute path instead."
+                                .into(),
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn copy_texture_request(&mut self, cx: &mut Context<Self>) {
+        if self.entry.is_some() {
+            return;
+        }
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        if v.notes.writing || v.notes.brush.path().is_some() {
+            return;
+        }
+        let (Some((origin, _)), Some(book), Some(prepared)) = (
+            v.selection.managed.clone(),
+            v.notes.managed_book.clone(),
+            v.notes.repair_request.clone(),
+        ) else {
+            return;
+        };
+        let selection = v.selection.clone();
+        self.import_busy = true;
+        self.status = Some("Rechecking the saved texture request…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { prepared.verified_text(&origin, &book) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.workbench_ui
+                    .map_view
+                    .as_ref()
+                    .is_none_or(|v| !Arc::ptr_eq(&v.selection, &selection))
+                {
+                    s.status = Some(
+                        "Texture request was not copied because the displayed map changed.".into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                let result = result.and_then(|text| s.map_delivery_check(&selection).map(|_| text));
+                s.status = Some(match result {
+                    Ok(text) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        "Texture request copied. Nothing was sent.".into()
+                    }
+                    Err(e) => format!("Texture request not copied: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

@@ -91,7 +91,10 @@ impl Studio {
         if self.entry.as_ref().is_some_and(|e| {
             matches!(
                 e.action,
-                PathAction::WorkbenchMapNote | PathAction::WorkbenchMarkupExport(_)
+                PathAction::WorkbenchMapNote
+                    | PathAction::WorkbenchMarkupExport(_)
+                    | PathAction::WorkbenchTextureIssue
+                    | PathAction::WorkbenchTextureRequest
             )
         }) {
             self.entry = None;

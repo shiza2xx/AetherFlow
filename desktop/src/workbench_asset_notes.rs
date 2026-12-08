@@ -261,6 +261,11 @@ impl Book {
         Ok(rows)
     }
 
+    pub(crate) fn fingerprint(&self) -> Result<String, String> {
+        let bytes = serde_json::to_vec(&self.index).map_err(|e| e.to_string())?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
     pub(crate) fn with_export_guard<T>(
         &self,
         open: &Opened,

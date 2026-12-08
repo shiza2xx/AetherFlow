@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod brush;
 mod crop;
+mod request;
 use crate::workbench_map_notes::{Book, Edit, Fit, ImagePoint};
 use gpui::{Bounds, canvas, fill, point, size};
 use std::{cell::Cell, rc::Rc};
@@ -17,6 +18,8 @@ pub(super) struct MapNotes {
     writing: bool,
     crop: Option<crop::CropView>,
     brush: brush::Brush,
+    repair_issue: String,
+    repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
 }
 impl MapNotes {
     pub(super) fn take_brush_overlay(&mut self) -> Option<Arc<RenderImage>> {
@@ -237,6 +240,7 @@ impl Studio {
                                 .then(|| book.matching(origin, map).last().map(|n| n.id))
                                 .flatten();
                             v.notes.managed_book = Some(Arc::new(book));
+                            v.notes.repair_request = None;
                         }
                         Err(e) => v.notes.issue = Some(e),
                     }
@@ -467,6 +471,9 @@ impl Studio {
         }
         if let Some(exports) = self.markup_export_controls(v, cx) {
             controls = controls.child(exports);
+        }
+        if let Some(request) = self.texture_request_controls(v, cx) {
+            controls = controls.child(request);
         }
         if n.armed {
             controls = controls.child(small(
