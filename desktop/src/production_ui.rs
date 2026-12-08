@@ -24,6 +24,7 @@ pub struct ProductionUi {
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
     assembly_review: Option<AssemblyReview>,
+    fit_draft: Option<(AssemblyReview, bool)>,
     return_preview: Option<ReturnReview>,
     return_history: Option<Slot>,
     return_history_preview: Option<ReturnHistory>,
@@ -164,7 +165,8 @@ enum Job {
     ExportFinalObj(PathBuf),
     PreviewRig,
     ExportRigEvidence(PathBuf),
-    Fit(production::FitTransform),
+    OpenFitDraft,
+    Fit(production::FitTransform, AssemblyReview),
     PreviewAssembly(bool),
     AcceptAssembly(AssemblyReview),
     ExportAssembly(PathBuf),
@@ -176,6 +178,11 @@ enum Output {
     ReturnPreview(ReturnReview, Box<glb::Scene>),
     ReturnHistoryPreview(ReturnHistory, Box<glb::Scene>),
     AssemblyPreview(bool, Option<AssemblyReview>, Box<glb::Scene>),
+    HeadFitDraft(
+        AssemblyReview,
+        Box<glb::Scene>,
+        Option<production::HeadFitPreview>,
+    ),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
     WeightsPreview(Box<glb::Scene>),
@@ -228,6 +235,7 @@ impl Studio {
             return;
         }
 
+        self.cancel_head_fit_draft(cx);
         if let Some((root, _, _)) = self.production_scope() {
             if let Some(surface) = self.production_ui.preview.take() {
                 self.retired = Some(surface);
@@ -770,6 +778,7 @@ impl Studio {
     fn production_job(&mut self, job: Job, cx: &mut Context<Self>) {
         let from_card = self.page == Page::Characters && matches!(job, Job::ExportFinal(_));
         if (self.page != Page::Production && !from_card)
+            || (self.production_ui.fit_draft.is_some() && !matches!(job, Job::Fit(..)))
             || self.import_busy
             || self.chat.busy()
             || !self.can_leave_prompt_editor(cx)
@@ -792,6 +801,7 @@ impl Studio {
         } else {
             Ok(self.production_ui.route.clone())
         };
+        self.cancel_head_fit_draft(cx);
         self.entry = None;
         self.production_ui.confirm = false;
         self.production_ui.clear_view_prompts();
@@ -964,8 +974,17 @@ impl Studio {
                 }
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
-                Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
-                    "Head-fit candidate saved. Only the head groups moved; inspect the join before approval.".into())),
+                Job::OpenFitDraft => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let pin = initial.assembly_review(project,pid,cid).ok_or("No accepted assembly.")?;
+                    let (scene, draft) = production::open_head_fit_draft(project,pid,cid,&source,&pin)?;
+                    Ok(Output::HeadFitDraft(pin,Box::new(scene),draft))
+                }
+                Job::Fit(transform, pin) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let route = production::save_head_fit(project,pid,cid,&source,&pin,transform)?;
+                    Ok(Output::State(route,"Head-fit candidate saved. Only the head groups moved; inspect the join before approval.".into()))
+                }
                 Job::AcceptAssembly(pin) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let route = production::accept_textured_assembly(project, pid, cid, &source, &pin)?;
@@ -1103,6 +1122,34 @@ impl Studio {
                             ui.preview = Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                         }
                     }
+                    Ok(Output::HeadFitDraft(pin, scene, draft)) => {
+                        if s.page != Page::Production || s.production_ui.chosen != 9 { return; }
+                        let ui = &mut s.production_ui;
+                        let camera = ui.preview.as_ref().filter(|_| ui.assembly_view.is_some())
+                            .map(|p| p.read(cx).camera_view()).unwrap_or_else(|| guide_view(0.));
+                        if let Some(surface) = ui.preview.take() { s.retired = Some(surface); }
+                        ui.review = None;
+                        ui.return_preview = None;
+                        ui.return_history = None;
+                        ui.return_history_preview = None;
+                        ui.assembly_view = Some(false);
+                        ui.assembly_review = None;
+                        ui.fit_draft = Some((pin, draft.is_some()));
+                        ui.note = Some(if draft.is_some() {
+                            "Unsaved preview · only head-source groups move.".into()
+                        } else {
+                            "This older assembly has no verified pivot. You can still save with Blender; the 3D view shows the original.".into()
+                        });
+                        let model: Arc<glb::Scene> = Arc::from(scene);
+                        ui.preview = Some(cx.new(|_| match draft {
+                            Some(draft) => ModelSurface::new_head_fit(model,camera,draft),
+                            None => ModelSurface::new(model,camera),
+                        }));
+                        s.show_path(PathAction::ProductionFit,cx);
+                        if let Some(entry) = &mut s.entry {
+                            entry.value = "0 0 0 0 0 0 1".into();
+                        }
+                    }
                     Ok(Output::AssemblyPreview(fitted, pin, scene)) => {
                         s.production_ui.return_preview = None;
                         s.production_ui.return_history = None;
@@ -1216,14 +1263,88 @@ impl Studio {
             cx,
         )
     }
-    pub fn production_fit(&mut self, transform: production::FitTransform, cx: &mut Context<Self>) {
-        if !self.production_ui.route.assembly_accepted() {
-            self.production_ui.note =
-                Some("Inspect and accept the textured assembly before fitting.".into());
-            cx.notify();
+    pub(crate) fn live_head_fit(&self) -> bool {
+        self.production_ui
+            .fit_draft
+            .as_ref()
+            .is_some_and(|(_, live)| *live)
+    }
+    pub(crate) fn head_fit_values_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.live_head_fit() {
             return;
         }
-        self.production_job(Job::Fit(transform), cx);
+        let values = self
+            .entry
+            .as_ref()
+            .filter(|e| e.action == PathAction::ProductionFit)
+            .map(|e| production::FitTransform::parse(&e.value));
+        if let (Some(values), Some(surface)) = (values, &self.production_ui.preview) {
+            self.production_ui.note = Some(if values.is_ok() {
+                "Unsaved preview · only head-source groups move.".into()
+            } else {
+                "Enter all seven valid values to preview the draft.".into()
+            });
+            surface.update(cx, |p, cx| p.set_head_fit(values.unwrap_or_default(), cx));
+        }
+    }
+    pub(crate) fn cancel_head_fit_draft(&mut self, cx: &mut Context<Self>) {
+        if self.production_ui.fit_draft.take().is_some() {
+            self.production_ui.confirm = false;
+            self.production_ui.note = None;
+            if self
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.action == PathAction::ProductionFit)
+            {
+                self.entry = None;
+            }
+            if let Some(surface) = &self.production_ui.preview {
+                surface.update(cx, |p, cx| {
+                    p.set_head_fit(production::FitTransform::default(), cx)
+                });
+            }
+        }
+    }
+    pub(crate) fn submit_head_fit_draft(
+        &mut self,
+        transform: production::FitTransform,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.import_busy || self.chat.busy() || self.page != Page::Production {
+            return false;
+        }
+        let Some((pin, live)) = self.production_ui.fit_draft.clone() else {
+            return false;
+        };
+        if live
+            && !self
+                .production_ui
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.read(cx).head_fit_ready(transform))
+        {
+            self.production_ui.note =
+                Some("Wait until the current draft finishes rendering, then save.".into());
+            cx.notify();
+            return false;
+        }
+        self.production_job(Job::Fit(transform, pin), cx);
+        true
+    }
+    fn production_fit(&mut self, transform: production::FitTransform, cx: &mut Context<Self>) {
+        if !self.production_ui.route.assembly_accepted() {
+            return;
+        }
+        let Some((p, c)) = self.project.as_ref().zip(self.catalog.selected()) else {
+            return;
+        };
+        if let Some(pin) = self
+            .production_ui
+            .route
+            .assembly_review(&p.root, &p.info.id, &c.id)
+        {
+            self.production_job(Job::Fit(transform, pin), cx);
+        }
     }
     pub fn production_assembly_export(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.production_job(Job::ExportAssembly(path), cx);
@@ -1361,6 +1482,7 @@ impl Studio {
         self.production_ui.return_preview = None;
         self.production_ui.return_history = None;
         self.production_ui.return_history_preview = None;
+        self.cancel_head_fit_draft(cx);
         self.production_ui.chosen = phase;
         self.load_view_prompts(cx);
         self.production_ui.assembly_view = None;
@@ -2146,6 +2268,7 @@ impl Studio {
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
+            && ui.fit_draft.is_none()
             && ui.route.assembly_accepted()
             && ui.route.fitted().is_some()
             && ui.assembly_view == Some(true)
@@ -3073,7 +3196,7 @@ impl Studio {
                     cx,
                     |s, cx| s.show_path(PathAction::ProductionAssemblyEvidence, cx),
                 ));
-            if ui.route.fitted().is_some() {
+            if ui.route.fitted().is_some() && ui.fit_draft.is_none() {
                 actions = actions.child(button(
                     "preview-fitted",
                     "Preview fitted candidate",
@@ -3110,14 +3233,14 @@ impl Studio {
                     },
                 ));
             }
-            if active && ui.route.assembly_accepted() {
+            if active && ui.route.assembly_accepted() && ui.fit_draft.is_none() {
                 actions = actions
                     .child(button(
                         "fit-adjust",
                         "Adjust head placement",
                         false,
                         cx,
-                        |s, cx| s.show_path(PathAction::ProductionFit, cx),
+                        |s, cx| s.production_job(Job::OpenFitDraft, cx),
                     ))
                     .child(button(
                         "fit-keep",
@@ -3145,6 +3268,7 @@ impl Studio {
                 }
                 let pane = panel().p_2().gap_2()
                     .child(small(if fitted {"Candidate · inspect the neck join and hair placement from multiple angles."}
+                        else if ui.fit_draft.as_ref().is_some_and(|(_,live)| *live) {"Live draft · only head and hair move; body and framing stay fixed."}
                         else {"Unfitted assembly · review the transferred materials before placing the head."}))
                     .child(cameras)
                     .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone()));

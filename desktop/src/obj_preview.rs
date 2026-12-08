@@ -367,6 +367,7 @@ pub fn parse(name: String, bytes: Vec<u8>) -> R<ResultObj> {
         .names
         .iter()
         .map(|_| Primitive {
+            owner: None,
             verts: vec![],
             tris: vec![],
             mat: 0,

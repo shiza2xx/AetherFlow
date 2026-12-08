@@ -278,6 +278,7 @@ impl Layout {
                     })
                     .collect();
                 scene.parts.push(Primitive {
+                    owner: None,
                     verts,
                     tris: p.tris.clone(),
                     mat: mat + p.mat,

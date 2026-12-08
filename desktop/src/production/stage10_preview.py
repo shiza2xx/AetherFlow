@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import bpy
+from mathutils import Vector
 
 
 def sha(path):
@@ -26,6 +27,9 @@ if {o.name for o in objects} != wanted or {o.get("atelier_group") for o in objec
     raise ValueError("Saved assembly does not contain its exact texture-group manifest.")
 if any(o.parent or o.animation_data or o.modifiers or o.constraints for o in objects):
     raise ValueError("Use a static pre-rig assembly for this preview.")
+head = next(o for o in objects if o.name == "Atelier_head")
+corners = [head.matrix_world @ Vector(corner) for corner in head.bound_box]
+pivot = [(min(p[i] for p in corners) + max(p[i] for p in corners)) / 2 for i in range(3)]
 for obj in objects:
     obj.data.calc_loop_triangles()
 triangles = sum(len(o.data.loop_triangles) for o in objects)
@@ -41,4 +45,5 @@ if "FINISHED" not in result or not output.is_file() or sha(source) != cfg["hash"
     raise ValueError("Could not export a preview of the verified saved assembly.")
 with report.open("x", encoding="utf-8") as handle:
     json.dump({"autoexec": "disabled", "inputHash": cfg["hash"], "outputHash": sha(output),
-               "blenderVersion": bpy.app.version_string, "triangles": triangles, "groupCount": len(objects)}, handle)
+               "blenderVersion": bpy.app.version_string, "triangles": triangles, "groupCount": len(objects),
+               "headFitPivotBlender": pivot}, handle, allow_nan=False)

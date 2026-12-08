@@ -93,12 +93,15 @@ pub struct Vertex {
     pub color: Vec4,
 }
 
+#[derive(Clone)]
 pub struct Primitive {
+    pub owner: Option<(usize, Arc<str>)>,
     pub verts: Vec<Vertex>,
     pub tris: Vec<[u32; 3]>,
     pub mat: usize,
 }
 
+#[derive(Clone)]
 pub struct Scene {
     pub name: String,
     pub parts: Vec<Primitive>,
@@ -372,6 +375,10 @@ fn parse_reusing(
         let world = matrices[n.index()].unwrap();
         let skin = n.skin().and_then(|s| skins[s.index()].as_deref());
         names.push(n.name().or(mesh.name()).unwrap_or("Mesh").safe_label());
+        let owner = n
+            .name()
+            .filter(|name| name.len() <= 96)
+            .map(|name| (n.index(), Arc::<str>::from(name)));
         for p in mesh.primitives() {
             if p.mode() != Mode::Triangles {
                 return Err("GLB preview supports triangle meshes only.".into());
@@ -549,6 +556,7 @@ fn parse_reusing(
                 }
             }
             parts.push(Primitive {
+                owner: owner.clone(),
                 verts,
                 tris,
                 mat: p.material().index().unwrap_or(default_material),

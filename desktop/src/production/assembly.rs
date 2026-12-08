@@ -312,7 +312,7 @@ pub(crate) fn preview_textured_assembly(
     review: &AssemblyReview,
 ) -> R<glb::Scene> {
     let (scope, route) = review.load(root, project, card, source)?;
-    let a = route.verify_assembly_proof(&scope.folder)?;
+    let (a, _) = route.verify_assembly_proof(&scope.folder)?;
     let path = a.preview.path(&scope.folder);
     let file = projects::open_regular_member(
         &scope.folder,
@@ -333,6 +333,142 @@ pub(crate) fn preview_textured_assembly(
         return Err("Production changed while inspecting the assembly.".into());
     }
     Ok(scene)
+}
+
+fn parse_pivot(value: &Value) -> R<[f64; 3]> {
+    let values = value
+        .as_array()
+        .filter(|v| v.len() == 3)
+        .ok_or("Invalid head-fit pivot.")?;
+    let mut out = [0.; 3];
+    for (x, v) in out.iter_mut().zip(values) {
+        *x = v
+            .as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= 1e9)
+            .ok_or("Invalid head-fit pivot.")?;
+    }
+    Ok(out)
+}
+fn head_pivot(proof: &Value) -> R<Option<[f64; 3]>> {
+    proof
+        .get("headFitPivotBlender")
+        .map(parse_pivot)
+        .transpose()
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HeadFitPreview {
+    pivot: glam::DVec3,
+    moving: Vec<bool>,
+}
+impl HeadFitPreview {
+    fn new(scene: &glb::Scene, run: &GroupRun, pivot: [f64; 3]) -> R<Self> {
+        if scene.bones != 0 {
+            return Err("Live head fit needs a static assembly.".into());
+        }
+        let mut exact: BTreeMap<_, _> = run
+            .groups
+            .iter()
+            .map(|g| (format!("Atelier_{}", g.id), (g.source, None)))
+            .collect();
+        if exact.get("Atelier_head").is_none_or(|v| v.0 != Part::Head)
+            || !exact.values().any(|v| v.0 == Part::Body)
+        {
+            return Err("Missing exact head and body groups.".into());
+        }
+        let moving = scene
+            .parts
+            .iter()
+            .map(|p| {
+                let (id, name) = p
+                    .owner
+                    .as_ref()
+                    .ok_or("Assembly mesh has no exact node owner.")?;
+                let (source, seen) = exact
+                    .get_mut(name.as_ref())
+                    .ok_or("Assembly mesh node does not match a registered group.")?;
+                if seen.replace(*id).is_some_and(|previous| previous != *id) {
+                    return Err("Duplicate node for an assembly group.".to_string());
+                }
+                Ok(*source == Part::Head)
+            })
+            .collect::<R<Vec<_>>>()?;
+        if exact.values().any(|v| v.1.is_none()) {
+            return Err("Missing mesh node for an assembly group.".into());
+        }
+        Ok(Self {
+            pivot: pivot.into(),
+            moving,
+        })
+    }
+
+    pub(crate) fn pose(&self, source: &glb::Scene, fit: FitTransform) -> R<glb::Scene> {
+        fit.check()?;
+        if self.moving.len() != source.parts.len() {
+            return Err("Live head fit no longer matches its source.".into());
+        }
+        let mut scene = source.clone();
+        let to_glb = |p: glam::DVec3| glam::DVec3::new(p.x, p.z, -p.y);
+        let to_blender = |p: glam::DVec3| glam::DVec3::new(p.x, -p.z, p.y);
+        let [x, y, z] = fit.rotation.map(f64::to_radians);
+        let rotation = glam::DQuat::from_rotation_z(z)
+            * glam::DQuat::from_rotation_y(y)
+            * glam::DQuat::from_rotation_x(x);
+        let t = glam::DVec3::from_array(fit.translation);
+        for (p, moving) in scene.parts.iter_mut().zip(&self.moving) {
+            if !moving {
+                continue;
+            }
+            for v in &mut p.verts {
+                let point = to_blender(v.pos.as_dvec3());
+                v.pos = to_glb(t + self.pivot + rotation * ((point - self.pivot) * fit.scale))
+                    .as_vec3();
+                v.normal = to_glb(rotation * to_blender(v.normal.as_dvec3())).as_vec3();
+                v.tangent = to_glb(rotation * to_blender(v.tangent.truncate().as_dvec3()))
+                    .as_vec3()
+                    .extend(v.tangent.w);
+                if !v.pos.is_finite() {
+                    return Err("Live head fit exceeds viewer limits.".into());
+                }
+            }
+        }
+        // Keep source framing exactly; source geometry, materials and bytes are never modified.
+        Ok(scene)
+    }
+}
+
+pub(crate) fn open_head_fit_draft(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &AssemblyReview,
+) -> R<(glb::Scene, Option<HeadFitPreview>)> {
+    let (scope, route) = review.load(root, project, card, source)?;
+    let (_, pivot) = route.require_reviewed_assembly(&scope.folder)?;
+    let scene = preview_textured_assembly(root, project, card, source, review)?;
+    let draft = pivot
+        .map(|pivot| {
+            HeadFitPreview::new(
+                &scene,
+                route.group_run().expect("verified group run"),
+                pivot,
+            )
+        })
+        .transpose()?;
+    Ok((scene, draft))
+}
+
+pub(crate) fn save_head_fit(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &AssemblyReview,
+    transform: FitTransform,
+) -> R<Route> {
+    let (scope, route) = review.load(root, project, card, source)?;
+    route.fit_head(&scope.folder, transform)
 }
 
 pub(crate) fn accept_textured_assembly(
@@ -469,7 +605,7 @@ fn launch(work: &Path, python: &str, request: &str, log: &str) -> R<()> {
     .map(std::ffi::OsStr::new);
     run_blender(work, &args, log, Duration::from_secs(300))
 }
-fn preview(dir: &Path, work: &Path, model: &Artifact, groups: &Value) -> R<Artifact> {
+fn preview(dir: &Path, work: &Path, model: &Artifact, groups: &Value) -> R<(Artifact, [f64; 3])> {
     let input = work.join("preview-input.blend");
     copy_checked(&model.path(dir), &input, model)?;
     let output = work.join("outputs").join("review.glb");
@@ -525,7 +661,10 @@ fn preview(dir: &Path, work: &Path, model: &Artifact, groups: &Value) -> R<Artif
         return Err("Invalid assembly preview.".into());
     }
     store_bytes(dir, &a, &scene.bytes)?;
-    Ok(a)
+    Ok((
+        a,
+        head_pivot(&report)?.ok_or("Blender did not provide the head pivot.")?,
+    ))
 }
 fn verify_correspondence(report: &Value, base: &str, run: &GroupRun) -> R<u64> {
     let proven = report["geometryCorrespondenceProven"] == true
@@ -679,7 +818,7 @@ impl Route {
         }
         Ok(())
     }
-    fn verify_assembly_proof(&self, dir: &Path) -> R<&Assembly> {
+    fn verify_assembly_proof(&self, dir: &Path) -> R<(&Assembly, Option<[f64; 3]>)> {
         let a = self
             .assembly()
             .ok_or("Assemble and inspect the texture returns first.")?;
@@ -729,9 +868,9 @@ impl Route {
                 "The surface-mapping proof does not match the exact textured assembly.".into(),
             );
         }
-        Ok(a)
+        Ok((a, head_pivot(&proof)?))
     }
-    fn require_reviewed_assembly(&self, dir: &Path) -> R<&Assembly> {
+    fn require_reviewed_assembly(&self, dir: &Path) -> R<(&Assembly, Option<[f64; 3]>)> {
         if !self.assembly_accepted() {
             return Err("Inspect and accept the textured assembly before fitting or confirming head placement.".into());
         }
@@ -1030,7 +1169,7 @@ impl Route {
         }
         check_artifact(dir, &run.baseline)?;
         let model = store_output(dir, &work, &output[0], "blend")?;
-        let preview = preview(dir, &work, &model, &part_groups(run))?;
+        let (preview, pivot) = preview(dir, &work, &model, &part_groups(run))?;
         if preview.triangles.map(|n| n as u64) != Some(faces) {
             return Err("Reopened assembly does not match the correspondence face count.".into());
         }
@@ -1039,6 +1178,7 @@ impl Route {
         portable["outputHash"] = json!(model.sha256);
         portable["previewHash"] = json!(preview.sha256);
         portable["partitionHash"] = json!(run.manifest.sha256);
+        portable["headFitPivotBlender"] = json!(pivot);
         let proof = store_json(dir, "surface-mapping-report.json", &portable)?;
         let mut next = self.clone();
         next.invalidate_assembly();
@@ -1064,7 +1204,9 @@ impl Route {
             return Err("Head-fit history is full.".into());
         }
         let run = self.group_run().ok_or("Missing saved component groups.")?;
-        let source = self.require_reviewed_assembly(dir)?;
+        let preflight = self.guard(dir)?;
+        let (source, expected_pivot) = self.require_reviewed_assembly(dir)?;
+        drop(preflight);
         let scratch = tempfile::Builder::new()
             .prefix("aetherflow-fit-")
             .tempdir()
@@ -1105,6 +1247,18 @@ impl Route {
         if !fit_report_ok(&report, &source.model.sha256, transform, run) {
             return Err("Head-fit verification did not match the registered assembly or the requested transform.".into());
         }
+        if let Some(expected) = expected_pivot {
+            let saved = parse_pivot(&report["pivot"])?;
+            if saved
+                .into_iter()
+                .zip(expected)
+                .any(|(a, b)| (a - b).abs() > 2e-5 * b.abs().max(1.))
+            {
+                return Err(
+                    "Saved Blender fit pivot differs from the verified draft pivot.".into(),
+                );
+            }
+        }
         let _lock = self.guard(dir)?;
         let model = store_output(
             dir,
@@ -1112,7 +1266,7 @@ impl Route {
             &json!({"path":output,"hash":report["outputHash"]}),
             "blend",
         )?;
-        let preview = preview(dir, &work, &model, &groups)?;
+        let (preview, _) = preview(dir, &work, &model, &groups)?;
         if preview.triangles != source.preview.triangles {
             return Err("Fitted preview changed surface counts.".into());
         }
@@ -1192,6 +1346,95 @@ impl Route {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_fit_keeps_body_and_camera_and_uses_authentic_pivot_with_shared_material() {
+        use glam::{Vec2, Vec3, Vec4};
+        use std::sync::Arc;
+        let entry = json!({"sha256":"a".repeat(64),"bytes":12,"extension":"json","original":"fixture.json","triangles":null});
+        let groups = [("head","head"),("hair","head"),("upper_body","body"),("lower_body","body")]
+            .map(|(id,source)| json!({"id":id,"name":id,"source":source,"components":1,"swatch":[1,2,3],"model":entry,"front":entry,"back":entry}));
+        let run: GroupRun =
+            serde_json::from_value(json!({"inventory":0,"baseline":entry,"manifest":entry,
+                "overview":vec![entry.clone();4], "groups":groups
+            }))
+            .unwrap();
+        let k = std::f32::consts::FRAC_1_SQRT_2;
+        let part = |id: usize, name: &str, offset| glb::Primitive {
+            owner: Some((id, Arc::from(name))),
+            mat: 0,
+            tris: vec![[0, 1, 2]],
+            verts: [
+                Vec3::ZERO,
+                Vec3::new(2. * k, 0., -2. * k),
+                Vec3::new(-k, 0., -k),
+            ]
+            .map(|pos| glb::Vertex {
+                pos: pos + offset,
+                normal: Vec3::Y,
+                tangent: Vec4::new(1., 0., 0., -1.),
+                uv: Vec2::ONE,
+                color: Vec4::ONE,
+            })
+            .to_vec(),
+        };
+        let source = glb::Scene {
+            name: "static test".into(),
+            parts: vec![
+                part(1, "Atelier_head", Vec3::ZERO),
+                part(2, "Atelier_hair", Vec3::Y),
+                part(3, "Atelier_upper_body", -Vec3::Y),
+                part(4, "Atelier_lower_body", -Vec3::Y * 2.),
+            ],
+            materials: vec![],
+            images: vec![],
+            image_keys: vec![],
+            nodes: vec![],
+            triangles: 4,
+            bones: 0,
+            min: Vec3::splat(-3.),
+            max: Vec3::splat(3.),
+            bytes: Arc::new(vec![1, 2, 3]),
+        };
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let pivot = [k / 2., k * 1.5, 0.];
+        let plan = HeadFitPreview::new(&source, &run, pivot).unwrap();
+        let transform = FitTransform {
+            translation: [0.02, -0.03, 0.04],
+            rotation: [20., -30., 37.],
+            scale: 1.2,
+        };
+        let posed = plan.pose(&source, transform).unwrap();
+        let moved = posed.parts[0].verts[0].pos;
+        // Independent numerical reference from sequential Blender Rx, Ry, Rz.
+        assert!(
+            (moved - Vec3::new(0.9737381, -0.5491307, 0.014664336)).length() < 2e-6,
+            "{moved}"
+        );
+        assert_eq!(posed.parts[2].verts[0].pos, source.parts[2].verts[0].pos);
+        assert_eq!(posed.parts[3].verts[1].pos, source.parts[3].verts[1].pos);
+        assert_ne!(posed.parts[1].verts[0].pos, source.parts[1].verts[0].pos);
+        assert_eq!(posed.parts[0].verts[0].tangent.w, -1.);
+        assert_eq!(posed.parts[0].verts[0].uv, Vec2::ONE);
+        assert_eq!((posed.min, posed.max), (source.min, source.max));
+        assert!(Arc::ptr_eq(&source.bytes, &posed.bytes));
+        assert_eq!(
+            plan.pose(&source, transform).unwrap().parts[0].verts[0].pos,
+            moved
+        );
+        assert_eq!(
+            plan.pose(&source, FitTransform::default()).unwrap().parts[0].verts[0].pos,
+            source.parts[0].verts[0].pos
+        );
+        let wrong = HeadFitPreview::new(&source, &run, [k / 2., k, 0.])
+            .unwrap()
+            .pose(&source, transform)
+            .unwrap();
+        assert!((wrong.parts[0].verts[0].pos - moved).length() > 0.1);
+        let mut broken = source.clone();
+        broken.parts[1].owner = Some((2, Arc::from("Atelier_head")));
+        assert!(HeadFitPreview::new(&broken, &run, pivot).is_err());
+    }
+
     use super::*;
     #[test]
     fn fit_entry_only_accepts_bounded_translation_rotation_and_positive_uniform_scale() {

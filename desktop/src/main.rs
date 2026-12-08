@@ -463,6 +463,9 @@ impl Studio {
     }
 
     fn show_path(&mut self, action: PathAction, cx: &mut Context<Self>) {
+        if action != PathAction::ProductionFit {
+            self.cancel_head_fit_draft(cx);
+        }
         self.entry = Some(PathEntry {
             action,
             value: String::new(),
@@ -1084,6 +1087,7 @@ impl Studio {
                                     entry.value.push(' ');
                                 }
                             }
+                            s.head_fit_values_changed(cx);
                             cx.stop_propagation();
                             cx.notify();
                         })),
@@ -1109,6 +1113,7 @@ impl Studio {
                                     }
                                     _ => {}
                                 }
+                                s.head_fit_values_changed(cx);
                                 cx.notify();
                             },
                         ))
@@ -1137,7 +1142,12 @@ impl Studio {
                                 s.browse_asset_copy_folder(cx)
                             })
                         }))
-                        .child(button("submit-path", "Confirm", true, cx, |s, cx| {
+                        .children((fit && self.live_head_fit()).then(|| button("reset-fit","Reset draft",false,cx,|s,cx| {
+                            if let Some(entry) = &mut s.entry { entry.value = "0 0 0 0 0 0 1".into(); }
+                            s.head_fit_values_changed(cx);
+                            cx.notify();
+                        })))
+                        .child(button("submit-path", if fit { "Save fit candidate" } else { "Confirm" }, true, cx, |s, cx| {
                             s.submit_path(cx)
                         }))
                         .child(button("cancel-path", "Cancel", false, cx, |s, cx| {
@@ -1149,7 +1159,9 @@ impl Studio {
 
     fn cancel_path_entry(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.entry.take() {
-            if entry.action == PathAction::WorkbenchMark {
+            if entry.action == PathAction::ProductionFit {
+                self.cancel_head_fit_draft(cx);
+            } else if entry.action == PathAction::WorkbenchMark {
                 self.cancel_pending_workbench_mark(cx);
             } else if entry.action == PathAction::WorkbenchMapNote {
                 self.cancel_pending_map_note(cx);
@@ -1247,7 +1259,11 @@ impl Studio {
         }
         if entry.action == PathAction::ProductionFit {
             match production::FitTransform::parse(&entry.value) {
-                Ok(transform) => self.production_fit(transform, cx),
+                Ok(transform) => {
+                    if !self.submit_head_fit_draft(transform, cx) {
+                        self.entry = Some(entry);
+                    }
+                }
                 Err(message) => {
                     self.entry = Some(entry);
                     self.status = Some(message);
@@ -1349,6 +1365,7 @@ impl Studio {
             return;
         }
         if self.page == Page::Production && page != Page::Production {
+            self.cancel_head_fit_draft(cx);
             if !self.can_leave_prompt_editor(cx) {
                 return;
             }

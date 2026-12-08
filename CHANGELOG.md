@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Preview head placement live before saving a fit candidate; preserve body geometry, framing, and the separate fitted-placement confirmation.
+
 - Require explicit acceptance of the verified textured assembly before fitting the head; fitted placement still requires a separate confirmation.
 
 - Inspect earlier textured GLBs per group and restore a version for fresh review without changing sibling approvals.

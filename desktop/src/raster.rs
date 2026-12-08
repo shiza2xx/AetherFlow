@@ -538,6 +538,7 @@ mod tests {
             two_sided: false,
         };
         let part = |z, mat| crate::glb::Primitive {
+            owner: None,
             verts: [
                 Vec3::new(-1., -1., z),
                 Vec3::new(1., -1., z),

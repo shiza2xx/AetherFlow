@@ -64,9 +64,9 @@ pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
 pub(crate) use assembly::{
-    AssemblyReview, ReturnHistory, ReturnReview, accept_texture_return, accept_textured_assembly,
-    preview_return_history, preview_texture_return, preview_textured_assembly,
-    reject_texture_return, restore_return_history,
+    AssemblyReview, HeadFitPreview, ReturnHistory, ReturnReview, accept_texture_return,
+    accept_textured_assembly, open_head_fit_draft, preview_return_history, preview_texture_return,
+    preview_textured_assembly, reject_texture_return, restore_return_history, save_head_fit,
 };
 mod final_export;
 mod final_fbx;

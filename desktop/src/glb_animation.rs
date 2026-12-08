@@ -461,6 +461,7 @@ impl Clip {
                     max = max.max(v.pos);
                 }
                 Ok(Primitive {
+                    owner: base.owner.clone(),
                     verts,
                     tris: base.tris.clone(),
                     mat: base.mat,

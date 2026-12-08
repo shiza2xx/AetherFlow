@@ -1,4 +1,9 @@
-use crate::{glb, glb_animation::Clip, raster};
+use crate::{
+    glb,
+    glb_animation::Clip,
+    production::{FitTransform, HeadFitPreview},
+    raster,
+};
 use gpui::{
     Bounds, Context, Pixels, Point, Render, RenderImage, Window, canvas, div, prelude::*, px, rgb,
 };
@@ -23,6 +28,7 @@ pub struct ModelSurface {
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pins: Vec<(raster::Anchor, bool)>,
     clip: Option<Arc<Clip>>,
+    fit: Option<(Arc<HeadFitPreview>, FitTransform)>,
     time_ms: u32,
     playing: bool,
     render_error: Option<String>,
@@ -41,6 +47,7 @@ impl ModelSurface {
             bounds: Default::default(),
             pins: vec![],
             clip: None,
+            fit: None,
             time_ms: 0,
             playing: false,
             render_error: None,
@@ -55,6 +62,33 @@ impl ModelSurface {
         surface
     }
 
+    pub(crate) fn new_head_fit(
+        model: Arc<glb::Scene>,
+        view: raster::View,
+        draft: HeadFitPreview,
+    ) -> Self {
+        let mut surface = Self::new(model, view);
+        surface.fit = Some((Arc::new(draft), FitTransform::default()));
+        surface
+    }
+    pub(crate) fn set_head_fit(&mut self, transform: FitTransform, cx: &mut Context<Self>) {
+        if let Some((_, current)) = &mut self.fit
+            && *current != transform
+        {
+            *current = transform;
+            self.marks_version = self.marks_version.wrapping_add(1);
+            self.render_error = None;
+            cx.notify();
+        }
+    }
+    pub(crate) fn head_fit_ready(&self, transform: FitTransform) -> bool {
+        self.fit.as_ref().is_some_and(|(_, v)| *v == transform)
+            && !self.running
+            && self.render_error.is_none()
+            && self.completed.as_ref().is_some_and(|(req, _)| {
+                req.marks_version == self.marks_version && req.view == self.requested_view
+            })
+    }
     pub fn presented_time_ms(&self) -> u32 {
         self.completed.as_ref().map(|(r, _)| r.time_ms).unwrap_or(0)
     }
@@ -141,8 +175,17 @@ impl ModelSurface {
         let model = self.model.clone();
         let pins = self.pins.clone();
         let clip = self.clip.clone();
+        let fit = self.fit.clone();
         let task = cx.background_executor().spawn(async move {
-            let posed = clip.as_ref().map(|c| c.pose(req.time_ms)).transpose()?;
+            let posed = if let Some((draft, fit)) = fit {
+                if fit == FitTransform::default() {
+                    None
+                } else {
+                    Some(draft.pose(&model, fit)?)
+                }
+            } else {
+                clip.as_ref().map(|c| c.pose(req.time_ms)).transpose()?
+            };
             let model = posed.as_ref().unwrap_or(&model);
             let (w, h) = req.size;
             let mut frame = if req.interactive
@@ -162,7 +205,10 @@ impl ModelSurface {
             let _ = this.update(cx, |s, cx| {
                 s.running = false;
                 match image {
-                    Ok(image) if s.clip.is_none() || s.playing || s.time_ms == req.time_ms => {
+                    Ok(image)
+                        if (s.fit.is_none() || s.marks_version == req.marks_version)
+                            && (s.clip.is_none() || s.playing || s.time_ms == req.time_ms) =>
+                    {
                         s.completed = Some((req, image));
                     }
                     Ok(_) => (),

@@ -509,6 +509,7 @@ mod tests {
 
     fn test_scene() -> Scene {
         let part = |z| Primitive {
+            owner: None,
             verts: [
                 Vec3::new(-1., -1., z),
                 Vec3::new(1., -1., z),
