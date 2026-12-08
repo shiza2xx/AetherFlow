@@ -259,8 +259,9 @@ impl Route {
         copy_checked(&source.path(dir), &input, source)?;
         let preview = work.join("outputs").join("corrected.glb");
         let request = json!({"input":input,"inputHash":pin.source,"output":output,"outputHash":hash,"preview":preview});
-        let mut proof = polish_request(&work, "stage14_texture.py", "workbench-audit", &request)?;
+        let proof = polish_request(&work, "stage14_texture.py", "workbench-audit", &request)?;
         if proof["outputHash"] != hash
+            || proof["sourceHash"] != pin.source
             || proof["choice"] != "workbench"
             || !texture_audit_ok(&proof, rig.triangles, rig.bones)
             || !proof["changedMaps"]
@@ -276,7 +277,27 @@ impl Route {
         if self.workbench_binding(dir)? != pin {
             return Err("The character or Workbench source changed during the audit.".into());
         }
-        let model = store_output(dir, &work, &json!({"path":output,"hash":hash}), "blend")?;
+        self.publish_character_correction(dir, &work, output, pin, proof, preview_file, scene)
+    }
+
+    /// Caller must hold the route guard and have verified the exact source,
+    /// output hash, preview and texture audit before calling this function.
+    fn publish_character_correction(
+        &self,
+        dir: &Path,
+        work: &Path,
+        output: PathBuf,
+        pin: Binding,
+        mut proof: Value,
+        preview_file: Artifact,
+        scene: glb::Scene,
+    ) -> R<Self> {
+        let model = store_output(
+            dir,
+            work,
+            &json!({"path":output,"hash":proof["outputHash"]}),
+            "blend",
+        )?;
         store_bytes(dir, &preview_file, &scene.bytes)?;
         proof["binding"] = json!(pin);
         let proof = store_json(dir, "character-workbench-audit.json", &proof)?;

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Connect the exact saved Workbench texture operation to internal candidate review. The scoped audit runs on a private snapshot; stale or changed operations cannot publish a candidate. Submission is not exposed over MCP pending a real Blender 5.3 check.
+
 - Add the internal scoped texture audit for a later Workbench MCP submission. It protects unselected objects and shared materials and rejects linked or unpacked dependencies; the submission command is not yet exposed.
 
 - Prepare a separate, retry-safe character Workbench texture checkpoint and editable BLEND over MCP. Does not submit or approve corrections.

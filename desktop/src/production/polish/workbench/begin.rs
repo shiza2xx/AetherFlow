@@ -41,6 +41,15 @@ pub(crate) struct BeginCharacterCorrection {
     target_objects: Vec<String>,
 }
 
+fn valid_note(note: &str) -> bool {
+    note.trim() == note
+        && !note.is_empty()
+        && note.chars().count() <= 4000
+        && !note
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn targets(names: &[String]) -> R<Vec<String>> {
     if !(1..=128).contains(&names.len()) {
         return Err("Declare between 1 and 128 exact mesh target objects.".into());
@@ -155,33 +164,39 @@ fn verify_operation(
     operation: &Operation,
     model: &Artifact,
 ) -> R<bool> {
-    let size = |f: &File| f.metadata().map(|m| m.len()).map_err(err);
-    let file = managed(root, &relative.join(OPERATION))?;
-    if size(&file)? > MAX_RECEIPT {
-        return Err("Saved Workbench operation receipt is too large.".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_RECEIPT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(err)?;
-    let parsed: Operation =
-        serde_json::from_slice(&bytes).map_err(|_| "Malformed Workbench operation receipt.")?;
-    if &parsed != operation {
+    if read_operation(root, relative)? != *operation {
         return Err("Saved Workbench operation no longer matches the exact request.".into());
     }
-    let stored = managed(root, &relative.join(CHECKPOINT))?;
-    if size(&stored)? != model.bytes
-        || crate::projects::stream(stored, io::sink(), model.bytes)?.1 != model.sha256
-    {
-        return Err("Workbench checkpoint no longer matches its original model.".into());
-    }
+    verify_checkpoint(root, relative, model)?;
     let work = managed(root, &relative.join(COPY))?;
-    let n = size(&work)?;
+    let n = work.metadata().map_err(err)?.len();
     if n == 0 || n > MAX_MODEL {
         return Err("Saved editable Workbench copy is empty or too large.".into());
     }
     Ok(n != model.bytes
         || crate::projects::stream(work, io::sink(), model.bytes)?.1 != model.sha256)
+}
+
+fn read_operation(root: &Path, relative: &Path) -> R<Operation> {
+    let file = managed(root, &relative.join(OPERATION))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RECEIPT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() as u64 > MAX_RECEIPT {
+        return Err("Saved Workbench operation receipt is too large.".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Malformed Workbench operation receipt.".into())
+}
+
+fn verify_checkpoint(root: &Path, relative: &Path, model: &Artifact) -> R<()> {
+    let stored = managed(root, &relative.join(CHECKPOINT))?;
+    if stored.metadata().map_err(err)?.len() != model.bytes
+        || crate::projects::stream(stored, io::sink(), model.bytes)?.1 != model.sha256
+    {
+        return Err("Workbench checkpoint no longer matches its original model.".into());
+    }
+    Ok(())
 }
 
 fn operation_result(operation: &Operation, relative: &Path, reused: bool, edited: bool) -> Value {
@@ -229,12 +244,7 @@ pub(crate) fn begin_character_correction(
         return Err("Expected source hash must match the exact Workbench artifact ID.".into());
     }
     let note = note.trim();
-    if note.is_empty()
-        || note.chars().count() > 4000
-        || note
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
+    if !valid_note(note) {
         return Err("Write a correction note between 1 and 4000 characters.".into());
     }
     let targets = targets(&target_objects)?;
@@ -368,5 +378,361 @@ mod tests {
             BTreeMap::from([("Doubled".into(), 2), ("Hair".into(), 1)])
         );
         assert!(preview_objects(glb.as_slice(), len as u64 + 1).is_err());
+    }
+}
+
+fn scoped_receipt_matches(proof: &Value, operation: &Operation, candidate: &str) -> bool {
+    let requested = &operation.recipe.targets;
+    proof["operationId"] == operation.operation_id
+        && proof["sourceHash"] == operation.recipe.binding.source
+        && proof["outputHash"] == candidate
+        && proof["targetObjects"] == json!(requested)
+        && proof["protectedObjectsVerified"] == true
+        && proof["packedOnlyVerified"] == true
+        && proof["changedObjects"].as_array().is_some_and(|changed| {
+            let mut seen = BTreeSet::new();
+            !changed.is_empty()
+                && changed.iter().all(|v| {
+                    v.as_str().is_some_and(|name| {
+                        requested.iter().any(|target| target == name) && seen.insert(name)
+                    })
+                })
+        })
+}
+
+fn copy_working(root: &Path, relative: &Path, sink: impl Write) -> R<String> {
+    let file = managed(root, &relative.join(COPY))?;
+    let bytes = file.metadata().map_err(err)?.len();
+    if bytes == 0 || bytes > MAX_MODEL {
+        return Err("Saved editable Workbench copy is empty or too large.".into());
+    }
+    Ok(crate::projects::stream(file, sink, bytes)?.1)
+}
+
+/// Used internally only until the full Blender 5.3 handoff is validated.
+/// An exact replay is allowed only while this operation's candidate is pending.
+#[allow(dead_code)]
+fn submit_managed(
+    root: &Path,
+    project: &str,
+    id: &str,
+    revision: u64,
+    operation_id: &str,
+) -> R<Value> {
+    if !valid_digest(operation_id) {
+        return Err("Use an exact Workbench operation ID.".into());
+    }
+    let scope = RigMcpScope::new(root, project, id, revision)?;
+    let dir = root.join("characters").join(id);
+    let relative = Path::new("characters")
+        .join(id)
+        .join(OPERATIONS)
+        .join(operation_id);
+    let operation = read_operation(root, &relative)?;
+    let recipe = &operation.recipe;
+    if operation.operation_id != operation_id
+        || digest(&serde_json::to_vec(recipe).map_err(err)?) != operation_id
+        || recipe.format != 1
+        || recipe.binding.format != 1
+        || recipe.purpose != "textures"
+        || !valid_note(&recipe.note)
+        || targets(&recipe.targets)? != recipe.targets
+        || recipe.binding.project != project
+        || recipe.binding.character != id
+        || recipe.binding.revision != revision
+    {
+        return Err("The saved Workbench recipe does not match this operation.".into());
+    }
+
+    let response = |candidate: &Correction, saved_revision, replay| {
+        json!({
+            "operationId": operation_id, "candidateArtifactId": candidate.model.sha256,
+            "auditSha256": candidate.proof.sha256, "status":"pending-review",
+            "workflowRevision": saved_revision, "idempotent": replay, "reviewApproved":false
+        })
+    };
+    let (references, route) = match scope.load() {
+        Ok(pair) => pair,
+        Err(original) => {
+            let retry = revision.checked_add(1).ok_or_else(|| original.clone())?;
+            let retry_scope = RigMcpScope::new(root, project, id, retry)?;
+            let (references, route) = retry_scope.load().map_err(|_| original.clone())?;
+            let pending = route.pending_character_correction().ok_or(original)?;
+            let (source, preview) = route.texture_base().ok_or("Missing Workbench source.")?;
+            let _lock = route.guard(&dir)?;
+            character_workbench_context(root, project, id, retry, &source.sha256)?;
+            if pending.proof.bytes > 2 * 1024 * 1024 {
+                return Err("Saved Workbench audit is too large.".into());
+            }
+            let mut bytes = Vec::new();
+            let stamp =
+                retry_scope.verify(&pending.proof, &mut bytes, "Workbench correction audit")?;
+            let proof: Value = serde_json::from_slice(&bytes).map_err(err)?;
+            let rig = route.returned_rig().ok_or("Missing approved rig.")?;
+            if proof["binding"] != json!(recipe.binding)
+                || preview.sha256 != recipe.preview
+                || !scoped_receipt_matches(&proof, &operation, &pending.model.sha256)
+                || !texture_audit_ok(&proof, rig.triangles, rig.bones)
+            {
+                return Err("A different Workbench correction is pending.".into());
+            }
+            verify_checkpoint(root, &relative, source)?;
+            retry_scope.recheck(&references, &route, &[(&pending.proof, stamp)])?;
+            return Ok(response(pending, retry, true));
+        }
+    };
+    if route.polish.corrections.versions.len() >= MAX_CANDIDATES {
+        return Err("The Workbench route changed or its revision history is full.".into());
+    }
+    let rig = route.returned_rig().ok_or("Missing approved rig.")?;
+    let (source, before_preview) = route.texture_base().ok_or("Missing Workbench source.")?;
+    let pin = route.workbench_binding(&dir)?;
+    if recipe.binding != pin || recipe.preview != before_preview.sha256 {
+        return Err("This Workbench operation no longer owns the active source.".into());
+    }
+
+    character_workbench_context(root, project, id, revision, &source.sha256)?;
+    verify_checkpoint(root, &relative, source)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("aetherflow-workbench-managed-")
+        .tempdir()
+        .map_err(err)?;
+    let work = scratch.path().canonicalize().map_err(err)?;
+    let outputs = work.join("outputs");
+    let snapshot_path = work.join("snapshot.blend");
+    let output = outputs.join("corrected.blend");
+    let input = work.join("source.blend");
+    let create = |path: &Path| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(err)
+    };
+    let mut snapshot = create(&snapshot_path)?;
+    let candidate = copy_working(root, &relative, &mut snapshot)?;
+    snapshot.sync_all().map_err(err)?;
+    drop(snapshot);
+    if candidate == pin.source || candidate == pin.rig {
+        return Err("Save a texture change before submitting the Workbench operation.".into());
+    }
+    let mut baseline = create(&input)?;
+    scope.verify(source, &mut baseline, "Workbench source BLEND")?;
+    baseline.sync_all().map_err(err)?;
+    drop(baseline);
+    setup_polish(&work)?;
+    fs::rename(snapshot_path, &output).map_err(err)?;
+    let preview = outputs.join("corrected.glb");
+    let request = json!({
+        "input":input, "inputHash":pin.source, "output":output,
+        "outputHash":candidate, "preview":preview, "operationId":operation_id, "targetObjects":recipe.targets
+    });
+    let proof = polish_request(
+        &work,
+        "stage14_texture.py",
+        "workbench-scoped-audit",
+        &request,
+    )?;
+    if !scoped_receipt_matches(&proof, &operation, &candidate)
+        || proof["choice"] != "workbench"
+        || !texture_audit_ok(&proof, rig.triangles, rig.bones)
+        || !proof["changedMaps"]
+            .as_array()
+            .is_some_and(|m| !m.is_empty() && m.len() <= MAX_TARGETS)
+    {
+        return Err("Scoped audit failed to prove this exact Workbench correction.".into());
+    }
+    let (preview_file, scene) = checked_preview(preview, &proof, rig.triangles, rig.bones)?;
+    let _lock = route.guard(&dir)?;
+    character_workbench_context(root, project, id, revision, &source.sha256)?;
+    if route.workbench_binding(&dir)? != pin
+        || read_operation(root, &relative)? != operation
+        || copy_working(root, &relative, io::sink())? != candidate
+    {
+        return Err("The Workbench operation changed during the audit.".into());
+    }
+    verify_checkpoint(root, &relative, source)?;
+    scope.recheck(&references, &route, &[])?;
+    let next =
+        route.publish_character_correction(&dir, &work, output, pin, proof, preview_file, scene)?;
+    Ok(response(
+        next.pending_character_correction().unwrap(),
+        next.revision,
+        false,
+    ))
+}
+
+#[cfg(test)]
+mod submit_tests {
+    use super::*;
+
+    fn recipe() -> Recipe {
+        Recipe {
+            format: 1,
+            binding: Binding {
+                format: 1,
+                project: "project-TestWorkbench".into(),
+                character: "character-AABBCC".into(),
+                revision: 1,
+                rig: "a".repeat(64),
+                rig_proof: "c".repeat(64),
+                source: "a".repeat(64),
+                source_proof: "c".repeat(64),
+            },
+            preview: "d".repeat(64),
+            purpose: "textures".into(),
+            note: "Clean the spots.".into(),
+            targets: vec!["Hair".into(), "Head".into()],
+        }
+    }
+
+    #[test]
+    fn managed_scope_audit_requires_exact_proof_and_unique_changed_subset() {
+        let recipe = recipe();
+        let operation = Operation {
+            operation_id: digest(&serde_json::to_vec(&recipe).unwrap()),
+            recipe,
+        };
+        let hash = "b".repeat(64);
+        let proof = json!({
+            "operationId":operation.operation_id, "targetObjects":["Hair","Head"],
+            "changedObjects":["Head"], "sourceHash":operation.recipe.binding.source,
+            "outputHash":hash, "packedOnlyVerified":true, "protectedObjectsVerified":true
+        });
+        assert!(scoped_receipt_matches(&proof, &operation, &hash));
+        for (key, wrong) in [
+            ("operationId", json!("wrong")),
+            ("sourceHash", json!(hash)),
+            ("outputHash", json!(null)),
+            ("targetObjects", json!(["Head", "Hair"])),
+            ("packedOnlyVerified", json!(false)),
+            ("protectedObjectsVerified", json!(false)),
+            ("changedObjects", json!([])),
+            ("changedObjects", json!(["Body"])),
+            ("changedObjects", json!(["Head", "Head"])),
+            ("changedObjects", json!([17])),
+        ] {
+            let mut invalid = proof.clone();
+            invalid[key] = wrong;
+            assert!(
+                !scoped_receipt_matches(&invalid, &operation, &hash),
+                "{key}"
+            );
+        }
+    }
+
+    /// Prepare this fixture with tools/test_managed_workbench_submit.py.
+    #[test]
+    #[ignore = "requires generated phase-13 test project and synthetic Blender runner"]
+    #[cfg(unix)]
+    fn managed_workbench_submit_fixture() {
+        use std::os::unix::fs::symlink;
+        let root = PathBuf::from(std::env::var_os("AF_MANAGED_WORKBENCH_FIXTURE").unwrap());
+        let project = "project-WbAlpha12345";
+        let id = "character-AABBCC";
+        let dir = root.join("characters").join(id);
+        let index = dir.join(crate::production::INDEX);
+        let original_index = fs::read(&index).unwrap();
+        let route = Route::open(&dir).unwrap();
+        let revision = route.revision;
+        let (source, _) = route.texture_base().unwrap();
+        let source_path = source.path(&dir);
+        let original = fs::read(&source_path).unwrap();
+        let begin = begin_character_correction(
+            &root,
+            project,
+            BeginCharacterCorrection {
+                project_id: project.into(),
+                id: id.into(),
+                expected_revision: revision,
+                artifact_id: source.sha256.clone(),
+                expected_source_hash: source.sha256.clone(),
+                purpose: "textures".into(),
+                note: "Scoped correction fixture.".into(),
+                target_objects: vec!["Atelier_head".into(), "Atelier_hair".into()],
+            },
+        )
+        .unwrap();
+        let operation = begin["operationId"].as_str().unwrap();
+        let folder = dir.join(OPERATIONS).join(operation);
+        let working = folder.join(COPY);
+        let checkpoint = folder.join(CHECKPOINT);
+        let receipt = folder.join(OPERATION);
+        let submit = || submit_managed(&root, project, id, revision, operation);
+        let fail = |out: R<Value>, expected: &str| {
+            let problem = out.unwrap_err();
+            assert!(problem.contains(expected), "{expected}: {problem}");
+            assert_eq!(fs::read(&index).unwrap(), original_index);
+            assert_eq!(fs::read(&source_path).unwrap(), original);
+        };
+        fail(
+            submit_managed(&root, project, id, revision, "../working.blend"),
+            "exact Workbench operation ID",
+        );
+        fail(
+            submit_managed(&root, "project-WbBeta123456", id, revision, operation),
+            "does not match",
+        );
+        fail(
+            submit_managed(&root, project, id, revision - 1, operation),
+            "does not match",
+        );
+        fail(submit(), "Save a texture change");
+        let raw = fs::read(&receipt).unwrap();
+        let mut changed: Value = serde_json::from_slice(&raw).unwrap();
+        changed["recipe"]["note"] = json!("tampered");
+        fs::write(&receipt, serde_json::to_vec(&changed).unwrap()).unwrap();
+        fail(submit(), "does not match");
+        fs::write(&receipt, raw).unwrap();
+        fs::write(&checkpoint, b"wrong").unwrap();
+        fail(submit(), "checkpoint no longer matches");
+        fs::write(&checkpoint, &original).unwrap();
+        fs::remove_file(&working).unwrap();
+        symlink(&source_path, &working).unwrap();
+        fail(submit(), "exact managed Workbench operation file");
+        fs::remove_file(&working).unwrap();
+        let extra = root.join("unrelated.blend");
+        fs::write(&extra, &original).unwrap();
+        fs::hard_link(&extra, &working).unwrap();
+        fail(submit(), "exact managed Workbench operation file");
+        fs::remove_file(&working).unwrap();
+        for (edit, error) in [
+            ("wrong-proof", "Scoped audit failed"),
+            ("linked", "Fixture rejects linked"),
+            ("shared", "Fixture rejects shared"),
+            ("concurrent", "changed during the audit"),
+        ] {
+            fs::write(&working, [&original[..], edit.as_bytes()].concat()).unwrap();
+            fail(submit(), error);
+        }
+        let edited = [&original[..], b"private texture"].concat();
+        fs::write(&working, &edited).unwrap();
+        let first = submit().unwrap();
+        assert_eq!(first["candidateArtifactId"], digest(&edited));
+        assert_eq!(first["status"], "pending-review");
+        assert_eq!(first["workflowRevision"], revision + 1);
+        assert_eq!(first["idempotent"], false);
+        let reloaded = Route::open(&dir).unwrap();
+        assert_eq!(reloaded.completed, 13);
+        assert!(reloaded.accepted_character_correction().is_none());
+        let pending = reloaded.pending_character_correction().unwrap();
+        assert_eq!(fs::read(pending.model.path(&dir)).unwrap(), edited);
+        assert_eq!(fs::read(&source_path).unwrap(), original);
+        assert_eq!(fs::read(&checkpoint).unwrap(), original);
+        let pending_index = fs::read(&index).unwrap();
+        let second = submit().unwrap();
+        assert_eq!(second["candidateArtifactId"], first["candidateArtifactId"]);
+        assert_eq!(second["idempotent"], true);
+        assert_eq!(fs::read(&index).unwrap(), pending_index);
+        reloaded
+            .review_character_correction(&dir, &pending.model.sha256, true)
+            .unwrap();
+        assert!(submit().is_err());
+        assert!(
+            Route::open(&dir)
+                .unwrap()
+                .accepted_character_correction()
+                .is_some()
+        );
     }
 }
