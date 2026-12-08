@@ -37,6 +37,8 @@ pub struct Revision {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prop_return: Option<PropReturn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_edit: Option<TextureEdit>,
 }
 
 /// A manual association, not a claim about the software that produced the GLB.
@@ -57,6 +59,47 @@ impl PropReturn {
             && crate::asset_jobs::valid_id(&self.job_id)
             && crate::characters::valid_digest(&self.source_sha256)
             && crate::characters::valid_digest(&self.baseline_sha256)
+    }
+}
+
+/// Provenance of one verified packed Base Color or Normal replacement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureEdit {
+    pub asset_id: String,
+    pub baseline_sha256: String,
+    pub working_blend_sha256: String,
+    pub audit_sha256: String,
+    pub material: String,
+    pub material_index: usize,
+    pub channel: crate::workbench::MapRole,
+    pub image_index: usize,
+    pub tex_coord: u32,
+    pub original_image_sha256: String,
+    pub edited_image_sha256: String,
+    pub changed_pixels: usize,
+}
+
+impl TextureEdit {
+    fn valid(&self) -> bool {
+        crate::assets_catalog::valid_id(&self.asset_id)
+            && [
+                &self.baseline_sha256,
+                &self.working_blend_sha256,
+                &self.audit_sha256,
+                &self.original_image_sha256,
+                &self.edited_image_sha256,
+            ]
+            .into_iter()
+            .all(|sha| crate::characters::valid_digest(sha))
+            && !self.material.trim().is_empty()
+            && self.material.chars().count() <= 96
+            && !self.material.chars().any(char::is_control)
+            && self.material_index < 4096
+            && self.image_index < 64
+            && self.tex_coord == 0
+            && self.original_image_sha256 != self.edited_image_sha256
+            && (1..=16_777_216).contains(&self.changed_pixels)
     }
 }
 
@@ -219,6 +262,9 @@ impl Review {
                 || r.prop_return
                     .as_ref()
                     .is_some_and(|p| !p.valid() || p.baseline_sha256 == r.id)
+                || r.texture_edit.as_ref().is_some_and(|p| {
+                    !p.valid() || p.baseline_sha256 == r.id || r.prop_return.is_some()
+                })
             {
                 return Err("Invalid revision in the review index.".into());
             }
@@ -236,6 +282,9 @@ impl Review {
         {
             return Err("Manual prop Candidate does not match the saved Current baseline.".into());
         }
+        // An archived texture version may be offered again against a different
+        // live Current. Only a *new* texture submission requires the approved
+        // baseline to equal Current; its historical ancestry stays with it.
         Ok(m.review)
     }
 
@@ -259,6 +308,7 @@ impl Review {
             },
             id,
             prop_return: None,
+            texture_edit: None,
         };
         let slot = if updated.current.is_none() {
             updated.current = Some(revision.clone());
@@ -298,6 +348,7 @@ impl Review {
                 name
             },
             prop_return: Some(origin),
+            texture_edit: None,
         };
         let _lock = self.lock(root)?;
         if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
@@ -321,6 +372,58 @@ impl Review {
         next.candidate = Some(revision);
         // Blob publication precedes a single manifest commit. An interruption
         // can leave an unused blob, never a Candidate without its source link.
+        next.write(root)?;
+        Ok(next)
+    }
+
+    /// Caller holds the exact asset's catalog and review guards.
+    pub(crate) fn stage_texture_candidate_locked(
+        &self,
+        root: &Path,
+        bytes: &[u8],
+        origin: TextureEdit,
+    ) -> Result<Self, String> {
+        if !origin.valid()
+            || root.file_name().and_then(|n| n.to_str()) != Some(&origin.asset_id)
+            || self.candidate.is_some()
+            || self
+                .current
+                .as_ref()
+                .is_none_or(|r| r.id() != origin.baseline_sha256)
+        {
+            return Err(
+                "Texture return requires this exact Current and an empty Candidate slot.".into(),
+            );
+        }
+        let id = format!("{:x}", Sha256::digest(bytes));
+        if id == origin.baseline_sha256 {
+            return Err("The texture Candidate is identical to Current.".into());
+        }
+        let revision = Revision {
+            id,
+            name: format!("{} · texture edit.glb", origin.material),
+            prop_return: None,
+            texture_edit: Some(origin),
+        };
+        if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
+            && !metadata.is_dir()
+        {
+            return Err("Review objects must be stored in a regular directory.".into());
+        }
+        let relative = revision.path(Path::new(""));
+        if crate::projects::checked(root, &relative)?.is_some() {
+            let file = crate::projects::open_regular_member(root, &relative)?;
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            if len != bytes.len() as u64
+                || crate::projects::stream(file, std::io::sink(), len)?.1 != revision.id
+            {
+                return Err("The saved texture GLB does not match its checksum.".into());
+            }
+        } else {
+            revision.store(root, bytes)?;
+        }
+        let mut next = self.clone();
+        next.candidate = Some(revision);
         next.write(root)?;
         Ok(next)
     }

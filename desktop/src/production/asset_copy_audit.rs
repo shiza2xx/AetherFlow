@@ -58,6 +58,11 @@ pub(crate) struct Audit {
     material: usize,
     channel: MapRole,
     image_sha: String,
+    image_index: usize,
+    tex_coord: u32,
+    edited: Vec<u8>,
+    edited_sha: String,
+    working_sha: String,
     report: Value,
     pub changed_pixels: usize,
     pub affected_objects: usize,
@@ -197,17 +202,22 @@ fn pinned_inputs(
     ))
 }
 
+fn recheck_package(source: &Opened, folder: &Path, pins: &[FilePin]) -> R<()> {
+    if local_path(source, folder)? != folder {
+        return Err("The working copy folder changed during audit.".into());
+    }
+    for pin in pins {
+        if capture(folder, &pin.path, pin.bytes, io::sink())? != *pin {
+            return Err("The working copy package changed after audit. Audit it again.".into());
+        }
+    }
+    Ok(())
+}
+
 fn recheck(source: &Opened, folder: &Path, pins: &[FilePin]) -> R<()> {
     source.with_note_target(|| {
         source.check_approved_current()?;
-        if local_path(source, folder)? != folder {
-            return Err("The working copy folder changed during audit.".into());
-        }
-        for pin in pins {
-            if capture(folder, &pin.path, pin.bytes, io::sink())? != *pin {
-                return Err("The working copy package changed during audit. Try again.".into());
-            }
-        }
+        recheck_package(source, folder, pins)?;
         source.check_approved_current()
     })
 }
@@ -350,6 +360,7 @@ fn audit_with_hook(
     after_verify()?;
     recheck(source, &package, &pins)?;
     let affected_objects = objects.len();
+    let working_sha = working_pin.sha256.clone();
     Ok(Audit {
         package,
         pins,
@@ -359,6 +370,11 @@ fn audit_with_hook(
         material: map.material_index,
         channel: map.request.channel,
         image_sha: map.request.payload_sha256.clone(),
+        image_index: map.image_index,
+        tex_coord: map.tex_coord,
+        edited: after,
+        edited_sha: after_pin.sha256,
+        working_sha,
         changed_pixels,
         affected_objects,
         report: json!({"schemaVersion":1,"type":"aetherflow-working-copy-texture-audit",
@@ -370,18 +386,58 @@ fn audit_with_hook(
 }
 
 impl Audit {
-    pub(crate) fn checked_report(&self, source: &Opened, map: &ManagedMap) -> R<String> {
+    fn check_scope(&self, source: &Opened, map: &ManagedMap) -> R<()> {
         if self.project != source.project_id()
             || self.asset != source.request.asset
             || self.source_sha != source.request.digest
             || self.material != map.material_index
             || self.channel != map.request.channel
             || self.image_sha != map.request.payload_sha256
+            || self.image_index != map.image_index
+            || self.tex_coord != map.tex_coord
         {
             return Err(
                 "The displayed audit no longer matches the selected asset or texture.".into(),
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_texture_package(&self, source: &Opened) -> R<()> {
+        recheck_package(source, &self.package, &self.pins)
+    }
+
+    pub(crate) fn texture_return(
+        &self,
+        source: &Opened,
+        map: &ManagedMap,
+    ) -> R<(&[u8], crate::workspace::TextureEdit)> {
+        self.check_scope(source, map)?;
+        if digest(&self.edited) != self.edited_sha {
+            return Err("The audited packed image bytes changed.".into());
+        }
+        let audit_bytes = serde_json::to_vec(&self.report).map_err(err)?;
+        Ok((
+            &self.edited,
+            crate::workspace::TextureEdit {
+                asset_id: self.asset.clone(),
+                baseline_sha256: self.source_sha.clone(),
+                working_blend_sha256: self.working_sha.clone(),
+                audit_sha256: digest(&audit_bytes),
+                material: map.request.material.clone(),
+                material_index: self.material,
+                channel: self.channel,
+                image_index: self.image_index,
+                tex_coord: self.tex_coord,
+                original_image_sha256: self.image_sha.clone(),
+                edited_image_sha256: self.edited_sha.clone(),
+                changed_pixels: self.changed_pixels,
+            },
+        ))
+    }
+
+    pub(crate) fn checked_report(&self, source: &Opened, map: &ManagedMap) -> R<String> {
+        self.check_scope(source, map)?;
         recheck(source, &self.package, &self.pins)?;
         serde_json::to_string_pretty(&self.report).map_err(err)
     }

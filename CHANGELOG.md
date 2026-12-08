@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored explicit Candidate submission of one exact audited Asset texture without changing Current.
+
 - Restored independent texture-only audit of a saved Blender Asset working copy without submitting a Candidate.
 
 - Restored verified offline Blender working copies of approved static Asset revisions without changing the source.

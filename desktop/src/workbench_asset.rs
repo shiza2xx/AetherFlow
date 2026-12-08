@@ -101,11 +101,19 @@ impl Opened {
         &self,
         finish: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_review_target(|_| finish())
+    }
+
+    fn with_review_target<T>(
+        &self,
+        finish: impl FnOnce(&crate::workspace::Review) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.recheck()?;
         let root = &self.request.root;
         let folder = self.request.folder();
         let _card = assets_catalog::Catalog::open(root)?.lock(root)?;
-        let _review = review(root, &folder)?.lock(&folder)?;
+        let state = review(root, &folder)?;
+        let _review = state.lock(&folder)?;
         self.recheck()?;
         let (_, digest) =
             projects::stream(self.request.file()?, std::io::sink(), self.stamp.len())?;
@@ -113,7 +121,21 @@ impl Opened {
             return Err("The saved asset GLB bytes changed.".into());
         }
         self.recheck()?;
-        finish()
+        finish(&state)
+    }
+
+    pub(crate) fn stage_texture_edit(
+        &self,
+        bytes: &[u8],
+        origin: crate::workspace::TextureEdit,
+        verify_package: impl FnOnce() -> Result<(), String>,
+    ) -> Result<crate::workspace::Review, String> {
+        self.with_review_target(|state| {
+            self.check_approved_current()?;
+            verify_package()?;
+            self.check_approved_current()?;
+            state.stage_texture_candidate_locked(&self.request.folder(), bytes, origin)
+        })
     }
 
     pub(crate) fn check_approved_current(&self) -> Result<(), String> {

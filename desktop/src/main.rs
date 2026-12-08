@@ -1856,6 +1856,24 @@ impl Studio {
                             ))
                     }),
             )
+            .children(
+                self.slot
+                    .and_then(|slot| self.review_state.get(slot))
+                    .and_then(|revision| revision.texture_edit.as_ref())
+                    .map(|edit| {
+                        let channel = match edit.channel {
+                            crate::workbench::MapRole::BaseColor => "Base Color",
+                            crate::workbench::MapRole::Normal => "Normal",
+                        };
+                        panel()
+                            .p_2()
+                            .gap_1()
+                            .child(small("Audited texture edit"))
+                            .child(small(format!("{} / {}", edit.material, channel)))
+                            .child(small(format!("{} changed pixels", edit.changed_pixels)))
+                            .child(small(format!("From {}", &edit.baseline_sha256[..12])))
+                    }),
+            )
             .child(self.versions(cx));
         let mut controls = div().flex().flex_wrap().gap_1();
         for camera in [Camera::Front, Camera::Side, Camera::Back, Camera::Orbit] {

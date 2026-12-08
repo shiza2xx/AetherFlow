@@ -41,6 +41,13 @@ impl Studio {
                     cx,
                     |s, cx| s.copy_workbench_texture_audit(cx),
                 ))
+                .child(button(
+                    "submit-audited-texture",
+                    "Submit audited texture edit",
+                    false,
+                    cx,
+                    |s, cx| s.submit_workbench_texture_candidate(cx),
+                ))
                 .child(small(format!(
                     "{} changed pixels · {} object(s)",
                     report.changed_pixels, report.affected_objects
@@ -92,6 +99,58 @@ impl Studio {
                     });
                 } else {
                     s.status = Some("The texture audit view changed. Reopen the map to audit again.".into());
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn submit_workbench_texture_candidate(&mut self, cx: &mut Context<Self>) {
+        if self.entry.is_some() {
+            return;
+        }
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        let (Some((origin, map)), Some(audit)) = (
+            v.selection.managed.clone(),
+            v.notes.texture_copy_audit.clone(),
+        ) else {
+            return;
+        };
+        if v.notes.writing || v.notes.brush.path().is_some() {
+            return;
+        }
+        let selection = v.selection.clone();
+        if !self.can_copy_asset(&origin) {
+            return;
+        }
+        let bound = origin.clone();
+        self.import_busy = true;
+        self.status = Some("Checking the audited image and writing a separate Candidate…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            crate::production::submit_texture_candidate(&bound, &map, &audit)
+        });
+        cx.spawn(async move |entity,cx| {
+            let result=task.await;
+            let _=entity.update(cx,|s,cx| {
+                s.import_busy=false;
+                match result {
+                    Ok((review,scene)) => {
+                        if s.catalog_root.as_ref()==Some(&origin.request.root) {
+                            s.asset_reviews.insert(origin.request.asset.clone(),review.clone());
+                        }
+                        if s.page==Page::Workbench && s.catalog_root.as_ref()==Some(&origin.request.root)
+                            && s.workspace.as_ref()==Some(&origin.request.folder())
+                            && s.workbench_ui.map_view.as_ref().is_some_and(|v| Arc::ptr_eq(&v.selection,&selection)) {
+                            s.review_state=review;
+                            s.close_workbench_map();
+                            s.show_revision(crate::workspace::Slot::Candidate,Arc::new(scene),cx);
+                        }
+                        s.status=Some("Audited texture Candidate is ready for review. Current was not changed.".into());
+                    }
+                    Err(e) => s.status=Some(format!("No texture Candidate was created: {e}")),
                 }
                 cx.notify();
             });

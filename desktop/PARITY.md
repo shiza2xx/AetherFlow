@@ -495,8 +495,16 @@ the saved `working.blend`, not the editable manifest alone. A passing result
 requires changed decoded RGB pixels in the selected, unshared packed image;
 the original alpha, encoding, dimensions, color space and protected meshes,
 UVs, materials and bindings stay unchanged. **Copy audit report** verifies
-the same scope and files again and copies JSON. This is read-only: it does
-not edit, convert for delivery, submit, approve or register a Candidate.
+the same scope and files again and copies JSON. Auditing itself is read-only.
+
+After a successful audit, **Submit audited texture edit** is an explicit,
+separate action. It copies only the verified image into an appended region
+of a new GLB, keeping the previous binary bytes and all other JSON structure
+and bindings unchanged. The new Candidate opens in Model Review with the
+original Current still approved. Review and restore keep its texture
+provenance. No Candidate is created if the package or approval changed,
+the image is shared, or the Candidate slot is already occupied. This does
+not auto-approve, import a general edited BLEND, or return geometry changes.
 
 ## Native static asset FBX delivery
 
