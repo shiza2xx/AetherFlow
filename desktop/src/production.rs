@@ -13,8 +13,10 @@ use std::{
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
+mod asset_copy_audit;
 mod asset_fbx;
 mod asset_working_copy;
+pub(crate) use asset_copy_audit::{Audit as AssetCopyTextureAudit, audit_asset_copy_texture};
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;

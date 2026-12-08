@@ -1,4 +1,5 @@
 use super::*;
+mod audit;
 pub(super) mod brush;
 mod crop;
 mod request;
@@ -18,6 +19,7 @@ pub(super) struct MapNotes {
     writing: bool,
     crop: Option<crop::CropView>,
     brush: brush::Brush,
+    texture_copy_audit: Option<Arc<crate::production::AssetCopyTextureAudit>>,
     repair_issue: String,
     repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
 }
@@ -474,6 +476,9 @@ impl Studio {
         }
         if let Some(request) = self.texture_request_controls(v, cx) {
             controls = controls.child(request);
+        }
+        if let Some(audit) = self.texture_audit_controls(v, cx) {
+            controls = controls.child(audit);
         }
         if n.armed {
             controls = controls.child(small(

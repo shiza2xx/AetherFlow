@@ -488,6 +488,16 @@ GLB; unsupported sources or a changed approval are refused. This slice
 supports static core GLB only and does not restore correction submission,
 editing operations, or their review/acceptance.
 
+For a single embedded Base Color or Normal map, select that map and choose
+**Audit saved texture edit**. The app reads fixed members of the local
+working-copy folder, reconstructs the approved source in Blender, and audits
+the saved `working.blend`, not the editable manifest alone. A passing result
+requires changed decoded RGB pixels in the selected, unshared packed image;
+the original alpha, encoding, dimensions, color space and protected meshes,
+UVs, materials and bindings stay unchanged. **Copy audit report** verifies
+the same scope and files again and copies JSON. This is read-only: it does
+not edit, convert for delivery, submit, approve or register a Candidate.
+
 ## Native static asset FBX delivery
 
 Once a single Props/Modular Current is approved and there is no Candidate,

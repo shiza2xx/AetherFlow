@@ -146,6 +146,7 @@ enum PathAction {
     WorkbenchTextureIssue,
     WorkbenchTextureRequest,
     WorkbenchAssetBlendCopy,
+    WorkbenchTextureCopyAudit,
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -917,6 +918,7 @@ impl Studio {
             PathAction::WorkbenchTextureIssue => "Describe the texture defect",
             PathAction::WorkbenchTextureRequest => "Choose texture request output folder",
             PathAction::WorkbenchAssetBlendCopy => "Choose Blender working copy folder",
+            PathAction::WorkbenchTextureCopyAudit => "Choose saved working copy folder to audit",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -965,7 +967,9 @@ impl Studio {
         );
         let is_texture_folder = matches!(
             entry.action,
-            PathAction::WorkbenchMarkupExport(_) | PathAction::WorkbenchTextureRequest
+            PathAction::WorkbenchMarkupExport(_)
+                | PathAction::WorkbenchTextureRequest
+                | PathAction::WorkbenchTextureCopyAudit
         );
         let is_asset_copy_folder = entry.action == PathAction::WorkbenchAssetBlendCopy;
         let is_folder = is_project_folder || is_texture_folder || is_asset_copy_folder;
@@ -1274,6 +1278,7 @@ impl Studio {
             PathAction::WorkbenchMarkupExport(all) => self.export_workbench_markup(path, all, cx),
             PathAction::WorkbenchTextureRequest => self.prepare_workbench_texture_request(path, cx),
             PathAction::WorkbenchAssetBlendCopy => self.create_asset_workbench_copy(path, cx),
+            PathAction::WorkbenchTextureCopyAudit => self.audit_workbench_texture_copy(path, cx),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle

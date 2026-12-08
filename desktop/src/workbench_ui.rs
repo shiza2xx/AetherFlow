@@ -97,6 +97,7 @@ impl Studio {
                     | PathAction::WorkbenchTextureIssue
                     | PathAction::WorkbenchTextureRequest
                     | PathAction::WorkbenchAssetBlendCopy
+                    | PathAction::WorkbenchTextureCopyAudit
             )
         }) {
             self.entry = None;

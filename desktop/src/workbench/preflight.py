@@ -104,7 +104,7 @@ def dna_tables(data):
     return tables
 
 
-def inspect_closed(source, decoded):
+def inspect_closed(source, decoded, packed_image_guard=None):
     file_size = expand(source, decoded)
     ids = defaultdict(list)
     by_address = {}
@@ -201,6 +201,9 @@ def inspect_closed(source, decoded):
             used = field(image, image_fields, "size", "<i")[0]
             if code != b"DATA" or not 0 < used <= size or size-used > 8:
                 raise ValueError("Missing embedded texture payload.")
+            if packed_image_guard is not None:
+                f.seek(pos)
+                packed_image_guard(f, used)
             packed += 1
 
         for block in ids[b"SC"]:

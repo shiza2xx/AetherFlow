@@ -144,7 +144,9 @@ impl Studio {
         };
         if !matches!(
             action,
-            PathAction::WorkbenchMarkupExport(_) | PathAction::WorkbenchTextureRequest
+            PathAction::WorkbenchMarkupExport(_)
+                | PathAction::WorkbenchTextureRequest
+                | PathAction::WorkbenchTextureCopyAudit
         ) {
             return;
         }
@@ -177,6 +179,9 @@ impl Studio {
                             }
                             PathAction::WorkbenchTextureRequest => {
                                 s.prepare_workbench_texture_request(path, cx)
+                            }
+                            PathAction::WorkbenchTextureCopyAudit => {
+                                s.audit_workbench_texture_copy(path, cx)
                             }
                             _ => (),
                         }
