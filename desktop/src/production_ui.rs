@@ -121,6 +121,7 @@ enum Job {
     RestoreViewVersion(ViewPromptScope, Slot, usize, String, Option<String>),
     RejectMeshVersion(MeshHistory, usize, String),
     RejectTextureVersion(ViewPromptScope, Slot, usize, String, String),
+    AcceptTextureVersion(ViewPromptScope, Slot, usize, String, String),
     Handoff(PathBuf),
     Inventory,
     GroupAssignment(PathBuf),
@@ -778,6 +779,10 @@ impl Studio {
                 Job::RestoreViewVersion(scope, slot, index, hash, lineage) => {
                     let route = scope.restore_view_version(slot, index, &hash, lineage.as_deref())?;
                     Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, initial.slot_label(slot))))
+                }
+                Job::AcceptTextureVersion(scope, slot, index, hash, partition) => {
+                    let route = scope.accept_texture_version(slot, index, &hash, &partition)?;
+                    Ok(Output::State(route, format!("{} accepted.", initial.slot_label(slot))))
                 }
                 Job::RejectTextureVersion(scope, slot, index, hash, partition) => {
                     let route = scope.reject_texture_version(slot, index, &hash, &partition)?;
@@ -2031,7 +2036,7 @@ impl Studio {
                 .route
                 .stage_slots(8)
                 .iter()
-                .all(|slot| ui.route.get(*slot).is_some());
+                .all(|slot| ui.route.texture_accepted(*slot));
         let can_advance = active
             && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
             && (phase != 7 || ui.route.group_run().is_some());
@@ -2141,7 +2146,7 @@ impl Studio {
                                     .gap_2()
                                     .child(button(
                                         "textures-handoff",
-                                        "Approve pairs and create Tripo packages",
+                                        "Create Tripo packages",
                                         true,
                                         cx,
                                         |s, cx| s.production_picker(None, cx),
@@ -2520,7 +2525,7 @@ impl Studio {
                 },
             ));
         }
-        view=view.child(tabs).child(small("Each group gets a front/back color pair. Compare to the mesh guides, then approve and package all groups for manual Tripo upload."));
+        view=view.child(tabs).child(small("Compare each color reference with its mesh guide. Accept both sides of every group before creating the manual Tripo packages."));
         let Some(g) = run.groups.get(group_index) else {
             return view;
         };
@@ -2612,6 +2617,13 @@ impl Studio {
                         )),
                 );
             }
+            if image.is_some() {
+                row = row.child(small(if ui.route.texture_accepted(slot) {
+                    "Accepted image"
+                } else {
+                    "Pending review"
+                }));
+            }
             if let Some(rejected) = ui.route.rejected_texture(slot) {
                 row = row.child(small(format!(
                     "Returned for changes: {}. Import a replacement or restore an image from Versions.",
@@ -2659,6 +2671,31 @@ impl Studio {
                                     )
                                 }),
                         )
+                        .children(ui.route.pending_texture(slot).map(|(index, artifact)| {
+                            let partition = run.manifest.sha256.clone();
+                            let hash = artifact.sha256.clone();
+                            let scope = scope.clone();
+                            button(
+                                SharedString::from(format!("accept-texture-{}", slot.key())),
+                                "Accept image",
+                                true,
+                                cx,
+                                move |s, cx| {
+                                    if s.active_view_prompt_scope().as_ref() == Some(&scope) {
+                                        s.production_job(
+                                            Job::AcceptTextureVersion(
+                                                scope.clone(),
+                                                slot,
+                                                index,
+                                                hash.clone(),
+                                                partition.clone(),
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            )
+                        }))
                         .children(ui.route.rejectable_texture(slot).map(|(index, artifact)| {
                             let partition = run.manifest.sha256.clone();
                             let hash = artifact.sha256.clone();
@@ -2694,9 +2731,12 @@ impl Studio {
         }
         if active {
             let all = ui.route.stage_slots(8);
-            let have = all.iter().filter(|s| ui.route.get(**s).is_some()).count();
+            let have = all
+                .iter()
+                .filter(|s| ui.route.texture_accepted(**s))
+                .count();
             view = view.child(small(format!(
-                "{have} of {} color references saved.",
+                "{have} of {} color references accepted.",
                 all.len()
             )));
         }

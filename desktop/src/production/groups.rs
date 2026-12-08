@@ -871,6 +871,16 @@ impl Route {
                 self.slot_label(slot)
             ));
         }
+        if let Some(slot) = self
+            .stage_slots(8)
+            .into_iter()
+            .find(|&slot| !self.texture_accepted(slot))
+        {
+            return Err(format!(
+                "Accept {} before creating packages.",
+                self.slot_label(slot)
+            ));
+        }
         let package = tempfile::Builder::new()
             .prefix("Tripo-Textures-")
             .tempdir_in(&target)
@@ -1021,6 +1031,25 @@ mod tests {
         assert!(route.handoff(&dir, &base).is_err());
         for slot in route.stage_slots(8) {
             route = route.ingest(&dir, slot, &reference).unwrap();
+        }
+        let card = cat.selected().unwrap();
+        for slot in route.stage_slots(8) {
+            let Slot::Texture(i, _) = slot else {
+                unreachable!()
+            };
+            let run = route.group_run().unwrap();
+            let (index, image) = route.pending_texture(slot).unwrap();
+            let scope = ViewPromptScope {
+                root: project.root.clone(),
+                project: project.info.id.clone(),
+                card: card.id.clone(),
+                revision: route.revision,
+                source: src.clone(),
+                texture_group: Some(run.groups[i as usize].id.clone()),
+            };
+            route = scope
+                .accept_texture_version(slot, index, &image.sha256, &run.manifest.sha256)
+                .unwrap();
         }
         let (ready, package) = route.handoff(&dir, &base).unwrap();
         assert_eq!(ready.completed, 9);

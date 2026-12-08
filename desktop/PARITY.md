@@ -872,6 +872,14 @@ empty for package approval until the user imports a replacement or restores
 an image for review. No automatic fallback or stage advance. The action
 requires free revision capacity so it cannot leave the slot unrecoverable.
 
+**Accept image** records the exact pending image for the current group and
+face. Package creation requires every active Front/Back reference to be
+accepted and checks the managed files again. A replacement or restore
+starts pending on that row only. Returning explicitly to this stage or an
+earlier stage clears approvals for the next package; ordinary app restarts
+retain them. Previously completed native routes still open without invented
+per-image approvals.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the

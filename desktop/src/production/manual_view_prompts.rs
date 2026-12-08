@@ -1781,9 +1781,135 @@ mod tests {
                 .is_err()
         );
 
+        assert!(
+            updated
+                .handoff(&dir, dest.path())
+                .unwrap_err()
+                .contains("Accept head · front")
+        );
+        view.revision = updated.revision;
+        let snap = fs::read(dir.join(INDEX)).unwrap();
+        assert!(
+            view.accept_texture_version(front, 0, &older.sha256, &manifest.sha256)
+                .is_err()
+        );
+        assert!(
+            view.accept_texture_version(front, 2, &older.sha256, &latest.sha256)
+                .is_err()
+        );
+        let path = older.path(&dir);
+        let original = fs::read(&path).unwrap();
+        let mut bad = original.clone();
+        bad[0] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        assert!(
+            view.accept_texture_version(front, 2, &older.sha256, &manifest.sha256)
+                .is_err()
+        );
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), snap);
+        fs::write(&path, &original).unwrap();
+        let mut reviewed = view
+            .accept_texture_version(front, 2, &older.sha256, &manifest.sha256)
+            .unwrap();
+        assert_eq!(reviewed.items, updated.items);
+        assert!(reviewed.texture_accepted(front));
+        assert!(!reviewed.texture_accepted(back));
+        assert!(!reviewed.texture_accepted(body));
+        assert!(
+            reviewed
+                .handoff(&dir, dest.path())
+                .unwrap_err()
+                .contains("Accept head · back")
+        );
+        assert_eq!(dest.path().read_dir().unwrap().count(), 0);
+        view.revision = reviewed.revision;
+        assert!(
+            view.reject_texture_version(front, 2, &older.sha256, &manifest.sha256)
+                .is_err()
+        );
+        let body_hash = reviewed.get(body).unwrap().sha256.clone();
+        assert!(
+            view.accept_texture_version(body, 1, &body_hash, &manifest.sha256)
+                .is_err()
+        );
+        let back_hash = reviewed.get(back).unwrap().sha256.clone();
+        reviewed = view
+            .accept_texture_version(back, 1, &back_hash, &manifest.sha256)
+            .unwrap();
+        let restarted = Route::open(&dir).unwrap();
+        assert_eq!(restarted, reviewed);
+        view.revision = restarted.revision;
+        let back_pin = view.texture_history_lineage(back).unwrap();
+        let previous = restarted.items[&back.key()][0].sha256.clone();
+        let restored_back = view
+            .restore_view_version(back, 0, &previous, Some(&back_pin))
+            .unwrap();
+        assert!(restored_back.texture_accepted(front));
+        assert!(!restored_back.texture_accepted(back));
+
+        let mut ready = restored_back;
+        for slot in ready.stage_slots(8) {
+            if ready.texture_accepted(slot) {
+                continue;
+            }
+            let Slot::Texture(group, _) = slot else {
+                unreachable!()
+            };
+            view.texture_group = Some(ready.group_run().unwrap().groups[group as usize].id.clone());
+            view.revision = ready.revision;
+            let (i, a) = ready.pending_texture(slot).unwrap();
+            ready = view
+                .accept_texture_version(slot, i, &a.sha256, &manifest.sha256)
+                .unwrap();
+        }
+        assert_eq!(ready.completed, 8);
+        fs::write(&path, &bad).unwrap();
+        assert!(ready.handoff(&dir, dest.path()).is_err());
+        assert_eq!(dest.path().read_dir().unwrap().count(), 0);
+        assert_eq!(Route::open(&dir).unwrap(), ready);
+        fs::write(&path, &original).unwrap();
+        let (complete, packaged) = ready.handoff(&dir, dest.path()).unwrap();
+        assert_eq!(complete.completed, 9);
+        assert_eq!(
+            fs::read(packaged.join("head/reference-front.png")).unwrap(),
+            original
+        );
+        let package: Value =
+            serde_json::from_slice(&fs::read(packaged.join("handoff.json")).unwrap()).unwrap();
+        for (i, g) in package["groups"].as_array().unwrap().iter().enumerate() {
+            for (face, name) in [
+                (Face::Front, "reference-front"),
+                (Face::Back, "reference-back"),
+            ] {
+                let record = g["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["role"] == name)
+                    .unwrap();
+                assert_eq!(
+                    record["sha256"],
+                    ready.get(Slot::Texture(i as u8, face)).unwrap().sha256
+                );
+            }
+        }
+        let legacy = tempfile::tempdir().unwrap();
+        let mut legacy_json = serde_json::to_value(&complete).unwrap();
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("texture_approvals");
+        fs::write(legacy.path().join(INDEX), legacy_json.to_string()).unwrap();
+        let old = Route::open(legacy.path()).unwrap();
+        assert_eq!(old.completed, 9);
+        assert!(!old.texture_accepted(front));
+        let reopened = complete.reopen(&dir, 8).unwrap();
+        assert!(!reopened.texture_accepted(front));
+        assert!(reopened.handoff(&dir, dest.path()).is_err());
+
         // Exercise the real upstream reopen boundary; simulate only the
         // recomputed partition, not a Blender operation.
-        let mut recomputed = updated.reopen(&dir, 7).unwrap();
+        let mut recomputed = reopened.reopen(&dir, 7).unwrap();
         assert_eq!(recomputed.floors[&front.key()], 3);
         group_state["runs"][0]["groups"]
             .as_array_mut()

@@ -3,7 +3,65 @@
 use super::staged_return::Scope;
 use super::*;
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TextureApproval {
+    version: usize,
+    sha256: String,
+    partition: String,
+    group: String,
+}
+
 impl Route {
+    pub(super) fn validate_texture_approvals(&self) -> R<()> {
+        // Already completed routes from before per-image review may have
+        // no receipts. They still open without synthetic approvals.
+        for (key, receipt) in &self.texture_approvals {
+            if !slot_for(key).is_some_and(|slot| self.texture_accepted(slot))
+                || !valid_digest(&receipt.partition)
+            {
+                return Err(
+                    "Texture approval is not bound to the active image and partition.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn texture_accepted(&self, slot: Slot) -> bool {
+        let Slot::Texture(group_index, Face::Front | Face::Back) = slot else {
+            return false;
+        };
+        let key = slot.key();
+        let Some(receipt) = self.texture_approvals.get(&key) else {
+            return false;
+        };
+        self.completed >= 8
+            && self
+                .items
+                .get(&key)
+                .is_some_and(|v| receipt.version.checked_add(1) == Some(v.len()))
+            && self
+                .get(slot)
+                .is_some_and(|artifact| artifact.sha256 == receipt.sha256)
+            && self.group_run().is_some_and(|run| {
+                run.manifest.sha256 == receipt.partition
+                    && run
+                        .groups
+                        .get(group_index as usize)
+                        .is_some_and(|g| g.id == receipt.group)
+            })
+    }
+
+    pub(crate) fn pending_texture(&self, slot: Slot) -> Option<(usize, &Artifact)> {
+        self.check_stage(slot).ok()?;
+        if !matches!(slot, Slot::Texture(..)) || self.texture_accepted(slot) {
+            return None;
+        }
+        let index = self.items.get(&slot.key())?.len().checked_sub(1)?;
+        Some((index, self.get(slot)?))
+    }
+
     pub(super) fn validate_texture_rejections(&self) -> R<()> {
         for (key, records) in &self.texture_rejections {
             if !matches!(
@@ -47,15 +105,8 @@ impl Route {
     }
 
     pub(crate) fn rejectable_texture(&self, slot: Slot) -> Option<(usize, &Artifact)> {
-        self.check_stage(slot).ok()?;
-        if !matches!(slot, Slot::Texture(..)) {
-            return None;
-        }
-        let versions = self.items.get(&slot.key())?;
-        if versions.len() >= 8 {
-            return None;
-        }
-        Some((versions.len().checked_sub(1)?, self.get(slot)?))
+        let (index, artifact) = self.pending_texture(slot)?;
+        (index < 7).then_some((index, artifact))
     }
 
     pub(crate) fn view_history(&self, slot: Slot) -> impl Iterator<Item = (usize, &Artifact)> {
@@ -91,6 +142,48 @@ impl Route {
 }
 
 impl ViewPromptScope {
+    pub(crate) fn accept_texture_version(
+        &self,
+        slot: Slot,
+        index: usize,
+        sha: &str,
+        partition: &str,
+    ) -> R<Route> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let group = self
+            .texture_group
+            .as_ref()
+            .ok_or("Open the exact texture group.")?;
+        if route
+            .group_run()
+            .is_none_or(|r| r.manifest.sha256 != partition)
+        {
+            return Err("The active texture partition changed. Reopen this stage.".into());
+        }
+        let (current, artifact) = route
+            .pending_texture(slot)
+            .ok_or("Only the current pending texture reference can be accepted.")?;
+        if current != index || artifact.sha256 != sha {
+            return Err("The current texture image changed. Reopen this stage.".into());
+        }
+        let _guards = scope.lock_for_commit(&route)?;
+        self.checked_identity(&scope, &route, slot)?;
+        checked_pixels(&scope.folder, slot, artifact)?;
+        let mut next = route.clone();
+        next.texture_approvals.insert(
+            slot.key(),
+            TextureApproval {
+                version: index,
+                sha256: sha.into(),
+                partition: partition.into(),
+                group: group.clone(),
+            },
+        );
+        next.save(&scope.folder)?;
+        Ok(next)
+    }
+
     pub(crate) fn reject_texture_version(
         &self,
         slot: Slot,
@@ -207,6 +300,7 @@ impl ViewPromptScope {
             .get_mut(&key)
             .ok_or("Missing view slot.")?
             .push(artifact.clone());
+        next.texture_approvals.remove(&key);
         let _guards = scope.lock_for_commit(&route)?;
         self.verify_history_inputs(&scope, &route, slot, lineage)?;
         // The decode ran before leasing the route. Re-read the exact bytes
