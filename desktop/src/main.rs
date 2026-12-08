@@ -2264,6 +2264,9 @@ impl Render for Studio {
         if self.page == Page::Unity {
             self.focus_unity_entry(window);
         }
+        if self.page == Page::Production {
+            self.focus_view_prompt_editor(window, cx);
+        }
         let entry = self.path_entry(cx);
         let content = match self.page {
             Page::Dashboard => self.dashboard(cx),

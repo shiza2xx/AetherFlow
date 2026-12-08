@@ -5,7 +5,7 @@ use crate::{characters, projects, viewer_inspect::same_object};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_PROMPT: usize = 20_000;
+pub(crate) const MAX_PROMPT: usize = 20_000;
 const MAX_VIEW_PROMPTS: usize = 16;
 const MAX_PROMPT_BATCH: usize = 8;
 const DEPTH_STYLE: &[u8] = include_bytes!(
@@ -15,6 +15,7 @@ const DEPTH_STYLE_SHA: &str = "579b7d25ec8f05fa036417cfe32ddac928017673f0a8861fe
 const DEPTH_STYLE_ID: &str = "aetherflow-ai-depth-maps/references/depth-style-example.png";
 
 const MAX_PROMPT_HISTORY: usize = 4;
+const MAX_PROMPT_EDITS: usize = 3;
 const MAX_REF_TOTAL: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -22,6 +23,8 @@ const MAX_REF_TOTAL: u64 = 128 * 1024 * 1024;
 pub(super) struct SavedViewPrompt {
     recipe_sha256: String,
     prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +144,10 @@ impl Route {
                     !valid_digest(&r.recipe_sha256)
                         || !hashes.insert(r.recipe_sha256.as_str())
                         || validate_prompt(&r.prompt) != Ok(r.prompt.as_str())
+                        || r.previous.len() > MAX_PROMPT_EDITS
+                        || r.previous
+                            .iter()
+                            .any(|text| validate_prompt(text) != Ok(text.as_str()))
                 })
             {
                 return Err("Invalid manual view prompt history.".into());
@@ -390,6 +397,15 @@ pub(crate) struct VisibleViewPrompts {
     pub stale: Vec<Slot>,
 }
 
+/// A draft's exact target, including an explicit empty starting state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ViewPromptEdit {
+    pub slot: Slot,
+    pub original: Option<String>,
+    scope: ViewPromptScope,
+    lineage: String,
+}
+
 /// Immutable scope captured by the desktop when it opens or refreshes Views.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ViewPromptScope {
@@ -488,32 +504,94 @@ impl ViewPromptScope {
         Ok(visible)
     }
 
+    fn checked_identity(&self, scope: &Scope, route: &Route, slot: Slot) -> R<(String, String)> {
+        active_views(route)?;
+        if !route.stage_slots(1).contains(&slot) {
+            return Err("Choose an exact native view slot.".into());
+        }
+        match slot {
+            Slot::View(.., false) => {
+                let inputs = load_inputs(scope, &self.card, route, &self.source)?;
+                recipe(&self.project, &self.card, slot, &inputs)
+            }
+            Slot::View(.., true) => {
+                let style = depth_style(DEPTH_STYLE)?;
+                let pair = depth_pair(scope, route, slot)?.ok_or(
+                    "The matching color view is missing. Import it before using this depth prompt.",
+                )?;
+                depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)
+            }
+            _ => return Err("Choose an exact native view slot.".into()),
+        }
+    }
+
+    pub(crate) fn edit_target(&self, slot: Slot) -> R<ViewPromptEdit> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let (recipe, lineage) = self.checked_identity(&scope, &route, slot)?;
+        if scope.load()? != route {
+            return Err("The production revision changed during prompt verification.".into());
+        }
+        Ok(ViewPromptEdit {
+            slot,
+            original: existing(&route, slot, &recipe).map(str::to_owned),
+            scope: self.clone(),
+            lineage,
+        })
+    }
+
+    /// Explicit local UI edit; MCP batch delivery still never overwrites text.
+    pub(crate) fn save_edit(&self, target: &ViewPromptEdit, raw: &str) -> R<Route> {
+        if &target.scope != self {
+            return Err("The draft belongs to another production revision or character.".into());
+        }
+        let prompt = validate_prompt(raw)?;
+        let scope = self.scope()?;
+        let mut route = scope.load()?;
+        let _guards = scope.lock_for_commit(&route)?;
+        let (recipe, lineage) = self.checked_identity(&scope, &route, target.slot)?;
+        if lineage != target.lineage
+            || existing(&route, target.slot, &recipe) != target.original.as_deref()
+            || scope.load()? != route
+        {
+            return Err(
+                "The saved prompt or its references changed. Reopen this prompt to edit.".into(),
+            );
+        }
+        let records = route
+            .manual_view_prompts
+            .entry(target.slot.key())
+            .or_default();
+        if let Some(record) = records.iter_mut().find(|r| r.recipe_sha256 == recipe) {
+            if record.prompt == prompt {
+                return Ok(route);
+            }
+            if record.previous.len() == MAX_PROMPT_EDITS {
+                record.previous.remove(0);
+            }
+            record
+                .previous
+                .push(std::mem::replace(&mut record.prompt, prompt.into()));
+        } else {
+            if records.len() >= MAX_PROMPT_HISTORY {
+                return Err("This slot's reference history is full. Nothing was changed.".into());
+            }
+            records.push(SavedViewPrompt {
+                recipe_sha256: recipe,
+                prompt: prompt.into(),
+                previous: Vec::new(),
+            });
+        }
+        route.save(&scope.folder)?;
+        Ok(route)
+    }
+
     /// Keep cooperative catalog/route writers out until the UI takes the result.
     pub(crate) fn checked_copy(&self, expected: &VisibleViewPrompt) -> R<(String, (File, File))> {
         let scope = self.scope()?;
         let route = scope.load()?;
         let guards = scope.lock_for_commit(&route)?;
-        active_views(&route)?;
-        let (recipe, lineage) = match expected.slot {
-            Slot::View(.., false) => {
-                let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
-                recipe(&self.project, &self.card, expected.slot, &inputs)?
-            }
-            Slot::View(.., true) => {
-                let style = depth_style(DEPTH_STYLE)?;
-                let pair = depth_pair(&scope, &route, expected.slot)?
-                    .ok_or("The paired color view is missing. Refresh before copying.")?;
-                depth_recipe(
-                    &self.project,
-                    &self.card,
-                    expected.slot,
-                    &self.source,
-                    &pair,
-                    &style,
-                )?
-            }
-            _ => return Err("Choose an exact native view slot.".into()),
-        };
+        let (recipe, lineage) = self.checked_identity(&scope, &route, expected.slot)?;
         let text = existing(&route, expected.slot, &recipe)
             .filter(|text| lineage == expected.lineage && *text == expected.text)
             .ok_or("The saved prompt or its references changed. Refresh before copying.")?;
@@ -718,6 +796,7 @@ pub(crate) fn save_manual_view_prompts(
                 records.push(SavedViewPrompt {
                     recipe_sha256: recipe,
                     prompt: prompt.into(),
+                    previous: Vec::new(),
                 });
                 saved_count += 1;
                 "saved"
@@ -742,8 +821,13 @@ pub(crate) fn save_manual_view_prompts(
 mod tests {
     use super::*;
 
-    #[test]
-    fn desktop_copy_is_bound_to_the_visible_slot_text_project_and_source() {
+    fn fixture() -> (
+        tempfile::TempDir,
+        ViewPromptScope,
+        PathBuf,
+        PathBuf,
+        Vec<u8>,
+    ) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let project = "project-ViewCopyTest";
@@ -776,13 +860,104 @@ mod tests {
             &file,
             json!({"format":1,"revision":7,"completed":1,"items":{},"floors":{},"source":[hash]}),
         );
-        let mut context = ViewPromptScope {
+        let context = ViewPromptScope {
             root: root.clone(),
             project: project.into(),
             card: card.into(),
             revision: 7,
             source: vec![hash],
         };
+        (temp, context, dir, reference, bytes)
+    }
+
+    #[test]
+    fn local_edit_starts_blank_and_preserves_history_without_mcp_overwrite() {
+        let (_temp, mut context, dir, source, original) = fixture();
+        let head = view_slot("reference-head-front").unwrap();
+        let depth = view_slot("depth-head-front").unwrap();
+        let a = "Цветной ракурс головы спереди.
+Сохрани исходную форму волос.";
+        let b = "Цветной ракурс головы прямо.
+Сохрани точный силуэт лица.";
+        let c = "Средняя яркость, мягкое освещение и ровный фон без деталей.";
+        assert!(context.edit_target(depth).is_err());
+        let blank = context.edit_target(head).unwrap();
+        assert_eq!(blank.original, None);
+        let before = fs::read(dir.join(INDEX)).unwrap();
+        assert!(context.save_edit(&blank, "short").is_err());
+        let mut tampered = original.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        fs::write(&source, &tampered).unwrap();
+        assert!(context.save_edit(&blank, a).is_err());
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+        fs::write(&source, &original).unwrap();
+        context.revision = context.save_edit(&blank, a).unwrap().revision;
+        assert!(context.save_edit(&blank, b).is_err());
+        let first = context.edit_target(head).unwrap();
+        assert_eq!(first.original.as_deref(), Some(a));
+        context.revision = context.save_edit(&first, b).unwrap().revision;
+
+        let mut reopened = Route::open(&dir).unwrap();
+        assert_eq!(reopened.manual_view_prompts[&head.key()][0].previous, [a]);
+        assert_eq!(reopened.completed, 1);
+        assert!(reopened.items.is_empty());
+        let visible = context.visible().unwrap();
+        assert_eq!(visible.current.len(), 1);
+        assert_eq!(context.checked_copy(&visible.current[0]).unwrap().0, b);
+        let before = fs::read(dir.join(INDEX)).unwrap();
+        let attempt = save_manual_view_prompts(
+            &context.root,
+            &context.project,
+            SaveViewPromptsRequest {
+                project_id: context.project.clone(),
+                id: context.card.clone(),
+                expected_revision: context.revision,
+                expected_source_sha256s: context.source.clone(),
+                outputs: vec![ViewPromptInput {
+                    slot_id: head.key(),
+                    lineage_hash: first.lineage,
+                    prompt: c.into(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(attempt["results"][0]["status"], "already-saved");
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+
+        let paired = dir.join("paired.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([27, 38, 53]))
+            .save(&paired)
+            .unwrap();
+        reopened = reopened.ingest(&dir, head, &paired).unwrap();
+        context.revision = reopened.revision;
+        let blank_depth = context.edit_target(depth).unwrap();
+        assert_eq!(blank_depth.original, None);
+        let saved = context.save_edit(&blank_depth, c).unwrap();
+        context.revision = saved.revision;
+        let depth_edit = context.edit_target(depth).unwrap();
+        let replacement = dir.join("replacement.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([66, 55, 43]))
+            .save(&replacement)
+            .unwrap();
+        let replaced = saved.ingest(&dir, head, &replacement).unwrap();
+        assert!(context.save_edit(&depth_edit, a).is_err());
+        context.revision = replaced.revision;
+        assert!(context.save_edit(&depth_edit, a).is_err());
+        assert_eq!(context.edit_target(depth).unwrap().original, None);
+        assert_eq!(
+            context.edit_target(head).unwrap().original.as_deref(),
+            Some(b)
+        );
+        assert_eq!(replaced.manual_view_prompts[&depth.key()][0].prompt, c);
+        assert_eq!(fs::read(source).unwrap(), original);
+    }
+
+    #[test]
+    fn desktop_copy_is_bound_to_the_visible_slot_text_project_and_source() {
+        let (_temp, mut context, dir, reference, bytes) = fixture();
+        let root = context.root.clone();
+        let (project, card) = ("project-ViewCopyTest", "character-AABBCC");
+        let file = dir.join(INDEX);
         let scope = context.scope().unwrap();
         let route = scope.load().unwrap();
         let inputs = load_inputs(&scope, card, &route, &context.source).unwrap();

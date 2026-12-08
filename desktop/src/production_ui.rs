@@ -1,15 +1,17 @@
 use crate::{
     LINE, Page, PathAction, Studio, button, glb,
     model_surface::ModelSurface,
+    notebook_ui::Editor,
     panel,
     production::{
-        self, MeshHistory, Route, Slot, UserMeshZip, ViewPromptScope, VisibleViewPrompt,
-        VisibleViewPrompts,
+        self, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit, ViewPromptScope,
+        VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
 };
 use gpui::{
-    Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, div, prelude::*, px, rgb,
+    Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Subscription, div,
+    prelude::*, px, rgb,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -35,6 +37,25 @@ pub struct ProductionUi {
     view_prompt_job: Arc<()>,
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
     view_prompt_notice: Option<String>,
+    view_prompt_draft: Option<ViewPromptDraft>,
+}
+
+struct ViewPromptDraft {
+    scope: ViewPromptScope,
+    target: ViewPromptEdit,
+    editor: Entity<Editor>,
+    _subscription: Subscription,
+    saving: bool,
+    focus_pending: bool,
+    error: Option<String>,
+}
+
+impl ViewPromptDraft {
+    fn clean(&self, cx: &Context<Studio>) -> bool {
+        let editor = self.editor.read(cx);
+        !editor.is_composing()
+            && editor.text.trim() == self.target.original.as_deref().unwrap_or("")
+    }
 }
 
 impl ProductionUi {
@@ -42,6 +63,7 @@ impl ProductionUi {
         self.view_prompt_job = Arc::new(());
         self.view_prompts = None;
         self.view_prompt_notice = None;
+        self.view_prompt_draft = None;
     }
 }
 
@@ -202,6 +224,133 @@ impl Studio {
         .detach();
     }
 
+    fn open_view_prompt_editor(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        if self.production_ui.view_prompt_draft.is_some() {
+            return;
+        }
+        let Some(scope) = self.active_view_prompt_scope() else {
+            return;
+        };
+        let ui = &mut self.production_ui;
+        ui.view_prompt_job = Arc::new(()); // Opening a draft cancels an in-flight row copy.
+        ui.view_prompt_notice = None;
+        let epoch = ui.view_prompt_job.clone();
+        let work = scope.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { work.edit_target(slot) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                let current = studio.active_view_prompt_scope();
+                let ui = &mut studio.production_ui;
+                if !Arc::ptr_eq(&epoch, &ui.view_prompt_job) || current.as_ref() != Some(&scope) {
+                    return;
+                }
+                match result {
+                    Ok(target) => {
+                        let editor = cx.new(|cx| {
+                            Editor::plain(
+                                target.original.clone().unwrap_or_default(),
+                                production::MAX_PROMPT,
+                                cx,
+                            )
+                        });
+                        let subscription = cx.observe(&editor, |_, _, cx| cx.notify());
+                        ui.view_prompt_draft = Some(ViewPromptDraft {
+                            scope,
+                            target,
+                            editor,
+                            _subscription: subscription,
+                            saving: false,
+                            focus_pending: true,
+                            error: None,
+                        });
+                    }
+                    Err(err) => ui.view_prompt_notice = Some(format!("Cannot edit prompt. {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn focus_view_prompt_editor(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.production_ui.view_prompt_draft.as_mut()
+            && std::mem::take(&mut draft.focus_pending)
+        {
+            let focus = draft.editor.read(cx).focus.clone();
+            window.defer(cx, move |window, _| window.focus(&focus));
+        }
+    }
+
+    fn cancel_view_prompt_editor(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.production_ui;
+        if ui.view_prompt_draft.as_ref().is_some_and(|d| !d.saving) {
+            ui.view_prompt_job = Arc::new(());
+            ui.view_prompt_draft = None;
+            cx.notify();
+        }
+    }
+
+    fn save_view_prompt_editor(&mut self, cx: &mut Context<Self>) {
+        let current = self.active_view_prompt_scope();
+        let ui = &mut self.production_ui;
+        let Some(draft) = ui.view_prompt_draft.as_mut() else {
+            return;
+        };
+        if draft.saving
+            || draft.clean(cx)
+            || draft.editor.read(cx).is_composing()
+            || current.as_ref() != Some(&draft.scope)
+        {
+            return;
+        }
+        let text = draft.editor.read(cx).text.to_string();
+        draft.saving = true;
+        draft.error = None;
+        ui.view_prompt_job = Arc::new(());
+        let epoch = ui.view_prompt_job.clone();
+        let scope = draft.scope.clone();
+        let target = draft.target.clone();
+        let slot = target.slot;
+        let work = scope.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { work.save_edit(&target, &text) });
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                let current = studio.active_view_prompt_scope();
+                let ui = &mut studio.production_ui;
+                if !Arc::ptr_eq(&epoch, &ui.view_prompt_job) || current.as_ref() != Some(&scope) {
+                    return;
+                }
+                match result {
+                    Ok(route) => {
+                        ui.route = route;
+                        studio.load_view_prompts(cx);
+                        studio.production_ui.view_prompt_notice =
+                            Some(format!("Saved prompt for {}.", slot.key()));
+                    }
+                    Err(err) => {
+                        if let Some(draft) = ui.view_prompt_draft.as_mut() {
+                            draft.saving = false;
+                            draft.error = Some(err);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn copy_view_prompt(
         &mut self,
         scope: ViewPromptScope,
@@ -211,6 +360,10 @@ impl Studio {
         let current = self.active_view_prompt_scope();
         let ui = &mut self.production_ui;
         if current.as_ref() != Some(&scope)
+            || ui
+                .view_prompt_draft
+                .as_ref()
+                .is_some_and(|draft| !draft.clean(cx) || draft.saving)
             || !ui
                 .view_prompts
                 .as_ref()
@@ -232,6 +385,10 @@ impl Studio {
                 let ui = &mut studio.production_ui;
                 if !Arc::ptr_eq(&epoch, &ui.view_prompt_job)
                     || current.as_ref() != Some(&scope)
+                    || ui
+                        .view_prompt_draft
+                        .as_ref()
+                        .is_some_and(|draft| !draft.clean(cx) || draft.saving)
                     || !ui.view_prompts.as_ref().is_some_and(|(pin, prompts)| {
                         pin == &scope && prompts.current.contains(&expected)
                     })
@@ -1077,6 +1234,30 @@ impl Studio {
                         },
                     ));
                 }
+                let prompt_draft = ui
+                    .view_prompt_draft
+                    .as_ref()
+                    .filter(|draft| draft.target.slot == slot);
+                if active
+                    && phase == 1
+                    && self.active_view_prompt_scope().is_some()
+                    && ui.view_prompt_draft.is_none()
+                    && match slot {
+                        Slot::View(part, face, true) => {
+                            ui.route.get(Slot::View(part, face, false)).is_some()
+                        }
+                        Slot::View(.., false) => true,
+                        _ => false,
+                    }
+                {
+                    row = row.child(button(
+                        SharedString::from(format!("edit-view-prompt-{}", slot.key())),
+                        "Edit prompt",
+                        false,
+                        cx,
+                        move |studio, cx| studio.open_view_prompt_editor(slot, cx),
+                    ));
+                }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
                         row.id(SharedString::from(format!(
@@ -1101,7 +1282,82 @@ impl Studio {
                 } else {
                     stage_view = stage_view.child(row);
                 }
-                if let Some((scope, prompts)) = view_prompts {
+                if let Some(draft) = prompt_draft {
+                    let editor = draft.editor.read(cx);
+                    let scroll = editor.scroll.clone();
+                    let focus = editor.focus.clone();
+                    let can_save = !draft.clean(cx)
+                        && !editor.is_composing()
+                        && editor.text.trim().chars().count() >= 24
+                        && !draft.saving;
+                    let current = view_prompts.and_then(|(scope, prompts)| {
+                        Some((
+                            scope.clone(),
+                            prompts.current.iter().find(|p| p.slot == slot)?.clone(),
+                        ))
+                    });
+                    let mut controls = div().flex().gap_2().items_center();
+                    if draft.saving {
+                        controls = controls.child(small("Saving prompt…"));
+                    } else {
+                        if can_save {
+                            controls = controls.child(button(
+                                "save-view-edit",
+                                "Save prompt",
+                                true,
+                                cx,
+                                |studio, cx| studio.save_view_prompt_editor(cx),
+                            ));
+                        }
+                        if draft.clean(cx)
+                            && let Some((scope, prompt)) = current
+                        {
+                            controls = controls.child(button(
+                                "copy-clean-view-edit",
+                                "Copy prompt",
+                                false,
+                                cx,
+                                move |studio, cx| {
+                                    studio.copy_view_prompt(scope.clone(), prompt.clone(), cx)
+                                },
+                            ));
+                        }
+                        controls = controls.child(button(
+                            "cancel-view-edit",
+                            "Cancel",
+                            false,
+                            cx,
+                            |studio, cx| studio.cancel_view_prompt_editor(cx),
+                        ));
+                    }
+                    stage_view = stage_view.child(
+                        panel()
+                            .p_2()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(small(format!("Editing image prompt · {}", slot.key())))
+                            .child(if draft.saving {
+                                div()
+                                    .id("view-prompt-saving")
+                                    .child(small("Checking the current references…"))
+                            } else {
+                                div()
+                                    .id("view-prompt-editor")
+                                    .h(px(110.))
+                                    .px_2()
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+                                        window.focus(&focus);
+                                    })
+                                    .child(draft.editor.clone())
+                            })
+                            .child(controls)
+                            .children(draft.error.as_ref().map(|error| small(error.clone()))),
+                    );
+                } else if let Some((scope, prompts)) = view_prompts {
                     if let Some(prompt) = prompts.current.iter().find(|p| p.slot == slot) {
                         let scope = scope.clone();
                         let prompt = prompt.clone();
@@ -1120,25 +1376,27 @@ impl Studio {
                                             "Saved image prompt · {}",
                                             slot.key()
                                         )))
-                                        .child(button(
-                                            SharedString::from(format!(
-                                                "copy-view-prompt-{}",
-                                                slot.key()
-                                            )),
-                                            "Copy prompt",
-                                            false,
-                                            cx,
-                                            {
-                                                let prompt = prompt.clone();
-                                                move |s, cx| {
-                                                    s.copy_view_prompt(
-                                                        scope.clone(),
-                                                        prompt.clone(),
-                                                        cx,
-                                                    )
-                                                }
-                                            },
-                                        )),
+                                        .children(ui.view_prompt_draft.is_none().then(|| {
+                                            button(
+                                                SharedString::from(format!(
+                                                    "copy-view-prompt-{}",
+                                                    slot.key()
+                                                )),
+                                                "Copy prompt",
+                                                false,
+                                                cx,
+                                                {
+                                                    let prompt = prompt.clone();
+                                                    move |s, cx| {
+                                                        s.copy_view_prompt(
+                                                            scope.clone(),
+                                                            prompt.clone(),
+                                                            cx,
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        })),
                                 )
                                 .child(
                                     div()

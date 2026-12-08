@@ -830,8 +830,12 @@ are shown only on their exact rows. **Refresh saved prompts** reloads externally
 saved prompts. **Copy prompt** verifies the displayed text, slot, active project,
 revision and references again before writing plain text to the clipboard.
 Depth copy rechecks the exact matching color candidate and bundled style PNG.
-Stale prompts cannot be copied. This is read/copy only; prompt editing, manual
-reference-folder handoff and texture prompt actions are not part of this step.
+Stale prompts cannot be copied. **Edit prompt** works on eligible slots even
+before any MCP prompt exists. It checks the current reference lineage again on
+save and keeps the last three text edits per lineage. Unsaved text is not
+copied by the row's **Copy prompt** action. MCP batches still cannot overwrite
+saved text. The manual reference-folder handoff and texture prompts are not
+included in this step.
 
 | Electron tool | Rust status |
 |---|---|

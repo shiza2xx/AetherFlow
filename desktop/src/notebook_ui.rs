@@ -57,10 +57,11 @@ struct Line {
     layout: WrappedLine,
 }
 
-struct Editor {
+pub(crate) struct Editor {
     pub focus: FocusHandle,
     pub text: SharedString,
     pub multiline: bool,
+    plain_limit: Option<usize>,
     pub width: Pixels,
     pub bottom_pad: Pixels,
     spans: Vec<Span>,
@@ -84,6 +85,7 @@ impl Editor {
             focus: cx.focus_handle(),
             text: "".into(),
             multiline,
+            plain_limit: None,
             width: px(800.),
             bottom_pad: px(if multiline { 70. } else { 0. }),
             spans: vec![],
@@ -102,6 +104,21 @@ impl Editor {
             row: px(34.),
         }
     }
+    pub(crate) fn plain(text: String, max_bytes: usize, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new(true, cx);
+        editor.plain_limit = Some(max_bytes);
+        editor.width = px(620.);
+        editor.bottom_pad = px(8.);
+        editor.load(
+            Document {
+                text,
+                spans: Vec::new(),
+            },
+            cx,
+        );
+        editor
+    }
+
     fn load(&mut self, document: Document, cx: &mut Context<Self>) {
         self.text = document.text.into();
         self.spans = document.spans;
@@ -218,6 +235,9 @@ impl Editor {
             s.replace('\n', " ")
         };
         if s.contains('\0')
+            || self
+                .plain_limit
+                .is_some_and(|max| self.text.len() - range.len() + s.len() > max)
             || (!self.multiline
                 && self.text.chars().count() - self.text[range.clone()].chars().count()
                     + s.chars().count()
@@ -309,7 +329,7 @@ impl Editor {
     }
 
     fn format(&mut self, mark: u8, cx: &mut Context<Self>) {
-        if !self.multiline || self.is_composing() {
+        if !self.multiline || self.plain_limit.is_some() || self.is_composing() {
             return;
         }
         if self.range().is_empty() {
@@ -690,6 +710,7 @@ impl Element for Surface {
         let caret = e.caret;
         let mark = e.mark.clone();
         let focused = focus.is_focused(w);
+        let plain_empty = e.plain_limit.is_some() && e.text.is_empty();
         w.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
         let mut cursor = None;
         let mask = w.content_mask().bounds;
@@ -751,6 +772,9 @@ impl Element for Surface {
                     rgb(0xd0d0d0),
                 ));
             }
+        }
+        if plain_empty && cursor.is_none() {
+            cursor = Some(bounds.origin);
         }
         if focused
             && s.is_empty()
@@ -897,6 +921,7 @@ pub fn keys(cx: &mut App) {
         key!("ctrl-backspace", BackspaceWord),
         key!("delete", Delete),
         key!("enter", Enter),
+        key!("shift-enter", Enter),
         key!("left", Left),
         key!("right", Right),
         key!("up", Up),

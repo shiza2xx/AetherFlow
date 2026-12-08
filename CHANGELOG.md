@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Write or edit manual color/depth prompts on their exact native rows without needing MCP first.
+
 - Show and copy saved manual prompts from their exact native depth rows, with paired-reference checks.
 
 - Save manual depth-view prompts with their verified matching color candidate and bundled style example.
