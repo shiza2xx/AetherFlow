@@ -34,6 +34,7 @@ pub struct ProductionUi {
     final_view: bool,
     pub card_final: Option<PathBuf>,
     confirm: bool,
+    confirm_fit_repair: bool,
     group: usize,
     overview: usize,
     note: Option<String>,
@@ -142,6 +143,7 @@ enum Job {
     ExportInventory(PathBuf),
     Advance,
     Reopen(usize),
+    RepairHeadFit,
     Preview(Slot),
     Assemble,
     PreviewReturn(ReturnReview),
@@ -250,6 +252,7 @@ impl Studio {
             self.production_ui.weights_view = false;
             self.production_ui.final_view = false;
             self.production_ui.confirm = false;
+            self.production_ui.confirm_fit_repair = false;
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
             if self.production_ui.root.as_ref() != Some(&root) {
@@ -804,6 +807,7 @@ impl Studio {
         self.cancel_head_fit_draft(cx);
         self.entry = None;
         self.production_ui.confirm = false;
+        self.production_ui.confirm_fit_repair = false;
         self.production_ui.clear_view_prompts();
         self.status = Some("Working on the selected production files…".into());
         self.import_busy = true;
@@ -1008,6 +1012,8 @@ impl Studio {
                 Job::Advance => initial
                     .advance(&root, &source)
                     .map(|s| Output::State(s, "Stage approved.".into())),
+                Job::RepairHeadFit => initial.repair_head_fit(&root).map(|r| Output::State(r,
+                    "Previous fit and rig remain in history. Save and confirm a fresh fit before exporting a new rig source.".into())),
                 Job::Reopen(phase) => initial.reopen(&root, phase).map(|s| {
                     Output::State(
                         s,
@@ -1290,6 +1296,7 @@ impl Studio {
     pub(crate) fn cancel_head_fit_draft(&mut self, cx: &mut Context<Self>) {
         if self.production_ui.fit_draft.take().is_some() {
             self.production_ui.confirm = false;
+            self.production_ui.confirm_fit_repair = false;
             self.production_ui.note = None;
             if self
                 .entry
@@ -1494,6 +1501,7 @@ impl Studio {
         self.production_ui.zip = None;
         self.production_ui.mesh_history = None;
         self.production_ui.confirm = false;
+        self.production_ui.confirm_fit_repair = false;
         self.entry = None;
         cx.notify();
     }
@@ -1780,6 +1788,7 @@ impl Studio {
         };
         self.production_ui.zip = None;
         self.production_ui.confirm = false;
+        self.production_ui.confirm_fit_repair = false;
         self.production_ui.mesh_history = Some(MeshHistory {
             project: project.info.id.clone(),
             character: card.id.clone(),
@@ -2274,6 +2283,40 @@ impl Studio {
             && ui.assembly_view == Some(true)
             && ui.preview.is_some()
             && !self.import_busy;
+        let fit_repair_ready = phase == ui.route.completed.min(production::STEPS.len() - 1)
+            && phase >= 10
+            && ui.route.fitted().is_some()
+            && ui.route.rig_source().is_some()
+            && !self.import_busy;
+        if fit_repair_ready {
+            stage_view = stage_view.child(
+            panel()
+                .p_2()
+                .gap_2()
+                .child(small(if ui.confirm_fit_repair {
+                    "The textured assembly and group work are kept. The old fit and rig outputs stay in history, but you will need to save a new fit and rebuild the rig source."
+                } else {
+                    "Need to adjust the neck? Return to fitting without importing or texturing the groups again."
+                }))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("repair-head-fit", if ui.confirm_fit_repair {
+                        "Confirm return to head fitting"
+                    } else { "Change head placement" }, false, cx, |s,cx| {
+                        if s.production_ui.chosen.min(production::STEPS.len() - 1) != s.production_ui.route.completed.min(production::STEPS.len() - 1)
+                            || s.production_ui.route.rig_source().is_none() { return; }
+                        if s.production_ui.confirm_fit_repair {
+                            s.production_job(Job::RepairHeadFit,cx);
+                        } else {
+                            s.production_ui.confirm_fit_repair = true;
+                            cx.notify();
+                        }
+                    }))
+                    .children(ui.confirm_fit_repair.then(|| button("cancel-repair-head-fit","Cancel",false,cx,|s,cx| {
+                        s.production_ui.confirm_fit_repair = false;
+                        cx.notify();
+                    }))))
+            );
+        }
         let rig_review_ready = active
             && phase == 12
             && ui.route.returned_rig().is_some()

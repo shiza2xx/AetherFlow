@@ -2581,6 +2581,111 @@ mod tests {
                     .contains("proof checksum")
             );
             fs::write(&proof_path, good).unwrap();
+            // Disposable post-rig state. The repair is a single revision and
+            // retires active pointers without unlinking any accepted bytes.
+            let review_index = fs::read(dir.join(INDEX)).unwrap();
+            let fit_model = stored("old-fitted.blend", b"old body and head alignment", None);
+            let fit_proof = stored("old-fit-report.json", b"{\"test\":\"old-fit\"}", None);
+            let mut rig_state = serde_json::to_value(&reviewed).unwrap();
+            rig_state["completed"] = json!(11);
+            rig_state["assembly"]["fits"] = json!([{
+                "assembly":0,"model":fit_model,"preview":preview_file,"proof":fit_proof,
+            }]);
+            rig_state["assembly"]["fit"] = json!(0);
+            let mesh = stored("rig-source.fbx", b"old rig-source fixture", None);
+            let rig_report = stored("old-rig-geometry.json", b"{\"test\":\"geometry\"}", None);
+            rig_state["rig"] = json!({"sources":[{
+                "mesh":mesh,"baseline":fit_model,"geometry":rig_report,"surface":rig_report,
+                "fit":fit_model.sha256,"fit_report":fit_proof.sha256,"partition":manifest.sha256,
+                "triangles":3,"groups":3,
+            }],"source":0,"handoffs":[],"handoff":null});
+            fs::write(dir.join(INDEX), serde_json::to_vec(&rig_state).unwrap()).unwrap();
+            let entered = Route::open(&dir).unwrap();
+            assert!(entered.assembly_accepted() && entered.fitted().is_some());
+            assert!(entered.rig_source().is_some());
+            let files = Route::backup_paths(&dir).unwrap();
+            let repaired = entered.repair_head_fit(&dir).unwrap();
+            assert_eq!(
+                (repaired.completed, repaired.revision),
+                (9, entered.revision + 1)
+            );
+            assert!(repaired.assembly_accepted() && repaired.fitted().is_none());
+            assert!(repaired.rig_source().is_none());
+            assert_eq!(repaired.assembly(), entered.assembly());
+            assert_eq!(repaired.return_approvals, entered.return_approvals);
+            assert_eq!(repaired.items, entered.items);
+            let retained = serde_json::to_value(&repaired).unwrap();
+            assert_eq!(retained["assembly"]["fits"], rig_state["assembly"]["fits"]);
+            assert_eq!(retained["rig"]["sources"], rig_state["rig"]["sources"]);
+            assert_eq!(Route::backup_paths(&dir).unwrap(), files);
+            for a in [&mesh, &fit_model, &fit_proof, &rig_report] {
+                assert!(a.matches(&fs::read(a.path(&dir)).unwrap()));
+            }
+            assert_eq!(Route::open(&dir).unwrap(), repaired);
+            assert!(entered.repair_head_fit(&dir).is_err());
+            assert!(repaired.repair_head_fit(&dir).is_err());
+            assert!(
+                repaired
+                    .prepare_rig_source(&dir)
+                    .unwrap_err()
+                    .contains("Approve the fitted assembly")
+            );
+            assert!(
+                repaired
+                    .advance(&dir, &view.source)
+                    .unwrap_err()
+                    .contains("head-fit candidate")
+            );
+
+            // Simulate Blender having produced a new verified fit. Publishing
+            // the candidate alone must still leave rig export disabled.
+            let fresh_model = stored(
+                "fresh-fitted.blend",
+                b"new alignment for explicit review",
+                None,
+            );
+            let fresh_report = stored("fresh-fit-report.json", br#"{"test":"fresh-fit"}"#, None);
+            let mut candidate_index = retained.clone();
+            candidate_index["assembly"]["fits"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "assembly":0,"model":fresh_model,"proof":fresh_report,"preview":preview_file,
+                }));
+            candidate_index["assembly"]["fit"] = json!(1);
+            fs::write(
+                dir.join(INDEX),
+                serde_json::to_vec(&candidate_index).unwrap(),
+            )
+            .unwrap();
+            let fresh = Route::open(&dir).unwrap();
+            assert_eq!(fresh.completed, 9);
+            assert!(fresh.prepare_rig_source(&dir).is_err());
+            assert_eq!(fresh.fitted().unwrap().model, fresh_model);
+            let confirmed = fresh.advance(&dir, &view.source).unwrap();
+            assert_eq!(confirmed.completed, 10);
+            assert_eq!(confirmed.fitted().unwrap().model, fresh_model);
+            assert!(confirmed.assembly_accepted());
+            assert!(confirmed.rig_source().is_none());
+
+            // A completed pre-receipt route can repair, but gets no invented
+            // assembly acceptance in the new active phase.
+            rig_state["assembly"]
+                .as_object_mut()
+                .unwrap()
+                .remove("approval");
+            fs::write(dir.join(INDEX), serde_json::to_vec(&rig_state).unwrap()).unwrap();
+            let legacy = Route::open(&dir).unwrap().repair_head_fit(&dir).unwrap();
+            assert!(!legacy.assembly_accepted());
+            assert!(legacy.assembly().is_some() && legacy.fitted().is_none());
+            assert!(
+                legacy
+                    .fit_head(&dir, FitTransform::default())
+                    .unwrap_err()
+                    .contains("accept the textured assembly")
+            );
+            fs::write(dir.join(INDEX), review_index).unwrap();
+
             let new = dest.path().join("assembly-approval-replacement.glb");
             fs::write(&new, textured_triangle([25, 91, 79])).unwrap();
             let changed = reviewed.ingest(&dir, head_return, &new).unwrap();

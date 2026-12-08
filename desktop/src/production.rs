@@ -856,6 +856,23 @@ impl Route {
             return Err("Only a completed stage can be reopened.".into());
         }
         let _lock = self.guard(dir)?;
+        let mut next = self.reopened_state(phase);
+        next.save(dir)?;
+        Ok(next)
+    }
+
+    pub(crate) fn repair_head_fit(&self, dir: &Path) -> R<Self> {
+        if self.completed < 10 || self.fitted().is_none() {
+            return Err("Confirm a head fit before returning from rig production.".into());
+        }
+        let _lock = self.guard(dir)?;
+        let mut next = self.reopened_state(9);
+        next.invalidate_fitted();
+        next.save(dir)?;
+        Ok(next)
+    }
+
+    fn reopened_state(&self, phase: usize) -> Self {
         let mut next = self.clone();
         next.completed = phase;
         next.reopen_groups(phase);
@@ -873,8 +890,7 @@ impl Route {
                 next.floors.insert(key.clone(), records.len());
             }
         }
-        next.save(dir)?;
-        Ok(next)
+        next
     }
     pub fn handoff(&self, dir: &Path, destination: &Path) -> R<(Self, PathBuf)> {
         let phase = self.completed;

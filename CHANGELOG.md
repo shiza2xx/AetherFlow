@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Return to head fitting after rig production without replacing the accepted textured assembly or deleting the previous fit and rig artifacts.
+
 - Preview head placement live before saving a fit candidate; preserve body geometry, framing, and the separate fitted-placement confirmation.
 
 - Require explicit acceptance of the verified textured assembly before fitting the head; fitted placement still requires a separate confirmation.

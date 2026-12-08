@@ -879,6 +879,9 @@ impl Route {
     pub(super) fn invalidate_assembly(&mut self) {
         self.assembly.approval = None;
         self.assembly.assembly = None;
+        self.invalidate_fitted();
+    }
+    pub(super) fn invalidate_fitted(&mut self) {
         self.assembly.fit = None;
     }
     pub(super) fn assembly_artifacts(&self) -> impl Iterator<Item = &Artifact> {
