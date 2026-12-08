@@ -34,8 +34,8 @@ pub struct ProductionUi {
     note: Option<String>,
     pub(crate) zip: Option<Arc<UserMeshZip>>,
     pub(crate) mesh_history: Option<MeshHistory>,
-    color_history: Option<ColorHistory>,
-    retired_color_images: Vec<Arc<RenderImage>>,
+    view_history: Option<ViewHistory>,
+    retired_view_images: Vec<Arc<RenderImage>>,
     view_prompt_job: Arc<()>,
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
     view_prompt_notice: Option<String>,
@@ -44,7 +44,7 @@ pub struct ProductionUi {
     local_references: Option<(ViewPromptScope, Slot, LocalReferenceFiles)>,
 }
 
-struct ColorHistory {
+struct ViewHistory {
     scope: ViewPromptScope,
     slot: Slot,
     epoch: Arc<()>,
@@ -93,17 +93,17 @@ impl ProductionUi {
         self.view_prompt_draft = None;
         self.reference_job = Arc::new(());
         self.local_references = None;
-        self.close_color_history();
+        self.close_view_history();
     }
 
-    fn close_color_history(&mut self) {
-        if let Some((_, image)) = self.color_history.take().and_then(|h| h.shown) {
-            self.retired_color_images.push(image);
+    fn close_view_history(&mut self) {
+        if let Some((_, image)) = self.view_history.take().and_then(|h| h.shown) {
+            self.retired_view_images.push(image);
         }
     }
 
-    pub(crate) fn release_color_history_images(&mut self, window: &mut gpui::Window) {
-        for image in self.retired_color_images.drain(..) {
+    pub(crate) fn release_view_history_images(&mut self, window: &mut gpui::Window) {
+        for image in self.retired_view_images.drain(..) {
             let _ = window.drop_image(image);
         }
     }
@@ -117,7 +117,7 @@ enum Job {
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     RestoreMeshVersion(MeshHistory, usize, String),
-    RestoreColorVersion(ViewPromptScope, Slot, usize, String),
+    RestoreViewVersion(ViewPromptScope, Slot, usize, String),
     RejectMeshVersion(MeshHistory, usize, String),
     Handoff(PathBuf),
     Inventory,
@@ -217,11 +217,11 @@ impl Studio {
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
             if self.production_ui.root.as_ref() != Some(&root) {
-                self.production_ui.close_color_history();
+                self.production_ui.close_view_history();
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
-                    retired_color_images: std::mem::take(
-                        &mut self.production_ui.retired_color_images,
+                    retired_view_images: std::mem::take(
+                        &mut self.production_ui.retired_view_images,
                     ),
                     ..Default::default()
                 };
@@ -773,8 +773,8 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
-                Job::RestoreColorVersion(scope, slot, index, hash) => {
-                    let route = scope.restore_color_version(slot, index, &hash)?;
+                Job::RestoreViewVersion(scope, slot, index, hash) => {
+                    let route = scope.restore_view_version(slot, index, &hash)?;
                     Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, slot.key())))
                 }
                 Job::RejectMeshVersion(selected, index, hash) => {
@@ -1254,21 +1254,15 @@ impl Studio {
         cx.notify();
     }
 
-    fn show_color_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
+    fn show_view_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
         let Some(scope) = self.active_view_prompt_scope() else {
             return;
         };
-        if self
-            .production_ui
-            .route
-            .color_history(slot)
-            .next()
-            .is_none()
-        {
+        if self.production_ui.route.view_history(slot).next().is_none() {
             return;
         }
-        self.production_ui.close_color_history();
-        self.production_ui.color_history = Some(ColorHistory {
+        self.production_ui.close_view_history();
+        self.production_ui.view_history = Some(ViewHistory {
             scope,
             slot,
             epoch: Arc::new(()),
@@ -1278,7 +1272,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn preview_past_color(
+    fn preview_past_view(
         &mut self,
         scope: ViewPromptScope,
         slot: Slot,
@@ -1291,7 +1285,7 @@ impl Studio {
         }
         let Some(panel) = self
             .production_ui
-            .color_history
+            .view_history
             .as_mut()
             .filter(|h| h.scope == scope && h.slot == slot)
         else {
@@ -1302,11 +1296,11 @@ impl Studio {
         panel.epoch = Arc::new(());
         let epoch = panel.epoch.clone();
         if let Some((_, image)) = retired {
-            self.production_ui.retired_color_images.push(image);
+            self.production_ui.retired_view_images.push(image);
         }
         let work = scope.clone();
         let task = cx.background_executor().spawn(async move {
-            let (mut pixels, guards) = work.preview_color_version(slot, index, &sha)?;
+            let (mut pixels, guards) = work.preview_view_version(slot, index, &sha)?;
             for pixel in pixels.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
@@ -1323,7 +1317,7 @@ impl Studio {
                 }
                 let Some(panel) = studio
                     .production_ui
-                    .color_history
+                    .view_history
                     .as_mut()
                     .filter(|h| h.slot == slot && Arc::ptr_eq(&h.epoch, &epoch))
                 else {
@@ -1340,7 +1334,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn restore_past_color(
+    fn restore_past_view(
         &mut self,
         scope: ViewPromptScope,
         slot: Slot,
@@ -1353,29 +1347,34 @@ impl Studio {
         }
         if self
             .production_ui
-            .color_history
+            .view_history
             .as_ref()
             .is_some_and(|h| h.slot == slot && h.scope == scope)
         {
-            self.production_job(Job::RestoreColorVersion(scope, slot, index, sha), cx);
+            self.production_job(Job::RestoreViewVersion(scope, slot, index, sha), cx);
         }
     }
 
-    fn color_history_panel(&self, slot: Slot, cx: &mut Context<Self>) -> Option<Div> {
+    fn view_history_panel(&self, slot: Slot, cx: &mut Context<Self>) -> Option<Div> {
         let scope = self.active_view_prompt_scope()?;
         let state = self
             .production_ui
-            .color_history
+            .view_history
             .as_ref()
             .filter(|h| h.slot == slot && h.scope == scope)?;
         let mut versions = panel().p_2().flex_col().gap_2().flex_shrink_0()
             .child(title(format!("Previous versions: {}", slot.key())))
             .child(small("Restoring puts the selected image back in the slot for review. It does not approve the stage."))
-            .child(button("close-color-history", "Close versions", false, cx, |s, cx| {
-                s.production_ui.close_color_history();
+            .child(button("close-view-history", "Close versions", false, cx, |s, cx| {
+                s.production_ui.close_view_history();
                 cx.notify();
             }))
             .children(state.error.as_ref().map(|e| small(format!("Version not shown. {e}"))));
+        if matches!(slot, Slot::View(_, _, true)) {
+            versions = versions.child(small(
+                "Color pairing was not recorded. Compare the restored map with this slot's color view before approval.",
+            ));
+        }
         let full = self
             .production_ui
             .route
@@ -1385,7 +1384,7 @@ impl Studio {
         if full {
             versions = versions.child(small("This slot already has eight immutable revisions."));
         }
-        for (index, artifact) in self.production_ui.route.color_history(slot) {
+        for (index, artifact) in self.production_ui.route.view_history(slot) {
             let preview_sha = artifact.sha256.clone();
             let preview_scope = scope.clone();
             let mut row = div()
@@ -1400,12 +1399,12 @@ impl Studio {
                     &artifact.sha256[..10]
                 )))
                 .child(button(
-                    ("preview-color-version", index),
+                    ("preview-view-version", index),
                     "View candidate",
                     false,
                     cx,
                     move |s, cx| {
-                        s.preview_past_color(
+                        s.preview_past_view(
                             preview_scope.clone(),
                             slot,
                             index,
@@ -1418,12 +1417,12 @@ impl Studio {
                 let restore_sha = artifact.sha256.clone();
                 let restore_scope = scope.clone();
                 row = row.child(button(
-                    ("restore-color-version", index),
+                    ("restore-view-version", index),
                     "Restore as pending",
                     false,
                     cx,
                     move |s, cx| {
-                        s.restore_past_color(
+                        s.restore_past_view(
                             restore_scope.clone(),
                             slot,
                             index,
@@ -1726,13 +1725,13 @@ impl Studio {
                             move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
                         ));
                 }
-                if active && phase == 1 && ui.route.color_history(slot).next().is_some() {
+                if active && phase == 1 && ui.route.view_history(slot).next().is_some() {
                     row = row.child(button(
-                        SharedString::from(format!("color-history-{}", slot.key())),
+                        SharedString::from(format!("view-history-{}", slot.key())),
                         "Versions",
                         false,
                         cx,
-                        move |s, cx| s.show_color_history(slot, cx),
+                        move |s, cx| s.show_view_history(slot, cx),
                     ));
                 }
                 if active && ui.route.mesh_history(slot).next().is_some() {
@@ -1860,8 +1859,8 @@ impl Studio {
                     stage_view = stage_view.child(references);
                 }
                 stage_view = stage_view.children(self.manual_prompt_panel(slot, view_prompts, cx));
-                if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
-                    stage_view = stage_view.children(self.color_history_panel(slot, cx));
+                if active && phase == 1 && matches!(slot, Slot::View(..)) {
+                    stage_view = stage_view.children(self.view_history_panel(slot, cx));
                 }
                 if let Some(history) = ui
                     .mesh_history

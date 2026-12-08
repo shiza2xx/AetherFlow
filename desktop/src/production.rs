@@ -28,6 +28,24 @@ fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
     Ok((ext, decoded))
 }
 
+fn validate_depth_pixels(decoded: &image::DynamicImage) -> R<()> {
+    let sample = decoded.thumbnail(128, 128).into_rgba8();
+    let (mut seen, mut chromatic, mut light, mut dark) = (0usize, 0usize, 0u8, 255u8);
+    for image::Rgba([r, g, b, a]) in sample.pixels().copied() {
+        if a < 32 {
+            continue;
+        }
+        seen += 1;
+        chromatic += usize::from(r.max(g).max(b) - r.min(g).min(b) > 4);
+        light = light.max(r);
+        dark = dark.min(r);
+    }
+    if seen == 0 || light - dark < 8 || chromatic.saturating_mul(100) > seen {
+        return Err("Depth input must be a non-flat grayscale image. Check orientation and depth in Review images.".into());
+    }
+    Ok(())
+}
+
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
@@ -59,8 +77,8 @@ pub(crate) use mesh_history::{
     MeshHistory, list_guided_mesh_candidates, reject_mesh_revision, restore_guided_mesh_candidate,
     restore_mesh_revision,
 };
-mod color_history;
 mod manual_view_prompts;
+mod view_history;
 pub(crate) use manual_view_prompts::{
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
     VisibleViewPrompts, manual_view_prompt_context, save_manual_view_prompts,
@@ -690,20 +708,7 @@ impl Route {
             }
             let (ext, decoded) = decode_image(&raw)?;
             if matches!(slot, Slot::View(_, _, true)) {
-                let sample = decoded.thumbnail(128, 128).into_rgba8();
-                let (mut seen, mut chromatic, mut light, mut dark) = (0usize, 0usize, 0u8, 255u8);
-                for image::Rgba([r, g, b, a]) in sample.pixels().copied() {
-                    if a < 32 {
-                        continue;
-                    }
-                    seen += 1;
-                    chromatic += usize::from(r.max(g).max(b) - r.min(g).min(b) > 4);
-                    light = light.max(r);
-                    dark = dark.min(r);
-                }
-                if seen == 0 || light - dark < 8 || chromatic.saturating_mul(100) > seen {
-                    return Err("Depth input must be a non-flat grayscale image. Check orientation and depth in Review images.".into());
-                }
+                validate_depth_pixels(&decoded)?;
             }
             (raw.into(), ext, None)
         };

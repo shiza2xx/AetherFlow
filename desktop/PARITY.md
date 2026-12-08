@@ -850,6 +850,14 @@ to those same immutable bytes; it does not advance the stage or touch other
 slots. Stale revisions, changed source or candidate bytes, and upstream-cut
 versions are refused. This does not add image history to the MCP API.
 
+Active depth rows share the same history and pending restore. Preview and
+restore reapply the native bounded decode and non-flat grayscale check.
+The native image history does not store the parent color hash: a restored
+map must be visually compared to the corresponding color view, and is not
+asserted to match it. The legacy Electron validator also checks opaque black
+borders and PNG-specific limits; those rules are not substituted for the
+existing native import and history rules in this slice.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the

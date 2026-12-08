@@ -1579,17 +1579,17 @@ mod tests {
         let earlier = &route.items[&front.key()][index];
         let other_sha = &route.items[&other.key()][0].sha256;
         let before = fs::read(dir.join(INDEX)).unwrap();
-        assert!(view.preview_color_version(front, index, other_sha).is_err());
+        assert!(view.preview_view_version(front, index, other_sha).is_err());
         assert!(
-            view.restore_color_version(depth, index, &earlier.sha256)
+            view.restore_view_version(depth, index, &earlier.sha256)
                 .is_err()
         );
         assert!(
-            view.restore_color_version(other, index, &earlier.sha256)
+            view.restore_view_version(other, index, &earlier.sha256)
                 .is_err()
         );
         let preview = view
-            .preview_color_version(front, index, &earlier.sha256)
+            .preview_view_version(front, index, &earlier.sha256)
             .unwrap()
             .0;
         assert_eq!(preview.get_pixel(0, 0).0, [33, 55, 83, 255]);
@@ -1600,11 +1600,11 @@ mod tests {
         *changed.last_mut().unwrap() ^= 1;
         fs::write(&path, &changed).unwrap();
         assert!(
-            view.preview_color_version(front, index, &earlier.sha256)
+            view.preview_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         assert!(
-            view.restore_color_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), changed);
@@ -1612,12 +1612,12 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         fs::write(&source, &changed).unwrap();
         assert!(
-            view.restore_color_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         fs::write(&source, &source_bytes).unwrap();
         let restored = view
-            .restore_color_version(front, index, &earlier.sha256)
+            .restore_view_version(front, index, &earlier.sha256)
             .unwrap();
         assert_eq!(restored.completed, 1);
         assert_eq!(restored.revision, route.revision + 1);
@@ -1626,7 +1626,7 @@ mod tests {
         assert_eq!(restored.items[&other.key()], route.items[&other.key()]);
         assert_eq!(Route::open(&dir).unwrap(), restored);
         assert!(
-            view.restore_color_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         let mut restored = restored;
@@ -1635,17 +1635,17 @@ mod tests {
         view.revision = restored.revision;
         assert_eq!(
             restored
-                .color_history(front)
+                .view_history(front)
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>(),
             vec![1]
         );
         assert!(
-            view.preview_color_version(front, index, &earlier.sha256)
+            view.preview_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         assert!(
-            view.restore_color_version(front, index, &earlier.sha256)
+            view.restore_view_version(front, index, &earlier.sha256)
                 .is_err()
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
@@ -1727,6 +1727,61 @@ mod tests {
         assert_eq!(fs::read(&output.files[0].1).unwrap(), b"do not clobber");
         assert_eq!(fs::read(&original_path).unwrap(), original_bytes);
         assert_eq!(fs::read(dir.join(INDEX)).unwrap(), index);
+    }
+
+    #[test]
+    fn depth_history_revalidates_gray_content_and_preserves_other_slots() {
+        let (_temp, mut view, dir, _, _) = fixture();
+        let depth = view_slot("depth-head-front").unwrap();
+        let other = view_slot("depth-head-back").unwrap();
+        let color = view_slot("reference-head-front").unwrap();
+        let mut route = Route::open(&dir).unwrap();
+        let color_path = dir.join("chromatic.png");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([255, 30, 15]))
+            .save(&color_path)
+            .unwrap();
+        route = route.ingest(&dir, color, &color_path).unwrap();
+        assert!(route.ingest(&dir, depth, &color_path).is_err());
+        for (slot, salt) in [(depth, 0), (depth, 31), (other, 49)] {
+            let path = dir.join(format!("map-{salt}.png"));
+            image::GrayImage::from_fn(32, 32, |x, _| image::Luma([(x as u8) * 4 + salt]))
+                .save(&path)
+                .unwrap();
+            route = route.ingest(&dir, slot, &path).unwrap();
+        }
+        // A physically intact, correctly hashed image is not necessarily a valid depth map.
+        let invalid = route.get(color).unwrap().clone();
+        route
+            .items
+            .get_mut(&depth.key())
+            .unwrap()
+            .insert(0, invalid.clone());
+        route.save(&dir).unwrap();
+        view.revision = route.revision;
+        let valid = route.items[&depth.key()][1].clone();
+        let before = fs::read(dir.join(INDEX)).unwrap();
+        let err = view
+            .preview_view_version(depth, 0, &invalid.sha256)
+            .unwrap_err();
+        assert!(err.contains("non-flat grayscale"));
+        assert!(
+            view.restore_view_version(depth, 0, &invalid.sha256)
+                .is_err()
+        );
+        assert!(view.preview_view_version(other, 1, &valid.sha256).is_err());
+        let preview = view
+            .preview_view_version(depth, 1, &valid.sha256)
+            .unwrap()
+            .0;
+        assert_eq!(preview.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+        let revised = view.restore_view_version(depth, 1, &valid.sha256).unwrap();
+        assert_eq!(revised.completed, 1);
+        assert_eq!(revised.revision, route.revision + 1);
+        assert_eq!(revised.get(depth), Some(&valid));
+        assert_eq!(revised.items[&other.key()], route.items[&other.key()]);
+        assert_eq!(revised.items[&color.key()], route.items[&color.key()]);
+        assert_eq!(Route::open(&dir).unwrap(), revised);
     }
 
     #[test]

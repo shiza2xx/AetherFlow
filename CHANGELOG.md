@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Preview and restore previous depth-map versions with the native depth image checks.
+
 - Preview a previous color candidate and restore it for review in its native slot.
 
 - List, open, and copy verified local texture-reference files for the selected group and view.
