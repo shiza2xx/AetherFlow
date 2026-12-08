@@ -68,6 +68,30 @@ fn mesh_zip_schema(stage: bool) -> J {
     schema(properties, &required)
 }
 
+fn mesh_candidate_history_schema(restore: bool) -> J {
+    let mut keys = json!({
+        "projectId":{"type":"string"}, "id":{"type":"string","description":"Exact native character card ID"},
+        "slotId":{"enum":["mesh-head","mesh-body","segmented-head","segmented-body"]},
+        "expectedRevision":{"type":"integer","minimum":0},
+        "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}
+    });
+    let mut required = vec![
+        "projectId",
+        "id",
+        "slotId",
+        "expectedRevision",
+        "expectedSourceSha256s",
+    ];
+    if restore {
+        keys["candidateId"] = json!({"type":"string","pattern":"^native-(mesh-head|mesh-body|segmented-head|segmented-body)-v[1-8]$"});
+        keys["expectedSha256"] = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        keys["idempotencyKey"] = json!({"type":"string","minLength":8,"maxLength":200});
+        required.extend(["candidateId", "expectedSha256", "idempotencyKey"]);
+    }
+    schema(keys, &required)
+}
+
 fn catalog() -> Vec<Tool> {
     let list = || {
         schema(
@@ -249,6 +273,18 @@ fn catalog() -> Vec<Tool> {
                     "views",
                 ],
             ),
+        ),
+        tool(
+            "guided_candidates_list",
+            "Read immutable candidate history for one exact active native manual mesh slot, scoped to project, card, workflow revision and source. No file paths; not the Model Review archive or legacy ID format.",
+            true,
+            mesh_candidate_history_schema(false),
+        ),
+        tool(
+            "guided_candidate_restore",
+            "Return one exact prior native manual mesh version to the same active slot as pending. Supply candidateId and hash from guided_candidates_list. One immutable revision, no approval or stage advance. A retry only replays against the unchanged immediate result.",
+            false,
+            mesh_candidate_history_schema(true),
         ),
         tool(
             "guided_mesh_slot_stage",
@@ -731,6 +767,16 @@ impl Scope {
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
         }
+        if name == "guided_candidates_list" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native candidate history arguments.")?;
+            return crate::production::list_guided_mesh_candidates(&self.root, &self.id, req);
+        }
+        if name == "guided_candidate_restore" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native candidate restoration arguments.")?;
+            return crate::production::restore_guided_mesh_candidate(&self.root, &self.id, req);
+        }
         if name == "guided_mesh_slot_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid single mesh slot staging arguments.")?;
@@ -882,6 +928,11 @@ impl Scope {
                 }
                 if let Some(options) = crate::production::mesh_slot_options(&route, &references) {
                     out["meshSlotReturn"] = options;
+                    out["meshCandidateHistory"] = json!({
+                        "id":ch.id,"expectedSourceSha256s":references,
+                        "slots":route.stage_slots(route.completed).iter().map(|s|s.key()).collect::<Vec<_>>(),
+                        "listTool":"guided_candidates_list","restoreTool":"guided_candidate_restore",
+                    });
                 }
                 if route.completed == 4 && route.check_source(&references).is_ok() {
                     let slots = route.stage_slots(4);
@@ -1746,9 +1797,15 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                     _ if !ready => error(id, -32002, "Initialize first."),
                     "tools/list" => response(
                         id,
-                        json!({"tools":tools.iter().map(|t|
-                        json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
-                            "annotations":{"readOnlyHint":t.read_only,"destructiveHint":false,"openWorldHint":false}})).collect::<Vec<_>>()}),
+                        json!({"tools":tools.iter().map(|t| {
+                            let mut annotations = json!({"readOnlyHint":t.read_only,
+                                "destructiveHint":false,"openWorldHint":false});
+                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore") {
+                                annotations["idempotentHint"] = true.into();
+                            }
+                            json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
+                                "annotations":annotations})
+                        }).collect::<Vec<_>>()}),
                     ),
                     "tools/call" => {
                         let p = &r["params"];
@@ -1921,6 +1978,8 @@ mod tests {
         assert!(names.contains(&"guided_view_batch_stage"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(names.contains(&"guided_mesh_slot_stage"));
+        assert!(names.contains(&"guided_candidates_list"));
+        assert!(names.contains(&"guided_candidate_restore"));
         assert!(names.contains(&"guided_mesh_zip_stage"));
         assert!(names.contains(&"guided_mesh_zip_list"));
         assert!(!names.contains(&"guided_validate"));

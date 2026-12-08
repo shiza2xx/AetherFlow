@@ -57,6 +57,14 @@ impl<'a> Scope<'a> {
     }
 
     pub fn load(&self) -> R<Route> {
+        let route = self.load_snapshot()?;
+        if route.revision != self.revision {
+            return Err("The production revision changed; read guided_workflow_get again.".into());
+        }
+        Ok(route)
+    }
+
+    pub(super) fn load_snapshot(&self) -> R<Route> {
         let (real, info) = projects::inspect_project(self.root)
             .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
         if real != self.root || info.id != self.project {
@@ -79,9 +87,6 @@ impl<'a> Scope<'a> {
         let route = projects::open_regular_member(self.root, &self.relative.join(INDEX))
             .and_then(Route::from_stream)
             .map_err(|_| "Cannot read the saved production route.")?;
-        if route.revision != self.revision {
-            return Err("The production revision changed; read guided_workflow_get again.".into());
-        }
         route.check_source(self.source)?;
         Ok(route)
     }

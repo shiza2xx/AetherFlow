@@ -18,6 +18,15 @@ pub(super) struct RestoreRecord {
     slot: String,
     version: usize,
     restored_from: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp_restore: Option<RestoreIntent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct RestoreIntent {
+    key_sha256: String,
+    from_revision: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -106,6 +115,8 @@ impl Route {
     }
     pub(super) fn validate_mesh_restores(&self) -> R<()> {
         let mut keys = BTreeSet::new();
+        let mut intents = BTreeSet::new();
+        let mut commits = BTreeSet::new();
         if self.mesh_restores.len() > 28 {
             return Err("Invalid mesh restore history.".into());
         }
@@ -118,6 +129,13 @@ impl Route {
                 || history[r.version] != history[r.restored_from]
                 || self.mesh_originals(&r.slot, r.restored_from)?.at(r.version)
                     != self.mesh_originals(&r.slot, r.version)?
+                || r.mcp_restore.as_ref().is_some_and(|intent| {
+                    !valid_digest(&intent.key_sha256)
+                        || intent.from_revision > self.revision
+                        || intent.from_revision == u64::MAX
+                        || !intents.insert(intent.key_sha256.as_str())
+                        || !commits.insert(intent.from_revision)
+                })
             {
                 return Err(
                     "Saved mesh restoration is not bound to its exact earlier version.".into(),
@@ -219,15 +237,27 @@ pub(crate) fn restore_mesh_revision(
         refs,
     )?;
     let route = scoped.load()?;
-    route.check_stage(history.slot)?;
+    let _locks = scoped.lock_for_commit(&route)?;
+    append_mesh_restore(&scoped.folder, &route, history.slot, index, hash, None)
+}
+
+fn append_mesh_restore(
+    folder: &Path,
+    route: &Route,
+    slot: Slot,
+    index: usize,
+    hash: &str,
+    intent: Option<RestoreIntent>,
+) -> R<Route> {
+    route.check_stage(slot)?;
     if !valid_digest(hash) {
         return Err("Select an exact saved mesh version.".into());
     }
     let artifact = route
-        .mesh_history(history.slot)
+        .mesh_history(slot)
         .find_map(|(i, a)| (i == index && a.sha256 == hash).then_some(a))
         .ok_or("That mesh version is not available in this slot's active history.")?;
-    let key = history.slot.key();
+    let key = slot.key();
     let version = route.items.get(&key).ok_or("Missing active slot.")?.len();
     if version >= 8 || route.revision == u64::MAX {
         return Err(
@@ -235,9 +265,12 @@ pub(crate) fn restore_mesh_revision(
         );
     }
     let originals = route.mesh_originals(&key, index)?;
-    let _locks = scoped.lock_for_commit(&route)?;
-    verify(&scoped.folder, artifact)?;
-    originals.check(&scoped.folder)?;
+    if intent.is_some() {
+        verify_scoped_package(folder, artifact, &originals)?;
+    } else {
+        verify(folder, artifact)?;
+        originals.check(folder)?;
+    }
     let mut next = route.clone();
     originals.at(version).attach(&mut next);
     next.items.get_mut(&key).unwrap().push(artifact.clone());
@@ -245,9 +278,221 @@ pub(crate) fn restore_mesh_revision(
         slot: key,
         version,
         restored_from: index,
+        mcp_restore: intent,
     });
-    next.save(&scoped.folder)?;
+    if next
+        .mesh_restores
+        .last()
+        .is_some_and(|r| r.mcp_restore.is_some())
+    {
+        next.save(folder)
+            .map_err(|_| "Could not commit the restored mesh to this production slot.")?;
+    } else {
+        next.save(folder)?;
+    }
     Ok(next)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct HistoryRequest {
+    project_id: String,
+    id: String,
+    slot_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct RestoreRequest {
+    project_id: String,
+    id: String,
+    slot_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    candidate_id: String,
+    expected_sha256: String,
+    idempotency_key: String,
+}
+
+fn mesh_slot(key: &str) -> R<Slot> {
+    slot_for(key).filter(|s| matches!(s, Slot::Mesh(..)))
+        .ok_or("Choose one exact manual mesh slot: mesh-head, mesh-body, segmented-head or segmented-body.".into())
+}
+
+fn native_candidate_id(slot: Slot, index: usize) -> String {
+    format!("native-{}-v{}", slot.key(), index + 1)
+}
+
+fn parse_candidate_id(slot: Slot, s: &str) -> R<usize> {
+    (0..8)
+        .find(|n| native_candidate_id(slot, *n) == s)
+        .ok_or("Choose an exact native candidateId from guided_candidates_list.".into())
+}
+
+fn safe_candidate(route: &Route, slot: Slot, i: usize, artifact: &Artifact) -> serde_json::Value {
+    let key = slot.key();
+    let rejected = route.mesh_version_rejected(slot, i);
+    let len = route.items.get(&key).map_or(0, Vec::len);
+    let current = !rejected && i + 1 == len;
+    let restored_from = route
+        .mesh_restores
+        .iter()
+        .find(|r| r.slot == key && r.version == i)
+        .map(|r| native_candidate_id(slot, r.restored_from));
+    serde_json::json!({
+        "slotId":key,"slotKey":key,"candidateId":native_candidate_id(slot, i),
+        "hash":artifact.sha256,"bytes":artifact.bytes,"triangles":artifact.triangles,
+        "reviewStatus": if rejected {"rejected"} else if current {"pending"} else {"superseded"},
+        "current":current,"restoredFrom":restored_from,
+        "restorable":!current && len < 8 && route.revision < u64::MAX,
+    })
+}
+
+pub(crate) fn list_guided_mesh_candidates(
+    root: &Path,
+    session: &str,
+    req: HistoryRequest,
+) -> R<serde_json::Value> {
+    let slot = mesh_slot(&req.slot_id)?;
+    let scope = Scope::new(
+        root,
+        session,
+        &req.project_id,
+        &req.id,
+        req.expected_revision,
+        &req.expected_source_sha256s,
+    )?;
+    let route = scope.load()?;
+    route.check_stage(slot)?;
+    let key = slot.key();
+    let lower = route.floors.get(&key).copied().unwrap_or(0);
+    let candidates: Vec<_> = route
+        .items
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .skip(lower)
+        .map(|(i, a)| safe_candidate(&route, slot, i, a))
+        .collect();
+    if scope.load()? != route {
+        return Err("Production changed while reading candidate history.".into());
+    }
+    Ok(serde_json::json!({
+        "projectId":session,"characterId":req.id,"slotId":key,
+        "revision":route.revision,"completed":route.completed,
+        "stage":STEPS[route.completed].0,"candidates":candidates,"byteVerification":"notChecked",
+    }))
+}
+
+pub(crate) fn restore_guided_mesh_candidate(
+    root: &Path,
+    session: &str,
+    req: RestoreRequest,
+) -> R<serde_json::Value> {
+    let slot = mesh_slot(&req.slot_id)?;
+    let index = parse_candidate_id(slot, &req.candidate_id)?;
+    if !valid_digest(&req.expected_sha256) {
+        return Err("Supply the saved candidate SHA-256.".into());
+    }
+    if !(8..=200).contains(&req.idempotency_key.len())
+        || req.idempotency_key.trim() != req.idempotency_key
+        || req.idempotency_key.chars().any(char::is_control)
+    {
+        return Err("Candidate restore idempotency key is invalid.".into());
+    }
+    let mut scoped_key = b"AetherFlow mesh restore v1\0".to_vec();
+    for field in [
+        root.as_os_str().as_encoded_bytes(),
+        session.as_bytes(),
+        req.id.as_bytes(),
+        req.idempotency_key.as_bytes(),
+    ] {
+        scoped_key.extend_from_slice(field);
+        scoped_key.push(0);
+    }
+    let intent = RestoreIntent {
+        key_sha256: digest(&scoped_key),
+        from_revision: req.expected_revision,
+    };
+    let requested = Scope::new(
+        root,
+        session,
+        &req.project_id,
+        &req.id,
+        req.expected_revision,
+        &req.expected_source_sha256s,
+    )?;
+    let saved = requested.load_snapshot()?;
+    saved.check_stage(slot)?;
+    let key = slot.key();
+    let reply = |route: &Route, i: usize, artifact: &Artifact, replayed| {
+        serde_json::json!({
+            "projectId":session,"characterId":req.id,"slotId":key,
+            "revision":route.revision,"completed":route.completed,
+            "candidate":safe_candidate(route,slot,i,artifact),"replayed":replayed,
+            "approvalChanged":false,"stageAdvanced":false,"byteVerification":"sha256Matched",
+        })
+    };
+    if let Some(record) = saved.mesh_restores.iter().find(|r| {
+        r.mcp_restore
+            .as_ref()
+            .is_some_and(|x| x.key_sha256 == intent.key_sha256)
+    }) {
+        let versions = saved.items.get(&key);
+        let source = versions.and_then(|v| v.get(index));
+        if record.slot != key
+            || record.restored_from != index
+            || record.mcp_restore.as_ref() != Some(&intent)
+            || source.is_none_or(|a| a.sha256 != req.expected_sha256)
+        {
+            return Err("This idempotency key was already used for a different restore.".into());
+        }
+        let source = source.ok_or("Saved restore input is missing.")?;
+        if req.expected_revision.checked_add(1) != Some(saved.revision)
+            || versions.is_none_or(|v| record.version + 1 != v.len())
+            || saved.get(slot) != Some(source)
+        {
+            return Err("This restore was already processed, but its result is no longer live. Read history again.".into());
+        }
+        let live = Scope::new(
+            root,
+            session,
+            &req.project_id,
+            &req.id,
+            saved.revision,
+            &req.expected_source_sha256s,
+        )?;
+        let _locks = live.lock_for_commit(&saved)?;
+        verify_scoped_package(&live.folder, source, &saved.mesh_originals(&key, index)?)?;
+        Ok(reply(&saved, record.version, source, true))
+    } else {
+        if saved.revision != req.expected_revision {
+            return Err("The production revision changed; read guided_workflow_get again.".into());
+        }
+        let _locks = requested.lock_for_commit(&saved)?;
+        let next = append_mesh_restore(
+            &requested.folder,
+            &saved,
+            slot,
+            index,
+            &req.expected_sha256,
+            Some(intent),
+        )?;
+        let i = next.items.get(&key).map_or(0, Vec::len).saturating_sub(1);
+        let staged = next
+            .get(slot)
+            .ok_or("Pending restored version is missing.")?;
+        Ok(reply(&next, i, staged, false))
+    }
+}
+
+fn verify_scoped_package(dir: &Path, artifact: &Artifact, originals: &Originals) -> R<()> {
+    verify(dir, artifact)
+        .and_then(|_| originals.check(dir))
+        .map_err(|_| "Saved mesh version or its original source package did not verify.".into())
 }
 
 /// Reject only the exact current candidate. A rejected slot remains empty
@@ -433,7 +678,8 @@ mod tests {
             vec![RestoreRecord {
                 slot: head.key(),
                 version: 2,
-                restored_from: 0
+                restored_from: 0,
+                mcp_restore: None,
             }]
         );
         assert_eq!(Route::backup_paths(&dir).unwrap(), input_set);

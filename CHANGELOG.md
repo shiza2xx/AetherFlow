@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored scoped MCP candidate history and explicit pending restore for the four native manual mesh slots.
+
 - Added explicit follow-up to a verified offline Codex Review thread after restarting the desktop.
 
 - Preserved a scoped offline Codex Review binding for explicit no-turn verification after restart.

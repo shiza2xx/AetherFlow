@@ -792,9 +792,21 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 40
+count as ports of old tool names. The native project endpoint lists 43
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
+
+For native manual mesh intake, read `guided_workflow_get` for current
+`revision`, `meshCandidateHistory` slots and the source digest list.
+`guided_candidates_list` takes these exact values and returns only the named
+slot's current-lineage candidates without original filenames or disk paths.
+`guided_candidate_restore` takes the returned native candidate ID, its hash,
+and an idempotency key and verifies the mesh and original package before
+adding a pending version. It does not approve or advance production.
+Repeating the exact request replays only the immediate unchanged result;
+changed lineage and conflicting key reuse are refused. Electron UUIDs,
+invalidated upstream branches, image/depth histories and Model Review
+Archive are not part of this native contract.
 
 | Electron tool | Rust status |
 |---|---|
@@ -877,8 +889,8 @@ Review endpoint is not included in that count.
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
 | `guided_workflow_get` | Native endpoint: first fifteen guided stages |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
-| `guided_candidates_list` | Not yet |
-| `guided_candidate_restore` | Not yet |
+| `guided_candidates_list` | Native active manual mesh slot history (four head/body slots); exact project/card/source/revision and native candidate IDs. Manifest metadata only. |
+| `guided_candidate_restore` | Native manual mesh version restore with slot-bound ID and SHA-256; one new pending version, preserves original FBX/OBJ/glTF provenance and prior records; immediate exact replay only. |
 | `guided_handoff_inspect` | Limited native equivalent `guided_rig_handoff_verify`; local managed Rig receipt and FBX only, not Electron delivery paths or other stage packages |
 | `guided_handoff_export_directory` | Not yet |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |

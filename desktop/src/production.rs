@@ -37,7 +37,10 @@ mod mesh_fbx;
 pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
 mod mesh_gltf;
 mod mesh_history;
-pub(crate) use mesh_history::{MeshHistory, reject_mesh_revision, restore_mesh_revision};
+pub(crate) use mesh_history::{
+    MeshHistory, list_guided_mesh_candidates, reject_mesh_revision, restore_guided_mesh_candidate,
+    restore_mesh_revision,
+};
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};
 mod mesh_pair_return;
