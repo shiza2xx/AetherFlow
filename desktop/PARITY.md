@@ -838,7 +838,10 @@ saved text. On an eligible exact depth row, **Open reference folder** and the
 two **Copy … file path** actions make a verified local copy of the current
 matching color image and the bundled depth style. The project-local pair
 is published together, never overwritten, and does not start a provider.
-Color reference-folder handoff and texture prompts are not included in this step.
+On color rows, **Reference files** lists verified original artwork and at most
+one current alternate color anchor for the same part, never the target slot.
+Each **Copy file path** and **Open reference folder** rechecks this exact set
+before handing over the local files. Texture prompts are not yet ported.
 
 | Electron tool | Rust status |
 |---|---|

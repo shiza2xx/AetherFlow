@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- List, open or copy exact local source artwork and alternate anchors for manual color view prompts.
+
 - Open or copy the exact paired color and bundled style reference files for a manual depth prompt.
 
 - Write or edit manual color/depth prompts on their exact native rows without needing MCP first.

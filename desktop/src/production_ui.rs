@@ -4,8 +4,8 @@ use crate::{
     notebook_ui::Editor,
     panel,
     production::{
-        self, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit, ViewPromptScope,
-        VisibleViewPrompt, VisibleViewPrompts,
+        self, ColorReferenceFiles, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit,
+        ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
 };
@@ -38,7 +38,8 @@ pub struct ProductionUi {
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
     view_prompt_notice: Option<String>,
     view_prompt_draft: Option<ViewPromptDraft>,
-    depth_reference_job: Arc<()>,
+    reference_job: Arc<()>,
+    color_references: Option<(ViewPromptScope, Slot, ColorReferenceFiles)>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +47,14 @@ enum DepthReferenceAction {
     OpenFolder,
     CopyColor,
     CopyStyle,
+}
+
+#[derive(Clone, Copy)]
+enum ColorReferenceAction {
+    Show,
+    Hide,
+    OpenFolder,
+    CopyFile(usize),
 }
 
 struct ViewPromptDraft {
@@ -72,7 +81,8 @@ impl ProductionUi {
         self.view_prompts = None;
         self.view_prompt_notice = None;
         self.view_prompt_draft = None;
-        self.depth_reference_job = Arc::new(());
+        self.reference_job = Arc::new(());
+        self.color_references = None;
     }
 }
 
@@ -360,6 +370,90 @@ impl Studio {
         .detach();
     }
 
+    fn use_color_references(
+        &mut self,
+        slot: Slot,
+        action: ColorReferenceAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.active_view_prompt_scope() else {
+            return;
+        };
+        let ui = &mut self.production_ui;
+        if ui.view_prompt_draft.is_some() {
+            return;
+        }
+        if matches!(action, ColorReferenceAction::Hide) {
+            ui.color_references = None;
+            ui.reference_job = Arc::new(());
+            cx.notify();
+            return;
+        }
+        let expected = match action {
+            ColorReferenceAction::Show => {
+                ui.color_references = None;
+                None
+            }
+            _ => {
+                let Some((pin, shown, files)) = &ui.color_references else {
+                    return;
+                };
+                if pin != &scope || *shown != slot {
+                    return;
+                }
+                Some(files.lineage.clone())
+            }
+        };
+        ui.reference_job = Arc::new(());
+        ui.view_prompt_notice = None;
+        let epoch = ui.reference_job.clone();
+        let task = cx.background_executor().spawn({
+            let work = scope.clone();
+            async move { work.prepare_color_reference_files(slot, expected.as_deref()) }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                let current = studio.active_view_prompt_scope();
+                let ui = &mut studio.production_ui;
+                if !Arc::ptr_eq(&epoch, &ui.reference_job)
+                    || current.as_ref() != Some(&scope)
+                    || ui.view_prompt_draft.is_some()
+                {
+                    return;
+                }
+                ui.view_prompt_notice = match result {
+                    Ok((files, _guards)) => match action {
+                        ColorReferenceAction::Hide => None,
+                        ColorReferenceAction::Show => {
+                            ui.color_references = Some((scope, slot, files));
+                            None
+                        }
+                        ColorReferenceAction::OpenFolder => {
+                            cx.open_with_system(&files.directory);
+                            Some(format!("Opened reference folder for {}.", slot.key()))
+                        }
+                        ColorReferenceAction::CopyFile(index) => {
+                            let text = files.files.get(index).and_then(|(_, path)| path.to_str());
+                            Some(if let Some(text) = text {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+                                format!("Copied reference file path for {}.", slot.key())
+                            } else {
+                                "This file path cannot be copied. Open the reference folder instead.".into()
+                            })
+                        }
+                    },
+                    Err(err) => {
+                        ui.color_references = None;
+                        Some(format!("References not prepared. {err}"))
+                    }
+                };
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     fn use_depth_references(
         &mut self,
         slot: Slot,
@@ -373,9 +467,9 @@ impl Studio {
         if ui.view_prompt_draft.is_some() {
             return;
         }
-        ui.depth_reference_job = Arc::new(());
+        ui.reference_job = Arc::new(());
         ui.view_prompt_notice = None;
-        let epoch = ui.depth_reference_job.clone();
+        let epoch = ui.reference_job.clone();
         let task = cx.background_executor().spawn({
             let work = scope.clone();
             async move { work.prepare_depth_reference_files(slot) }
@@ -385,7 +479,7 @@ impl Studio {
             let _ = weak.update(cx, |studio, cx| {
                 let current = studio.active_view_prompt_scope();
                 let ui = &mut studio.production_ui;
-                if !Arc::ptr_eq(&epoch, &ui.depth_reference_job)
+                if !Arc::ptr_eq(&epoch, &ui.reference_job)
                     || current.as_ref() != Some(&scope)
                     || ui.view_prompt_draft.is_some()
                 {
@@ -1327,6 +1421,38 @@ impl Studio {
                         move |studio, cx| studio.open_view_prompt_editor(slot, cx),
                     ));
                 }
+                if active
+                    && phase == 1
+                    && matches!(slot, Slot::View(.., false))
+                    && ui.view_prompt_draft.is_none()
+                    && let Some(scope) = self.active_view_prompt_scope()
+                {
+                    let shown = ui
+                        .color_references
+                        .as_ref()
+                        .is_some_and(|(pin, shown, _)| pin == &scope && *shown == slot);
+                    row = row.child(button(
+                        SharedString::from(format!("color-ref-show-{}", slot.key())),
+                        if shown {
+                            "Hide references"
+                        } else {
+                            "Reference files"
+                        },
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.use_color_references(
+                                slot,
+                                if shown {
+                                    ColorReferenceAction::Hide
+                                } else {
+                                    ColorReferenceAction::Show
+                                },
+                                cx,
+                            )
+                        },
+                    ));
+                }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
                         row.id(SharedString::from(format!(
@@ -1350,6 +1476,61 @@ impl Studio {
                     );
                 } else {
                     stage_view = stage_view.child(row);
+                }
+                if active
+                    && phase == 1
+                    && ui.view_prompt_draft.is_none()
+                    && matches!(slot, Slot::View(.., false))
+                    && let Some(scope) = self.active_view_prompt_scope()
+                {
+                    if let Some((pin, shown, files)) = &ui.color_references
+                        && pin == &scope
+                        && *shown == slot
+                    {
+                        let mut references = panel().p_2().gap_1().flex_shrink_0().child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(small(format!("Exact reference images · {}", slot.key())))
+                                .child(button(
+                                    "color-ref-open",
+                                    "Open reference folder",
+                                    false,
+                                    cx,
+                                    move |s, cx| {
+                                        s.use_color_references(
+                                            slot,
+                                            ColorReferenceAction::OpenFolder,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                        );
+                        for (index, (label, _)) in files.files.iter().enumerate() {
+                            references = references.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().flex_1().min_w_0().child(small(label.clone())))
+                                    .child(button(
+                                        SharedString::from(format!("color-ref-copy-{index}")),
+                                        "Copy file path",
+                                        false,
+                                        cx,
+                                        move |s, cx| {
+                                            s.use_color_references(
+                                                slot,
+                                                ColorReferenceAction::CopyFile(index),
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                            );
+                        }
+                        stage_view = stage_view.child(references);
+                    }
                 }
                 if active
                     && phase == 1

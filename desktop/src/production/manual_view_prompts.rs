@@ -72,6 +72,10 @@ struct PromptReference {
     sha256: String,
     mime: &'static str,
     bytes: u64,
+    #[serde(skip)]
+    local_path: PathBuf,
+    #[serde(skip)]
+    local_name: Option<String>,
 }
 
 struct PromptInputs {
@@ -227,6 +231,8 @@ fn reference(
         sha256: sha.into(),
         mime: format,
         bytes: size,
+        local_path: path.to_owned(),
+        local_name: None,
     })
 }
 
@@ -251,7 +257,7 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
     for r in &card.references {
         let path = r.source(&scope.folder);
         if let Some(format) = path.extension().and_then(|e| e.to_str()).and_then(mime) {
-            originals.push(reference(
+            let mut original = reference(
                 scope.root,
                 &path,
                 format,
@@ -260,7 +266,9 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
                 "original-source-art",
                 None,
                 &mut total,
-            )?);
+            )?;
+            original.local_name = Some(r.name.clone());
+            originals.push(original);
         }
     }
     if originals.is_empty() {
@@ -328,6 +336,8 @@ fn depth_style(bytes: &[u8]) -> R<PromptReference> {
         sha256: DEPTH_STYLE_SHA.into(),
         mime: "image/png",
         bytes: bytes.len() as u64,
+        local_path: PathBuf::new(),
+        local_name: None,
     })
 }
 
@@ -418,6 +428,85 @@ pub(crate) struct DepthReferenceFiles {
     pub style: PathBuf,
 }
 
+/// Ordered local references for the exact color recipe, never serialized.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ColorReferenceFiles {
+    pub directory: PathBuf,
+    pub files: Vec<(String, PathBuf)>,
+    pub lineage: String,
+}
+
+struct ReferenceAttachment<'a> {
+    name: String,
+    reference: &'a PromptReference,
+    embedded: Option<&'a [u8]>,
+}
+
+fn prepare_reference_folder(
+    scope: &Scope,
+    slot: Slot,
+    lineage: &str,
+    attachments: &[ReferenceAttachment<'_>],
+    current: impl Fn() -> R<()>,
+) -> R<PathBuf> {
+    let parent = scope.folder.join("manual-references");
+    checked_attachment_folder(scope.root, &scope.folder, false)?;
+    checked_attachment_folder(scope.root, &parent, true)?;
+    let directory = parent.join(format!("{}-{lineage}", slot.key()));
+    let verify = |directory: &Path| -> R<()> {
+        checked_attachment_folder(scope.root, directory, false)?;
+        if directory.read_dir().map_err(err)?.count() != attachments.len() {
+            return Err("The exact reference folder was changed; no files were replaced.".into());
+        }
+        for attachment in attachments {
+            reference_bytes(
+                scope.root,
+                &directory.join(&attachment.name),
+                attachment.reference,
+            )?;
+        }
+        Ok(())
+    };
+    let rel = directory.strip_prefix(scope.root).map_err(err)?;
+    if projects::checked(scope.root, rel)?.is_some() {
+        verify(&directory)?;
+        current()?;
+        return Ok(directory);
+    }
+    let temp = tempfile::Builder::new()
+        .prefix(".preparing-references-")
+        .tempdir_in(&parent)
+        .map_err(err)?;
+    for attachment in attachments {
+        let owned;
+        let bytes = if let Some(embedded) = attachment.embedded {
+            embedded
+        } else {
+            owned = reference_bytes(
+                scope.root,
+                &attachment.reference.local_path,
+                attachment.reference,
+            )?;
+            &owned
+        };
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(temp.path().join(&attachment.name))
+            .map_err(err)?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(err)?;
+    }
+    verify(temp.path())?;
+    sync_dir(temp.path());
+    current()?;
+    checked_attachment_folder(scope.root, &parent, false)?;
+    publish_reference_folder(temp.path(), &directory).map_err(err)?;
+    sync_dir(&parent);
+    Ok(directory)
+}
+
 fn reference_bytes(root: &Path, path: &Path, expected: &PromptReference) -> R<Vec<u8>> {
     let member = path
         .strip_prefix(root)
@@ -463,7 +552,7 @@ fn checked_attachment_folder(root: &Path, directory: &Path, create: bool) -> R<(
     Ok(())
 }
 
-/// Atomically expose the complete pair, never replace an existing destination.
+/// Atomically expose the complete set, never replace an existing destination.
 #[cfg(target_os = "linux")]
 fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::{
@@ -634,79 +723,120 @@ impl ViewPromptScope {
         let style = depth_style(DEPTH_STYLE)?;
         let (_, lineage) =
             depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)?;
-        let asset = route
-            .get(paired_slot)
-            .ok_or("The matching color view is missing.")?;
-        let source = asset.path(&scope.folder);
-        let bytes = reference_bytes(scope.root, &source, &pair)?;
-        let parent = scope.folder.join("manual-references");
-        checked_attachment_folder(scope.root, &scope.folder, false)?;
-        checked_attachment_folder(scope.root, &parent, true)?;
-        let directory = parent.join(format!("{}-{lineage}", slot.key()));
-        let color_name = format!(
-            "{}-{}.{}",
-            paired_slot.key(),
-            &pair.sha256[..16],
-            asset.extension
-        );
-        let style_name = format!("depth-style-example-{}.png", &style.sha256[..16]);
-        let output = DepthReferenceFiles {
-            color: directory.join(&color_name),
-            style: directory.join(&style_name),
-            directory,
-        };
-        let verify = |paths: &DepthReferenceFiles| -> R<()> {
-            checked_attachment_folder(scope.root, &paths.directory, false)?;
-            if paths.directory.read_dir().map_err(err)?.count() != 2 {
-                return Err(
-                    "The exact reference folder was changed; no files were replaced.".into(),
-                );
-            }
-            reference_bytes(scope.root, &paths.color, &pair)?;
-            reference_bytes(scope.root, &paths.style, &style)?;
-            Ok(())
-        };
-        let current = || -> R<()> {
+        let extension = pair
+            .local_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .ok_or("The matching color view has no extension.")?;
+        let attachments = [
+            ReferenceAttachment {
+                name: format!("{}-{}.{}", paired_slot.key(), &pair.sha256[..16], extension),
+                reference: &pair,
+                embedded: None,
+            },
+            ReferenceAttachment {
+                name: format!("depth-style-example-{}.png", &style.sha256[..16]),
+                reference: &style,
+                embedded: Some(DEPTH_STYLE),
+            },
+        ];
+        let directory = prepare_reference_folder(&scope, slot, &lineage, &attachments, || {
             if scope.load()? != route || depth_pair(&scope, &route, slot)?.as_ref() != Some(&pair) {
                 return Err("The paired color view or production revision changed.".into());
             }
             Ok(())
+        })?;
+        Ok((
+            DepthReferenceFiles {
+                color: directory.join(&attachments[0].name),
+                style: directory.join(&attachments[1].name),
+                directory,
+            },
+            guards,
+        ))
+    }
+
+    pub(crate) fn prepare_color_reference_files(
+        &self,
+        slot: Slot,
+        expected_lineage: Option<&str>,
+    ) -> R<(ColorReferenceFiles, (File, File))> {
+        let Slot::View(part, _, false) = slot else {
+            return Err("Choose an exact native color view slot.".into());
         };
-        let rel = output.directory.strip_prefix(scope.root).map_err(err)?;
-        if projects::checked(scope.root, rel)?.is_some() {
-            verify(&output)?;
-            current()?;
-            return Ok((output, guards));
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let guards = scope.lock_for_commit(&route)?;
+        if !route.stage_slots(1).contains(&slot) {
+            return Err("This color slot is not active.".into());
         }
-        let temp = tempfile::Builder::new()
-            .prefix(".preparing-depth-")
-            .tempdir_in(&parent)
-            .map_err(err)?;
-        let staged = DepthReferenceFiles {
-            directory: temp.path().to_owned(),
-            color: temp.path().join(color_name),
-            style: temp.path().join(style_name),
-        };
-        for (path, data) in [
-            (&staged.color, bytes.as_slice()),
-            (&staged.style, DEPTH_STYLE),
-        ] {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(path)
-                .map_err(err)?;
-            file.write_all(data)
-                .and_then(|_| file.sync_all())
-                .map_err(err)?;
+        let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
+        let (_, lineage) = recipe(&self.project, &self.card, slot, &inputs)?;
+        if expected_lineage.is_some_and(|expected| expected != lineage) {
+            return Err("The exact reference set changed. Reopen the reference list.".into());
         }
-        verify(&staged)?;
-        sync_dir(&staged.directory);
-        current()?;
-        checked_attachment_folder(scope.root, &parent, false)?;
-        publish_reference_folder(&staged.directory, &output.directory).map_err(err)?;
-        sync_dir(&parent);
-        Ok((output, guards))
+        let anchor = inputs.anchor_for(part, &slot.key());
+        let references = inputs.originals.iter().chain(anchor);
+        let attachments = references
+            .enumerate()
+            .map(|(index, reference)| {
+                let extension = match reference.mime {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/webp" => "webp",
+                    _ => return Err("Unsupported manual image reference format.".into()),
+                };
+                let role = reference
+                    .slot_id
+                    .as_deref()
+                    .unwrap_or("original-source-art");
+                Ok(ReferenceAttachment {
+                    name: format!(
+                        "{:02}-{role}-{}.{extension}",
+                        index + 1,
+                        &reference.sha256[..16]
+                    ),
+                    reference,
+                    embedded: None,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        let directory = prepare_reference_folder(&scope, slot, &lineage, &attachments, || {
+            if scope.load()? != route {
+                return Err(
+                    "The production revision changed during reference verification.".into(),
+                );
+            }
+            let current = load_inputs(&scope, &self.card, &route, &self.source)?;
+            if current.originals != inputs.originals
+                || current.anchor_for(part, &slot.key()) != anchor
+            {
+                return Err("The exact color references changed during verification.".into());
+            }
+            Ok(())
+        })?;
+        let files = attachments
+            .iter()
+            .map(|attachment| {
+                let r = attachment.reference;
+                let label = match r.slot_id.as_deref() {
+                    Some(id) => format!("Color anchor · {id}"),
+                    None => r
+                        .local_name
+                        .clone()
+                        .unwrap_or_else(|| attachment.name.clone()),
+                };
+                (label, directory.join(&attachment.name))
+            })
+            .collect();
+        Ok((
+            ColorReferenceFiles {
+                directory,
+                files,
+                lineage,
+            },
+            guards,
+        ))
     }
 
     fn checked_identity(&self, scope: &Scope, route: &Route, slot: Slot) -> R<(String, String)> {
@@ -1073,6 +1203,84 @@ mod tests {
             source: vec![hash],
         };
         (temp, context, dir, reference, bytes)
+    }
+
+    #[test]
+    fn color_attachments_match_recipe_and_refuse_stale_or_changed_sets() {
+        let (_temp, mut view, dir, original_path, original_bytes) = fixture();
+        let front = view_slot("reference-head-front").unwrap();
+        let right = view_slot("reference-head-right").unwrap();
+        let back = view_slot("reference-head-back").unwrap();
+        let body = view_slot("reference-body-front").unwrap();
+        let depth = view_slot("depth-head-front").unwrap();
+        let mut route = Route::open(&dir).unwrap();
+        assert!(view.prepare_color_reference_files(depth, None).is_err());
+        for (slot, value) in [(front, 13), (back, 19), (right, 33), (body, 56)] {
+            let path = dir.join(format!("input-{value}.png"));
+            image::RgbImage::from_pixel(24, 24, image::Rgb([value, 72, 110]))
+                .save(&path)
+                .unwrap();
+            route = route.ingest(&dir, slot, &path).unwrap();
+        }
+        view.revision = route.revision;
+        let index = fs::read(dir.join(INDEX)).unwrap();
+        let scope = view.scope().unwrap();
+        let inputs = load_inputs(&scope, &view.card, &route, &view.source).unwrap();
+        let part = match front {
+            Slot::View(part, ..) => part,
+            _ => unreachable!(),
+        };
+        let anchor = inputs.anchor_for(part, &front.key()).unwrap();
+        assert_ne!(anchor.slot_id.as_deref(), Some(front.key().as_str()));
+        assert_ne!(anchor.slot_id.as_deref(), Some(body.key().as_str()));
+        assert!(
+            serde_json::to_value(anchor)
+                .unwrap()
+                .get("localPath")
+                .is_none()
+        );
+        let output = view.prepare_color_reference_files(front, None).unwrap().0;
+        assert_eq!(output.files.len(), 2);
+        assert_eq!(fs::read(&output.files[0].1).unwrap(), original_bytes);
+        assert_eq!(
+            fs::read(&output.files[1].1).unwrap(),
+            fs::read(&anchor.local_path).unwrap()
+        );
+        assert_eq!(
+            output.files[1].0,
+            format!("Color anchor · {}", anchor.slot_id.as_ref().unwrap())
+        );
+        assert_eq!(output.directory.read_dir().unwrap().count(), 2);
+        assert_eq!(
+            view.prepare_color_reference_files(front, Some(&output.lineage))
+                .unwrap()
+                .0,
+            output
+        );
+        assert_eq!(
+            view.prepare_color_reference_files(body, None)
+                .unwrap()
+                .0
+                .files
+                .len(),
+            1
+        );
+        assert!(
+            view.prepare_color_reference_files(front, Some("old"))
+                .is_err()
+        );
+        let source = fs::read(&anchor.local_path).unwrap();
+        fs::write(&anchor.local_path, b"changed").unwrap();
+        assert!(
+            view.prepare_color_reference_files(front, Some(&output.lineage))
+                .is_err()
+        );
+        fs::write(&anchor.local_path, &source).unwrap();
+        fs::write(&output.files[0].1, b"do not clobber").unwrap();
+        assert!(view.prepare_color_reference_files(front, None).is_err());
+        assert_eq!(fs::read(&output.files[0].1).unwrap(), b"do not clobber");
+        assert_eq!(fs::read(&original_path).unwrap(), original_bytes);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), index);
     }
 
     #[test]
