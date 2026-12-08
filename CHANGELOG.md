@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Require explicit acceptance of the verified textured assembly before fitting the head; fitted placement still requires a separate confirmation.
+
 - Inspect earlier textured GLBs per group and restore a version for fresh review without changing sibling approvals.
 
 - Return a pending textured GLB for changes without deleting its saved version or accepting an older return.

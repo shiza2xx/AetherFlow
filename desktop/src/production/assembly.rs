@@ -252,6 +252,111 @@ pub(crate) fn restore_return_history(
     Ok(next)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssemblyApproval {
+    version: usize,
+    model: String,
+    preview: String,
+    proof: String,
+    partition: String,
+    inputs: Vec<String>,
+}
+impl AssemblyApproval {
+    fn of(version: usize, a: &Assembly) -> Self {
+        Self {
+            version,
+            model: a.model.sha256.clone(),
+            preview: a.preview.sha256.clone(),
+            proof: a.proof.sha256.clone(),
+            partition: a.partition.clone(),
+            inputs: a.inputs.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssemblyReview {
+    root: PathBuf,
+    project: String,
+    card: String,
+    revision: u64,
+    exact: AssemblyApproval,
+}
+impl AssemblyReview {
+    fn load<'a>(
+        &self,
+        root: &'a Path,
+        project: &'a str,
+        card: &'a str,
+        source: &'a [String],
+    ) -> R<(staged_return::Scope<'a>, Route)> {
+        if root != self.root || card != self.card {
+            return Err("The selected character changed. Preview the assembly again.".into());
+        }
+        let scope =
+            staged_return::Scope::new(root, project, &self.project, card, self.revision, source)?;
+        let route = scope.load()?;
+        if route.assembly_review(root, project, card).as_ref() != Some(self) {
+            return Err("The textured assembly changed. Preview it again.".into());
+        }
+        Ok((scope, route))
+    }
+}
+
+pub(crate) fn preview_textured_assembly(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &AssemblyReview,
+) -> R<glb::Scene> {
+    let (scope, route) = review.load(root, project, card, source)?;
+    let a = route.verify_assembly_proof(&scope.folder)?;
+    let path = a.preview.path(&scope.folder);
+    let file = projects::open_regular_member(
+        &scope.folder,
+        path.strip_prefix(&scope.folder).map_err(err)?,
+    )?;
+    let scene = glb::load_sized_verified_stream(path, file, a.preview.bytes, &a.preview.sha256)?;
+    if scene.triangles as u64 != a.mapped_faces
+        || !scene.parts.iter().any(|p| {
+            scene
+                .materials
+                .get(p.mat)
+                .is_some_and(|m| m.albedo.is_some())
+        })
+    {
+        return Err("The assembly preview no longer matches the mapped textured surface.".into());
+    }
+    if scope.load()? != route {
+        return Err("Production changed while inspecting the assembly.".into());
+    }
+    Ok(scene)
+}
+
+pub(crate) fn accept_textured_assembly(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &AssemblyReview,
+) -> R<Route> {
+    let (scope, route) = review.load(root, project, card, source)?;
+    let _guards = scope.lock_for_commit(&route)?;
+    route.verify_assembly_proof(&scope.folder)?;
+    if scope.load()? != route {
+        return Err("Production changed while verifying the assembly.".into());
+    }
+    if route.assembly_accepted() {
+        return Ok(route);
+    }
+    let mut next = route;
+    next.assembly.approval = Some(review.exact.clone());
+    next.save(&scope.folder)?;
+    Ok(next)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssemblyState {
@@ -259,6 +364,8 @@ pub(super) struct AssemblyState {
     fits: Vec<Fitted>,
     assembly: Option<usize>,
     fit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval: Option<AssemblyApproval>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -531,7 +638,107 @@ impl Route {
             .map(|i| self.get(Slot::Return(i)).map(|a| a.sha256.clone()))
             .collect()
     }
+    fn current_assembly_approval(&self) -> Option<AssemblyApproval> {
+        Some(AssemblyApproval::of(
+            self.assembly.assembly?,
+            self.assembly()?,
+        ))
+    }
+    pub(crate) fn assembly_accepted(&self) -> bool {
+        self.assembly
+            .approval
+            .as_ref()
+            .is_some_and(|a| self.current_assembly_approval().as_ref() == Some(a))
+    }
+    pub(crate) fn assembly_review(
+        &self,
+        root: &Path,
+        project: &str,
+        card: &str,
+    ) -> Option<AssemblyReview> {
+        if self.completed != 9 {
+            return None;
+        }
+        Some(AssemblyReview {
+            root: root.to_path_buf(),
+            project: project.into(),
+            card: card.into(),
+            revision: self.revision,
+            exact: self.current_assembly_approval()?,
+        })
+    }
+    fn verify_assembly_member(dir: &Path, a: &Artifact) -> R<()> {
+        let path = a.path(dir);
+        let file = projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
+        if file.metadata().map_err(err)?.len() != a.bytes {
+            return Err("A saved assembly input changed size.".into());
+        }
+        let (_, sha) = projects::stream(file, io::sink(), a.bytes)?;
+        if sha != a.sha256 {
+            return Err("A saved assembly input checksum changed.".into());
+        }
+        Ok(())
+    }
+    fn verify_assembly_proof(&self, dir: &Path) -> R<&Assembly> {
+        let a = self
+            .assembly()
+            .ok_or("Assemble and inspect the texture returns first.")?;
+        self.require_accepted_returns()?;
+        let run = self.group_run().ok_or("Missing saved component groups.")?;
+        if a.partition != run.manifest.sha256 || self.input_hashes().as_ref() != Some(&a.inputs) {
+            return Err(
+                "The surface-mapping proof belongs to another assembly or partition.".into(),
+            );
+        }
+        for art in [&a.model, &a.preview, &run.manifest, &run.baseline] {
+            Self::verify_assembly_member(dir, art)?;
+        }
+        for slot in self.stage_slots(9) {
+            Self::verify_assembly_member(dir, self.get(slot).ok_or("Missing group return.")?)?;
+        }
+        let path = a.proof.path(dir);
+        let file = projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
+        if a.proof.bytes > MAX_REPORT || file.metadata().map_err(err)?.len() != a.proof.bytes {
+            return Err("The surface-mapping proof size changed or exceeds its limit.".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(a.proof.bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if !a.proof.matches(&bytes) {
+            return Err("Surface-mapping proof checksum mismatch.".into());
+        }
+        let proof: Value = serde_json::from_slice(&bytes).map_err(err)?;
+        let by_group: BTreeMap<_, _> = run.groups.iter().map(|g| &g.id).zip(&a.inputs).collect();
+        if proof["schemaVersion"] != 1
+            || proof["mode"] != "assemble-returns"
+            || proof["ok"] != true
+            || proof["autoexec"] != "disabled"
+            || !proof["blenderVersion"]
+                .as_str()
+                .and_then(|v| v.split_whitespace().next())
+                .is_some_and(ok_version)
+            || proof["outputHash"] != a.model.sha256
+            || proof["previewHash"] != a.preview.sha256
+            || proof["partitionHash"] != a.partition
+            || proof["inputHashes"] != json!(a.inputs)
+            || proof["sourceHashes"] != json!(by_group)
+            || verify_correspondence(&proof, &run.baseline.sha256, run)? != a.mapped_faces
+        {
+            return Err(
+                "The surface-mapping proof does not match the exact textured assembly.".into(),
+            );
+        }
+        Ok(a)
+    }
+    fn require_reviewed_assembly(&self, dir: &Path) -> R<&Assembly> {
+        if !self.assembly_accepted() {
+            return Err("Inspect and accept the textured assembly before fitting or confirming head placement.".into());
+        }
+        self.verify_assembly_proof(dir)
+    }
     pub(super) fn invalidate_assembly(&mut self) {
+        self.assembly.approval = None;
         self.assembly.assembly = None;
         self.assembly.fit = None;
     }
@@ -714,7 +921,8 @@ impl Route {
                 "A saved texture return approval does not match its current group version.".into(),
             );
         }
-        if g.assemblies.len() > MAX_REVISIONS
+        if g.approval.is_some() && !self.assembly_accepted()
+            || g.assemblies.len() > MAX_REVISIONS
             || g.fits.len() > MAX_REVISIONS
             || g.assembly.is_some() && self.assembly().is_none()
             || g.fit.is_some() && self.fitted().is_none()
@@ -833,6 +1041,7 @@ impl Route {
         portable["partitionHash"] = json!(run.manifest.sha256);
         let proof = store_json(dir, "surface-mapping-report.json", &portable)?;
         let mut next = self.clone();
+        next.invalidate_assembly();
         next.assembly.assembly = Some(next.assembly.assemblies.len());
         next.assembly.fit = None;
         next.assembly.assemblies.push(Assembly {
@@ -855,10 +1064,7 @@ impl Route {
             return Err("Head-fit history is full.".into());
         }
         let run = self.group_run().ok_or("Missing saved component groups.")?;
-        let source = self
-            .assembly()
-            .ok_or("Assemble and inspect the texture returns first.")?;
-        check_artifact(dir, &source.proof)?;
+        let source = self.require_reviewed_assembly(dir)?;
         let scratch = tempfile::Builder::new()
             .prefix("aetherflow-fit-")
             .tempdir()
@@ -900,7 +1106,6 @@ impl Route {
             return Err("Head-fit verification did not match the registered assembly or the requested transform.".into());
         }
         let _lock = self.guard(dir)?;
-        check_artifact(dir, &source.model)?;
         let model = store_output(
             dir,
             &work,
@@ -923,10 +1128,14 @@ impl Route {
             preview,
             assembly: self.assembly.assembly.unwrap(),
         });
+        self.require_reviewed_assembly(dir)?;
         next.save(dir)?;
         Ok(next)
     }
     pub(super) fn verify_fitted(&self, dir: &Path) -> R<()> {
+        if self.completed == 9 {
+            self.require_reviewed_assembly(dir)?;
+        }
         let source = self.assembly().ok_or("No verified texture assembly.")?;
         let fit = self
             .fitted()

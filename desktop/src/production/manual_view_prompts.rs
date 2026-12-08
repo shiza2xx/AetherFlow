@@ -1799,6 +1799,10 @@ mod tests {
     }
 
     fn textured_triangle(color: [u8; 3]) -> Vec<u8> {
+        textured_triangles(color, 1)
+    }
+
+    fn textured_triangles(color: [u8; 3], count: usize) -> Vec<u8> {
         let base = super::super::tests::triangles(1);
         let len = u32::from_le_bytes(base[12..16].try_into().unwrap()) as usize;
         let mut data: Value = serde_json::from_slice(&base[20..20 + len]).unwrap();
@@ -1828,6 +1832,8 @@ mod tests {
         data["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]);
         data["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(1);
         data["meshes"][0]["primitives"][0]["material"] = json!(0);
+        data["meshes"][0]["primitives"] =
+            json!(vec![data["meshes"][0]["primitives"][0].clone(); count]);
         let mut desc = serde_json::to_vec(&data).unwrap();
         desc.resize(desc.len().next_multiple_of(4), b' ');
         buffer.resize(buffer.len().next_multiple_of(4), 0);
@@ -2449,6 +2455,144 @@ mod tests {
         );
         assert_eq!(Route::open(&dir).unwrap(), accepted);
         fs::write(model.path(&dir), bytes).unwrap();
+
+        // Fixture assembly with a real textured GLB, and a portable proof
+        // matching the production report schema. No modeling process is run.
+        {
+            let snapshot = fs::read(dir.join(INDEX)).unwrap();
+            let run = accepted.group_run().unwrap();
+            let output = stored("assembled.blend", b"unfitted assembly fixture", None);
+            let preview_file = stored(
+                "assembly.glb",
+                &textured_triangles([75, 120, 33], 3),
+                Some(3),
+            );
+            let inputs = (0..3)
+                .map(|i| accepted.get(Slot::Return(i)).unwrap().sha256.clone())
+                .collect::<Vec<_>>();
+            let map: BTreeMap<_, _> = run
+                .groups
+                .iter()
+                .map(|g| {
+                    (
+                        &g.id,
+                        json!({
+                            "matchedFaceCount":1,"baselineFaceCount":1,"referenceFaceCount":1,
+                            "restoredActiveUVName":"UVMap","maxPositionError":0,
+                        }),
+                    )
+                })
+                .collect();
+            let mut proof = json!({
+                "schemaVersion":1,"ok":true,"mode":"assemble-returns","autoexec":"disabled",
+                "blenderVersion":"5.3.0","outputHash":output.sha256,"previewHash":preview_file.sha256,
+                "partitionHash":manifest.sha256,"baselineHash":run.baseline.sha256,
+                "inputHashes":inputs,"sourceHashes":run.groups.iter().map(|g| &g.id).zip(&inputs).collect::<BTreeMap<_,_>>(),
+                "geometryCorrespondenceProven":true,"rigWeightsActionsPreserved":true,
+                "rigCoreBeforeHash":manifest.sha256,"rigCoreAfterHash":manifest.sha256,
+                "globalAlignment":{"applied":false,"rotationGuessed":false},
+                "groupCorrespondence":map,"mappedFaceCount":3,"maxPositionError":0,"tolerance":0.000025,
+            });
+            let proof_file = stored(
+                "surface-mapping-report.json",
+                &serde_json::to_vec(&proof).unwrap(),
+                None,
+            );
+            let mut json = serde_json::to_value(&accepted).unwrap();
+            json["assembly"] = json!({"assemblies":[{
+                "model":output,"proof":proof_file,"preview":preview_file,"partition":manifest.sha256,
+                "inputs":inputs,"mapped_faces":3,
+            }],"fits":[],"assembly":0,"fit":null});
+            fs::write(dir.join(INDEX), serde_json::to_vec(&json).unwrap()).unwrap();
+            let live = Route::open(&dir).unwrap();
+            let pin = live
+                .assembly_review(&view.root, &view.project, &view.card)
+                .unwrap();
+            let preview = |p| {
+                preview_textured_assembly(&view.root, &view.project, &view.card, &view.source, p)
+            };
+            let accept = |p| {
+                accept_textured_assembly(&view.root, &view.project, &view.card, &view.source, p)
+            };
+            let before = fs::read(dir.join(INDEX)).unwrap();
+            assert!(
+                live.fit_head(&dir, FitTransform::default())
+                    .unwrap_err()
+                    .contains("accept the textured assembly")
+            );
+            assert_eq!(preview(&pin).unwrap().triangles, 3);
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+            assert!(!Route::open(&dir).unwrap().assembly_accepted());
+            assert!(
+                accept_textured_assembly(
+                    &restored_view.root,
+                    &restored_view.project,
+                    &view.card,
+                    &view.source,
+                    &pin
+                )
+                .is_err()
+            );
+            for art in [&proof_file, &preview_file, &output] {
+                let file = art.path(&dir);
+                let good = fs::read(&file).unwrap();
+                fs::write(&file, vec![0; good.len()]).unwrap();
+                assert!(preview(&pin).is_err());
+                assert!(accept(&pin).is_err());
+                assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+                fs::write(file, good).unwrap();
+            }
+            let mut unrelated = json.clone();
+            proof["sourceHashes"][&run.groups[0].id] = json!(manifest.sha256);
+            unrelated["assembly"]["assemblies"][0]["proof"] = json!(stored(
+                "wrong-proof.json",
+                &serde_json::to_vec(&proof).unwrap(),
+                None
+            ));
+            fs::write(dir.join(INDEX), serde_json::to_vec(&unrelated).unwrap()).unwrap();
+            let mismatched = Route::open(&dir).unwrap();
+            let wrong_pin = mismatched
+                .assembly_review(&view.root, &view.project, &view.card)
+                .unwrap();
+            assert!(accept(&pin).is_err());
+            assert!(
+                accept(&wrong_pin)
+                    .unwrap_err()
+                    .contains("does not match the exact textured assembly")
+            );
+            fs::write(dir.join(INDEX), before).unwrap();
+            let reviewed = accept(&pin).unwrap();
+            assert!(reviewed.assembly_accepted() && reviewed.fitted().is_none());
+            assert_eq!(Route::open(&dir).unwrap(), reviewed);
+            assert!(accept(&pin).is_err());
+            assert!(
+                reviewed
+                    .advance(&dir, &view.source)
+                    .unwrap_err()
+                    .contains("head-fit candidate")
+            );
+            let proof_path = proof_file.path(&dir);
+            let good = fs::read(&proof_path).unwrap();
+            fs::write(&proof_path, vec![0; good.len()]).unwrap();
+            assert!(
+                reviewed
+                    .fit_head(&dir, FitTransform::default())
+                    .unwrap_err()
+                    .contains("proof checksum")
+            );
+            fs::write(&proof_path, good).unwrap();
+            let new = dest.path().join("assembly-approval-replacement.glb");
+            fs::write(&new, textured_triangle([25, 91, 79])).unwrap();
+            let changed = reviewed.ingest(&dir, head_return, &new).unwrap();
+            assert!(!changed.assembly_accepted() && changed.assembly().is_none());
+            assert!(changed.return_accepted(body_return));
+            assert_eq!(
+                serde_json::to_value(&changed).unwrap()["assembly"]["assemblies"][0]["model"],
+                json!(output)
+            );
+            assert!(output.matches(&fs::read(output.path(&dir)).unwrap()));
+            fs::write(dir.join(INDEX), snapshot).unwrap();
+        }
 
         let reject = |pin: &ReturnReview| {
             reject_texture_return(&view.root, &view.project, &view.card, &view.source, pin)

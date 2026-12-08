@@ -4,8 +4,8 @@ use crate::{
     notebook_ui::Editor,
     panel,
     production::{
-        self, LocalReferenceFiles, MeshHistory, ReturnHistory, ReturnReview, Route, Slot,
-        UserMeshZip, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
+        self, AssemblyReview, LocalReferenceFiles, MeshHistory, ReturnHistory, ReturnReview, Route,
+        Slot, UserMeshZip, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
 };
@@ -23,6 +23,7 @@ pub struct ProductionUi {
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
+    assembly_review: Option<AssemblyReview>,
     return_preview: Option<ReturnReview>,
     return_history: Option<Slot>,
     return_history_preview: Option<ReturnHistory>,
@@ -165,6 +166,7 @@ enum Job {
     ExportRigEvidence(PathBuf),
     Fit(production::FitTransform),
     PreviewAssembly(bool),
+    AcceptAssembly(AssemblyReview),
     ExportAssembly(PathBuf),
 }
 enum Output {
@@ -173,7 +175,7 @@ enum Output {
     Preview(Slot, Box<glb::Scene>),
     ReturnPreview(ReturnReview, Box<glb::Scene>),
     ReturnHistoryPreview(ReturnHistory, Box<glb::Scene>),
-    AssemblyPreview(bool, Box<glb::Scene>),
+    AssemblyPreview(bool, Option<AssemblyReview>, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
     WeightsPreview(Box<glb::Scene>),
@@ -231,6 +233,7 @@ impl Studio {
                 self.retired = Some(surface);
             }
             self.production_ui.assembly_view = None;
+            self.production_ui.assembly_review = None;
             self.production_ui.return_preview = None;
             self.production_ui.return_history = None;
             self.production_ui.return_history_preview = None;
@@ -963,12 +966,23 @@ impl Studio {
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
                     "Head-fit candidate saved. Only the head groups moved; inspect the join before approval.".into())),
+                Job::AcceptAssembly(pin) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let route = production::accept_textured_assembly(project, pid, cid, &source, &pin)?;
+                    Ok(Output::State(route, "Textured assembly accepted. Head placement still needs its own confirmation.".into()))
+                }
                 Job::PreviewAssembly(fitted) => {
+                    if !fitted && initial.completed == 9 {
+                        let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                        let pin = initial.assembly_review(project, pid, cid).ok_or("No saved assembly to inspect.")?;
+                        let scene = production::preview_textured_assembly(project, pid, cid, &source, &pin)?;
+                        return Ok(Output::AssemblyPreview(false, Some(pin), Box::new(scene)));
+                    }
                     let file = if fitted { initial.fitted().map(|a| &a.preview) } else { initial.assembly().map(|a| &a.preview) }
                         .ok_or("Assembly preview has not been generated.")?;
                     let scene=glb::load_reusing(&file.path(&root),None)?;
                     if !file.matches(&scene.bytes) { return Err("Saved assembly preview checksum mismatch.".into()); }
-                    Ok(Output::AssemblyPreview(fitted,Box::new(scene)))
+                    Ok(Output::AssemblyPreview(fitted,None,Box::new(scene)))
                 }
                 Job::ExportAssembly(path) => initial.export_assembly_evidence(&root,&path).map(|p| Output::State(initial,
                     format!("Assembly and proof copies saved: {}",p.display()))),
@@ -1032,6 +1046,7 @@ impl Studio {
                             s.production_ui.return_history = None;
                             s.production_ui.return_history_preview = None;
                             s.production_ui.assembly_view = None;
+                            s.production_ui.assembly_review = None;
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
                             s.production_ui.weights_view = false;
@@ -1054,6 +1069,7 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = Some(slot);
                         s.production_ui.assembly_view = None;
+                        s.production_ui.assembly_review = None;
                         s.production_ui.rig_view = false;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
@@ -1064,6 +1080,7 @@ impl Studio {
                         }
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = None;
+                        s.production_ui.assembly_review = None;
                         s.production_ui.return_history = None;
                         s.production_ui.return_history_preview = None;
                         s.production_ui.return_preview = Some(review);
@@ -1079,13 +1096,14 @@ impl Studio {
                             }
                             ui.review = None;
                             ui.assembly_view = None;
+                            ui.assembly_review = None;
                             ui.return_preview = None;
                             ui.return_history_preview = Some(pin);
                             let scene: Arc<glb::Scene> = Arc::from(scene);
                             ui.preview = Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                         }
                     }
-                    Ok(Output::AssemblyPreview(fitted, scene)) => {
+                    Ok(Output::AssemblyPreview(fitted, pin, scene)) => {
                         s.production_ui.return_preview = None;
                         s.production_ui.return_history = None;
                         s.production_ui.return_history_preview = None;
@@ -1095,6 +1113,7 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = Some(fitted);
+                        s.production_ui.assembly_review = pin;
                         s.production_ui.rig_view = false;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
@@ -1106,6 +1125,7 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = None;
+                        s.production_ui.assembly_review = None;
                         s.production_ui.rig_view = true;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
@@ -1128,6 +1148,7 @@ impl Studio {
                         s.production_ui.texture_view = Some(after);
                         s.production_ui.rig_view = false;
                         s.production_ui.assembly_view = None;
+                        s.production_ui.assembly_review = None;
                         s.production_ui.review = None;
                         s.production_ui.preview = Some(cx.new(|_| ModelSurface::new(scene, view)));
                     }
@@ -1147,6 +1168,7 @@ impl Studio {
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = None;
+                        s.production_ui.assembly_review = None;
                         s.production_ui.rig_view = false;
                         s.production_ui.texture_view = None;
                         s.production_ui.weights_view = true;
@@ -1195,10 +1217,9 @@ impl Studio {
         )
     }
     pub fn production_fit(&mut self, transform: production::FitTransform, cx: &mut Context<Self>) {
-        if self.production_ui.assembly_view != Some(false)
-            && self.production_ui.assembly_view != Some(true)
-        {
-            self.production_ui.note = Some("Open a saved assembly preview before fitting.".into());
+        if !self.production_ui.route.assembly_accepted() {
+            self.production_ui.note =
+                Some("Inspect and accept the textured assembly before fitting.".into());
             cx.notify();
             return;
         }
@@ -1343,6 +1364,7 @@ impl Studio {
         self.production_ui.chosen = phase;
         self.load_view_prompts(cx);
         self.production_ui.assembly_view = None;
+        self.production_ui.assembly_review = None;
         self.production_ui.rig_view = false;
         self.production_ui.texture_view = None;
         self.production_ui.weights_view = false;
@@ -2124,6 +2146,7 @@ impl Studio {
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
+            && ui.route.assembly_accepted()
             && ui.route.fitted().is_some()
             && ui.assembly_view == Some(true)
             && ui.preview.is_some()
@@ -3059,7 +3082,35 @@ impl Studio {
                     |s, cx| s.production_job(Job::PreviewAssembly(true), cx),
                 ));
             }
-            if active && ui.assembly_view.is_some() {
+            if active {
+                view = view.child(small(if ui.route.assembly_accepted() {
+                    "Textured assembly accepted · head fit is a separate review."
+                } else {
+                    "Inspect and accept the textured assembly before fitting."
+                }));
+            }
+            if active
+                && !ui.route.assembly_accepted()
+                && ui.assembly_view == Some(false)
+                && ui.preview.is_some()
+                && let Some(pin) = ui.assembly_review.clone()
+            {
+                actions = actions.child(button(
+                    "accept-textured-assembly",
+                    "Accept textured assembly",
+                    true,
+                    cx,
+                    move |s, cx| {
+                        if s.production_ui.assembly_review.as_ref() == Some(&pin)
+                            && s.production_ui.assembly_view == Some(false)
+                            && s.production_ui.preview.is_some()
+                        {
+                            s.production_job(Job::AcceptAssembly(pin.clone()), cx);
+                        }
+                    },
+                ));
+            }
+            if active && ui.route.assembly_accepted() {
                 actions = actions
                     .child(button(
                         "fit-adjust",
@@ -3207,6 +3258,7 @@ impl Studio {
                             ui.return_history_preview = None;
                             ui.return_preview = None;
                             ui.assembly_view = None;
+                            ui.assembly_review = None;
                             if let Some(surface) = ui.preview.take() {
                                 s.retired = Some(surface);
                             }

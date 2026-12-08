@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_REPORT: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_REPORT: u64 = 128 * 1024 * 1024;
 const MAX_COMPONENTS: usize = 8192;
 const MAX_RUNS: usize = 8;
 const HELPER: &str = include_str!(
@@ -1147,6 +1147,31 @@ mod tests {
         assert_eq!(assembled.assembly().unwrap().mapped_faces, 4);
         assert!(assembled.advance(&dir, &src).is_err());
         let delta = crate::production::FitTransform::parse("0.12 0.02 -0.05, 0 0 5, 1.02").unwrap();
+        assert!(
+            assembled
+                .fit_head(&dir, delta)
+                .unwrap_err()
+                .contains("accept the textured assembly")
+        );
+        let pin = assembled
+            .assembly_review(&project.root, &project.info.id, &card.id)
+            .unwrap();
+        super::super::preview_textured_assembly(
+            &project.root,
+            &project.info.id,
+            &card.id,
+            &src,
+            &pin,
+        )
+        .unwrap();
+        let assembled = super::super::accept_textured_assembly(
+            &project.root,
+            &project.info.id,
+            &card.id,
+            &src,
+            &pin,
+        )
+        .unwrap();
         let fitted = assembled.fit_head(&dir, delta).unwrap();
         assert_ne!(
             fitted.assembly().unwrap().model.sha256,

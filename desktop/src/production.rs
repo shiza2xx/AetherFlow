@@ -64,8 +64,9 @@ pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
 pub(crate) use assembly::{
-    ReturnHistory, ReturnReview, accept_texture_return, preview_return_history,
-    preview_texture_return, reject_texture_return, restore_return_history,
+    AssemblyReview, ReturnHistory, ReturnReview, accept_texture_return, accept_textured_assembly,
+    preview_return_history, preview_texture_return, preview_textured_assembly,
+    reject_texture_return, restore_return_history,
 };
 mod final_export;
 mod final_fbx;
@@ -839,6 +840,9 @@ impl Route {
             }
         }
         let _lock = self.guard(dir)?;
+        if phase == 9 {
+            self.verify_fitted(dir)?;
+        }
         let mut next = self.clone();
         if phase == 0 {
             next.source = references.to_vec();
