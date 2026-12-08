@@ -909,6 +909,165 @@ impl ViewPromptScope {
         ))
     }
 
+    /// Native equivalent of the legacy materialized delivery folder for one
+    /// group. Its name is derived from provenance, not the latest route
+    /// revision, so unrelated reviews and ordinary restarts can reuse it.
+    pub(crate) fn prepare_texture_group_package(
+        &self,
+        index: u8,
+        partition: &str,
+        expected_lineage: Option<&str>,
+    ) -> R<(LocalReferenceFiles, (File, File))> {
+        let group_id = self
+            .texture_group
+            .as_deref()
+            .ok_or("Choose an exact texture group.")?;
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let guards = scope.lock_for_commit(&route)?;
+        let run = route
+            .group_run()
+            .filter(|r| r.manifest.sha256 == partition)
+            .ok_or("The active texture partition changed. Reopen this stage.")?;
+        let group = run
+            .groups
+            .get(index as usize)
+            .filter(|g| g.id == group_id)
+            .ok_or("The exact texture group changed. Reopen this stage.")?;
+        let faces = [
+            Slot::Texture(index, Face::Front),
+            Slot::Texture(index, Face::Back),
+        ];
+        let get = |slot| {
+            route
+                .get(slot)
+                .filter(|_| route.texture_accepted(slot))
+                .ok_or_else(|| {
+                    format!(
+                        "Accept {} before preparing the group package.",
+                        route.slot_label(slot)
+                    )
+                })
+        };
+        let front = get(faces[0])?;
+        let back = get(faces[1])?;
+        let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group_id)?;
+        let lineage = digest(
+            &serde_json::to_vec(&json!({
+                "format": 1, "project": self.project, "character": self.card,
+                "partition": partition, "group": group_id, "index": index,
+                "recipe": inputs.recipe(&self.project, &self.card, faces[0])?.1,
+                "model": group.model.sha256,
+                "images": [(route.items[&faces[0].key()].len() - 1, &front.sha256),
+                           (route.items[&faces[1].key()].len() - 1, &back.sha256)],
+            }))
+            .map_err(err)?,
+        );
+        if expected_lineage.is_some_and(|l| l != lineage) {
+            return Err("The accepted pair changed. Prepare this group again.".into());
+        }
+        let members = [
+            (format!("{group_id}.fbx"), &group.model),
+            (format!("front-paint-reference.{}", front.extension), front),
+            (format!("back-paint-reference.{}", back.extension), back),
+        ];
+        let open_member = |path: &Path, a: &Artifact| -> R<File> {
+            let rel = path.strip_prefix(scope.root).map_err(err)?;
+            let file = projects::open_regular_member(scope.root, rel)
+                .map_err(|_| "A group package file is missing or unsafe.")?;
+            if file.metadata().map_err(err)?.len() != a.bytes {
+                return Err("A group package file changed size.".into());
+            }
+            Ok(file)
+        };
+        let check = |path: &Path, a: &Artifact| -> R<()> {
+            let mut hash = Sha256::new();
+            if io::copy(&mut open_member(path, a)?.take(a.bytes + 1), &mut hash).map_err(err)?
+                != a.bytes
+                || format!("{:x}", hash.finalize()) != a.sha256
+            {
+                return Err("A group package file checksum changed.".into());
+            }
+            Ok(())
+        };
+        let verify_sources = || -> R<()> {
+            if scope.load()? != route
+                || texture_inputs(&scope, &self.card, &route, &self.source, group_id)? != inputs
+            {
+                return Err("The group inputs changed during package preparation.".into());
+            }
+            for (_, a) in &members {
+                check(&a.path(&scope.folder), a)?;
+            }
+            Ok(())
+        };
+        let verify_directory = |directory: &Path| -> R<()> {
+            checked_attachment_folder(scope.root, directory, false)?;
+            if directory.read_dir().map_err(err)?.count() != members.len() {
+                return Err("The group package folder was changed; no files were replaced.".into());
+            }
+            for (name, a) in &members {
+                check(&directory.join(name), a)?;
+            }
+            Ok(())
+        };
+        // Verify all inputs before creating any directory, including on reuse.
+        for (_, a) in &members {
+            check(&a.path(&scope.folder), a)?;
+        }
+        let parent = scope.folder.join("texture-handoffs");
+        let directory = parent.join(format!("{group_id}-{lineage}"));
+        let rel = directory.strip_prefix(scope.root).map_err(err)?;
+        if projects::checked(scope.root, rel)?.is_some() {
+            verify_directory(&directory)?;
+            verify_sources()?;
+        } else {
+            if expected_lineage.is_some() {
+                return Err("This group package is missing. Prepare it again.".into());
+            }
+            checked_attachment_folder(scope.root, &parent, true)?;
+            let temp = tempfile::Builder::new()
+                .prefix(".preparing-texture-")
+                .tempdir_in(&parent)
+                .map_err(err)?;
+            for (name, a) in &members {
+                let mut out = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(temp.path().join(name))
+                    .map_err(err)?;
+                if io::copy(
+                    &mut open_member(&a.path(&scope.folder), a)?.take(a.bytes + 1),
+                    &mut out,
+                )
+                .map_err(err)?
+                    != a.bytes
+                {
+                    return Err("A source file changed during the package copy.".into());
+                }
+                out.sync_all().map_err(err)?;
+            }
+            verify_directory(temp.path())?;
+            sync_dir(temp.path());
+            verify_sources()?;
+            checked_attachment_folder(scope.root, &parent, false)?;
+            publish_reference_folder(temp.path(), &directory).map_err(err)?;
+            sync_dir(&parent);
+        }
+        let files = members
+            .into_iter()
+            .map(|(name, _)| (name.clone(), directory.join(name)))
+            .collect();
+        Ok((
+            LocalReferenceFiles {
+                directory,
+                files,
+                lineage,
+            },
+            guards,
+        ))
+    }
+
     pub(crate) fn prepare_texture_reference_files(
         &self,
         slot: Slot,
@@ -1832,6 +1991,12 @@ mod tests {
             view.accept_texture_version(body, 1, &body_hash, &manifest.sha256)
                 .is_err()
         );
+        let delivery_parent = dir.join("texture-handoffs");
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, None)
+                .is_err()
+        );
+        assert!(!delivery_parent.exists());
         let back_hash = reviewed.get(back).unwrap().sha256.clone();
         reviewed = view
             .accept_texture_version(back, 1, &back_hash, &manifest.sha256)
@@ -1839,6 +2004,70 @@ mod tests {
         let restarted = Route::open(&dir).unwrap();
         assert_eq!(restarted, reviewed);
         view.revision = restarted.revision;
+        let before_package = fs::read(dir.join(INDEX)).unwrap();
+        assert!(
+            view.prepare_texture_group_package(1, &manifest.sha256, None)
+                .is_err()
+        );
+        assert!(
+            view.prepare_texture_group_package(0, &latest.sha256, None)
+                .is_err()
+        );
+        assert!(!delivery_parent.exists());
+        let (one, guard) = view
+            .prepare_texture_group_package(0, &manifest.sha256, None)
+            .unwrap();
+        drop(guard);
+        assert_eq!(
+            one.files
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "head.fbx",
+                "front-paint-reference.png",
+                "back-paint-reference.png"
+            ]
+        );
+        let contents = [
+            &restarted.group_run().unwrap().groups[0].model,
+            restarted.get(front).unwrap(),
+            restarted.get(back).unwrap(),
+        ];
+        for ((_, file), a) in one.files.iter().zip(contents) {
+            assert!(a.matches(&fs::read(file).unwrap()));
+        }
+        assert!(
+            !delivery_parent.read_dir().unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with('.'))
+        );
+        assert!(!restarted.texture_accepted(body));
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_package);
+        assert_eq!(
+            view.prepare_texture_group_package(0, &manifest.sha256, Some(&one.lineage))
+                .unwrap()
+                .0,
+            one
+        );
+        let copied = &one.files[1].1;
+        fs::write(copied, &bad).unwrap();
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, None)
+                .is_err()
+        );
+        assert_eq!(fs::read(copied).unwrap(), bad);
+        fs::write(copied, &original).unwrap();
+        fs::write(&path, &bad).unwrap();
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, Some(&one.lineage))
+                .is_err()
+        );
+        assert_eq!(fs::read(copied).unwrap(), original);
+        fs::write(&path, &original).unwrap();
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_package);
         let back_pin = view.texture_history_lineage(back).unwrap();
         let previous = restarted.items[&back.key()][0].sha256.clone();
         let restored_back = view
@@ -1846,6 +2075,15 @@ mod tests {
             .unwrap();
         assert!(restored_back.texture_accepted(front));
         assert!(!restored_back.texture_accepted(back));
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, None)
+                .is_err()
+        );
+        view.revision = restored_back.revision;
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, None)
+                .is_err()
+        );
 
         let mut ready = restored_back;
         for slot in ready.stage_slots(8) {
@@ -1863,6 +2101,22 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(ready.completed, 8);
+        view.texture_group = Some("head".into());
+        view.revision = ready.revision;
+        assert!(
+            view.prepare_texture_group_package(0, &manifest.sha256, Some(&one.lineage))
+                .is_err()
+        );
+        let (replacement_package, guard) = view
+            .prepare_texture_group_package(0, &manifest.sha256, None)
+            .unwrap();
+        drop(guard);
+        assert_ne!(replacement_package.directory, one.directory);
+        assert_eq!(
+            digest(&fs::read(&replacement_package.files[2].1).unwrap()),
+            previous
+        );
+        assert_eq!(digest(&fs::read(&one.files[2].1).unwrap()), back_hash);
         fs::write(&path, &bad).unwrap();
         assert!(ready.handoff(&dir, dest.path()).is_err());
         assert_eq!(dest.path().read_dir().unwrap().count(), 0);

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Prepare and reopen a local texturing package for one accepted group without advancing the stage.
+
 - Accept each texture reference before creating the manual Tripo packages.
 
 - Return the current Front or Back texture reference for changes without losing its history.

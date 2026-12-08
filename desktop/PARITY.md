@@ -880,6 +880,18 @@ earlier stage clears approvals for the next package; ordinary app restarts
 retain them. Previously completed native routes still open without invented
 per-image approvals.
 
+**Prepare group package** makes the selected group's local handoff once
+its Front and Back images are accepted, even when other groups are pending.
+It copies the already verified native FBX and both exact paint references,
+preserving their actual file extensions. The visible folder, like the
+legacy delivery folder, contains only those three files; the native path
+is keyed by project/card, partition, group, and exact source versions and
+hashes. **Open package folder** rechecks the sources and copies before
+opening. Unchanged packages can be reopened after a restart. A changed
+approved pair gets a different folder, never an overwrite. This does not
+port the legacy internal ZIP/artifact registry or advance the route; the
+existing all-group handoff remains separate.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the
