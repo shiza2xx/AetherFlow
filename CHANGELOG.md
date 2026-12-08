@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Save manual depth-view prompts with their verified matching color candidate and bundled style example.
+
 - Show and copy saved manual prompts from their exact native color-view rows, with stale-reference checks.
 
 - Restored scoped manual prompt context and plain-text saving for native color views over MCP.

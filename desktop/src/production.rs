@@ -43,8 +43,8 @@ pub(crate) use mesh_history::{
 };
 mod manual_view_prompts;
 pub(crate) use manual_view_prompts::{
-    ViewPromptScope, VisibleColorPrompt, VisibleColorPrompts, manual_color_prompt_context,
-    save_manual_color_prompts,
+    ViewPromptScope, VisibleColorPrompt, VisibleColorPrompts, manual_view_prompt_context,
+    save_manual_view_prompts,
 };
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};

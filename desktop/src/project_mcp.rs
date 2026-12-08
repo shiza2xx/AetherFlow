@@ -92,7 +92,7 @@ fn mesh_candidate_history_schema(restore: bool) -> J {
     schema(keys, &required)
 }
 
-fn manual_color_prompt_schema(save: bool) -> J {
+fn manual_view_prompt_schema(save: bool) -> J {
     let mut fields = json!({
         "projectId":{"type":"string"}, "id":{"type":"string","description":"Exact native character card ID"},
         "expectedRevision":{"type":"integer","minimum":0},
@@ -107,11 +107,13 @@ fn manual_color_prompt_schema(save: bool) -> J {
     ];
     if save {
         fields["outputs"] = json!({"type":"array","minItems":1,"maxItems":8,"items":schema(
-            json!({"slotId":{"type":"string","pattern":"^reference-(head|body)-(front|back|left|right)$"},
+            json!({"slotId":{"type":"string","pattern":"^(reference|depth)-(head|body)-(front|back|left|right)$"},
                 "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "prompt":{"type":"string","minLength":24,"maxLength":20000}}),
             &["slotId", "lineageHash", "prompt"])});
         required.push("outputs");
+    } else {
+        fields["purpose"] = json!({"type":"string","enum":["color","depth"],"default":"color"});
     }
     schema(fields, &required)
 }
@@ -300,15 +302,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_manual_image_prompts_context",
-            "Read the verified original artwork, current pending same-part color anchor (when present) and exact lineage per native color slot. Manifest and saved text only; no image generation or external services.",
+            "Read exact native Views prompt metadata and saved text. Default color context is unchanged; purpose depth verifies the exact current paired color view and the bundled depth-style example. No generation or external services.",
             true,
-            manual_color_prompt_schema(false),
+            manual_view_prompt_schema(false),
         ),
         tool(
             "guided_manual_image_prompts_save",
-            "Save plain text for one to eight exact empty active native color slots. Use the lineage from guided_manual_image_prompts_context. Preserves already-saved text and reports each supplied slot. No generation, approval or progression.",
+            "Save plain text for one to eight exact empty active native color or depth slots. Use the lineage from guided_manual_image_prompts_context. Preserves already-saved text and reports each supplied slot. No generation, approval or progression.",
             false,
-            manual_color_prompt_schema(true),
+            manual_view_prompt_schema(true),
         ),
         tool(
             "guided_candidates_list",
@@ -805,13 +807,13 @@ impl Scope {
         }
         if name == "guided_manual_image_prompts_context" {
             let req = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Invalid exact native color prompt context arguments.")?;
-            return crate::production::manual_color_prompt_context(&self.root, &self.id, req);
+                .map_err(|_| "Invalid exact native view prompt context arguments.")?;
+            return crate::production::manual_view_prompt_context(&self.root, &self.id, req);
         }
         if name == "guided_manual_image_prompts_save" {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid exact native manual prompt save arguments.")?;
-            return crate::production::save_manual_color_prompts(&self.root, &self.id, req);
+            return crate::production::save_manual_view_prompts(&self.root, &self.id, req);
         }
         if name == "guided_candidates_list" {
             let req = serde_json::from_value(J::Object(args.clone()))
@@ -967,6 +969,11 @@ impl Scope {
                     });
                     out["manualColorPromptContext"] = json!({
                         "id":ch.id,"expectedSourceSha256s":references,
+                        "contextTool":"guided_manual_image_prompts_context",
+                        "saveTool":"guided_manual_image_prompts_save",
+                    });
+                    out["manualDepthPromptContext"] = json!({
+                        "id":ch.id,"expectedSourceSha256s":references,"purpose":"depth",
                         "contextTool":"guided_manual_image_prompts_context",
                         "saveTool":"guided_manual_image_prompts_save",
                     });

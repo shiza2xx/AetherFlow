@@ -1,4 +1,4 @@
-//! Original manual-image-prompt behavior for native color slots only.
+//! Original manual-image-prompt behavior for paired native Views slots.
 //! Prompts are inert text; this module never uses a generator or provider.
 use super::{staged_return::Scope, *};
 use crate::{characters, projects, viewer_inspect::same_object};
@@ -6,7 +6,14 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PROMPT: usize = 20_000;
-pub(crate) const MAX_VIEW_PROMPTS: usize = 8;
+const MAX_VIEW_PROMPTS: usize = 16;
+const MAX_PROMPT_BATCH: usize = 8;
+const DEPTH_STYLE: &[u8] = include_bytes!(
+    "../../../app/docs/skills/aetherflow-ai-depth-maps/references/depth-style-example.png"
+);
+const DEPTH_STYLE_SHA: &str = "579b7d25ec8f05fa036417cfe32ddac928017673f0a8861fee7b7669ab302adb";
+const DEPTH_STYLE_ID: &str = "aetherflow-ai-depth-maps/references/depth-style-example.png";
+
 const MAX_PROMPT_HISTORY: usize = 4;
 const MAX_REF_TOTAL: u64 = 128 * 1024 * 1024;
 
@@ -24,6 +31,16 @@ pub(crate) struct ViewPromptContextRequest {
     id: String,
     expected_revision: u64,
     expected_source_sha256s: Vec<String>,
+    #[serde(default)]
+    purpose: PromptPurpose,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PromptPurpose {
+    #[default]
+    Color,
+    Depth,
 }
 
 #[derive(Deserialize)]
@@ -68,8 +85,12 @@ impl PromptInputs {
     }
 }
 
+fn view_slot(slot: &str) -> Option<Slot> {
+    slot_for(slot).filter(|s| matches!(s, Slot::View(..)))
+}
+#[cfg(test)]
 fn color_slot(slot: &str) -> Option<Slot> {
-    slot_for(slot).filter(|s| matches!(s, Slot::View(.., false)))
+    view_slot(slot).filter(|s| matches!(s, Slot::View(.., false)))
 }
 
 fn validate_prompt(raw: &str) -> R<&str> {
@@ -113,7 +134,7 @@ impl Route {
         }
         for (slot, records) in &self.manual_view_prompts {
             let mut hashes = BTreeSet::new();
-            if color_slot(slot).is_none()
+            if view_slot(slot).is_none()
                 || records.is_empty()
                 || records.len() > MAX_PROMPT_HISTORY
                 || records.iter().any(|r| {
@@ -203,11 +224,7 @@ fn reference(
 }
 
 fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<PromptInputs> {
-    if route.completed != 1 {
-        return Err(
-            "Open the active Color and depth views stage before preparing color prompts.".into(),
-        );
-    }
+    active_views(route)?;
     let catalog = projects::open_regular_member(scope.root, Path::new(characters::INDEX))
         .and_then(characters::Catalog::from_stream)
         .map_err(|_| "Cannot read the character's source-artwork catalog.")?;
@@ -292,6 +309,73 @@ fn existing<'a>(route: &'a Route, slot: Slot, recipe: &str) -> Option<&'a str> {
         .map(|r| r.prompt.as_str())
 }
 
+fn depth_style(bytes: &[u8]) -> R<PromptReference> {
+    if image::guess_format(bytes).ok() != Some(image::ImageFormat::Png)
+        || digest(bytes) != DEPTH_STYLE_SHA
+    {
+        return Err("The bundled depth-style example failed verification.".into());
+    }
+    Ok(PromptReference {
+        role: "depth-style-example",
+        slot_id: None,
+        sha256: DEPTH_STYLE_SHA.into(),
+        mime: "image/png",
+        bytes: bytes.len() as u64,
+    })
+}
+
+fn depth_pair(scope: &Scope, route: &Route, slot: Slot) -> R<Option<PromptReference>> {
+    let Slot::View(part, face, true) = slot else {
+        return Err("Choose an exact native depth view slot.".into());
+    };
+    let paired = Slot::View(part, face, false);
+    let Some(a) = route.get(paired) else {
+        return Ok(None);
+    };
+    reference(
+        scope.root,
+        &a.path(&scope.folder),
+        mime(&a.extension).ok_or("Unsupported paired color image format.")?,
+        &a.sha256,
+        Some(a.bytes),
+        "pending-current-color-view",
+        Some(paired.key()),
+        &mut 0,
+    )
+    .map(Some)
+}
+
+fn depth_recipe(
+    project: &str,
+    card: &str,
+    slot: Slot,
+    source: &[String],
+    paired: &PromptReference,
+    style: &PromptReference,
+) -> R<(String, String)> {
+    let recipe = digest(
+        &serde_json::to_vec(&json!({
+            "definitionVersion":1,"id":card,"slot":slot.key(),"purpose":"depth",
+            "sourceBinding":source,"pairedCurrentColor":paired,
+            "styleExampleId":DEPTH_STYLE_ID,"styleExample":style,
+        }))
+        .map_err(err)?,
+    );
+    let lineage = digest(
+        &serde_json::to_vec(&json!({"project":project,"recipeSha256":recipe})).map_err(err)?,
+    );
+    Ok((recipe, lineage))
+}
+
+fn active_views(route: &Route) -> R<()> {
+    if route.completed != 1 {
+        return Err(
+            "Open the active Color and depth views stage before preparing view prompts.".into(),
+        );
+    }
+    Ok(())
+}
+
 /// A visible saved prompt bound to its exact color slot and project lineage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct VisibleColorPrompt {
@@ -335,12 +419,18 @@ impl ViewPromptScope {
             return Err("The Views stage is no longer active.".into());
         }
         let mut visible = VisibleColorPrompts::default();
-        if route.manual_view_prompts.is_empty() {
+        if !route
+            .manual_view_prompts
+            .keys()
+            .any(|key| matches!(view_slot(key), Some(Slot::View(.., false))))
+        {
             return Ok(visible);
         }
         let inputs = load_inputs(&scope, &self.card, &route, &self.source)?;
         for slot in route.stage_slots(1) {
-            if !route.manual_view_prompts.contains_key(&slot.key()) {
+            if !matches!(slot, Slot::View(.., false))
+                || !route.manual_view_prompts.contains_key(&slot.key())
+            {
                 continue;
             }
             let (recipe, lineage) = recipe(&self.project, &self.card, slot, &inputs)?;
@@ -377,7 +467,7 @@ impl ViewPromptScope {
     }
 }
 
-pub(crate) fn manual_color_prompt_context(
+pub(crate) fn manual_view_prompt_context(
     root: &Path,
     session: &str,
     req: ViewPromptContextRequest,
@@ -391,6 +481,10 @@ pub(crate) fn manual_color_prompt_context(
         &req.expected_source_sha256s,
     )?;
     let route = scope.load()?;
+    active_views(&route)?;
+    if req.purpose == PromptPurpose::Depth {
+        return depth_context(&scope, session, &req, &route);
+    }
     let inputs = load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s)?;
     let mut targets = Vec::new();
     for slot in route.stage_slots(1) {
@@ -422,13 +516,68 @@ pub(crate) fn manual_color_prompt_context(
     )
 }
 
-pub(crate) fn save_manual_color_prompts(
+fn depth_context(
+    scope: &Scope,
+    session: &str,
+    req: &ViewPromptContextRequest,
+    route: &Route,
+) -> R<Value> {
+    let style = depth_style(DEPTH_STYLE)?;
+    let mut targets = Vec::new();
+    for slot in route.stage_slots(1) {
+        let Slot::View(part, face, true) = slot else {
+            continue;
+        };
+        let occupied = route.get(slot).is_some();
+        let mut row = json!({
+            "slotId":slot.key(),"part":part.key(),"view":face.key(),"purpose":"depth",
+            "savedPrompt":null,"lineageHash":null,"references":[],"blocked":true,
+        });
+        row["state"] = match depth_pair(scope, route, slot) {
+            Ok(Some(paired)) => {
+                let (recipe, lineage) = depth_recipe(
+                    session,
+                    &req.id,
+                    slot,
+                    &req.expected_source_sha256s,
+                    &paired,
+                    &style,
+                )?;
+                let text = existing(route, slot, &recipe);
+                row["lineageHash"] = json!(lineage);
+                row["references"] = json!([paired, style]);
+                row["savedPrompt"] = json!(text);
+                row["blocked"] = json!(occupied);
+                json!(if occupied {
+                    "occupied"
+                } else if text.is_some() {
+                    "already-saved"
+                } else {
+                    "ready"
+                })
+            }
+            Ok(None) => json!("missing-paired-color"),
+            Err(_) => json!("unverified-paired-color"),
+        };
+        targets.push(row);
+    }
+    if &scope.load()? != route {
+        return Err("The production revision changed during prompt context read.".into());
+    }
+    Ok(json!({
+        "projectId":session,"characterId":req.id,"workflowRevision":route.revision,
+        "stage":"views","purpose":"depth","bundledStyleId":DEPTH_STYLE_ID,
+        "targets":targets,"generationDispatched":false,
+    }))
+}
+
+pub(crate) fn save_manual_view_prompts(
     root: &Path,
     session: &str,
     req: SaveViewPromptsRequest,
 ) -> R<Value> {
-    if req.outputs.is_empty() || req.outputs.len() > MAX_VIEW_PROMPTS {
-        return Err("Supply one to eight color-view prompt outputs.".into());
+    if req.outputs.is_empty() || req.outputs.len() > MAX_PROMPT_BATCH {
+        return Err("Supply one to eight color or depth view prompt outputs.".into());
     }
     let scope = Scope::new(
         root,
@@ -439,42 +588,85 @@ pub(crate) fn save_manual_color_prompts(
         &req.expected_source_sha256s,
     )?;
     let mut route = scope.load()?;
+    active_views(&route)?;
     let _locks = scope.lock_for_commit(&route)?;
-    let inputs = load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s)?;
+    let inputs = req
+        .outputs
+        .iter()
+        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., false))))
+        .then(|| load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s))
+        .transpose()?;
+    let style = req
+        .outputs
+        .iter()
+        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., true))))
+        .then(|| depth_style(DEPTH_STYLE))
+        .transpose()?;
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     let mut saved_count = 0;
     for output in req.outputs {
         let id = output.slot_id;
-        let key = color_slot(&id).map(Slot::key);
-        let status = if let Some(slot) = color_slot(&id) {
-            let (recipe, expected) = recipe(session, &req.id, slot, &inputs)?;
-            if !seen.insert(slot.key()) {
-                "duplicate"
-            } else if output.lineage_hash != expected {
-                "stale-lineage"
-            } else if existing(&route, slot, &recipe).is_some() {
-                "already-saved"
-            } else if route.get(slot).is_some() {
-                "occupied"
-            } else if let Ok(prompt) = validate_prompt(&output.prompt) {
-                let records = route.manual_view_prompts.entry(slot.key()).or_default();
-                if records.len() >= MAX_PROMPT_HISTORY {
-                    "history-full"
-                } else {
-                    records.push(SavedViewPrompt {
-                        recipe_sha256: recipe,
-                        prompt: prompt.into(),
-                    });
-                    saved_count += 1;
-                    "saved"
-                }
+        let Some(slot) = view_slot(&id) else {
+            // Do not echo arbitrary text or paths as a slot identifier.
+            results.push(json!({"slotId":null,"status":"stale-or-owner-mismatch"}));
+            continue;
+        };
+        let key = slot.key();
+        if !seen.insert(key.clone()) {
+            results.push(json!({"slotId":key,"status":"duplicate"}));
+            continue;
+        }
+        let (recipe, expected) = match slot {
+            Slot::View(_, _, true) => {
+                let paired = match depth_pair(&scope, &route, slot) {
+                    Ok(Some(paired)) => paired,
+                    failure => {
+                        let status = if matches!(failure, Ok(None)) {
+                            "missing-paired-color"
+                        } else {
+                            "unverified-paired-color"
+                        };
+                        results.push(json!({"slotId":key,"status":status}));
+                        continue;
+                    }
+                };
+                depth_recipe(
+                    session,
+                    &req.id,
+                    slot,
+                    &req.expected_source_sha256s,
+                    &paired,
+                    style.as_ref().ok_or("Missing verified depth style.")?,
+                )?
+            }
+            _ => recipe(
+                session,
+                &req.id,
+                slot,
+                inputs.as_ref().ok_or("Missing color context.")?,
+            )?,
+        };
+        let status = if output.lineage_hash != expected {
+            "stale-lineage"
+        } else if existing(&route, slot, &recipe).is_some() {
+            "already-saved"
+        } else if route.get(slot).is_some() {
+            "occupied"
+        } else if let Ok(prompt) = validate_prompt(&output.prompt) {
+            let records = route.manual_view_prompts.entry(key.clone()).or_default();
+            if records.len() >= MAX_PROMPT_HISTORY {
+                "history-full"
             } else {
-                "invalid"
+                records.push(SavedViewPrompt {
+                    recipe_sha256: recipe,
+                    prompt: prompt.into(),
+                });
+                saved_count += 1;
+                "saved"
             }
         } else {
-            // Do not echo arbitrary text or paths as a slot identifier.
-            "stale-or-owner-mismatch"
+            "invalid"
         };
         results.push(json!({"slotId":key,"status":status}));
     }
@@ -548,7 +740,7 @@ mod tests {
                 prompt: text.into(),
             })
             .collect();
-        save_manual_color_prompts(
+        save_manual_view_prompts(
             &root,
             project,
             SaveViewPromptsRequest {
@@ -601,6 +793,83 @@ mod tests {
         fs::write(&reference, &bytes).unwrap();
         assert_eq!(before, fs::read(&file).unwrap());
         assert_eq!(bytes, fs::read(&reference).unwrap());
+
+        // The native Import/New version path supersedes the exact paired view.
+        let depth = view_slot("depth-body-front").unwrap();
+        let style = depth_style(DEPTH_STYLE).unwrap();
+        let mut bad_style = DEPTH_STYLE.to_vec();
+        *bad_style.last_mut().unwrap() ^= 1;
+        assert!(depth_style(&bad_style).is_err());
+        assert!(depth_style(b"unchanged route, not a PNG").is_err());
+
+        let a = root.join("original-view.png");
+        let b = root.join("replacement-view.png");
+        for (path, rgb) in [(&a, [17, 34, 51]), (&b, [19, 51, 30])] {
+            image::RgbImage::from_pixel(32, 32, image::Rgb(rgb))
+                .save(path)
+                .unwrap();
+        }
+        let route = Route::open(&dir).unwrap();
+        let route = route.ingest(&dir, body, &a).unwrap();
+        context.revision = route.revision;
+        let scope = context.scope().unwrap();
+        let old_pair = depth_pair(&scope, &route, depth).unwrap().unwrap();
+        let (_, old_lineage) =
+            depth_recipe(project, card, depth, &context.source, &old_pair, &style).unwrap();
+        let request = |revision| SaveViewPromptsRequest {
+            project_id: project.into(),
+            id: card.into(),
+            expected_revision: revision,
+            expected_source_sha256s: context.source.clone(),
+            outputs: vec![ViewPromptInput {
+                slot_id: depth.key(),
+                lineage_hash: old_lineage.clone(),
+                prompt: text.into(),
+            }],
+        };
+        let success = save_manual_view_prompts(&root, project, request(route.revision)).unwrap();
+        assert_eq!(success["saved"], 1);
+        let route = Route::open(&dir).unwrap();
+        let route = route.ingest(&dir, body, &b).unwrap();
+        let failed = save_manual_view_prompts(&root, project, request(route.revision)).unwrap();
+        assert_eq!(failed["results"][0]["status"], "stale-lineage");
+        let read = manual_view_prompt_context(
+            &root,
+            project,
+            ViewPromptContextRequest {
+                project_id: project.into(),
+                id: card.into(),
+                expected_revision: route.revision,
+                expected_source_sha256s: context.source.clone(),
+                purpose: PromptPurpose::Depth,
+            },
+        )
+        .unwrap();
+        let active = read["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slotId"] == depth.key())
+            .unwrap();
+        assert_eq!(active["state"], "ready");
+        assert_ne!(active["lineageHash"], old_lineage);
+        assert!(active["savedPrompt"].is_null());
+        assert_eq!(route.manual_view_prompts[&depth.key()][0].prompt, text);
+        assert_eq!(route.completed, 1);
+        assert_eq!(route.items[&body.key()].len(), 2);
+
+        // A route may hold both purposes: the previously shipped desktop
+        // reader must still return color rows only, not fail on depth keys.
+        let mut updated_context = context;
+        updated_context.revision = route.revision;
+        let visible = updated_context.visible().unwrap();
+        assert_eq!(visible.current.len(), 2);
+        assert!(
+            visible
+                .current
+                .iter()
+                .all(|p| matches!(p.slot, Slot::View(.., false)))
+        );
     }
 
     #[test]

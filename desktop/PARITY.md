@@ -816,14 +816,21 @@ lineage hash and saved plain text, never image bytes or local paths.
 per-slot duplicate, stale and invalid statuses. It preserves saved text for
 the same lineage and keeps up to four prompt lineages per color slot. Changed
 conditioning requires a new context; saving prompts does not fill the image
-slot, approve a candidate, send the text or run a provider. Native color
-only, no old Electron request IDs, depth style, texture projection or prompt
-editing panel. In the active native **Color and depth views** stage,
-saved prompts are shown only on their exact color rows. **Refresh saved
-prompts** reloads externally saved prompts. **Copy prompt** verifies the
-displayed text, slot, active project, revision and references again before
-writing plain text to the clipboard. Stale prompts cannot be copied;
-there are no copy actions for depth or texture under this implementation.
+slot, approve a candidate, send the text or run a provider. The same tools
+accept `purpose: "depth"` on the context read, and a `depth-…` slot ID on
+save. Depth prompt metadata lists only the exact pending paired color
+candidate and the SHA-256-verified bundled AetherFlow style PNG. Missing or
+unverified pairs stay blocked, with no alternate-color or shared-sheet
+fallback. Replacing the pair invalidates the old prompt for that slot without
+deleting it. The tools do not expose image bytes or local reference paths,
+generate a depth map, use legacy request IDs, or support texture projection.
+
+In the active native **Color and depth views** stage, saved **color** prompts
+are shown only on their exact rows. **Refresh saved prompts** reloads externally
+saved prompts. **Copy prompt** verifies the displayed text, slot, active project,
+revision and references again before writing plain text to the clipboard.
+Stale color prompts cannot be copied. Depth prompts are MCP-only in this step;
+there is no depth or texture prompt editing or clipboard action yet.
 
 | Electron tool | Rust status |
 |---|---|

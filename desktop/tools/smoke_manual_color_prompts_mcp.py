@@ -81,7 +81,7 @@ def run(binary, parent):
         original = out(BACK,TEXT)
         args = scope|{"outputs":[original, out(BACK,SECOND), out(HEAD,SECOND),
               out(LEFT,"mcp__call imagegen {not a plain prompt}"), out(RIGHT,SECOND)|{"lineageHash":foreign_back["lineageHash"]},
-              {"slotId":"depth-body-front","lineageHash":back["lineageHash"],"prompt":SECOND}]}
+              {"slotId":"texture-reference-0-front","lineageHash":back["lineageHash"],"prompt":SECOND}]}
         change = request(a, SAVE, args)
         assert change["saved"]==2 and change["remaining"]==4 and change["workflowRevision"]==REVISION+1
         assert not change["stageAdvanced"] and not change["generationDispatched"]
