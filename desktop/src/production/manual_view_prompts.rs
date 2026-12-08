@@ -635,6 +635,7 @@ pub(crate) struct ViewPromptScope {
     pub card: String,
     pub revision: u64,
     pub source: Vec<String>,
+    pub texture_group: Option<String>,
 }
 
 impl ViewPromptScope {
@@ -652,6 +653,45 @@ impl ViewPromptScope {
     pub(crate) fn visible(&self) -> R<VisibleViewPrompts> {
         let scope = self.scope()?;
         let route = scope.load()?;
+        if let Some(group) = self.texture_group.as_deref() {
+            let mut visible = VisibleViewPrompts::default();
+            let index = route
+                .group_run()
+                .filter(|_| route.completed == 8)
+                .and_then(|run| run.groups.iter().position(|g| g.id == group))
+                .ok_or("Open an exact active texture group before reading prompts.")?
+                as u8;
+            let slots: Vec<_> = [Face::Front, Face::Back]
+                .into_iter()
+                .map(|face| Slot::Texture(index, face))
+                .filter(|slot| route.manual_view_prompts.contains_key(&slot.key()))
+                .collect();
+            if !slots.is_empty() {
+                let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group);
+                for slot in slots {
+                    let live = inputs
+                        .as_ref()
+                        .ok()
+                        .and_then(|inputs| inputs.recipe(&self.project, &self.card, slot).ok())
+                        .and_then(|(recipe, lineage)| {
+                            existing(&route, slot, &recipe).map(|text| VisibleViewPrompt {
+                                slot,
+                                lineage,
+                                text: text.to_owned(),
+                            })
+                        });
+                    if let Some(live) = live {
+                        visible.current.push(live);
+                    } else {
+                        visible.stale.push(slot);
+                    }
+                }
+            }
+            if scope.load()? != route {
+                return Err("The production revision changed during prompt verification.".into());
+            }
+            return Ok(visible);
+        }
         active_views(&route)?;
         let mut visible = VisibleViewPrompts::default();
         let saved_slots: Vec<_> = route
@@ -859,6 +899,13 @@ impl ViewPromptScope {
     }
 
     fn checked_identity(&self, scope: &Scope, route: &Route, slot: Slot) -> R<(String, String)> {
+        if let Some(group) = self.texture_group.as_deref() {
+            if !matches!(slot, Slot::Texture(..)) || !route.stage_slots(8).contains(&slot) {
+                return Err("Choose an exact native texture reference slot.".into());
+            }
+            let inputs = texture_inputs(scope, &self.card, route, &self.source, group)?;
+            return inputs.recipe(&self.project, &self.card, slot);
+        }
         active_views(route)?;
         if !route.stage_slots(1).contains(&slot) {
             return Err("Choose an exact native view slot.".into());
@@ -1438,6 +1485,7 @@ mod tests {
             card: card.into(),
             revision: 7,
             source: vec![hash],
+            texture_group: None,
         };
         (temp, context, dir, reference, bytes)
     }

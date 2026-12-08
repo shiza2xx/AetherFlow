@@ -156,7 +156,30 @@ impl Studio {
         self.refresh_production(cx);
     }
 
+    pub(crate) fn can_leave_prompt_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let ui = &mut self.production_ui;
+        if let Some(draft) = ui.view_prompt_draft.as_ref()
+            && (draft.saving || !draft.clean(cx))
+        {
+            ui.view_prompt_notice = Some(
+                if draft.saving {
+                    "Wait for the prompt to finish saving."
+                } else {
+                    "Save or cancel the prompt before leaving this slot."
+                }
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn refresh_production(&mut self, cx: &mut Context<Self>) {
+        if !self.can_leave_prompt_editor(cx) {
+            return;
+        }
+
         if let Some((root, _, _)) = self.production_scope() {
             if let Some(surface) = self.production_ui.preview.take() {
                 self.retired = Some(surface);
@@ -191,8 +214,8 @@ impl Studio {
     fn active_view_prompt_scope(&self) -> Option<ViewPromptScope> {
         let ui = &self.production_ui;
         if self.page != Page::Production
-            || ui.chosen != 1
-            || ui.route.completed != 1
+            || ui.chosen != ui.route.completed
+            || !matches!(ui.chosen, 1 | 8)
             || self.import_busy
             || self.chat.busy()
         {
@@ -207,6 +230,17 @@ impl Studio {
             project: project.info.id.clone(),
             card: card.id.clone(),
             revision: ui.route.revision,
+            texture_group: if ui.chosen == 8 {
+                let groups = &ui.route.group_run()?.groups;
+                Some(
+                    groups
+                        .get(ui.group.min(groups.len().saturating_sub(1)))?
+                        .id
+                        .clone(),
+                )
+            } else {
+                None
+            },
             source: card
                 .references
                 .iter()
@@ -587,7 +621,11 @@ impl Studio {
 
     fn production_job(&mut self, job: Job, cx: &mut Context<Self>) {
         let from_card = self.page == Page::Characters && matches!(job, Job::ExportFinal(_));
-        if (self.page != Page::Production && !from_card) || self.import_busy || self.chat.busy() {
+        if (self.page != Page::Production && !from_card)
+            || self.import_busy
+            || self.chat.busy()
+            || !self.can_leave_prompt_editor(cx)
+        {
             return;
         }
         let Some((scope, _, source)) = self.production_scope() else {
@@ -1074,7 +1112,7 @@ impl Studio {
     }
 
     fn select_production_stage(&mut self, phase: usize, cx: &mut Context<Self>) {
-        if self.import_busy {
+        if self.import_busy || !self.can_leave_prompt_editor(cx) {
             return;
         }
         if let Some(surface) = self.production_ui.preview.take() {
@@ -1397,10 +1435,6 @@ impl Studio {
                         },
                     ));
                 }
-                let prompt_draft = ui
-                    .view_prompt_draft
-                    .as_ref()
-                    .filter(|draft| draft.target.slot == slot);
                 if active
                     && phase == 1
                     && self.active_view_prompt_scope().is_some()
@@ -1572,140 +1606,7 @@ impl Studio {
                     }
                     stage_view = stage_view.child(references);
                 }
-                if let Some(draft) = prompt_draft {
-                    let editor = draft.editor.read(cx);
-                    let scroll = editor.scroll.clone();
-                    let focus = editor.focus.clone();
-                    let can_save = !draft.clean(cx)
-                        && !editor.is_composing()
-                        && editor.text.trim().chars().count() >= 24
-                        && !draft.saving;
-                    let current = view_prompts.and_then(|(scope, prompts)| {
-                        Some((
-                            scope.clone(),
-                            prompts.current.iter().find(|p| p.slot == slot)?.clone(),
-                        ))
-                    });
-                    let mut controls = div().flex().gap_2().items_center();
-                    if draft.saving {
-                        controls = controls.child(small("Saving prompt…"));
-                    } else {
-                        if can_save {
-                            controls = controls.child(button(
-                                "save-view-edit",
-                                "Save prompt",
-                                true,
-                                cx,
-                                |studio, cx| studio.save_view_prompt_editor(cx),
-                            ));
-                        }
-                        if draft.clean(cx)
-                            && let Some((scope, prompt)) = current
-                        {
-                            controls = controls.child(button(
-                                "copy-clean-view-edit",
-                                "Copy prompt",
-                                false,
-                                cx,
-                                move |studio, cx| {
-                                    studio.copy_view_prompt(scope.clone(), prompt.clone(), cx)
-                                },
-                            ));
-                        }
-                        controls = controls.child(button(
-                            "cancel-view-edit",
-                            "Cancel",
-                            false,
-                            cx,
-                            |studio, cx| studio.cancel_view_prompt_editor(cx),
-                        ));
-                    }
-                    stage_view = stage_view.child(
-                        panel()
-                            .p_2()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .child(small(format!("Editing image prompt · {}", slot.key())))
-                            .child(if draft.saving {
-                                div()
-                                    .id("view-prompt-saving")
-                                    .child(small("Checking the current references…"))
-                            } else {
-                                div()
-                                    .id("view-prompt-editor")
-                                    .h(px(110.))
-                                    .px_2()
-                                    .border_1()
-                                    .border_color(rgb(LINE))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&scroll)
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
-                                        window.focus(&focus);
-                                    })
-                                    .child(draft.editor.clone())
-                            })
-                            .child(controls)
-                            .children(draft.error.as_ref().map(|error| small(error.clone()))),
-                    );
-                } else if let Some((scope, prompts)) = view_prompts {
-                    if let Some(prompt) = prompts.current.iter().find(|p| p.slot == slot) {
-                        let scope = scope.clone();
-                        let prompt = prompt.clone();
-                        stage_view = stage_view.child(
-                            panel()
-                                .p_2()
-                                .gap_1()
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(small(format!(
-                                            "Saved image prompt · {}",
-                                            slot.key()
-                                        )))
-                                        .children(ui.view_prompt_draft.is_none().then(|| {
-                                            button(
-                                                SharedString::from(format!(
-                                                    "copy-view-prompt-{}",
-                                                    slot.key()
-                                                )),
-                                                "Copy prompt",
-                                                false,
-                                                cx,
-                                                {
-                                                    let prompt = prompt.clone();
-                                                    move |s, cx| {
-                                                        s.copy_view_prompt(
-                                                            scope.clone(),
-                                                            prompt.clone(),
-                                                            cx,
-                                                        )
-                                                    }
-                                                },
-                                            )
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "saved-view-prompt-{}",
-                                            slot.key()
-                                        )))
-                                        .max_h(px(100.))
-                                        .overflow_y_scroll()
-                                        .child(small(prompt.text)),
-                                ),
-                        );
-                    } else if prompts.stale.contains(&slot) {
-                        stage_view = stage_view.child(
-                            small("Saved prompt is stale because its references changed.")
-                                .flex_shrink_0(),
-                        );
-                    }
-                }
+                stage_view = stage_view.children(self.manual_prompt_panel(slot, view_prompts, cx));
                 if let Some(history) = ui
                     .mesh_history
                     .as_ref()
@@ -2115,13 +2016,157 @@ impl Studio {
         view
     }
 
+    fn manual_prompt_panel(
+        &self,
+        slot: Slot,
+        view_prompts: Option<&(ViewPromptScope, VisibleViewPrompts)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let ui = &self.production_ui;
+        let prompt_draft = ui
+            .view_prompt_draft
+            .as_ref()
+            .filter(|d| d.target.slot == slot);
+        if let Some(draft) = prompt_draft {
+            let editor = draft.editor.read(cx);
+            let scroll = editor.scroll.clone();
+            let focus = editor.focus.clone();
+            let can_save = !draft.clean(cx)
+                && !editor.is_composing()
+                && editor.text.trim().chars().count() >= 24
+                && !draft.saving;
+            let current = view_prompts.and_then(|(scope, prompts)| {
+                Some((
+                    scope.clone(),
+                    prompts.current.iter().find(|p| p.slot == slot)?.clone(),
+                ))
+            });
+            let mut controls = div().flex().gap_2().items_center();
+            if draft.saving {
+                controls = controls.child(small("Saving prompt…"));
+            } else {
+                if can_save {
+                    controls = controls.child(button(
+                        "save-view-edit",
+                        "Save prompt",
+                        true,
+                        cx,
+                        |studio, cx| studio.save_view_prompt_editor(cx),
+                    ));
+                }
+                if draft.clean(cx)
+                    && let Some((scope, prompt)) = current
+                {
+                    controls = controls.child(button(
+                        "copy-clean-view-edit",
+                        "Copy prompt",
+                        false,
+                        cx,
+                        move |studio, cx| {
+                            studio.copy_view_prompt(scope.clone(), prompt.clone(), cx)
+                        },
+                    ));
+                }
+                controls = controls.child(button(
+                    "cancel-view-edit",
+                    "Cancel",
+                    false,
+                    cx,
+                    |studio, cx| studio.cancel_view_prompt_editor(cx),
+                ));
+            }
+            return Some(
+                panel()
+                    .p_2()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(small(format!("Editing image prompt · {}", slot.key())))
+                    .child(if draft.saving {
+                        div()
+                            .id("view-prompt-saving")
+                            .child(small("Checking the current references…"))
+                    } else {
+                        div()
+                            .id("view-prompt-editor")
+                            .h(px(110.))
+                            .px_2()
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+                                window.focus(&focus);
+                            })
+                            .child(draft.editor.clone())
+                    })
+                    .child(controls)
+                    .children(draft.error.as_ref().map(|error| small(error.clone()))),
+            );
+        } else if let Some((scope, prompts)) = view_prompts {
+            if let Some(prompt) = prompts.current.iter().find(|p| p.slot == slot) {
+                let scope = scope.clone();
+                let prompt = prompt.clone();
+                return Some(
+                    panel()
+                        .p_2()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(small(format!("Saved image prompt · {}", slot.key())))
+                                .children(ui.view_prompt_draft.is_none().then(|| {
+                                    button(
+                                        SharedString::from(format!(
+                                            "copy-view-prompt-{}",
+                                            slot.key()
+                                        )),
+                                        "Copy prompt",
+                                        false,
+                                        cx,
+                                        {
+                                            let prompt = prompt.clone();
+                                            move |s, cx| {
+                                                s.copy_view_prompt(
+                                                    scope.clone(),
+                                                    prompt.clone(),
+                                                    cx,
+                                                )
+                                            }
+                                        },
+                                    )
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "saved-view-prompt-{}",
+                                    slot.key()
+                                )))
+                                .max_h(px(100.))
+                                .overflow_y_scroll()
+                                .child(small(prompt.text)),
+                        ),
+                );
+            } else if prompts.stale.contains(&slot) {
+                return Some(
+                    small("Saved prompt is stale because its references changed.").flex_shrink_0(),
+                );
+            }
+        }
+        None
+    }
+
     fn texture_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view = div().flex().flex_col().gap_2().flex_shrink_0();
         let Some(run) = ui.route.group_run() else {
             return view.child(small("Complete the component partition first."));
         };
-        let group_index = ui.group.min(run.groups.len() - 1);
+        let group_index = ui.group.min(run.groups.len().saturating_sub(1));
         let mut tabs = div().flex().flex_wrap().gap_2();
         for (i, g) in run.groups.iter().enumerate() {
             tabs = tabs.child(button(
@@ -2130,16 +2175,54 @@ impl Studio {
                 group_index == i,
                 cx,
                 move |s, cx| {
-                    if !s.import_busy {
-                        s.production_ui.group = i;
-                        s.entry = None;
-                        cx.notify();
+                    let ui = &s.production_ui;
+                    let Some(groups) = ui.route.group_run().map(|run| &run.groups) else {
+                        return;
+                    };
+                    if s.import_busy
+                        || s.chat.busy()
+                        || ui.group.min(groups.len().saturating_sub(1)) == i
+                        || !s.can_leave_prompt_editor(cx)
+                    {
+                        return;
                     }
+                    s.production_ui.group = i;
+                    s.entry = None;
+                    s.load_view_prompts(cx);
+                    cx.notify();
                 },
             ));
         }
         view=view.child(tabs).child(small("Each group gets a front/back color pair. Compare to the mesh guides, then approve and package all groups for manual Tripo upload."));
-        let g = &run.groups[group_index];
+        let Some(g) = run.groups.get(group_index) else {
+            return view;
+        };
+        let active_scope = active.then(|| self.active_view_prompt_scope()).flatten();
+        let prompts = ui
+            .view_prompts
+            .as_ref()
+            .filter(|(scope, _)| active_scope.as_ref() == Some(scope));
+        if active_scope.is_some() {
+            view = view.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(button(
+                        "refresh-texture-prompts",
+                        "Refresh saved prompts",
+                        false,
+                        cx,
+                        |s, cx| s.refresh_production(cx),
+                    ))
+                    .children(
+                        ui.view_prompt_notice
+                            .as_ref()
+                            .map(|notice| small(notice.clone())),
+                    ),
+            );
+        }
         for (label, face, guide) in [
             ("Front", production::Face::Front, &g.front),
             ("Back", production::Face::Back, &g.back),
@@ -2202,6 +2285,16 @@ impl Studio {
                         )),
                 );
             }
+            if active_scope.is_some() && ui.view_prompt_draft.is_none() {
+                row = row.child(div().flex().child(button(
+                    SharedString::from(format!("edit-texture-prompt-{}", slot.key())),
+                    "Edit prompt",
+                    false,
+                    cx,
+                    move |s, cx| s.open_view_prompt_editor(slot, cx),
+                )));
+            }
+            row = row.children(self.manual_prompt_panel(slot, prompts, cx));
             view = view.child(row);
         }
         if active {

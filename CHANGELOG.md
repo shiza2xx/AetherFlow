@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Edit, save, and copy manual texture prompts on their exact native group and view rows.
+
 - Restore exact manual texture prompt context and persistence for the active component group.
 
 - List, open or copy exact local source artwork and alternate anchors for manual color view prompts.

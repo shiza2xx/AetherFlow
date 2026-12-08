@@ -850,7 +850,12 @@ current partition manifest and group FBX checksums, the two verified mesh
 projection PNGs, original artwork, and reviewed color views for that group's
 part. Changing the partition, its geometry, or a reference cannot expose
 previous text as current. MCP returns hashes/roles, not paths or file bytes.
-No provider, UI editor or attachment handoff for texture slots is included yet.
+The native group tabs show saved prompts only for the selected group's exact
+front/back rows. **Edit prompt** starts a blank draft or edits the current
+saved text; **Copy prompt** revalidates the current files before writing the
+clipboard. Save or cancel a draft before switching groups, navigating,
+refreshing, or importing. No provider or attachment handoff for texture slots
+is included yet.
 
 | Electron tool | Rust status |
 |---|---|

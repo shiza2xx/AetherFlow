@@ -1349,6 +1349,9 @@ impl Studio {
             return;
         }
         if self.page == Page::Production && page != Page::Production {
+            if !self.can_leave_prompt_editor(cx) {
+                return;
+            }
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
             self.production_ui.clear_view_prompts();
