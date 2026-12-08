@@ -33,6 +33,7 @@ pub struct Chat {
     probe: bool,
     running: Option<Running>,
     continuation: Option<bridge::ReviewSession>,
+    verified_test: Option<bridge::VerifiedTestBinding>,
 }
 
 enum Event {
@@ -61,6 +62,7 @@ impl Chat {
             probe: false,
             running: None,
             continuation: None,
+            verified_test: None,
         }
     }
 
@@ -71,6 +73,7 @@ impl Chat {
     pub fn clear_context(&mut self) {
         self.draft.clear();
         self.continuation = None;
+        self.verified_test = None;
         self.generation = self.generation.wrapping_add(1);
         self.probe = false;
         self.history = History::default();
@@ -80,6 +83,10 @@ impl Chat {
         self.reply.clear();
         self.status = None;
     }
+    fn can_continue_test(&self) -> bool {
+        self.continuation.is_some() || self.verified_test.is_some()
+    }
+
     fn set_draft(&mut self, text: &str) {
         self.draft = bridge::clean_text(text, 8192);
     }
@@ -176,6 +183,7 @@ impl Studio {
                 return;
             }
         };
+        self.chat.verified_test = None;
         self.chat.probe = true;
         self.chat.status = Some("Checking the saved test thread without sending a note…".into());
         let backend = self.chat.backend.clone();
@@ -198,7 +206,10 @@ impl Studio {
                 }
                 s.chat.probe = false;
                 s.chat.status = Some(match result {
-                    Ok(()) => "Saved test thread verified. No turn was sent.".into(),
+                    Ok(verified) => {
+                        s.chat.verified_test = Some(verified);
+                        "Saved test thread verified. No turn was sent.".into()
+                    }
                     Err(e) => format!("Saved test thread refused: {e}"),
                 });
                 cx.notify();
@@ -258,13 +269,17 @@ impl Studio {
         }
         if continue_test {
             let valid = self.chat_scope().is_ok_and(|scope| {
-                self.chat
-                    .continuation
-                    .as_ref()
-                    .is_some_and(|session| session.matches(&self.chat.backend, &scope, &current))
+                if let Some(session) = self.chat.continuation.as_ref() {
+                    session.matches(&self.chat.backend, &scope, &current)
+                } else {
+                    self.chat.verified_test.as_ref().is_some_and(|verified| {
+                        verified.matches(&self.chat.backend, &scope, &current)
+                    })
+                }
             });
             if !valid {
                 self.chat.continuation = None;
+                self.chat.verified_test = None;
                 self.chat.status = Some(
                     "The bound test session is no longer available. No request was sent.".into(),
                 );
@@ -288,6 +303,11 @@ impl Studio {
             }
         };
         let session = self.chat.continuation.take().filter(|_| continue_test);
+        let verified = self
+            .chat
+            .verified_test
+            .take()
+            .filter(|_| continue_test && session.is_none());
         self.chat.history = started;
         self.chat.draft.clear();
         self.chat.scroll.scroll_to_bottom();
@@ -316,19 +336,34 @@ impl Studio {
         let generation = self.chat.generation;
         let worker_cancel = cancel.clone();
         let worker = cx.background_executor().spawn(async move {
-            let result = bridge::submit(
-                &backend,
-                &worker_scope,
-                &root,
-                &scene.bytes,
-                &current,
-                &note,
-                session,
-                worker_cancel.clone(),
-                |event| {
-                    let _ = send.send_blocking(Event::Stream(event));
-                },
-            )?;
+            let event = |event| {
+                let _ = send.send_blocking(Event::Stream(event));
+            };
+            let result = if let Some(verified) = verified {
+                bridge::submit_saved_test(
+                    &backend,
+                    &worker_scope,
+                    &root,
+                    &scene.bytes,
+                    &current,
+                    &note,
+                    verified,
+                    worker_cancel.clone(),
+                    event,
+                )
+            } else {
+                bridge::submit(
+                    &backend,
+                    &worker_scope,
+                    &root,
+                    &scene.bytes,
+                    &current,
+                    &note,
+                    session,
+                    worker_cancel.clone(),
+                    event,
+                )
+            }?;
             let job = match result {
                 bridge::SubmitResult::Candidate(job) => job,
                 bridge::SubmitResult::ContinuedAvailable(mut session) => {
@@ -486,8 +521,13 @@ impl Studio {
                                 s.chat.set_draft(&t);
                             }
                         } else if k.key == "enter" && !k.modifiers.shift {
-                            if s.chat.continuation.is_some() {
+                            if s.chat.can_continue_test() {
                                 s.chat.status = Some("Choose Continue test or New.".into());
+                            } else if s.workspace.as_ref().is_some_and(|root| {
+                                bridge::has_saved_test_binding(&s.chat.backend, root)
+                            }) {
+                                s.chat.status =
+                                    Some("Check saved test thread or choose Run test.".into());
                             } else {
                                 s.start_codex(false, cx);
                             }
@@ -530,7 +570,7 @@ impl Studio {
                     } else {
                         button(
                             "start-codex",
-                            if self.chat.continuation.is_some() {
+                            if self.chat.can_continue_test() {
                                 "New"
                             } else if self.chat.backend.offline() {
                                 "Run test"
@@ -546,7 +586,7 @@ impl Studio {
                     .children(
                         (!self.chat.busy()
                             && self.slot == Some(Slot::Current)
-                            && self.chat.continuation.is_some())
+                            && self.chat.can_continue_test())
                         .then(|| {
                             button(
                                 "continue-codex-test",

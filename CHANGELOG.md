@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Added explicit follow-up to a verified offline Codex Review thread after restarting the desktop.
+
 - Preserved a scoped offline Codex Review binding for explicit no-turn verification after restart.
 
 - Added explicit same-thread Codex Review continuation in the offline test harness.

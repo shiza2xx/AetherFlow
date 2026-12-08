@@ -779,8 +779,11 @@ uses a fresh isolated fixture process to check the stored account/profile
 (there are no credentials), thread ID, canonical job directory, Current
 digest and immutable model copy. It exercises `thread/read` and
 `thread/resume` without `turn/start` or model output. Reopening does not
-send a note or start a process. Same-process **Continue test** is unchanged;
-sending a follow-up after restart and signed-in continuation are not yet
+send a note or start a process. After a successful check, **Continue test**
+explicitly sends a new note to the verified offline thread. It reopens and
+rechecks the same binding and revision, never falls back to a fresh thread,
+and allocates a fresh test turn ID. Only a returned, exact fixture may become
+a Candidate; accepting it remains separate. Signed-in continuation is not
 enabled.
 
 ## MCP inventory

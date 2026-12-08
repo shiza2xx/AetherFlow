@@ -44,7 +44,7 @@ pub(super) fn valid_thread(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-pub(super) fn profile(fixture: &Path) -> Result<String, String> {
+pub(super) fn fixture_digest(fixture: &Path) -> Result<(PathBuf, String), String> {
     let canonical = fixture.canonicalize().map_err(|e| e.to_string())?;
     // Tests have their own transport identity: canonical fixture plus exact bytes.
     // No OS account, auth settings, tokens or real Codex profile is consulted.
@@ -56,6 +56,11 @@ pub(super) fn profile(fixture: &Path) -> Result<String, String> {
         return Err("Offline GLB fixture exceeds its byte budget.".into());
     }
     let (_, digest) = projects::stream(file, std::io::sink(), len)?;
+    Ok((canonical, digest))
+}
+
+pub(super) fn profile(fixture: &Path) -> Result<String, String> {
+    let (canonical, digest) = fixture_digest(fixture)?;
     let mut hash = Sha256::new();
     hash.update(b"AetherFlow offline test profile v1\0");
     hash.update(canonical.as_os_str().as_encoded_bytes());
@@ -64,7 +69,7 @@ pub(super) fn profile(fixture: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn directory_identity(path: &Path) -> Result<String, String> {
+pub(super) fn directory_identity(path: &Path) -> Result<String, String> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if m.file_type().is_symlink() || !m.is_dir() {
         return Err("Saved test job is not a regular directory.".into());
@@ -187,6 +192,10 @@ impl Binding {
         &self.profile
     }
 
+    pub(super) fn matches_review(&self, scope: &Scope, revision: &Revision) -> bool {
+        self.scope == scope.binding_key() && self.revision == revision.id()
+    }
+
     pub(super) fn verify(
         &self,
         scope: &Scope,
@@ -195,10 +204,7 @@ impl Binding {
         profile: &str,
     ) -> Result<PathBuf, String> {
         scope.verify_current(root, revision)?;
-        if self.scope != scope.binding_key()
-            || self.revision != revision.id()
-            || self.profile != profile
-        {
+        if !self.matches_review(scope, revision) || self.profile != profile {
             return Err(
                 "The saved test binding belongs to another review, revision or test profile."
                     .into(),
