@@ -849,6 +849,8 @@ impl Route {
             self.verify_manual_rig_continue(dir)?;
         } else if phase == 12 {
             self.verify_returned(dir)?;
+        } else if phase == 13 {
+            self.verify_texture(dir)?;
         }
         let mut next = self.clone();
         if phase == 0 {

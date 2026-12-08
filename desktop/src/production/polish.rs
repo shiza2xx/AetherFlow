@@ -3,6 +3,9 @@ use super::{groups::*, *};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod workbench;
+use workbench::Corrections;
+
 const TEXTURE: &str = include_str!("stage14_texture.py");
 const RIG_AUDIT: &str = include_str!("stage13_verify.py");
 const SURFACE: &str = include_str!(
@@ -23,6 +26,8 @@ pub(super) struct PolishState {
     scan: Option<TextureScan>,
     versions: Vec<TextureCandidate>,
     current: Option<usize>,
+    #[serde(default, skip_serializing_if = "Corrections::empty")]
+    corrections: Corrections,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,20 +222,22 @@ impl Route {
     pub fn texture_model(&self) -> Option<&Artifact> {
         self.texture_candidate()
             .map(|c| &c.model)
-            .or_else(|| self.returned_rig().map(|r| &r.model))
+            .or_else(|| self.texture_base().map(|(a, _)| a))
     }
     pub fn texture_preview(&self) -> Option<&Artifact> {
         self.texture_candidate()
             .map(|c| &c.preview)
-            .or_else(|| self.returned_rig().map(|r| &r.preview))
+            .or_else(|| self.texture_base().map(|(_, a)| a))
     }
     pub(super) fn polish_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.polish
             .versions
             .iter()
             .flat_map(TextureCandidate::artifacts)
+            .chain(self.polish.corrections.artifacts())
     }
     pub(super) fn reopen_polish(&mut self, phase: usize) {
+        self.polish.corrections.reopen(phase);
         if phase <= 13 {
             self.polish.current = None;
             self.polish.scan = None;
@@ -238,6 +245,7 @@ impl Route {
     }
     pub(super) fn validate_polish(&self) -> R<()> {
         let p = &self.polish;
+        p.corrections.verify_state(self)?;
         if p.versions.len() > MAX_CANDIDATES
             || p.current.is_some() && self.texture_candidate().is_none()
             || self.completed < 13 && (p.scan.is_some() || p.current.is_some())
@@ -266,8 +274,8 @@ impl Route {
             lineage.insert((r.origin.as_str(), r.model.sha256.as_str()));
         }
         if let Some(r) = self.texture_candidate() {
-            if self.returned_rig().is_none_or(|a| {
-                a.model.sha256 != r.origin || a.preview.triangles != r.preview.triangles
+            if self.texture_base().is_none_or(|(model, preview)| {
+                model.sha256 != r.origin || preview.triangles != r.preview.triangles
             }) {
                 return Err("Texture candidate is not based on the current approved rig.".into());
             }
@@ -295,6 +303,7 @@ impl Route {
             return Err("Open the Texture repair stage first.".into());
         }
         self.verify_returned(dir)?;
+        self.verify_character_correction(dir)?;
         let source = self.texture_model().ok_or("Missing approved rig.")?;
         let temp = tempfile::Builder::new()
             .prefix("aetherflow-texture-scan-")
@@ -313,6 +322,7 @@ impl Route {
         let targets: Vec<TextureTarget> =
             serde_json::from_value(response["targets"].clone()).map_err(err)?;
         let _lock = self.guard(dir)?;
+        self.verify_character_correction(dir)?;
         check_artifact(dir, source)?;
         let mut next = self.clone();
         next.polish.scan = Some(TextureScan {
@@ -330,14 +340,16 @@ impl Route {
             return Err("Texture revision history is full.".into());
         }
         self.verify_returned(dir)?;
+        self.verify_character_correction(dir)?;
         let root = self.returned_rig().ok_or("Missing approved rig.")?;
+        let (base, base_preview) = self.texture_base().ok_or("Missing texture audit source.")?;
         let (source, before) = if select.is_some() {
             (
                 self.texture_model().unwrap(),
                 self.texture_preview().unwrap(),
             )
         } else {
-            (&root.model, &root.preview)
+            (base, base_preview)
         };
         let temp = tempfile::Builder::new()
             .prefix("aetherflow-texture-audit-")
@@ -387,48 +399,19 @@ impl Route {
         if audit["outputHash"] != req["outputHash"]
             || audit["selected"] != req["target"]
             || audit["mapSha256"] != req["pngHash"]
-            || audit["triangles"] != root.triangles
-            || audit["bones"] != root.bones
+            || !texture_audit_ok(&audit, root.triangles, root.bones)
             || audit["choice"]
                 != (if selected.is_some() {
                     "replaced"
                 } else {
                     "keep"
                 })
-            || ![
-                "geometryUvAndRigPreserved",
-                "otherMaterialGraphsPreserved",
-                "packedPbrVerified",
-                "reopened",
-                "previewIsRestPose",
-            ]
-            .iter()
-            .all(|k| audit[*k] == true)
-            || audit["deformationQualityVerified"] != false
         {
             return Err("Independent texture, geometry, UV and skin verification did not match the requested repair.".into());
         }
-        let scene = glb::load_stream(preview_path.clone(), marked(&preview_path)?, None)?;
-        if scene.triangles != root.triangles
-            || scene.bones != root.bones
-            || audit["previewHash"] != digest(&scene.bytes)
-            || !scene.parts.iter().any(|p| {
-                scene
-                    .materials
-                    .get(p.mat)
-                    .is_some_and(|m| m.albedo.is_some())
-            })
-        {
-            return Err("The texture preview lost geometry, skin joints or embedded maps.".into());
-        }
-        let preview = Artifact {
-            sha256: text(&audit, "previewHash")?.to_owned(),
-            original: "texture-preview.glb".into(),
-            extension: "glb".into(),
-            bytes: scene.bytes.len() as u64,
-            triangles: Some(scene.triangles),
-        };
+        let (preview, scene) = checked_preview(preview_path, &audit, root.triangles, root.bones)?;
         let _lock = self.guard(dir)?;
+        self.verify_character_correction(dir)?;
         for a in [source, before, &root.proof] {
             check_artifact(dir, a)?;
         }
@@ -448,6 +431,9 @@ impl Route {
         let mut proof = audit;
         proof["inputRigSha256"] = json!(root.model.sha256);
         proof["inputRigAuditSha256"] = json!(root.proof.sha256);
+        if let Some(c) = self.accepted_character_correction() {
+            proof["acceptedWorkbenchSha256"] = json!(c.model.sha256);
+        }
         proof["beforePreviewSha256"] = json!(before.sha256);
         let report = store_json(dir, "texture-repair-audit.json", &proof)?;
         let mut next = self.clone();
@@ -460,7 +446,7 @@ impl Route {
             report,
             target,
             png,
-            origin: root.model.sha256.clone(),
+            origin: base.sha256.clone(),
             parent: source.sha256.clone(),
         });
         next.save(dir)?;
@@ -468,6 +454,12 @@ impl Route {
     }
     pub(super) fn verify_texture(&self, dir: &Path) -> R<()> {
         self.verify_returned(dir)?;
+        self.verify_character_correction(dir)?;
+        if self.pending_character_correction().is_some() {
+            return Err(
+                "Review the pending character Workbench correction before continuing.".into(),
+            );
+        }
         let c = self
             .texture_candidate()
             .ok_or("Replace a texture or audit the approved rig before finishing this stage.")?;
@@ -508,4 +500,48 @@ impl Route {
         sync_dir(&target);
         Ok(p)
     }
+}
+
+fn texture_audit_ok(audit: &Value, triangles: usize, bones: usize) -> bool {
+    audit["triangles"] == triangles
+        && audit["bones"] == bones
+        && [
+            "geometryUvAndRigPreserved",
+            "otherMaterialGraphsPreserved",
+            "packedPbrVerified",
+            "reopened",
+            "previewIsRestPose",
+        ]
+        .iter()
+        .all(|k| audit[*k] == true)
+        && audit["deformationQualityVerified"] == false
+}
+
+fn checked_preview(
+    path: PathBuf,
+    audit: &Value,
+    triangles: usize,
+    bones: usize,
+) -> R<(Artifact, glb::Scene)> {
+    let scene = glb::load_stream(path.clone(), marked(&path)?, None)?;
+    if scene.triangles != triangles
+        || scene.bones != bones
+        || audit["previewHash"] != digest(&scene.bytes)
+        || !scene.parts.iter().any(|p| {
+            scene
+                .materials
+                .get(p.mat)
+                .is_some_and(|m| m.albedo.is_some())
+        })
+    {
+        return Err("The texture preview lost geometry, skin joints or embedded maps.".into());
+    }
+    let preview = Artifact {
+        sha256: text(audit, "previewHash")?.to_owned(),
+        original: "texture-preview.glb".into(),
+        extension: "glb".into(),
+        bytes: scene.bytes.len() as u64,
+        triangles: Some(scene.triangles),
+    };
+    Ok((preview, scene))
 }

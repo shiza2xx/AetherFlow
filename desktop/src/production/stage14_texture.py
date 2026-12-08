@@ -124,11 +124,30 @@ def run(cfg):
         if sha(source) != cfg["inputHash"]:
             raise ValueError("Texture source changed while saving.")
         return {"sourceHash": cfg["inputHash"], "outputHash": sha(output), "target": target}
-    if cfg["mode"] != "audit":
+    if cfg["mode"] not in ("audit", "workbench-audit"):
         raise ValueError("Unsupported texture operation.")
     original = preserved_state(objects, meshes, skin)
     repaired = cfg.get("target") is not None
-    if repaired:
+    workbench = cfg["mode"] == "workbench-audit"
+    changes = []
+    if workbench:
+        if output == source or sha(output) != cfg["outputHash"] or cfg["outputHash"] == cfg["inputHash"]:
+            raise ValueError("Workbench correction must be a different, exact Blender file.")
+        objects, meshes, materials, after, out_skin = read_checked(output)
+        if preserved_state(objects, meshes, out_skin) != original:
+            raise ValueError("Workbench correction changed geometry, UVs, rig, weights, transforms or animations.")
+        after_slots = { (a["material"], a["channel"]): a for a in texture_slots(materials.values()) }
+        for a in slots:
+            b = after_slots.get((a["material"], a["channel"]))
+            if b is None or identities(a) != identities(b) or a == b:
+                continue
+            material, index = a["material"], a["index"]
+            before[material]["nodes"][index]["image"] = None
+            after[material]["nodes"][index]["image"] = None
+            changes.append({"before": a, "after": b})
+        if not changes or before != after:
+            raise ValueError("Only packed Base Color and tangent Normal maps in their original sockets may change.")
+    elif repaired:
         selected = find_target(slots, cfg["target"])
         if selected != cfg["target"] or output == source or sha(output) != cfg["outputHash"]:
             raise ValueError("The repair audit received a stale map or changed Blender candidate.")
@@ -165,7 +184,7 @@ def run(cfg):
     if "FINISHED" not in result or not preview.is_file() or sha(source) != cfg["inputHash"] or sha(output) != cfg["outputHash"]:
         raise ValueError("Texture audit input or preview did not verify.")
     return {"sourceHash": cfg["inputHash"], "outputHash": cfg["outputHash"], "previewHash": sha(preview),
-            "choice": "replaced" if repaired else "keep", "selected": cfg.get("target"),
+            "choice": "workbench" if workbench else ("replaced" if repaired else "keep"), "changedMaps": changes, "selected": cfg.get("target"),
             "mapSha256": cfg.get("pngHash"), "triangles": skin["triangles"], "bones": skin["bones"],
             "geometryUvAndRigPreserved": True, "otherMaterialGraphsPreserved": True,
             "packedPbrVerified": True, "reopened": True, "previewIsRestPose": True,

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Preserve an explicitly accepted character Workbench texture correction through Keep current textures and weight cleanup. This portion covers packed Base Color and tangent Normal maps on the returned rig.
+
 - Save restored rig materials before running the separate independent audit; neither action replaces the manual approval.
 
 - Store a returned binary FBX without launching Blender; restoration and rig verification run separately on the exact saved return.

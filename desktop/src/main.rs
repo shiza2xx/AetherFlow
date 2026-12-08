@@ -162,6 +162,8 @@ enum PathAction {
     ProductionRigEvidence,
     ProductionTexture(usize),
     ProductionTextureEvidence,
+    CharacterWorkbenchCopy,
+    CharacterWorkbenchSubmit,
     ProductionWeightsEvidence,
     ProductionFinalExport,
     ProductionFinalFbx,
@@ -941,6 +943,8 @@ impl Studio {
             PathAction::ProductionRigEvidence => "Choose rig evidence destination folder",
             PathAction::ProductionTexture(_) => "Replace the selected texture with a PNG",
             PathAction::ProductionTextureEvidence => "Choose texture evidence destination folder",
+            PathAction::CharacterWorkbenchCopy => "Choose where to save the editable BLEND copy",
+            PathAction::CharacterWorkbenchSubmit => "Choose the saved Character-Workbench folder",
             PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::ProductionFinalExport => "Choose final package destination folder",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
@@ -1014,7 +1018,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::CharacterWorkbenchCopy | PathAction::CharacterWorkbenchSubmit | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1297,6 +1301,10 @@ impl Studio {
                 self.production_texture_path(Some(index), path, cx)
             }
             PathAction::ProductionTextureEvidence => self.production_texture_path(None, path, cx),
+            PathAction::CharacterWorkbenchCopy => self.character_correction_folder(false, path, cx),
+            PathAction::CharacterWorkbenchSubmit => {
+                self.character_correction_folder(true, path, cx)
+            }
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),

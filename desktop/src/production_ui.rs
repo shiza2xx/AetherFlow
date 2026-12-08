@@ -30,6 +30,7 @@ pub struct ProductionUi {
     return_history_preview: Option<ReturnHistory>,
     rig_view: bool,
     texture_view: Option<bool>,
+    correction_view: Option<String>,
     weights_view: bool,
     final_view: bool,
     pub card_final: Option<PathBuf>,
@@ -155,6 +156,10 @@ enum Job {
     ReceiveRig(PathBuf),
     RestoreRigReturn(String),
     AuditRigReturn(String),
+    CopyCharacterCorrection(PathBuf),
+    SubmitCharacterCorrection(PathBuf),
+    PreviewCharacterCorrection(String),
+    ReviewCharacterCorrection(String, bool),
     ScanTextures,
     RepairTexture(Option<(usize, PathBuf)>),
     PreviewTexture(bool),
@@ -189,6 +194,7 @@ enum Output {
     ),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
+    CharacterCorrectionPreview(String, Box<glb::Scene>),
     WeightsPreview(Box<glb::Scene>),
     FinalPreview(Box<glb::Scene>),
 }
@@ -251,6 +257,7 @@ impl Studio {
             self.production_ui.return_history_preview = None;
             self.production_ui.rig_view = false;
             self.production_ui.texture_view = None;
+            self.production_ui.correction_view = None;
             self.production_ui.weights_view = false;
             self.production_ui.final_view = false;
             self.production_ui.confirm = false;
@@ -920,6 +927,18 @@ impl Studio {
                 }
                 Job::ExportRigEvidence(path) => initial.export_rig_evidence(&root,&path).map(|p|
                     Output::State(initial,format!("Restored rig and audit saved: {}",p.display()))),
+                Job::CopyCharacterCorrection(path) => initial.prepare_character_correction(&root, &path)
+                    .map(|folder| Output::State(initial, format!("Editable working.blend saved in {}. Submit this folder after editing.", folder.display()))),
+                Job::SubmitCharacterCorrection(path) => initial.submit_character_correction(&root, &path)
+                    .map(|state| Output::State(state, "Workbench texture correction audited. Preview and accept it separately.".into())),
+                Job::PreviewCharacterCorrection(hash) => initial.preview_character_correction(&root, &hash)
+                    .map(|scene| Output::CharacterCorrectionPreview(hash, Box::new(scene))),
+                Job::ReviewCharacterCorrection(hash, accept) => initial.review_character_correction(&root, &hash, accept)
+                    .map(|state| Output::State(state, if accept {
+                        "Workbench correction accepted. The texture decision still needs its own audit.".into()
+                    } else {
+                        "Correction returned for changes. Current model unchanged.".into()
+                    })),
                 Job::ScanTextures => initial.scan_textures(&root).map(|state|{
                     let n=state.texture_targets().map_or(0,|t|t.len());
                     Output::State(state,format!("{n} supported packed texture slots found."))
@@ -927,12 +946,12 @@ impl Studio {
                 Job::RepairTexture(selection) => initial.repair_texture(&root,selection.as_ref().map(|(i,p)|(*i,p.as_path())))
                     .map(|state|Output::State(state,if selection.is_some() {
                         "PNG packed and audited. Review the candidate before approving.".into()
-                    } else {"Original maps passed the independent audit. Review before keeping them.".into()})),
+                    } else {"Current maps passed the independent audit. Review before keeping them.".into()})),
                 Job::PreviewTexture(after) => {
                     let file=match initial.texture_candidate() {
                         Some(c) if after=>&c.preview,
                         Some(c)=>&c.before_preview,
-                        None if !after=>&initial.returned_rig().ok_or("Missing approved rig.")?.preview,
+                        None if !after=>initial.texture_preview().ok_or("Missing approved rig.")?,
                         None=>return Err("No audited texture candidate.".into()),
                     };
                     let scene=glb::load_reusing(&file.path(&root),None)?;
@@ -1092,6 +1111,7 @@ impl Studio {
                             s.production_ui.assembly_review = None;
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
+                            s.production_ui.correction_view = None;
                             s.production_ui.weights_view = false;
                             s.production_ui.final_view = false;
                             if let Some(surface) = s.production_ui.preview.take() {
@@ -1201,7 +1221,17 @@ impl Studio {
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
+                    Ok(Output::CharacterCorrectionPreview(hash, scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.preview = Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                        s.production_ui.texture_view = None;
+                        s.production_ui.correction_view = Some(hash);
+                    }
                     Ok(Output::TexturePreview(after, scene)) => {
+                        s.production_ui.correction_view = None;
                         let view = s
                             .production_ui
                             .preview
@@ -1419,6 +1449,21 @@ impl Studio {
         .detach();
     }
 
+    pub fn character_correction_folder(
+        &mut self,
+        submit: bool,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.production_job(
+            if submit {
+                Job::SubmitCharacterCorrection(path)
+            } else {
+                Job::CopyCharacterCorrection(path)
+            },
+            cx,
+        );
+    }
     pub fn production_texture_path(
         &mut self,
         slot: Option<usize>,
@@ -1514,6 +1559,7 @@ impl Studio {
         self.production_ui.assembly_review = None;
         self.production_ui.rig_view = false;
         self.production_ui.texture_view = None;
+        self.production_ui.correction_view = None;
         self.production_ui.weights_view = false;
         self.production_ui.final_view = false;
         self.production_ui.zip = None;
@@ -3737,7 +3783,7 @@ impl Studio {
     fn texture_repair_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
-            .child(small("Replace an existing packed Base Color or tangent Normal map with a same-size PNG, or audit the approved rig without repairs. Each candidate is a new revision."));
+            .child(small("Replace an existing packed Base Color or tangent Normal map with a same-size PNG, or audit the current model without additional repairs. Each candidate is a new revision."));
         let mut actions = div().flex().flex_wrap().gap_2().child(button(
             "texture-show-before",
             "Before",
@@ -3749,7 +3795,7 @@ impl Studio {
             view = view.child(small(if c.target.is_some() {
                 "Texture replacement verified in a reopened BLEND."
             } else {
-                "Original maps audited independently. No repair applied."
+                "Current maps audited independently. No additional repair applied."
             }));
             if let Some(t) = &c.target {
                 view = view.child(small(format!(
@@ -3784,14 +3830,89 @@ impl Studio {
                 ))
                 .child(button(
                     "texture-keep",
-                    "Audit original without repair",
+                    "Keep current textures · audit",
                     false,
                     cx,
                     |s, cx| s.production_job(Job::RepairTexture(None), cx),
                 ));
         }
+        if let Some(accepted) = ui.route.accepted_character_correction() {
+            view = view.child(small(format!(
+                "Accepted Workbench texture correction · {}",
+                &accepted.model.sha256[..12]
+            )));
+        }
+        if active {
+            let mut controls = div().flex().flex_wrap().gap_2();
+            if let Some(candidate) = ui.route.pending_character_correction() {
+                let hash = candidate.model.sha256.clone();
+                let previewed = ui.correction_view.as_deref() == Some(hash.as_str());
+                let peek = hash.clone();
+                controls = controls.child(button(
+                    "preview-wb-textures",
+                    "Preview correction",
+                    previewed,
+                    cx,
+                    move |s, cx| {
+                        s.production_job(Job::PreviewCharacterCorrection(peek.clone()), cx)
+                    },
+                ));
+                if previewed {
+                    let keep = hash.clone();
+                    controls = controls.child(button(
+                        "accept-wb-textures",
+                        "Accept Workbench correction",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if s.production_ui.correction_view.as_ref() == Some(&keep) {
+                                s.production_job(
+                                    Job::ReviewCharacterCorrection(keep.clone(), true),
+                                    cx,
+                                );
+                            }
+                        },
+                    ));
+                }
+                controls = controls.child(button(
+                    "reject-wb-textures",
+                    "Return correction for changes",
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.production_job(Job::ReviewCharacterCorrection(hash.clone(), false), cx)
+                    },
+                ));
+            } else {
+                controls = controls
+                    .child(button(
+                        "copy-wb-textures",
+                        "Save Workbench copy",
+                        false,
+                        cx,
+                        |s, cx| s.show_path(PathAction::CharacterWorkbenchCopy, cx),
+                    ))
+                    .child(button(
+                        "submit-wb-textures",
+                        "Submit edited copy",
+                        false,
+                        cx,
+                        |s, cx| s.show_path(PathAction::CharacterWorkbenchSubmit, cx),
+                    ));
+            }
+            view = view.child(
+                panel()
+                    .p_2()
+                    .flex_col()
+                    .gap_2()
+                    .child(small(
+                        "Character Workbench · packed Base Color and Normal maps",
+                    ))
+                    .child(controls),
+            );
+        }
         view = view.child(actions);
-        if ui.texture_view.is_some()
+        if (ui.texture_view.is_some() || ui.correction_view.is_some())
             && let Some(surface) = &ui.preview
         {
             let mut cameras = div().flex().flex_wrap().gap_2();
