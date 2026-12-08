@@ -834,8 +834,11 @@ Stale prompts cannot be copied. **Edit prompt** works on eligible slots even
 before any MCP prompt exists. It checks the current reference lineage again on
 save and keeps the last three text edits per lineage. Unsaved text is not
 copied by the row's **Copy prompt** action. MCP batches still cannot overwrite
-saved text. The manual reference-folder handoff and texture prompts are not
-included in this step.
+saved text. On an eligible exact depth row, **Open reference folder** and the
+two **Copy … file path** actions make a verified local copy of the current
+matching color image and the bundled depth style. The project-local pair
+is published together, never overwritten, and does not start a provider.
+Color reference-folder handoff and texture prompts are not included in this step.
 
 | Electron tool | Rust status |
 |---|---|

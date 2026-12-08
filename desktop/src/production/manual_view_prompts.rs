@@ -331,11 +331,15 @@ fn depth_style(bytes: &[u8]) -> R<PromptReference> {
     })
 }
 
-fn depth_pair(scope: &Scope, route: &Route, slot: Slot) -> R<Option<PromptReference>> {
+fn paired_color(slot: Slot) -> R<Slot> {
     let Slot::View(part, face, true) = slot else {
         return Err("Choose an exact native depth view slot.".into());
     };
-    let paired = Slot::View(part, face, false);
+    Ok(Slot::View(part, face, false))
+}
+
+fn depth_pair(scope: &Scope, route: &Route, slot: Slot) -> R<Option<PromptReference>> {
+    let paired = paired_color(slot)?;
     let Some(a) = route.get(paired) else {
         return Ok(None);
     };
@@ -404,6 +408,115 @@ pub(crate) struct ViewPromptEdit {
     pub original: Option<String>,
     scope: ViewPromptScope,
     lineage: String,
+}
+
+/// Local file attachment handoff; paths never cross the MCP interface.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DepthReferenceFiles {
+    pub directory: PathBuf,
+    pub color: PathBuf,
+    pub style: PathBuf,
+}
+
+fn reference_bytes(root: &Path, path: &Path, expected: &PromptReference) -> R<Vec<u8>> {
+    let member = path
+        .strip_prefix(root)
+        .map_err(|_| "Invalid reference scope.")?;
+    let file = projects::open_regular_member(root, member)?;
+    let stamp = file.metadata().map_err(err)?;
+    if stamp.len() != expected.bytes || expected.bytes > MAX_IMAGE {
+        return Err("The reference file changed size.".into());
+    }
+    let mut bytes = Vec::with_capacity(expected.bytes as usize);
+    file.take(expected.bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    let after = projects::open_regular_member(root, member)?
+        .metadata()
+        .map_err(err)?;
+    if bytes.len() != expected.bytes as usize
+        || digest(&bytes) != expected.sha256
+        || !same_object(&stamp, &after)
+    {
+        return Err("The reference file changed during verification.".into());
+    }
+    Ok(bytes)
+}
+
+fn checked_attachment_folder(root: &Path, directory: &Path, create: bool) -> R<()> {
+    let rel = directory
+        .strip_prefix(root)
+        .map_err(|_| "Invalid reference folder.")?;
+    let entry = projects::checked(root, rel)?;
+    if entry.is_none() && create {
+        match fs::create_dir(directory) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    if !projects::checked(root, rel)?.is_some_and(|m| m.is_dir())
+        || directory.canonicalize().map_err(err)? != directory
+    {
+        return Err("The local reference folder is not a safe project directory.".into());
+    }
+    Ok(())
+}
+
+/// Atomically expose the complete pair, never replace an existing destination.
+#[cfg(target_os = "linux")]
+fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(from.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let a = std::ffi::CString::new(
+        from.file_name()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .as_bytes(),
+    )?;
+    let b = std::ffi::CString::new(
+        to.file_name()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .as_bytes(),
+    )?;
+    if from.parent() != to.parent() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if unsafe {
+        libc::renameat2(
+            parent.as_raw_fd(),
+            a.as_ptr(),
+            parent.as_raw_fd(),
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+    // The Windows directory rename fails if the destination directory exists.
+    fs::rename(from, to)
 }
 
 /// Immutable scope captured by the desktop when it opens or refreshes Views.
@@ -502,6 +615,98 @@ impl ViewPromptScope {
             return Err("The production revision changed during prompt verification.".into());
         }
         Ok(visible)
+    }
+
+    pub(crate) fn prepare_depth_reference_files(
+        &self,
+        slot: Slot,
+    ) -> R<(DepthReferenceFiles, (File, File))> {
+        let paired_slot = paired_color(slot)?;
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let guards = scope.lock_for_commit(&route)?;
+        active_views(&route)?;
+        if !route.stage_slots(1).contains(&slot) {
+            return Err("This depth slot is not active.".into());
+        }
+        let pair = depth_pair(&scope, &route, slot)?
+            .ok_or("Import the matching color view before preparing its depth references.")?;
+        let style = depth_style(DEPTH_STYLE)?;
+        let (_, lineage) =
+            depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)?;
+        let asset = route
+            .get(paired_slot)
+            .ok_or("The matching color view is missing.")?;
+        let source = asset.path(&scope.folder);
+        let bytes = reference_bytes(scope.root, &source, &pair)?;
+        let parent = scope.folder.join("manual-references");
+        checked_attachment_folder(scope.root, &scope.folder, false)?;
+        checked_attachment_folder(scope.root, &parent, true)?;
+        let directory = parent.join(format!("{}-{lineage}", slot.key()));
+        let color_name = format!(
+            "{}-{}.{}",
+            paired_slot.key(),
+            &pair.sha256[..16],
+            asset.extension
+        );
+        let style_name = format!("depth-style-example-{}.png", &style.sha256[..16]);
+        let output = DepthReferenceFiles {
+            color: directory.join(&color_name),
+            style: directory.join(&style_name),
+            directory,
+        };
+        let verify = |paths: &DepthReferenceFiles| -> R<()> {
+            checked_attachment_folder(scope.root, &paths.directory, false)?;
+            if paths.directory.read_dir().map_err(err)?.count() != 2 {
+                return Err(
+                    "The exact reference folder was changed; no files were replaced.".into(),
+                );
+            }
+            reference_bytes(scope.root, &paths.color, &pair)?;
+            reference_bytes(scope.root, &paths.style, &style)?;
+            Ok(())
+        };
+        let current = || -> R<()> {
+            if scope.load()? != route || depth_pair(&scope, &route, slot)?.as_ref() != Some(&pair) {
+                return Err("The paired color view or production revision changed.".into());
+            }
+            Ok(())
+        };
+        let rel = output.directory.strip_prefix(scope.root).map_err(err)?;
+        if projects::checked(scope.root, rel)?.is_some() {
+            verify(&output)?;
+            current()?;
+            return Ok((output, guards));
+        }
+        let temp = tempfile::Builder::new()
+            .prefix(".preparing-depth-")
+            .tempdir_in(&parent)
+            .map_err(err)?;
+        let staged = DepthReferenceFiles {
+            directory: temp.path().to_owned(),
+            color: temp.path().join(color_name),
+            style: temp.path().join(style_name),
+        };
+        for (path, data) in [
+            (&staged.color, bytes.as_slice()),
+            (&staged.style, DEPTH_STYLE),
+        ] {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .map_err(err)?;
+            file.write_all(data)
+                .and_then(|_| file.sync_all())
+                .map_err(err)?;
+        }
+        verify(&staged)?;
+        sync_dir(&staged.directory);
+        current()?;
+        checked_attachment_folder(scope.root, &parent, false)?;
+        publish_reference_folder(&staged.directory, &output.directory).map_err(err)?;
+        sync_dir(&parent);
+        Ok((output, guards))
     }
 
     fn checked_identity(&self, scope: &Scope, route: &Route, slot: Slot) -> R<(String, String)> {
@@ -868,6 +1073,87 @@ mod tests {
             source: vec![hash],
         };
         (temp, context, dir, reference, bytes)
+    }
+
+    #[test]
+    fn depth_attachment_pair_is_exact_reusable_and_never_clobbers() {
+        let (_temp, mut view, dir, original_source, original) = fixture();
+        let front = view_slot("reference-head-front").unwrap();
+        let exact = view_slot("depth-head-front").unwrap();
+        let missing = view_slot("depth-head-back").unwrap();
+        let parent = dir.join("manual-references");
+        assert!(view.prepare_depth_reference_files(exact).is_err());
+        assert!(view.prepare_depth_reference_files(front).is_err());
+        assert!(!parent.exists());
+
+        let input = dir.join("input.png");
+        image::RgbImage::from_pixel(24, 24, image::Rgb([33, 72, 110]))
+            .save(&input)
+            .unwrap();
+        let route = Route::open(&dir)
+            .unwrap()
+            .ingest(&dir, front, &input)
+            .unwrap();
+        view.revision = route.revision;
+        let route_file = dir.join(INDEX);
+        let before = fs::read(&route_file).unwrap();
+        let source = route.get(front).unwrap().path(&dir);
+        let source_bytes = fs::read(&source).unwrap();
+        assert!(view.prepare_depth_reference_files(missing).is_err());
+        assert!(!parent.exists());
+        let pack = view.prepare_depth_reference_files(exact).unwrap().0;
+        assert_eq!(fs::read(&pack.color).unwrap(), source_bytes);
+        assert_eq!(fs::read(&pack.style).unwrap(), DEPTH_STYLE);
+        assert_eq!(pack.directory.parent(), Some(parent.as_path()));
+        assert_eq!(view.prepare_depth_reference_files(exact).unwrap().0, pack);
+        assert_eq!(parent.read_dir().unwrap().count(), 1);
+        assert_eq!(fs::read(&route_file).unwrap(), before);
+
+        // A corrupt pair never materializes a new reference directory or hands out old files.
+        let mut corrupt = source_bytes.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        fs::write(&source, corrupt).unwrap();
+        assert!(view.prepare_depth_reference_files(exact).is_err());
+        assert_eq!(parent.read_dir().unwrap().count(), 1);
+        fs::write(&source, &source_bytes).unwrap();
+        fs::write(&pack.style, "Do not replace this file").unwrap();
+        assert!(view.prepare_depth_reference_files(exact).is_err());
+        assert_eq!(
+            fs::read_to_string(&pack.style).unwrap(),
+            "Do not replace this file"
+        );
+        assert_eq!(fs::read(&pack.color).unwrap(), source_bytes);
+
+        let replacement = dir.join("replacement.png");
+        image::RgbImage::from_pixel(24, 24, image::Rgb([60, 14, 28]))
+            .save(&replacement)
+            .unwrap();
+        let next = route.ingest(&dir, front, &replacement).unwrap();
+        assert!(view.prepare_depth_reference_files(exact).is_err());
+        view.revision = next.revision;
+        #[cfg(unix)]
+        {
+            let relocated = dir.join("relocated");
+            let elsewhere = view.root.join("outside-card");
+            fs::create_dir(&elsewhere).unwrap();
+            fs::rename(&parent, &relocated).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
+            assert!(view.prepare_depth_reference_files(exact).is_err());
+            assert_eq!(elsewhere.read_dir().unwrap().count(), 0);
+            fs::remove_file(&parent).unwrap();
+            fs::rename(&relocated, &parent).unwrap();
+        }
+        let new_pack = view.prepare_depth_reference_files(exact).unwrap().0;
+        assert_ne!(new_pack.directory, pack.directory);
+        assert_eq!(
+            fs::read(new_pack.color).unwrap(),
+            fs::read(replacement).unwrap()
+        );
+        assert_eq!(fs::read(new_pack.style).unwrap(), DEPTH_STYLE);
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(fs::read(&original_source).unwrap(), original);
+        assert_eq!(Route::open(&dir).unwrap(), next);
+        assert_eq!(parent.read_dir().unwrap().count(), 2);
     }
 
     #[test]

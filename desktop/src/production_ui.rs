@@ -38,6 +38,14 @@ pub struct ProductionUi {
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
     view_prompt_notice: Option<String>,
     view_prompt_draft: Option<ViewPromptDraft>,
+    depth_reference_job: Arc<()>,
+}
+
+#[derive(Clone, Copy)]
+enum DepthReferenceAction {
+    OpenFolder,
+    CopyColor,
+    CopyStyle,
 }
 
 struct ViewPromptDraft {
@@ -64,6 +72,7 @@ impl ProductionUi {
         self.view_prompts = None;
         self.view_prompt_notice = None;
         self.view_prompt_draft = None;
+        self.depth_reference_job = Arc::new(());
     }
 }
 
@@ -349,6 +358,66 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn use_depth_references(
+        &mut self,
+        slot: Slot,
+        action: DepthReferenceAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.active_view_prompt_scope() else {
+            return;
+        };
+        let ui = &mut self.production_ui;
+        if ui.view_prompt_draft.is_some() {
+            return;
+        }
+        ui.depth_reference_job = Arc::new(());
+        ui.view_prompt_notice = None;
+        let epoch = ui.depth_reference_job.clone();
+        let task = cx.background_executor().spawn({
+            let work = scope.clone();
+            async move { work.prepare_depth_reference_files(slot) }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                let current = studio.active_view_prompt_scope();
+                let ui = &mut studio.production_ui;
+                if !Arc::ptr_eq(&epoch, &ui.depth_reference_job)
+                    || current.as_ref() != Some(&scope)
+                    || ui.view_prompt_draft.is_some()
+                {
+                    return;
+                }
+                ui.view_prompt_notice = Some(match result {
+                    Ok((files, _guards)) => {
+                        match action {
+                            DepthReferenceAction::OpenFolder => {
+                                cx.open_with_system(&files.directory);
+                                format!("Opened reference folder for {}.", slot.key())
+                            }
+                            DepthReferenceAction::CopyColor | DepthReferenceAction::CopyStyle => {
+                                let path = if matches!(action, DepthReferenceAction::CopyColor) {
+                                    files.color
+                                } else {
+                                    files.style
+                                };
+                                if let Some(text) = path.to_str() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+                                    format!("Copied reference file path for {}.", slot.key())
+                                } else {
+                                    "This file path cannot be copied. Open the reference folder instead.".into()
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => format!("References not prepared. {err}"),
+                });
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn copy_view_prompt(
@@ -1281,6 +1350,46 @@ impl Studio {
                     );
                 } else {
                     stage_view = stage_view.child(row);
+                }
+                if active
+                    && phase == 1
+                    && ui.view_prompt_draft.is_none()
+                    && self.active_view_prompt_scope().is_some()
+                    && let Slot::View(part, face, true) = slot
+                    && ui.route.get(Slot::View(part, face, false)).is_some()
+                {
+                    let mut references = div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .child(small(format!("Exact reference images · {}", slot.key())));
+                    for (key, label, action) in [
+                        (
+                            "folder",
+                            "Open reference folder",
+                            DepthReferenceAction::OpenFolder,
+                        ),
+                        (
+                            "color",
+                            "Copy color file path",
+                            DepthReferenceAction::CopyColor,
+                        ),
+                        (
+                            "style",
+                            "Copy style file path",
+                            DepthReferenceAction::CopyStyle,
+                        ),
+                    ] {
+                        references = references.child(button(
+                            SharedString::from(format!("depth-ref-{key}-{}", slot.key())),
+                            label,
+                            false,
+                            cx,
+                            move |studio, cx| studio.use_depth_references(slot, action, cx),
+                        ));
+                    }
+                    stage_view = stage_view.child(references);
                 }
                 if let Some(draft) = prompt_draft {
                     let editor = draft.editor.read(cx);
