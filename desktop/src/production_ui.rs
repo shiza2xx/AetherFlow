@@ -44,7 +44,7 @@ pub struct ProductionUi {
     local_references: Option<(ViewPromptScope, Slot, LocalReferenceFiles)>,
     group_package_job: Arc<()>,
     group_package_busy: bool,
-    group_package: Option<(ViewPromptScope, LocalReferenceFiles)>,
+    group_package_status: Option<Result<Vec<Result<LocalReferenceFiles, String>>, String>>,
     group_package_note: Option<String>,
 }
 
@@ -100,7 +100,7 @@ impl ProductionUi {
         self.local_references = None;
         self.group_package_job = Arc::new(());
         self.group_package_busy = false;
-        self.group_package = None;
+        self.group_package_status = None;
         self.group_package_note = None;
         self.close_view_history();
     }
@@ -131,6 +131,7 @@ enum Job {
     RejectTextureVersion(ViewPromptScope, Slot, usize, String, String),
     AcceptTextureVersion(ViewPromptScope, Slot, usize, String, String),
     Handoff(PathBuf),
+    ContinueTexturePackages(ViewPromptScope),
     Inventory,
     GroupAssignment(PathBuf),
     ExportInventory(PathBuf),
@@ -293,6 +294,9 @@ impl Studio {
         let Some(scope) = self.active_view_prompt_scope() else {
             return;
         };
+        if scope.texture_group.is_some() {
+            self.check_group_packages(scope.clone(), cx);
+        }
         let epoch = self.production_ui.view_prompt_job.clone();
         let work = scope.clone();
         let task = cx
@@ -831,6 +835,8 @@ impl Studio {
                     let r = zip.import(project, pid, cid, &source, &name)?;
                     Ok(Output::State(r, format!("Imported {} from ZIP into {}. Review it before confirming the stage.",zip.format(&name)?,zip.slot.key())))
                 }
+                Job::ContinueTexturePackages(scope) => scope.continue_after_texture_packages()
+                    .map(|route| Output::State(route, "Texture packages verified. Continue with the returned materials.".into())),
                 Job::Handoff(path) => initial.handoff(&root, &path).map(|(s, p)| {
                     Output::State(s, format!("Tripo handoff saved: {}", p.display()))
                 }),
@@ -2037,14 +2043,8 @@ impl Studio {
                 stage_view = stage_view.child(pane.flex_shrink_0());
             }
         }
-        let texture_ready = active
-            && phase == 8
-            && ui.route.group_run().is_some()
-            && ui
-                .route
-                .stage_slots(8)
-                .iter()
-                .all(|slot| ui.route.texture_accepted(*slot));
+        let texture_packages = (active && phase == 8 && ui.route.group_run().is_some())
+            .then_some(ui.group_package_status.as_ref());
         let can_advance = active
             && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
             && (phase != 7 || ui.route.group_run().is_some());
@@ -2119,7 +2119,7 @@ impl Studio {
             .children(
                 (earlier
                     || can_advance
-                    || texture_ready
+                    || texture_packages.is_some()
                     || fit_review_ready
                     || rig_review_ready
                     || texture_review_ready
@@ -2147,25 +2147,47 @@ impl Studio {
                                     |s, cx| s.production_job(Job::Advance, cx),
                                 )
                             }))
-                            .children(texture_ready.then(|| {
+                            .children(texture_packages.map(|status| {
+                                let groups = &ui.route.group_run().unwrap().groups;
+                                let count = status
+                                    .and_then(|status| status.as_ref().ok())
+                                    .map(|rows| rows.iter().filter(|row| row.is_ok()).count());
+                                let waiting =
+                                    ui.group_package_busy || self.import_busy || status.is_none();
+                                let can_continue = !waiting
+                                    && count == Some(groups.len())
+                                    && ui.view_prompt_draft.is_none();
+                                let summary = match (count, status) {
+                                    (Some(n), _) => {
+                                        format!("{n}/{} group packages ready", groups.len())
+                                    }
+                                    (_, Some(Err(reason))) => reason.clone(),
+                                    _ => "Checking group packages…".into(),
+                                };
                                 div()
                                     .flex()
-                                    .flex_wrap()
                                     .gap_2()
-                                    .child(button(
-                                        "textures-handoff",
-                                        "Create Tripo packages",
-                                        true,
-                                        cx,
-                                        |s, cx| s.production_picker(None, cx),
-                                    ))
-                                    .child(button(
-                                        "textures-handoff-path",
-                                        "Destination by path",
-                                        false,
-                                        cx,
-                                        |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
-                                    ))
+                                    .items_center()
+                                    .child(small(summary))
+                                    .children(can_continue.then(|| {
+                                        button(
+                                            "continue-textures",
+                                            "Continue",
+                                            true,
+                                            cx,
+                                            |s, cx| {
+                                                if !s.production_ui.group_package_busy
+                                                    && let Some(scope) =
+                                                        s.active_view_prompt_scope()
+                                                {
+                                                    s.production_job(
+                                                        Job::ContinueTexturePackages(scope),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        )
+                                    }))
                             }))
                             .children(fit_review_ready.then(|| {
                                 button(
@@ -2500,6 +2522,29 @@ impl Studio {
         None
     }
 
+    fn check_group_packages(&mut self, scope: ViewPromptScope, cx: &mut Context<Self>) {
+        let ui = &mut self.production_ui;
+        let epoch = Arc::new(());
+        ui.group_package_job = epoch.clone();
+        ui.group_package_status = None;
+        let work = scope.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { work.texture_package_status() });
+        cx.spawn(async move |weak, cx| {
+            let status = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                let current = studio.active_view_prompt_scope();
+                let ui = &mut studio.production_ui;
+                if Arc::ptr_eq(&epoch, &ui.group_package_job) && current.as_ref() == Some(&scope) {
+                    ui.group_package_status = Some(status);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn use_group_package(
         &mut self,
         scope: ViewPromptScope,
@@ -2516,12 +2561,15 @@ impl Studio {
         }
         let ui = &mut self.production_ui;
         let lineage = if open {
-            let Some((pin, package)) = &ui.group_package else {
+            let Some(package) = ui
+                .group_package_status
+                .as_ref()
+                .and_then(|status| status.as_ref().ok())
+                .and_then(|rows| rows.get(index as usize))
+                .and_then(|row| row.as_ref().ok())
+            else {
                 return;
             };
-            if pin != &scope {
-                return;
-            }
             Some(package.lineage.clone())
         } else {
             None
@@ -2549,13 +2597,10 @@ impl Studio {
                             if open {
                                 cx.open_with_system(&package.directory);
                             }
-                            ui.group_package = Some((scope, package));
                         }
-                        Err(error) => {
-                            ui.group_package = None;
-                            ui.group_package_note = Some(error);
-                        }
+                        Err(error) => ui.group_package_note = Some(error),
                     }
+                    studio.check_group_packages(scope, cx);
                 }
                 cx.notify();
             });
@@ -2635,10 +2680,13 @@ impl Studio {
             let ready = [production::Face::Front, production::Face::Back]
                 .into_iter()
                 .all(|face| ui.route.texture_accepted(Slot::Texture(i, face)));
-            let prepared = ui
-                .group_package
+            let package = ui
+                .group_package_status
                 .as_ref()
-                .is_some_and(|(pin, _)| pin == scope);
+                .and_then(|status| status.as_ref().ok())
+                .and_then(|rows| rows.get(group_index));
+            let prepared = package.is_some_and(Result::is_ok);
+            let reason = package.and_then(|row| row.as_ref().err());
             if ready {
                 let scope = scope.clone();
                 let partition = run.manifest.sha256.clone();
@@ -2650,35 +2698,40 @@ impl Studio {
                         .gap_2()
                         .flex_shrink_0()
                         .child(small(format!("Selected group: {}", g.name)))
-                        .children((!ui.group_package_busy).then(|| {
-                            button(
-                                "texture-group-package",
-                                if prepared {
-                                    "Open package folder"
-                                } else {
-                                    "Prepare group package"
-                                },
-                                false,
-                                cx,
-                                move |s, cx| {
-                                    s.use_group_package(
-                                        scope.clone(),
-                                        i,
-                                        partition.clone(),
-                                        prepared,
+                        .children(
+                            (!ui.group_package_busy && ui.group_package_status.is_some()).then(
+                                || {
+                                    button(
+                                        "texture-group-package",
+                                        if prepared {
+                                            "Open package folder"
+                                        } else {
+                                            "Prepare group package"
+                                        },
+                                        false,
                                         cx,
+                                        move |s, cx| {
+                                            s.use_group_package(
+                                                scope.clone(),
+                                                i,
+                                                partition.clone(),
+                                                prepared,
+                                                cx,
+                                            )
+                                        },
                                     )
                                 },
-                            )
-                        }))
+                            ),
+                        )
                         .children(
-                            ui.group_package_busy
+                            (ui.group_package_busy || ui.group_package_status.is_none())
                                 .then(|| small("Verifying package files…")),
                         )
                         .children(prepared.then(|| small("Group package ready. Stage unchanged.")))
                         .children(
                             ui.group_package_note
                                 .as_ref()
+                                .or(reason)
                                 .map(|note| small(note.clone())),
                         ),
                 );

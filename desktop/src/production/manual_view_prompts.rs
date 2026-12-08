@@ -925,6 +925,28 @@ impl ViewPromptScope {
         let scope = self.scope()?;
         let route = scope.load()?;
         let guards = scope.lock_for_commit(&route)?;
+        let files = self.texture_group_files(
+            &scope,
+            &route,
+            index,
+            group_id,
+            partition,
+            expected_lineage,
+            expected_lineage.is_some(),
+        )?;
+        Ok((files, guards))
+    }
+
+    fn texture_group_files(
+        &self,
+        scope: &Scope,
+        route: &Route,
+        index: u8,
+        group_id: &str,
+        partition: &str,
+        expected_lineage: Option<&str>,
+        verify_only: bool,
+    ) -> R<LocalReferenceFiles> {
         let run = route
             .group_run()
             .filter(|r| r.manifest.sha256 == partition)
@@ -951,7 +973,7 @@ impl ViewPromptScope {
         };
         let front = get(faces[0])?;
         let back = get(faces[1])?;
-        let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group_id)?;
+        let inputs = texture_inputs(scope, &self.card, route, &self.source, group_id)?;
         let lineage = digest(
             &serde_json::to_vec(&json!({
                 "format": 1, "project": self.project, "character": self.card,
@@ -991,8 +1013,8 @@ impl ViewPromptScope {
             Ok(())
         };
         let verify_sources = || -> R<()> {
-            if scope.load()? != route
-                || texture_inputs(&scope, &self.card, &route, &self.source, group_id)? != inputs
+            if &scope.load()? != route
+                || texture_inputs(scope, &self.card, route, &self.source, group_id)? != inputs
             {
                 return Err("The group inputs changed during package preparation.".into());
             }
@@ -1022,7 +1044,7 @@ impl ViewPromptScope {
             verify_directory(&directory)?;
             verify_sources()?;
         } else {
-            if expected_lineage.is_some() {
+            if verify_only {
                 return Err("This group package is missing. Prepare it again.".into());
             }
             checked_attachment_folder(scope.root, &parent, true)?;
@@ -1058,14 +1080,66 @@ impl ViewPromptScope {
             .into_iter()
             .map(|(name, _)| (name.clone(), directory.join(name)))
             .collect();
-        Ok((
-            LocalReferenceFiles {
-                directory,
-                files,
-                lineage,
-            },
-            guards,
-        ))
+        Ok(LocalReferenceFiles {
+            directory,
+            files,
+            lineage,
+        })
+    }
+
+    pub(crate) fn texture_package_status(&self) -> R<Vec<R<LocalReferenceFiles>>> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let status = self.verify_texture_packages(&scope, &route)?;
+        if scope.load()? != route {
+            return Err("The production revision changed. Reopen this stage.".into());
+        }
+        Ok(status)
+    }
+
+    fn verify_texture_packages(
+        &self,
+        scope: &Scope,
+        route: &Route,
+    ) -> R<Vec<R<LocalReferenceFiles>>> {
+        let run = route
+            .group_run()
+            .filter(|run| route.completed == 8 && !run.groups.is_empty())
+            .ok_or("Open the active texture reference stage.")?;
+        Ok(run
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| {
+                self.texture_group_files(
+                    scope,
+                    route,
+                    index as u8,
+                    &group.id,
+                    &run.manifest.sha256,
+                    None,
+                    true,
+                )
+                .map_err(|err| format!("{}: {err}", group.name))
+            })
+            .collect())
+    }
+
+    pub(crate) fn continue_after_texture_packages(&self) -> R<Route> {
+        let scope = self.scope()?;
+        let route = scope.load()?;
+        let _guards = scope.lock_for_commit(&route)?;
+        route.verify_partition(&scope.folder)?;
+        for package in self.verify_texture_packages(&scope, &route)? {
+            package?;
+        }
+        if scope.load()? != route {
+            return Err("The production revision changed. Reopen this stage.".into());
+        }
+        let mut next = route;
+        next.completed = 9;
+        next.save(&scope.folder)?;
+        Ok(next)
     }
 
     pub(crate) fn prepare_texture_reference_files(
@@ -2046,6 +2120,11 @@ mod tests {
         );
         assert!(!restarted.texture_accepted(body));
         assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_package);
+        let status = view.texture_package_status().unwrap();
+        assert_eq!(status[0].as_ref().unwrap(), &one);
+        assert!(status[1..].iter().all(Result::is_err));
+        assert!(view.continue_after_texture_packages().is_err());
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_package);
         assert_eq!(
             view.prepare_texture_group_package(0, &manifest.sha256, Some(&one.lineage))
                 .unwrap()
@@ -2117,6 +2196,111 @@ mod tests {
             previous
         );
         assert_eq!(digest(&fs::read(&one.files[2].1).unwrap()), back_hash);
+        // Reopening the same project and restoring a portable copy are different
+        // boundaries: the copy keeps approvals and inputs, not derived folders.
+        let original_packages = ready
+            .group_run()
+            .unwrap()
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                let mut group_view = view.clone();
+                group_view.texture_group = Some(group.id.clone());
+                group_view
+                    .prepare_texture_group_package(i as u8, &manifest.sha256, None)
+                    .unwrap()
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let library_folder = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(library_folder.path().to_path_buf());
+        let project = projects::Project::open(&view.root).unwrap();
+        let snapshot = library.backup(&project, None).unwrap();
+        let restored = library.restore(&snapshot).unwrap();
+        let (root, info) = projects::inspect_project(&restored.root).unwrap();
+        assert_ne!(info.id, view.project);
+        let restored_dir = root.join("characters").join(&view.card);
+        let restored_index = fs::read(restored_dir.join(INDEX)).unwrap();
+        assert_eq!(restored_index, fs::read(dir.join(INDEX)).unwrap());
+        assert_eq!(Route::open(&restored_dir).unwrap(), ready);
+        let mut restored_view = view.clone();
+        restored_view.root = root;
+        restored_view.project = info.id;
+        assert!(
+            restored_view
+                .texture_package_status()
+                .unwrap()
+                .iter()
+                .all(Result::is_err)
+        );
+        assert!(
+            restored_view
+                .continue_after_texture_packages()
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(!restored_dir.join("texture-handoffs").exists());
+        assert_eq!(fs::read(restored_dir.join(INDEX)).unwrap(), restored_index);
+        for (i, (group, original_package)) in ready
+            .group_run()
+            .unwrap()
+            .groups
+            .iter()
+            .zip(&original_packages)
+            .enumerate()
+        {
+            restored_view.texture_group = Some(group.id.clone());
+            for face in [Face::Front, Face::Back] {
+                assert!(ready.texture_accepted(Slot::Texture(i as u8, face)));
+            }
+            let (prepared, guard) = restored_view
+                .prepare_texture_group_package(i as u8, &manifest.sha256, None)
+                .unwrap();
+            drop(guard);
+            assert_ne!(prepared.lineage, original_package.lineage);
+            assert!(prepared.directory.starts_with(&restored_dir));
+            for ((name, path), (original_name, original_path)) in
+                prepared.files.iter().zip(&original_package.files)
+            {
+                assert_eq!(name, original_name);
+                assert_eq!(fs::read(path).unwrap(), fs::read(original_path).unwrap());
+            }
+        }
+        assert_eq!(fs::read(restored_dir.join(INDEX)).unwrap(), restored_index);
+        let verified = restored_view
+            .texture_package_status()
+            .unwrap()
+            .into_iter()
+            .collect::<R<Vec<_>>>()
+            .unwrap();
+        let altered = &verified[1].files[0].1;
+        let original_model = fs::read(altered).unwrap();
+        fs::write(altered, vec![0; original_model.len()]).unwrap();
+        let status = restored_view.texture_package_status().unwrap();
+        assert!(status[0].is_ok() && status[1].is_err() && status[2].is_ok());
+        assert!(
+            restored_view
+                .continue_after_texture_packages()
+                .unwrap_err()
+                .contains("upper_body")
+        );
+        assert_eq!(fs::read(restored_dir.join(INDEX)).unwrap(), restored_index);
+        fs::write(altered, &original_model).unwrap();
+        let completed = restored_view.continue_after_texture_packages().unwrap();
+        let mut expected = ready.clone();
+        expected.completed = 9;
+        expected.revision += 1;
+        assert_eq!(completed, expected);
+        assert_eq!(Route::open(&restored_dir).unwrap(), expected);
+        assert!(restored_view.continue_after_texture_packages().is_err());
+        for (package, original) in verified.iter().zip(&original_packages) {
+            for ((_, path), (_, original_path)) in package.files.iter().zip(&original.files) {
+                assert_eq!(fs::read(path).unwrap(), fs::read(original_path).unwrap());
+            }
+        }
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), restored_index);
+        assert_eq!(Route::open(&dir).unwrap(), ready);
         fs::write(&path, &bad).unwrap();
         assert!(ready.handoff(&dir, dest.path()).is_err());
         assert_eq!(dest.path().read_dir().unwrap().count(), 0);

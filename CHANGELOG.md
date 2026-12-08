@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Continue after every group package is verified, without exporting new files. Restored project copies keep accepted references and can prepare the local packages again.
+
 - Prepare and reopen a local texturing package for one accepted group without advancing the stage.
 
 - Accept each texture reference before creating the manual Tripo packages.
