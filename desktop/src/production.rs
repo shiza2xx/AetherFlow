@@ -63,7 +63,9 @@ pub(crate) use asset_copy_audit::{
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
-pub(crate) use assembly::{ReturnReview, accept_texture_return, preview_texture_return};
+pub(crate) use assembly::{
+    ReturnReview, accept_texture_return, preview_texture_return, reject_texture_return,
+};
 mod final_export;
 mod final_fbx;
 mod final_obj;
@@ -323,6 +325,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     return_approvals: BTreeMap<String, assembly::ReturnBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    return_rejections: BTreeMap<String, BTreeMap<usize, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
@@ -354,6 +358,7 @@ impl Default for Route {
             texture_rejections: BTreeMap::new(),
             texture_approvals: BTreeMap::new(),
             return_approvals: BTreeMap::new(),
+            return_rejections: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
@@ -552,6 +557,7 @@ impl Route {
         if data.len() > self.floors.get(&key).copied().unwrap_or(0)
             && !self.mesh_version_rejected(slot, data.len() - 1)
             && !self.texture_version_rejected(slot, data.len() - 1)
+            && !self.return_version_rejected(slot, data.len() - 1)
         {
             data.last()
         } else {

@@ -125,6 +125,37 @@ pub(crate) fn accept_texture_return(
     Ok(next)
 }
 
+pub(crate) fn reject_texture_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &ReturnReview,
+) -> R<Route> {
+    let scope = staged_return::Scope::new(root, project, project, card, review.revision, source)?;
+    let route = scope.load()?;
+    let _guards = scope.lock_for_commit(&route)?;
+    if route.rejectable_return(review.slot).as_ref() != Some(review) {
+        return Err(
+            "Only a current pending GLB with room for a replacement can be returned.".into(),
+        );
+    }
+    checked_return(&scope, &route, review)?;
+    if scope.load()? != route {
+        return Err("The production revision changed. Preview the current return again.".into());
+    }
+    let mut next = route;
+    next.return_rejections
+        .entry(review.slot.key())
+        .or_default()
+        .insert(review.binding.version, review.binding.sha256.clone());
+    // A pre-review Rust save may already have an assembly built from this
+    // pending return. Keep its immutable evidence, not an active stale fit.
+    next.invalidate_assembly();
+    next.save(&scope.folder)?;
+    Ok(next)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssemblyState {
@@ -454,6 +485,29 @@ impl Route {
             .is_some_and(|saved| self.return_binding(slot).as_ref() == Some(saved))
     }
 
+    pub(super) fn return_version_rejected(&self, slot: Slot, version: usize) -> bool {
+        matches!(slot, Slot::Return(_))
+            && !self.return_rejections.is_empty()
+            && self
+                .return_rejections
+                .get(&slot.key())
+                .is_some_and(|v| v.contains_key(&version))
+    }
+
+    pub(crate) fn rejected_return(&self, slot: Slot) -> Option<&Artifact> {
+        let key = slot.key();
+        let items = self.items.get(&key)?;
+        let version = items.len().checked_sub(1)?;
+        (version >= self.floors.get(&key).copied().unwrap_or(0)
+            && self.return_version_rejected(slot, version))
+        .then(|| &items[version])
+    }
+
+    pub(crate) fn rejectable_return(&self, slot: Slot) -> Option<ReturnReview> {
+        let review = self.return_review(slot)?;
+        (!self.return_accepted(slot) && review.binding.version < 7).then_some(review)
+    }
+
     fn require_accepted_returns(&self) -> R<()> {
         let run = self.group_run().ok_or("Missing saved component groups.")?;
         for (index, group) in run.groups.iter().enumerate() {
@@ -470,6 +524,24 @@ impl Route {
 
     pub(super) fn validate_assembly(&self) -> R<()> {
         let g = &self.assembly;
+        for (key, rejected) in &self.return_rejections {
+            if !matches!(slot_for(key), Some(Slot::Return(_)))
+                || rejected.is_empty()
+                || rejected.iter().any(|(&version, sha)| {
+                    // Reserve one legal replacement below the immutable history cap.
+                    version >= 7
+                        || self
+                            .items
+                            .get(key)
+                            .and_then(|items| items.get(version))
+                            .is_none_or(|item| &item.sha256 != sha)
+                })
+            {
+                return Err(
+                    "A saved texture return rejection does not match a replaceable version.".into(),
+                );
+            }
+        }
         if self
             .return_approvals
             .keys()

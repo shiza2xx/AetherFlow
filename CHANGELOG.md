@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Return a pending textured GLB for changes without deleting its saved version or accepting an older return.
+
 - Preview and explicitly accept each returned textured GLB before starting the separate assembly.
 
 - Continue after every group package is verified, without exporting new files. Restored project copies keep accepted references and can prepare the local packages again.

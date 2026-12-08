@@ -142,6 +142,7 @@ enum Job {
     Assemble,
     PreviewReturn(ReturnReview),
     AcceptReturn(ReturnReview),
+    RejectReturn(ReturnReview),
     PrepareRigSource,
     ReceiveRig(PathBuf),
     ScanTextures,
@@ -935,6 +936,11 @@ impl Studio {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let route = production::accept_texture_return(project, pid, cid, &source, &review)?;
                     Ok(Output::State(route, format!("{} accepted. No assembly was started.", initial.slot_label(review.slot))))
+                }
+                Job::RejectReturn(review) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let route = production::reject_texture_return(project, pid, cid, &source, &review)?;
+                    Ok(Output::State(route, format!("{} returned for changes. Import a replacement GLB.", initial.slot_label(review.slot))))
                 }
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
@@ -3067,6 +3073,8 @@ impl Studio {
             let current = ui.route.get(slot);
             let is_accepted = ui.route.return_accepted(slot);
             let pin = ui.route.return_review(slot);
+            let rejected = ui.route.rejected_return(slot);
+            let rejectable = ui.route.rejectable_return(slot);
             let shown =
                 pin.is_some() && pin.as_ref() == ui.return_preview.as_ref() && ui.preview.is_some();
             let mut row = panel().p_2().gap_2().flex_row().items_center().child(
@@ -3074,10 +3082,11 @@ impl Studio {
                     .flex_1()
                     .min_w_0()
                     .child(small(g.name.clone()))
-                    .child(small(current.map_or_else(
-                        || "No GLB imported".into(),
-                        |a| a.original.clone(),
-                    ))),
+                    .child(small(match (current, rejected) {
+                        (Some(a), _) => a.original.clone(),
+                        (_, Some(a)) => format!("Returned for changes · {}", a.original),
+                        _ => "No GLB imported".into(),
+                    })),
             );
             if active {
                 if let Some(review) = pin {
@@ -3110,6 +3119,25 @@ impl Studio {
                                 },
                             )
                         }));
+                }
+                if shown && !is_accepted {
+                    if let Some(review) = rejectable {
+                        row = row.child(button(
+                            ("return-reject", i),
+                            "Return for changes",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if s.production_ui.return_preview.as_ref() == Some(&review)
+                                    && s.production_ui.preview.is_some()
+                                {
+                                    s.production_job(Job::RejectReturn(review.clone()), cx);
+                                }
+                            },
+                        ));
+                    } else {
+                        row = row.child(small("History full · no replacement slot"));
+                    }
                 }
                 row = row
                     .child(button(

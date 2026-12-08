@@ -2449,6 +2449,81 @@ mod tests {
         );
         assert_eq!(Route::open(&dir).unwrap(), accepted);
         fs::write(model.path(&dir), bytes).unwrap();
+
+        let reject = |pin: &ReturnReview| {
+            reject_texture_return(&view.root, &view.project, &view.card, &view.source, pin)
+        };
+        assert!(reject(&accepted.return_review(head_return).unwrap()).is_err());
+        let candidate_file = dest.path().join("head-rejected.glb");
+        let bytes = textured_triangle([200, 80, 19]);
+        fs::write(&candidate_file, &bytes).unwrap();
+        let pending = accepted.ingest(&dir, head_return, &candidate_file).unwrap();
+        // Old Rust allowed starting an assembly from imported, unreviewed inputs.
+        let mut old_json = serde_json::to_value(&pending).unwrap();
+        old_json["assembly"] = json!({
+            "assemblies": [{
+                "model": &baseline, "proof": &manifest, "preview": pending.get(head_return).unwrap(),
+                "mapped_faces": 1, "partition": &manifest.sha256,
+                "inputs": (0..3).map(|i| &pending.get(Slot::Return(i)).unwrap().sha256).collect::<Vec<_>>(),
+            }],
+            "fits": [], "assembly": 0, "fit": null,
+        });
+        fs::write(dir.join(INDEX), serde_json::to_vec(&old_json).unwrap()).unwrap();
+        let pending = Route::open(&dir).unwrap();
+        assert!(pending.assembly().is_some());
+        let pin = pending.rejectable_return(head_return).unwrap();
+        let artifact = pending.get(head_return).unwrap();
+        let managed = artifact.path(&dir);
+        fs::write(&managed, vec![0; bytes.len()]).unwrap();
+        assert!(reject(&pin).is_err());
+        assert_eq!(Route::open(&dir).unwrap(), pending);
+        fs::write(&managed, &bytes).unwrap();
+        let rejected = reject(&pin).unwrap();
+        assert!(reject(&pin).is_err());
+        assert_eq!(rejected.completed, 9);
+        assert_eq!(rejected.items, pending.items);
+        assert!(rejected.assembly().is_none());
+        assert_eq!(
+            serde_json::to_value(&rejected).unwrap()["assembly"]["assemblies"],
+            old_json["assembly"]["assemblies"]
+        );
+        assert_eq!(fs::read(&managed).unwrap(), bytes);
+        let reopened = Route::open(&dir).unwrap();
+        assert_eq!(reopened, rejected);
+        assert!(reopened.get(head_return).is_none());
+        assert_eq!(reopened.rejected_return(head_return), Some(artifact));
+        assert!(reopened.return_accepted(body_return) && reopened.return_accepted(Slot::Return(2)));
+        assert!(
+            reopened
+                .assemble(&dir)
+                .unwrap_err()
+                .contains("Import one textured GLB")
+        );
+        let mut received = reopened.ingest(&dir, head_return, &candidate_file).unwrap();
+        assert_eq!(received.get(head_return), Some(artifact));
+        let key = head_return.key();
+        let last = received.items[&key].len() - 1;
+        assert!(received.return_version_rejected(head_return, last - 1));
+        assert!(!received.return_version_rejected(head_return, last));
+        assert!(!received.return_accepted(head_return));
+        assert!(received.return_accepted(body_return));
+        while received.items[&key].len() < 7 {
+            let step = received.items[&key].len() as u8;
+            fs::write(&candidate_file, textured_triangle([step, 200, 80])).unwrap();
+            received = received.ingest(&dir, head_return, &candidate_file).unwrap();
+        }
+        let seventh = reject(&received.rejectable_return(head_return).unwrap()).unwrap();
+        let eighth = seventh.ingest(&dir, head_return, &candidate_file).unwrap();
+        assert_eq!(eighth.items[&key].len(), 8);
+        assert!(eighth.rejectable_return(head_return).is_none());
+        assert!(reject(&eighth.return_review(head_return).unwrap()).is_err());
+        assert_eq!(
+            accept(&eighth.return_review(head_return).unwrap())
+                .unwrap()
+                .items[&key]
+                .len(),
+            8
+        );
         // Restore the earlier fixture state for the existing reopen assertions.
         fs::write(dir.join(INDEX), serde_json::to_vec(&complete).unwrap()).unwrap();
 
