@@ -830,7 +830,7 @@ impl Route {
                         .into(),
                 );
             }
-            0 => (),
+            0 | 11 => (),
             3 | 5 => return Err("Generate the actual Tripo handoff folder first.".into()),
             _ => {
                 return Err(
@@ -842,6 +842,8 @@ impl Route {
         let _lock = self.guard(dir)?;
         if phase == 9 {
             self.verify_fitted(dir)?;
+        } else if phase == 11 {
+            self.verify_manual_rig_continue(dir)?;
         }
         let mut next = self.clone();
         if phase == 0 {

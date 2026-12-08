@@ -2603,6 +2603,97 @@ mod tests {
             let entered = Route::open(&dir).unwrap();
             assert!(entered.assembly_accepted() && entered.fitted().is_some());
             assert!(entered.rig_source().is_some());
+            // Create, copy, and explicitly continue a local manual-rig package.
+            let entered_bytes = fs::read(dir.join(INDEX)).unwrap();
+            let first_dest = tempfile::tempdir().unwrap();
+            let second_dest = tempfile::tempdir().unwrap();
+            assert!(
+                entered
+                    .advance(&dir, &view.source)
+                    .unwrap_err()
+                    .contains("rig package first")
+            );
+            let (pending, first) = entered.handoff(&dir, first_dest.path()).unwrap();
+            assert_eq!(
+                (pending.completed, pending.revision),
+                (11, entered.revision + 1)
+            );
+            let reloaded = Route::open(&dir).unwrap();
+            assert_eq!(reloaded, pending);
+            let before_copy = fs::read(dir.join(INDEX)).unwrap();
+            let (same, second) = reloaded.handoff(&dir, second_dest.path()).unwrap();
+            assert_eq!(same, pending);
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_copy);
+            for name in ["rig-source.fbx", "handoff.json", "README.txt"] {
+                assert_eq!(
+                    fs::read(first.join(name)).unwrap(),
+                    fs::read(second.join(name)).unwrap()
+                );
+            }
+            let managed_receipt = pending.rig_handoff_receipt().unwrap();
+            let proof = verify_saved_handoff(
+                &view.root,
+                &view.project,
+                &view.card,
+                pending.revision,
+                &managed_receipt.sha256,
+            )
+            .unwrap();
+            assert_eq!(proof["providerSubmissionVerified"], false);
+            for art in [&mesh, &rig_report, managed_receipt] {
+                let at = art.path(&dir);
+                let good = fs::read(&at).unwrap();
+                fs::write(&at, vec![0; good.len()]).unwrap();
+                let refuse = tempfile::tempdir().unwrap();
+                assert!(pending.handoff(&dir, refuse.path()).is_err());
+                assert_eq!(refuse.path().read_dir().unwrap().count(), 0);
+                assert!(pending.advance(&dir, &view.source).is_err());
+                assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before_copy);
+                fs::write(at, good).unwrap();
+            }
+            let resumed = pending.advance(&dir, &view.source).unwrap();
+            assert_eq!(resumed.completed, 12);
+            assert_eq!(resumed.rig_handoff_receipt(), Some(managed_receipt));
+            assert_eq!(Route::open(&dir).unwrap(), resumed);
+            assert!(pending.advance(&dir, &view.source).is_err());
+            // Old completed routes used this same shape without a new flag.
+            let pending_json = serde_json::to_value(&pending).unwrap();
+            let mut full = pending_json.clone();
+            full["rig"]["handoffs"] = json!(vec![pending_json["rig"]["handoffs"][0].clone(); 12]);
+            full["rig"]["handoff"] = json!(11);
+            fs::write(dir.join(INDEX), serde_json::to_vec(&full).unwrap()).unwrap();
+            let at_cap = Route::open(&dir).unwrap();
+            let (copy, exported) = at_cap.handoff(&dir, second_dest.path()).unwrap();
+            assert_eq!(copy, at_cap);
+            assert_eq!(
+                fs::read(exported.join("handoff.json")).unwrap(),
+                fs::read(first.join("handoff.json")).unwrap()
+            );
+            assert_eq!(serde_json::to_value(&copy).unwrap()["rig"]["handoff"], 11);
+
+            let mut changed = pending_json.clone();
+            let newer = stored(
+                "second-rig-source.fbx",
+                b"new verified rig-source geometry bytes",
+                None,
+            );
+            let mut source = changed["rig"]["sources"][0].clone();
+            source["mesh"] = json!(newer);
+            changed["rig"]["sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(source);
+            changed["rig"]["source"] = json!(1);
+            changed["rig"]["handoff"] = Value::Null;
+            fs::write(dir.join(INDEX), serde_json::to_vec(&changed).unwrap()).unwrap();
+            let changed = Route::open(&dir).unwrap();
+            let (next, dest_new) = changed.handoff(&dir, first_dest.path()).unwrap();
+            assert_eq!(next.completed, 11);
+            assert_ne!(next.rig_handoff_receipt(), Some(managed_receipt));
+            assert_eq!(serde_json::to_value(&next).unwrap()["rig"]["handoff"], 1);
+            assert!(newer.matches(&fs::read(dest_new.join("rig-source.fbx")).unwrap()));
+            fs::write(dir.join(INDEX), entered_bytes).unwrap();
+
             let files = Route::backup_paths(&dir).unwrap();
             let repaired = entered.repair_head_fit(&dir).unwrap();
             assert_eq!(

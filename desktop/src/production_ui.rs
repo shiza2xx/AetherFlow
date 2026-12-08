@@ -868,7 +868,10 @@ impl Studio {
                 Job::ContinueTexturePackages(scope) => scope.continue_after_texture_packages()
                     .map(|route| Output::State(route, "Texture packages verified. Continue with the returned materials.".into())),
                 Job::Handoff(path) => initial.handoff(&root, &path).map(|(s, p)| {
-                    Output::State(s, format!("Tripo handoff saved: {}", p.display()))
+                    let note = if initial.completed == 11 {
+                        format!("Local rig package saved: {}. Complete the rig manually, then continue.", p.display())
+                    } else { format!("Tripo handoff saved: {}", p.display()) };
+                    Output::State(s, note)
                 }),
                 Job::Inventory => initial.compute_groups(&root, None).map(|r| {
                     Output::State(
@@ -3579,8 +3582,12 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "make-rig-handoff",
-                            "Create Tripo rig package",
-                            true,
+                            if ui.route.rig_handoff_receipt().is_some() {
+                                "Copy Tripo rig package"
+                            } else {
+                                "Create Tripo rig package"
+                            },
+                            ui.route.rig_handoff_receipt().is_none(),
                             cx,
                             |s, cx| s.production_picker(None, cx),
                         ))
@@ -3594,7 +3601,16 @@ impl Studio {
                 );
             }
             if ui.route.rig_handoff_receipt().is_some() {
-                view=view.child(small("Local handoff created. No external rig has been submitted or validated by the app."));
+                view=view.child(small("Local package ready. Finish the rig manually in Tripo, then continue. The app has not submitted or verified a rig."));
+                if active {
+                    view = view.child(button(
+                        "continue-manual-rig",
+                        "Continue to rig import",
+                        true,
+                        cx,
+                        |s, cx| s.production_job(Job::Advance, cx),
+                    ));
+                }
             }
         }
         if let Some(source) = ui.route.rig_source() {

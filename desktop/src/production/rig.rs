@@ -339,7 +339,8 @@ impl Route {
             || r.source.is_some() && self.rig_source().is_none()
             || r.handoff.is_some() && self.rig_handoff_receipt().is_none()
             || (self.completed > 10) != r.source.is_some()
-            || (self.completed > 11) != r.handoff.is_some()
+            || (self.completed < 11 && r.handoff.is_some())
+            || (self.completed > 11 && r.handoff.is_none())
         {
             return Err("Invalid rig-source history or stage approval.".into());
         }
@@ -524,20 +525,77 @@ impl Route {
         Ok(next)
     }
 
+    fn verify_package_source(&self, dir: &Path, source: &RigSource) -> R<()> {
+        let fit = self.fitted().ok_or("Missing the approved fitted model.")?;
+        for a in source.artifacts().chain([&fit.model, &fit.proof]) {
+            let path = a.path(dir);
+            let file =
+                crate::projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
+            if file.metadata().map_err(err)?.len() != a.bytes
+                || crate::projects::stream(file, io::sink(), a.bytes)?.1 != a.sha256
+            {
+                return Err(format!(
+                    "Saved rig input {} failed its SHA-256 check.",
+                    a.original
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_package_receipt(dir: &Path, receipt: &Artifact, source: &RigSource) -> R<()> {
+        if receipt.bytes > 32 * 1024 {
+            return Err("Saved rig handoff receipt is too large.".into());
+        }
+        let path = receipt.path(dir);
+        let file = crate::projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
+        let mut bytes = Vec::new();
+        if crate::projects::stream(file, &mut bytes, receipt.bytes)?.1 != receipt.sha256 {
+            return Err("Saved rig handoff receipt failed its SHA-256 check.".into());
+        }
+        if serde_json::from_slice::<Value>(&bytes).ok().as_ref() != Some(&source.handoff_document())
+        {
+            return Err(
+                "Saved rig receipt does not match the active FBX and its source binding.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_manual_rig_continue(&self, dir: &Path) -> R<()> {
+        let receipt = self
+            .rig_handoff_receipt()
+            .ok_or("Create a local Tripo rig package first.")?;
+        let source = self.rig_source().ok_or("No verified rig-source FBX.")?;
+        self.verify_package_source(dir, source)?;
+        Self::verify_package_receipt(dir, receipt, source)
+    }
+
     pub(super) fn rig_handoff(&self, dir: &Path, destination: &Path) -> R<(Self, PathBuf)> {
         if self.completed != 11 {
             return Err("Open the manual rig handoff stage.".into());
         }
-        if self.rig.handoffs.len() >= MAX_RIG_REVISIONS {
-            return Err("Rig handoff history is full.".into());
-        }
         let source = self.rig_source().ok_or("No verified rig-source FBX.")?;
-        let fit = self.fitted().ok_or("Missing the approved fitted model.")?;
+        let source_index = self.rig.source.ok_or("Missing rig-source revision.")?;
         let target = dir_for_export(destination)?;
         let _lock = self.guard(dir)?;
-        for a in source.artifacts().chain([&fit.model, &fit.proof]) {
-            check_artifact(dir, a)?;
-        }
+        self.verify_package_source(dir, source)?;
+        let saved = self.rig.handoff.or_else(|| {
+            self.rig
+                .handoffs
+                .iter()
+                .rposition(|h| h.source == source_index)
+        });
+        let manifest = if let Some(index) = saved {
+            let a = &self.rig.handoffs[index].receipt;
+            Self::verify_package_receipt(dir, a, source)?;
+            a.clone()
+        } else {
+            if self.rig.handoffs.len() >= MAX_RIG_REVISIONS {
+                return Err("Rig handoff history is full.".into());
+            }
+            store_json(dir, "rig-studio-handoff.json", &source.handoff_document())?
+        };
         let package = tempfile::Builder::new()
             .prefix("Tripo-Rig-")
             .tempdir_in(&target)
@@ -548,8 +606,6 @@ impl Route {
             &package.path().join(file_name),
             &source.mesh,
         )?;
-        let receipt = source.handoff_document();
-        let manifest = store_json(dir, "rig-studio-handoff.json", &receipt)?;
         copy_checked(
             &manifest.path(dir),
             &package.path().join("handoff.json"),
@@ -564,14 +620,19 @@ impl Route {
         readme.sync_all().map_err(err)?;
         sync_dir(package.path());
         let mut next = self.clone();
-        let handoff = RigHandoff {
-            source: next.rig.source.unwrap(),
-            receipt: manifest,
-        };
-        next.rig.handoff = Some(next.rig.handoffs.len());
-        next.rig.handoffs.push(handoff);
-        next.completed += 1;
-        next.save(dir)?;
+        if let Some(index) = saved {
+            if self.rig.handoff != Some(index) {
+                next.rig.handoff = Some(index);
+                next.save(dir)?;
+            }
+        } else {
+            next.rig.handoff = Some(next.rig.handoffs.len());
+            next.rig.handoffs.push(RigHandoff {
+                source: source_index,
+                receipt: manifest,
+            });
+            next.save(dir)?;
+        }
         let path = package.keep();
         sync_dir(&target);
         Ok((next, path))

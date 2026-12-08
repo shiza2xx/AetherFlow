@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Save the local manual-rig package separately from continuing to FBX import; copying the same package does not add another handoff revision.
+
 - Return to head fitting after rig production without replacing the accepted textured assembly or deleting the previous fit and rig artifacts.
 
 - Preview head placement live before saving a fit candidate; preserve body geometry, framing, and the separate fitted-placement confirmation.

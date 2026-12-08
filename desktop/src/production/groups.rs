@@ -1216,7 +1216,9 @@ mod tests {
         );
         assert_eq!(Route::open(&dir).unwrap().completed, 11);
         fs::write(&locked, &pristine).unwrap();
-        let (ready, bundle) = rig.handoff(&dir, &base).unwrap();
+        let (pending, bundle) = rig.handoff(&dir, &base).unwrap();
+        assert_eq!(pending.completed, 11);
+        let ready = pending.advance(&dir, &src).unwrap();
         assert_eq!(ready.completed, 12);
         assert_eq!(fs::read(bundle.join("rig-source.fbx")).unwrap(), pristine);
         assert_eq!(fs::read_dir(&bundle).unwrap().count(), 3);
