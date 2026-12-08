@@ -8,6 +8,7 @@ use std::{cell::Cell, rc::Rc};
 pub(super) struct MapNotes {
     fitted: Rc<Cell<Option<Fit>>>,
     book: Option<Book>,
+    managed_book: Option<Arc<crate::workbench_asset_notes::Book>>,
     issue: Option<String>,
     armed: bool,
     pending: Option<ImagePoint>,
@@ -16,32 +17,58 @@ pub(super) struct MapNotes {
     crop: Option<crop::CropView>,
 }
 impl MapNotes {
-    pub fn load(&mut self, root: Option<&std::path::Path>) {
-        if let Some(root) = root {
+    pub(super) fn load(&mut self, selection: &MapSelection) {
+        if let Some((origin, _)) = &selection.managed {
+            match crate::workbench_asset_notes::Book::load(origin) {
+                Ok(book) => self.managed_book = Some(Arc::new(book)),
+                Err(e) => self.issue = Some(e),
+            }
+        } else if let Some(root) = &selection.project {
             match Book::load(root) {
                 Ok(book) => self.book = Some(book),
                 Err(e) => self.issue = Some(e),
             }
         }
     }
+
+    fn available(&self) -> bool {
+        self.book.is_some() || self.managed_book.is_some()
+    }
+
+    fn rows<'a>(&'a self, selection: &'a MapSelection) -> Vec<(u64, ImagePoint, &'a str)> {
+        if let Some((origin, map)) = &selection.managed {
+            self.managed_book
+                .iter()
+                .flat_map(|b| b.matching(origin, map))
+                .map(|n| (n.id, n.point(), n.text.as_str()))
+                .collect()
+        } else {
+            self.book
+                .iter()
+                .flat_map(|b| b.matching(&selection.request))
+                .map(|n| (n.id, n.point, n.text.as_str()))
+                .collect()
+        }
+    }
 }
 
 impl Studio {
     fn active_map_notes(&mut self) -> Option<&mut MapView> {
-        let ui = &mut self.workbench_ui;
-        let target = ui.target()?;
-        let root = self.catalog_root.as_ref()?;
-        let view = ui.map_view.as_mut()?;
-        (self.page == Page::Workbench
-            && ui.details == Details::Materials
-            && !self.import_busy
-            && !self.chat.busy()
-            && ui.motion.is_none()
-            && ui.source.as_ref() == Some(&view.selection.source)
-            && target == view.selection.target
-            && view.selection.project.as_ref() == Some(root)
-            && matches!(view.result, Some(Ok(_))))
-        .then_some(view)
+        let ui = &self.workbench_ui;
+        let view = ui.map_view.as_ref()?;
+        if self.page != Page::Workbench
+            || ui.details != Details::Materials
+            || self.import_busy
+            || self.chat.busy()
+            || ui.motion.is_some()
+            || ui.target()? != view.selection.target
+            || !self.map_source_matches(&view.selection)
+            || (view.selection.managed.is_none() && view.selection.project.is_none())
+            || !matches!(view.result, Some(Ok(_)))
+        {
+            return None;
+        }
+        self.workbench_ui.map_view.as_mut()
     }
 
     fn arm_map_note(&mut self, cx: &mut Context<Self>) {
@@ -52,7 +79,7 @@ impl Studio {
             return;
         };
         let n = &mut view.notes;
-        if n.book.is_some() && !n.writing {
+        if n.available() && !n.writing {
             n.armed = !n.armed;
             n.pending = None;
             n.issue = None;
@@ -69,15 +96,20 @@ impl Studio {
         if self.entry.is_some() {
             return;
         }
-        if selected.managed.is_some() {
-            self.pick_managed_pixel(selected, click, cx);
-            return;
-        }
         let Some(view) = self.active_map_notes() else {
             return;
         };
         let n = &mut view.notes;
-        if !Arc::ptr_eq(selected, &view.selection) || !n.armed || n.writing || n.book.is_none() {
+        if !Arc::ptr_eq(selected, &view.selection) || n.writing {
+            return;
+        }
+        if !n.armed {
+            if selected.managed.is_some() {
+                self.pick_managed_pixel(selected, click, cx);
+            }
+            return;
+        }
+        if !n.available() {
             return;
         }
         let Some(p) = n
@@ -127,9 +159,9 @@ impl Studio {
         if let Some(v) = self.active_map_notes()
             && v.notes.focused != Some(id)
             && v.notes
-                .book
-                .as_ref()
-                .is_some_and(|b| b.matching(&v.selection.request).any(|n| n.id == id))
+                .rows(&v.selection)
+                .iter()
+                .any(|(note, _, _)| *note == id)
         {
             v.notes.focused = Some(id);
             self.close_map_crop();
@@ -144,7 +176,7 @@ impl Studio {
         let Some(view) = self.active_map_notes() else {
             return;
         };
-        if view.notes.book.is_none() || view.notes.writing {
+        if !view.notes.available() || view.notes.writing {
             return;
         }
         view.notes.writing = true;
@@ -152,6 +184,41 @@ impl Studio {
         view.notes.armed = false;
         let selection = view.selection.clone();
         let job = selection.clone();
+        if let Some(book) = view.notes.managed_book.clone() {
+            let adding = matches!(edit, Edit::Add(..));
+            let task = cx.background_executor().spawn(async move {
+                let (origin, map) = job.managed.as_ref().ok_or("Missing asset map scope.")?;
+                book.write(origin, map, edit)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |s, cx| {
+                    let Some(v) = &mut s.workbench_ui.map_view else {
+                        return;
+                    };
+                    if !Arc::ptr_eq(&v.selection, &selection) {
+                        return;
+                    }
+                    v.notes.writing = false;
+                    let Some((origin, map)) = &selection.managed else {
+                        return;
+                    };
+                    match result {
+                        Ok(book) => {
+                            v.notes.focused = adding
+                                .then(|| book.matching(origin, map).last().map(|n| n.id))
+                                .flatten();
+                            v.notes.managed_book = Some(Arc::new(book));
+                        }
+                        Err(e) => v.notes.issue = Some(e),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         let task = cx
             .background_executor()
             .spawn(async move { workbench::verify_map_source(&job.source, &job.request) });
@@ -207,15 +274,11 @@ impl Studio {
         let image = pixels.image.clone();
         let shown = pixels.dimensions;
         let notes = &view.notes;
-        let pts = notes
-            .book
-            .as_ref()
-            .map(|b| {
-                b.matching(&view.selection.request)
-                    .map(|p| (p.point, notes.focused == Some(p.id)))
-                    .collect()
-            })
-            .unwrap_or_else(Vec::new);
+        let pts: Vec<_> = notes
+            .rows(&view.selection)
+            .into_iter()
+            .map(|(id, point, _)| (point, notes.focused == Some(id)))
+            .collect();
         let pending = notes.pending;
         let fitted = notes.fitted.clone();
         let target = view.selection.clone();
@@ -284,16 +347,11 @@ impl Studio {
     pub(super) fn workbench_map_controls(&self, v: &MapView, cx: &mut Context<Self>) -> Div {
         let n = &v.notes;
         let mut controls = div().flex().flex_none().flex_col().gap_1();
-        if v.selection.managed.is_some() {
-            return controls.child(small(
-                "Click the image to inspect original pixels. No notes are recorded.",
-            ));
-        }
-        if v.selection.project.is_none() {
+        if v.selection.managed.is_none() && v.selection.project.is_none() {
             return controls.child(small("Open a project to save texture notes."));
         }
         let mut row = div().flex().flex_wrap().gap_1().items_center();
-        if n.book.is_some() {
+        if n.available() {
             if n.writing {
                 row = row.child(small("Rechecking source before saving texture notes…"));
             } else if self.entry.is_none() {
@@ -333,12 +391,14 @@ impl Studio {
             controls = controls.child(small(
                 "Click a point on the image. Blank margins are ignored.",
             ));
+        } else if v.selection.managed.is_some() {
+            controls = controls.child(small("Click the image to inspect original pixels."));
         }
         if let Some(issue) = &n.issue {
             controls = controls.child(small(issue.clone()));
         }
-        if let Some(book) = &n.book {
-            let items = book.matching(&v.selection.request).collect::<Vec<_>>();
+        if n.available() {
+            let items = n.rows(&v.selection);
             controls = controls.child(small(format!("Texture notes: {}", items.len())));
             if !items.is_empty() {
                 let mut list = div()
@@ -348,11 +408,10 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap_1();
-                for note in items {
-                    let id = note.id;
+                for (id, _, text) in items {
                     list = list.child(div().flex_shrink_0().overflow_hidden().child(button(
                         ("map-note", id),
-                        note.text.clone(),
+                        text.to_owned(),
                         n.focused == Some(id),
                         cx,
                         move |s, cx| s.focus_map_note(id, cx),

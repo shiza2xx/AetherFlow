@@ -579,7 +579,8 @@ mod tests {
 
 /// A channel from an exact, already verified managed GLB. The enclosing
 /// Workbench selection also pins its project/card/slot with an Opened token.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ManagedMap {
     pub material_index: usize,
     pub image_index: usize,
@@ -695,16 +696,14 @@ pub(crate) fn managed_maps(origin: &crate::workbench_asset::Opened) -> R<Vec<Man
 }
 
 impl ManagedMap {
-    fn with_bytes<T>(
-        &self,
-        origin: &crate::workbench_asset::Opened,
-        use_bytes: impl FnOnce(&[u8]) -> R<T>,
-    ) -> R<T> {
-        origin.recheck()?;
-        if self.request.source_sha256 != origin.request.digest {
-            return Err("This map belongs to a different GLB revision.".into());
-        }
-        let raw = gltf::binary::Glb::from_slice(origin.encoded()).map_err(err)?;
+    pub(crate) fn bounded(&self, digest: &str) -> bool {
+        self.request.source_sha256 == digest
+            && self.material_index < MAX_ROWS
+            && self.request.bounded()
+    }
+
+    fn image_bytes<'a>(&self, encoded: &'a [u8]) -> R<(&'a [u8], ImageFormat)> {
+        let raw = gltf::binary::Glb::from_slice(encoded).map_err(err)?;
         let doc = gltf::Gltf::from_slice(&raw.json).map_err(err)?;
         let mat = doc
             .materials()
@@ -715,10 +714,37 @@ impl ManagedMap {
         if image.index() != self.image_index || tex_coord != self.tex_coord {
             return Err("GLB material binding does not match the pinned image.".into());
         }
-        let (bytes, _) = embedded(
-            raw.bin.as_deref().ok_or("Missing GLB image buffer.")?,
-            image,
-        )?;
+        // from_slice borrows the binary chunk from encoded.
+        let bin = match raw.bin {
+            Some(std::borrow::Cow::Borrowed(bin)) => bin,
+            _ => return Err("Missing GLB image buffer.".into()),
+        };
+        embedded(bin, image)
+    }
+
+    pub(crate) fn verify_encoded(&self, encoded: &[u8]) -> R<()> {
+        let (bytes, format) = self.image_bytes(encoded)?;
+        if format!("{:x}", Sha256::digest(bytes)) != self.request.payload_sha256
+            || ImageReader::with_format(Cursor::new(bytes), format)
+                .into_dimensions()
+                .map_err(err)?
+                != (self.request.width, self.request.height)
+        {
+            return Err("Saved texture note does not match its original image.".into());
+        }
+        Ok(())
+    }
+
+    fn with_bytes<T>(
+        &self,
+        origin: &crate::workbench_asset::Opened,
+        use_bytes: impl FnOnce(&[u8]) -> R<T>,
+    ) -> R<T> {
+        origin.recheck()?;
+        if !self.bounded(&origin.request.digest) {
+            return Err("This map belongs to a different GLB revision.".into());
+        }
+        let (bytes, _) = self.image_bytes(origin.encoded())?;
         let result = use_bytes(bytes)?;
         origin.recheck()?;
         Ok(result)

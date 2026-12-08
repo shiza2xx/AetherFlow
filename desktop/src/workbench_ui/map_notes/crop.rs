@@ -145,19 +145,21 @@ impl Studio {
         let Some(view) = self.active_map_notes() else {
             return;
         };
-        let Some(note) = view.notes.book.as_ref().and_then(|b| {
-            b.matching(&view.selection.request)
-                .find(|n| Some(n.id) == view.notes.focused)
-        }) else {
+        let Some((id, point, text)) = view
+            .notes
+            .rows(&view.selection)
+            .into_iter()
+            .find(|(id, _, _)| Some(*id) == view.notes.focused)
+        else {
             return;
         };
         if view.notes.writing || view.notes.armed {
             return;
         }
         let key = Arc::new(CropKey {
-            id: note.id,
-            point: note.point,
-            text: note.text.clone(),
+            id,
+            point,
+            text: text.to_owned(),
         });
         self.close_map_crop();
         if let Some(view) = self.active_map_notes() {
@@ -237,7 +239,8 @@ impl Studio {
                 };
                 if let Some(view) = s.active_crop_view()
                     && Arc::ptr_eq(&view.selection, &selection)
-                    && (selection.managed.is_some() || view.notes.focused == Some(key.id))
+                    && ((selection.managed.is_some() && key.id == 0)
+                        || view.notes.focused == Some(key.id))
                     && let Some(live) = &mut view.notes.crop
                     && Arc::ptr_eq(&key, &live.key)
                 {
@@ -320,11 +323,7 @@ impl Studio {
                     b.y,
                     b.width,
                     b.height,
-                    if view.selection.managed.is_some() {
-                        "Selected"
-                    } else {
-                        "Note"
-                    },
+                    if crop.key.id == 0 { "Selected" } else { "Note" },
                     b.anchor_x,
                     b.anchor_y
                 )))

@@ -433,16 +433,23 @@ are checked before the read-only GLB is shown and before returning to Review.
 The Workbench labels the pinned revision and can copy its full SHA-256; it
 does not fall back to another slot. A stale or changed object leaves the
 existing preview unchanged. This opens a static inspection snapshot and its
-declared material channels. Asset-linked marks, correction jobs and import
-back into a card are separate, unported parts of the old Assets Workbench.
+declared material channels. Surface marks, correction jobs and import back
+into a card are separate, unported parts of the old Assets Workbench.
 
 In the Materials pane, **View Base Color** and **View Tangent Normal**
 open the exact embedded PNG/JPEG selected by the glTF material index and
 channel. The viewer reports source dimensions, image digest, and the declared
 UV set. Clicking the image opens the original decoded raster crop at integer
 physical-pixel scales. A changed card, slot, object or superseded selection
-cannot deliver pixels into another view. Managed images have no note writes
-or correction actions; standalone BLEND map inspection/notes are unchanged.
+cannot deliver pixels into another view.
+
+**Mark texture** adds a local point note at an original image pixel. Each
+note is scoped to its project, asset card, exact GLB SHA-256, material index,
+channel and image binding. Notes follow the same bytes from Candidate to
+Current once reopened, not a replacement GLB. Select a note to inspect its
+original pixels or remove only that note. Backup/restore includes the note
+index and referenced verified GLBs. These are point notes, not the legacy
+freehand annotation/correction pipeline. Standalone BLEND notes are unchanged.
 
 ## Native static asset FBX delivery
 

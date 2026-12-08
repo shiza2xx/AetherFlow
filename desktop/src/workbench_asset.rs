@@ -93,6 +93,29 @@ impl Request {
 }
 
 impl Opened {
+    pub(crate) fn project_id(&self) -> &str {
+        &self.project
+    }
+
+    pub(crate) fn with_note_target<T>(
+        &self,
+        finish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.recheck()?;
+        let root = &self.request.root;
+        let folder = self.request.folder();
+        let _card = assets_catalog::Catalog::open(root)?.lock(root)?;
+        let _review = review(root, &folder)?.lock(&folder)?;
+        self.recheck()?;
+        let (_, digest) =
+            projects::stream(self.request.file()?, std::io::sink(), self.stamp.len())?;
+        if digest != self.request.digest {
+            return Err("The saved asset GLB bytes changed.".into());
+        }
+        self.recheck()?;
+        finish()
+    }
+
     pub(crate) fn encoded(&self) -> &[u8] {
         &self.encoded
     }

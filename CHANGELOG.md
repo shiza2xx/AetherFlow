@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored local original-pixel notes on managed Asset Workbench texture maps.
+
 - Restored exact read-only Base Color and Normal map inspection for managed Assets GLB revisions.
 
 - Restored opening the selected Assets Current or Candidate in 3D Workbench by exact saved revision.

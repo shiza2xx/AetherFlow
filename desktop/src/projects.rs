@@ -681,7 +681,8 @@ fn allowed_payload(path: &Path) -> bool {
             | "private-notebook.json"
             | "gallery.json"
             | crate::workbench_marks::INDEX
-            | crate::workbench_map_notes::INDEX,
+            | crate::workbench_map_notes::INDEX
+            | crate::workbench_asset_notes::INDEX,
         ] => true,
         ["unity-report-media", file] => [".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webp"]
             .iter()
@@ -827,6 +828,7 @@ fn plan(root: &Path) -> Result<Plan> {
         "private-notebook.json",
         crate::workbench_marks::INDEX,
         crate::workbench_map_notes::INDEX,
+        crate::workbench_asset_notes::INDEX,
     ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
@@ -834,6 +836,9 @@ fn plan(root: &Path) -> Result<Plan> {
     crate::notebook::validate(root).map_err(err)?;
     crate::workbench_marks::Book::load(root)?;
     crate::workbench_map_notes::Book::load(root)?;
+    for (path, hash) in crate::workbench_asset_notes::backup_files(root)? {
+        add(&mut out, root, &root.join(path), false, Some(&hash))?;
+    }
     for folder in ["unity-report-media", "gallery-media"] {
         safe_storage_dir(root, &root.join(folder))?;
     }

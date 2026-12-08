@@ -246,7 +246,7 @@ impl Studio {
                     && Arc::ptr_eq(&view.selection, &selection)
                 {
                     if result.is_ok() {
-                        view.notes.load(selection.project.as_deref());
+                        view.notes.load(&selection);
                     }
                     view.result = Some(result);
                 }
@@ -307,7 +307,7 @@ impl Studio {
                     .flex_wrap()
                     .gap_2()
                     .child(small(format!(
-                        "Read-only · glTF material #{} / image #{} · declares TEXCOORD_{}",
+                        "Image source · glTF material #{} / image #{} · declares TEXCOORD_{}",
                         map.material_index + 1,
                         map.image_index + 1,
                         map.tex_coord
