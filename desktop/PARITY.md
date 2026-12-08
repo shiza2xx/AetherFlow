@@ -773,9 +773,15 @@ turn. An explicit follow-up calls `thread/resume` on the same app-owned local
 test server and verifies its thread ID and job folder before starting a turn.
 The original project/card, Current revision, immutable model copy and empty
 Candidate slot are checked again. Failure does not start a fresh thread.
-This is a test-only, in-memory binding: reopening the app restores the
-visible history, not the live thread. Signed-in or cross-restart Codex
-continuation is not enabled by this fixture flow.
+The last reply-only job also saves a per-review test binding, excluded from
+portable project backups. After desktop restart, **Check saved test thread**
+uses a fresh isolated fixture process to check the stored account/profile
+(there are no credentials), thread ID, canonical job directory, Current
+digest and immutable model copy. It exercises `thread/read` and
+`thread/resume` without `turn/start` or model output. Reopening does not
+send a note or start a process. Same-process **Continue test** is unchanged;
+sending a follow-up after restart and signed-in continuation are not yet
+enabled.
 
 ## MCP inventory
 

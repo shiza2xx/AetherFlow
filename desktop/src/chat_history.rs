@@ -115,6 +115,10 @@ impl Scope {
         Ok(())
     }
 
+    pub(crate) fn binding_key(&self) -> &str {
+        &self.key
+    }
+
     pub(crate) fn same_review(&self, other: &Self) -> bool {
         self.key == other.key && self.path == other.path
     }

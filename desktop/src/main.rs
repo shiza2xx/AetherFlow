@@ -16,6 +16,7 @@ mod characters;
 mod chat;
 mod chat_history;
 mod codex_bridge;
+mod codex_test_binding;
 mod gallery;
 mod gallery_ui;
 mod glb;

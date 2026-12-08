@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Preserved a scoped offline Codex Review binding for explicit no-turn verification after restart.
+
 - Added explicit same-thread Codex Review continuation in the offline test harness.
 
 - Restored explicit Candidate submission of audited position-only changes to one named Asset mesh.

@@ -1,5 +1,7 @@
 //! Stdio App Server adapter. Test probes never start a model turn.
+use crate::codex_test_binding::{self as test_binding, Binding};
 use crate::{chat_history::Scope, projects, workspace::Revision};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::{
     collections::VecDeque,
@@ -349,6 +351,7 @@ pub(crate) struct ReviewSession {
     fixture: PathBuf,
     thread_id: String,
     directory_stamp: fs::Metadata,
+    stored: Option<Binding>,
 }
 
 pub(crate) enum SubmitResult {
@@ -361,6 +364,42 @@ impl ReviewSession {
         matches!(backend, Backend::Offline(path) if path == &self.fixture)
             && self.binding.same_review(scope)
             && self.revision == *revision
+    }
+
+    pub(crate) fn persist_test_binding(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        verify_cancel(cancel)?;
+        let _lock = projects::lease(&self.root, test_binding::LOCK)?;
+        self.binding.verify_current(&self.root, &self.revision)?;
+        self.verify_job()?;
+        self.verify_saved_is_current()?;
+        let profile = test_binding::profile(&self.fixture)?;
+        let cwd = self.job.directory.path();
+        verify_offline_profile(&mut self.server, &profile, cancel)?;
+        let meta = self.server.request(
+            "thread/read",
+            json!({"threadId":self.thread_id,"includeTurns":false}),
+            RPC_TIMEOUT,
+            cancel,
+        )?;
+        verify_thread_reply(&meta, &self.thread_id, job_cwd(cwd)?)?;
+        let saved = Binding::created(&self.binding, &self.revision, profile, cwd, &self.thread_id)?;
+        verify_cancel(cancel)?;
+        self.verify_job()?;
+        saved.save(&self.root)?;
+        self.stored = Some(saved);
+        self.job.directory.disable_cleanup(true);
+        Ok(())
+    }
+
+    fn verify_saved_is_current(&self) -> Result<(), String> {
+        if let Some(expected) = &self.stored
+            && &Binding::load(&self.root)? != expected
+        {
+            return Err(
+                "Another test thread was saved for this review. No follow-up was sent.".into(),
+            );
+        }
+        Ok(())
     }
 
     fn verify_job(&self) -> Result<(), String> {
@@ -387,6 +426,88 @@ impl ReviewSession {
         }
         Ok(())
     }
+}
+
+pub(crate) fn has_saved_test_binding(backend: &Backend, root: &Path) -> bool {
+    backend.offline() && test_binding::present(root)
+}
+
+fn verify_offline_profile(
+    server: &mut Server,
+    profile: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let v = server.request(
+        "account/read",
+        json!({"refreshToken":false}),
+        RPC_TIMEOUT,
+        cancel,
+    )?;
+    if v.get("account") != Some(&Json::Null) || v["offlineProfile"] != profile {
+        return Err(
+            "The offline test server returned a different account or profile. No turn was sent."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn verify_thread_reply(reply: &Json, id: &str, cwd: &str) -> Result<(), String> {
+    if reply["thread"]["id"] != id || reply["thread"]["cwd"] != cwd {
+        return Err(
+            "The test server returned a different thread or job folder. No follow-up was sent."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Explicit, no-turn preflight. It only opens the app-owned mock transport;
+/// neither its success nor reopening the desktop submits a note.
+pub(crate) fn check_saved_test_binding(
+    backend: &Backend,
+    scope: &Scope,
+    root: &Path,
+    revision: &Revision,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let Backend::Offline(fixture) = backend else {
+        return Err("Saved test bindings are not real Codex account sessions.".into());
+    };
+    verify_cancel(cancel)?;
+    let _lock = projects::lease(root, test_binding::LOCK)?;
+    let pin = Binding::load(root)?;
+    let profile = test_binding::profile(fixture)?;
+    let cwd = pin.verify(scope, root, revision, &profile)?;
+    let cwd_text = job_cwd(&cwd)?;
+    let mut server = Server::launch(backend, &cwd, None, None)?;
+    server.start(cancel)?;
+    verify_offline_profile(&mut server, pin.profile(), cancel)?;
+    let reply = server.request(
+        "thread/read",
+        json!({"threadId":pin.thread_id,"includeTurns":false}),
+        RPC_TIMEOUT,
+        cancel,
+    )?;
+    verify_thread_reply(&reply, &pin.thread_id, cwd_text)?;
+    if Binding::load(root)? != pin || pin.verify(scope, root, revision, &profile)? != cwd {
+        return Err("Saved test binding changed during verification.".into());
+    }
+    verify_cancel(cancel)?;
+    let reply = server.request(
+        "thread/resume",
+        json!({"threadId":pin.thread_id,"cwd":cwd_text,"excludeTurns":true}),
+        RPC_TIMEOUT,
+        cancel,
+    )?;
+    verify_thread_reply(&reply, &pin.thread_id, cwd_text)?;
+    verify_cancel(cancel)?;
+    if Binding::load(root)? != pin
+        || pin.verify(scope, root, revision, &test_binding::profile(fixture)?)? != cwd
+    {
+        return Err("Saved test binding changed during verification.".into());
+    }
+    Ok(())
 }
 
 fn verify_cancel(cancel: &AtomicBool) -> Result<(), String> {
@@ -435,6 +556,8 @@ pub(crate) fn submit(
                 "The offline thread is bound to another review. No new thread was started.".into(),
             );
         }
+        let _lock = projects::lease(root, test_binding::LOCK)?;
+        session.verify_saved_is_current()?;
         session.verify_job()?;
         let cwd = job_cwd(session.job.directory.path())?;
         let info = session.server.request(
@@ -443,13 +566,9 @@ pub(crate) fn submit(
             RPC_TIMEOUT,
             &cancel,
         )?;
-        if info["thread"]["id"] != session.thread_id || info["thread"]["cwd"] != cwd {
-            return Err(
-                "The test server returned a different thread or job folder. No follow-up was sent."
-                    .into(),
-            );
-        }
+        verify_thread_reply(&info, &session.thread_id, cwd)?;
         scope.verify_current(root, revision)?;
+        session.verify_saved_is_current()?;
         session.verify_job()?;
         verify_cancel(&cancel)?;
         // This is a new, explicit note in the same server thread. The app
@@ -480,6 +599,9 @@ pub(crate) fn submit(
     let jobs = jobs
         .canonicalize()
         .map_err(|e| format!("Cannot locate job storage: {e}"))?;
+    if backend.offline() {
+        test_binding::check_job_budget(&jobs)?;
+    }
     let directory = tempfile::Builder::new()
         .prefix("review-")
         .tempdir_in(&jobs)
@@ -552,6 +674,7 @@ pub(crate) fn submit(
             fixture: fixture.clone(),
             thread_id,
             directory_stamp,
+            stored: None,
         }),
         Backend::Local(_) => Ok(SubmitResult::Candidate(job)),
     }
@@ -670,6 +793,26 @@ fn run_turn(
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfflineReceipt {
+    id: String,
+    folder_sha256: String,
+    profile: String,
+    fault: String,
+}
+
+fn offline_receipt(cwd: &Path, id: &str, profile: &str) -> Result<OfflineReceipt, String> {
+    let r: OfflineReceipt = test_binding::bounded_json(cwd, test_binding::SERVER_RECORD)?;
+    if r.id != id
+        || r.profile != profile
+        || r.folder_sha256 != test_binding::sha(job_cwd(cwd)?.as_bytes())
+    {
+        return Err("The test thread belongs to another job or profile.".into());
+    }
+    Ok(r)
+}
+
 /// A protocol double. It only copies the supplied test fixture; it has no model or network code.
 pub fn offline_server(fixture: &Path) -> Result<(), String> {
     let fixture = fixture
@@ -686,8 +829,9 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
             .and_then(|_| writer.flush())
             .map_err(|e| e.to_string())
     };
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let cwd = job_cwd(&cwd)?;
+    let job_root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cwd = job_cwd(&job_root)?;
+    let profile = test_binding::profile(&fixture)?;
     use sha2::{Digest, Sha256};
     let thread_id = format!("offline-{:x}", Sha256::digest(cwd.as_bytes()));
     let mut started = false;
@@ -704,33 +848,70 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
             }
             "initialized" => {}
             "account/read" => {
-                write(json!({"id":id,"result":{"account":null,"requiresOpenaiAuth":true}}))?
+                let foreign = !started
+                    && offline_receipt(&job_root, &thread_id, &profile)
+                        .is_ok_and(|r| r.fault == "account");
+                let account = if foreign {
+                    json!({"type":"test-other-account"})
+                } else {
+                    Json::Null
+                };
+                write(
+                    json!({"id":id,"result":{"account":account,"requiresOpenaiAuth":true,"offlineProfile":profile}}),
+                )?
             }
-            "thread/start" if !started && request["params"]["cwd"] == cwd => {
+            "thread/start"
+                if !started
+                    && request["params"]["cwd"] == cwd
+                    && projects::checked(&job_root, Path::new(test_binding::SERVER_RECORD))?
+                        .is_none() =>
+            {
                 started = true;
                 write(json!({"id":id,"result":{"thread":{"id":thread_id,"cwd":cwd}}}))?;
             }
-            "thread/resume"
-                if started
-                    && turn > 0
-                    && !resumed
-                    && request["params"]["threadId"] == thread_id
-                    && request["params"]["cwd"] == cwd
-                    && request["params"]["excludeTurns"] == true =>
+            "thread/read"
+                if request["params"]["threadId"] == thread_id
+                    && request["params"]["includeTurns"] == false =>
             {
-                if resume_fault == "closed" {
+                if offline_receipt(&job_root, &thread_id, &profile).is_err() {
                     write(
                         json!({"id":id,"error":{"code":-32000,"message":"Saved test thread is gone."}}),
                     )?;
                     continue;
                 }
+                write(json!({"id":id,"result":{"thread":{"id":thread_id,"cwd":cwd}}}))?;
+            }
+            "thread/resume"
+                if !resumed
+                    && request["params"]["threadId"] == thread_id
+                    && request["params"]["cwd"] == cwd
+                    && request["params"]["excludeTurns"] == true =>
+            {
+                let stored = offline_receipt(&job_root, &thread_id, &profile);
+                let fault = match stored.as_ref() {
+                    Ok(r) => r.fault.as_str(),
+                    Err(_) => {
+                        write(
+                            json!({"id":id,"error":{"code":-32000,"message":"Saved test thread is gone."}}),
+                        )?;
+                        continue;
+                    }
+                };
+                if fault == "closed" {
+                    write(
+                        json!({"id":id,"error":{"code":-32000,"message":"Saved test thread is gone."}}),
+                    )?;
+                    continue;
+                }
+                // Restored test processes implement only the preflight RPC,
+                // never turn/start; the in-memory same-process path still works.
                 resumed = true;
-                let id_value = if resume_fault == "id" {
+                let id_value = if fault == "id" {
                     "different-thread"
                 } else {
                     thread_id.as_str()
                 };
-                let cwd_value = if resume_fault == "cwd" {
+                let cwd_value = if fault == "cwd" {
                     "other-workspace"
                 } else {
                     cwd
@@ -754,6 +935,8 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
                         "cwd"
                     } else if text.ends_with("mock:closed-thread mock:no-file") {
                         "closed"
+                    } else if text.ends_with("mock:wrong-account mock:no-file") {
+                        "account"
                     } else {
                         ""
                     };
@@ -785,6 +968,15 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
                     std::io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
                     out.sync_all().map_err(|e| e.to_string())?;
                     write(delta("Returned the prepared GLB fixture for review."))?;
+                }
+                if turn == 1 && no_file && !fail {
+                    let receipt = OfflineReceipt {
+                        id: thread_id.clone(),
+                        folder_sha256: test_binding::sha(cwd.as_bytes()),
+                        profile: profile.clone(),
+                        fault: resume_fault.into(),
+                    };
+                    projects::write_json(&job_root, test_binding::SERVER_RECORD, &receipt, true)?;
                 }
                 let status = if fail { "failed" } else { "completed" };
                 let error = if fail {
@@ -1028,5 +1220,166 @@ mod tests {
         .unwrap();
         assert!(e.contains("another review"));
         assert!(Review::open(&cards[0]).unwrap().candidate.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires built desktop and local offline GLB fixture"]
+    fn real_saved_codex_binding_preflight_restores_only_verified_test_thread_without_turn() {
+        use crate::workspace::Review;
+        let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_QA_CODEX_FIXTURE").unwrap());
+        let backend = Backend::Offline(fixture.clone());
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("app"));
+        let project = lib.create("Exact review root").unwrap();
+        let sibling = project.root.join("characters/character-AABBCC");
+        fs::create_dir_all(&sibling).unwrap();
+        let raw = b"immutable test Current";
+        let (r, _) = Review::default()
+            .stage(&project.root, "base.glb", raw)
+            .unwrap();
+        let current = r.current.as_ref().unwrap();
+        Review::default().stage(&sibling, "base.glb", raw).unwrap();
+        let current_scope = Scope::new(&project.root, &project.root).unwrap();
+        let sibling_scope = Scope::new(&project.root, &sibling).unwrap();
+        let root = &project.root;
+        let cancel = AtomicBool::new(false);
+        let binding_path = root.join("codex-test-binding.json");
+        let save = |modifier: &str| {
+            let note = format!("fixture {modifier} mock:no-file");
+            let result = submit(
+                &backend,
+                &current_scope,
+                root,
+                raw,
+                current,
+                &note,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .unwrap();
+            let SubmitResult::ContinuedAvailable(mut session) = result else {
+                panic!("Expected app-owned test thread");
+            };
+            session.persist_test_binding(&cancel).unwrap();
+            let cwd = session.job.directory.path().to_path_buf();
+            drop(session); // closes the original App Server; the check must launch another
+            assert!(cwd.is_dir());
+            cwd
+        };
+        let cwd = save("ordinary");
+        let expected = fs::read(&binding_path).unwrap();
+        let receipt = cwd.join(test_binding::SERVER_RECORD);
+        let receipt_before = fs::read(&receipt).unwrap();
+        let review_before = fs::read(root.join("review.json")).unwrap();
+        let shell_before = fs::read(cwd.join("input.glb")).unwrap();
+        for _ in 0..2 {
+            check_saved_test_binding(&backend, &current_scope, root, current, &cancel).unwrap();
+            assert_eq!(fs::read(&binding_path).unwrap(), expected);
+            assert_eq!(fs::read(&receipt).unwrap(), receipt_before);
+            assert_eq!(fs::read(root.join("review.json")).unwrap(), review_before);
+            assert_eq!(fs::read(cwd.join("input.glb")).unwrap(), shell_before);
+            assert!(!cwd.join("candidate.glb").exists());
+        }
+        let other_profile = temp.path().join("moved-fixture.glb");
+        fs::copy(&fixture, &other_profile).unwrap();
+        assert!(
+            check_saved_test_binding(
+                &Backend::Offline(other_profile),
+                &current_scope,
+                root,
+                current,
+                &cancel
+            )
+            .unwrap_err()
+            .contains("profile")
+        );
+        assert!(
+            check_saved_test_binding(
+                &Backend::Local(fixture),
+                &current_scope,
+                root,
+                current,
+                &cancel
+            )
+            .unwrap_err()
+            .contains("not real")
+        );
+        fs::write(sibling.join("codex-test-binding.json"), &expected).unwrap();
+        assert!(
+            check_saved_test_binding(&backend, &sibling_scope, &sibling, current, &cancel)
+                .unwrap_err()
+                .contains("another review")
+        );
+        fs::write(&binding_path, b"{").unwrap();
+        assert!(
+            check_saved_test_binding(&backend, &current_scope, root, current, &cancel).is_err()
+        );
+        assert_eq!(fs::read(&binding_path).unwrap(), b"{");
+        fs::write(&binding_path, &expected).unwrap();
+        fs::write(cwd.join("input.glb"), b"mutated").unwrap();
+        assert!(
+            check_saved_test_binding(&backend, &current_scope, root, current, &cancel)
+                .unwrap_err()
+                .contains("model copy changed")
+        );
+        fs::write(cwd.join("input.glb"), &shell_before).unwrap();
+        let moved = temp.path().join("old-job");
+        fs::rename(&cwd, &moved).unwrap();
+        fs::create_dir(&cwd).unwrap();
+        fs::copy(moved.join("input.glb"), cwd.join("input.glb")).unwrap();
+        fs::copy(moved.join(test_binding::SERVER_RECORD), &receipt).unwrap();
+        assert!(
+            check_saved_test_binding(&backend, &current_scope, root, current, &cancel)
+                .unwrap_err()
+                .contains("directory or output changed")
+        );
+        for (marker, reason) in [
+            ("mock:wrong-thread", "different thread"),
+            ("mock:wrong-cwd", "different thread"),
+            ("mock:closed-thread", "thread is gone"),
+            ("mock:wrong-account", "different account or profile"),
+        ] {
+            let job = save(marker);
+            let e = check_saved_test_binding(&backend, &current_scope, root, current, &cancel)
+                .unwrap_err();
+            assert!(e.contains(reason), "{marker}: {e}");
+            assert!(!job.join("candidate.glb").exists());
+            assert_eq!(fs::read(root.join("review.json")).unwrap(), review_before);
+        }
+        let _good = save("final");
+        let backup = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&backup).unwrap();
+        assert!(!restored.root.join("codex-test-binding.json").exists());
+        assert!(!restored.root.join("codex-jobs").exists());
+        let (stage, _) = r.stage(root, "other.glb", b"other Current").unwrap();
+        assert!(
+            check_saved_test_binding(&backend, &current_scope, root, current, &cancel)
+                .unwrap_err()
+                .contains("Current or Candidate changed")
+        );
+        let next = stage.accept(root).unwrap();
+        assert!(
+            check_saved_test_binding(
+                &backend,
+                &current_scope,
+                root,
+                next.current.as_ref().unwrap(),
+                &cancel
+            )
+            .unwrap_err()
+            .contains("another review, revision")
+        );
+        assert!(
+            check_saved_test_binding(
+                &backend,
+                &current_scope,
+                root,
+                next.current.as_ref().unwrap(),
+                &AtomicBool::new(true)
+            )
+            .unwrap_err()
+            .contains("Cancelled")
+        );
     }
 }

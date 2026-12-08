@@ -152,6 +152,61 @@ impl Studio {
         .detach();
     }
 
+    fn check_saved_codex(&mut self, cx: &mut Context<Self>) {
+        if self.chat.probe
+            || self.chat.busy()
+            || self.import_busy
+            || self.slot != Some(Slot::Current)
+        {
+            return;
+        }
+        let (Some(root), Some(current)) =
+            (self.workspace.clone(), self.review_state.current.clone())
+        else {
+            return;
+        };
+        if !bridge::has_saved_test_binding(&self.chat.backend, &root) {
+            return;
+        }
+        let scope = match self.chat_scope() {
+            Ok(scope) => scope,
+            Err(e) => {
+                self.chat.status = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.chat.probe = true;
+        self.chat.status = Some("Checking the saved test thread without sending a note…".into());
+        let backend = self.chat.backend.clone();
+        let generation = self.chat.generation;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            bridge::check_saved_test_binding(
+                &backend,
+                &scope,
+                &root,
+                &current,
+                &AtomicBool::new(false),
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.chat.generation != generation {
+                    return;
+                }
+                s.chat.probe = false;
+                s.chat.status = Some(match result {
+                    Ok(()) => "Saved test thread verified. No turn was sent.".into(),
+                    Err(e) => format!("Saved test thread refused: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn cancel_codex(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &self.chat.running else {
             return;
@@ -276,7 +331,15 @@ impl Studio {
             )?;
             let job = match result {
                 bridge::SubmitResult::Candidate(job) => job,
-                bridge::SubmitResult::ContinuedAvailable(session) => {
+                bridge::SubmitResult::ContinuedAvailable(mut session) => {
+                    let mut saving = saving
+                        .lock()
+                        .map_err(|_| "Cannot save test session binding.")?;
+                    if worker_cancel.load(Ordering::Acquire) {
+                        return Err("Cancelled. Current model unchanged.".into());
+                    }
+                    *saving = true;
+                    session.persist_test_binding(&worker_cancel)?;
                     return Ok(RunResult::ReplyOnly(session));
                 }
             };
@@ -499,6 +562,10 @@ impl Studio {
             .child(title("Codex review"))
             .child(small(mode))
             .child(button("check-codex","Check connection",false,cx,|s,cx|s.check_codex(cx)))
+            .children((self.slot == Some(Slot::Current) && self.workspace.as_ref().is_some_and(|root|
+                 bridge::has_saved_test_binding(&self.chat.backend, root)))
+                .then(|| button("check-saved-test-thread", "Check saved test thread", false, cx,
+                    |s, cx| s.check_saved_codex(cx))))
             .child(small("Saved here as plain text. Keep secrets out of notes. Old messages are not sent again."))
             .child(div().id("codex-transcript").flex().flex_col().gap_2().flex_1().min_h_0().overflow_y_scroll()
                 .track_scroll(&self.chat.scroll)
