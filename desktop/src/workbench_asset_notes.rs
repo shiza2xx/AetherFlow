@@ -217,6 +217,75 @@ impl Book {
             .map_or(&[], |d| d.strokes.as_slice())
     }
 
+    pub(crate) fn marked_map_count(&self, open: &Opened) -> usize {
+        if self.root != open.request.root || self.project != open.project_id() {
+            return 0;
+        }
+        self.index
+            .drafts
+            .iter()
+            .filter(|d| d.key.asset == open.request.asset && d.key.glb == open.request.digest)
+            .count()
+    }
+
+    pub(crate) fn export_targets<'a>(
+        &'a self,
+        open: &Opened,
+        map: &ManagedMap,
+        all: bool,
+    ) -> Result<Vec<(&'a ManagedMap, &'a [Stroke])>, String> {
+        self.assert_project(open)?;
+        open.recheck()?;
+        if !map.bounded(&open.request.digest) {
+            return Err("Texture export needs the exact active asset map.".into());
+        }
+        map.verify_encoded(open.encoded())?;
+        let mut rows: Vec<_> = self
+            .index
+            .drafts
+            .iter()
+            .filter(|d| {
+                d.key.asset == open.request.asset
+                    && d.key.glb == open.request.digest
+                    && (all || d.key.map == *map)
+            })
+            .map(|d| (&d.key.map, d.strokes.as_slice()))
+            .collect();
+        rows.sort_by_key(|(map, _)| {
+            (
+                map.material_index,
+                map.request.channel_label(),
+                map.image_index,
+            )
+        });
+        Ok(rows)
+    }
+
+    pub(crate) fn with_export_guard<T>(
+        &self,
+        open: &Opened,
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.assert_project(open)?;
+        open.with_note_target(|| {
+            let _guard = projects::lease(&self.root, LOCK)?;
+            if self.index != Index::load(&self.root)? {
+                return Err(
+                    "Saved texture markup changed during export. Reopen this map and retry.".into(),
+                );
+            }
+            open.recheck()?;
+            publish()
+        })
+    }
+
+    fn assert_project(&self, open: &Opened) -> Result<(), String> {
+        if self.root != open.request.root || self.project != open.project_id() {
+            return Err("This texture note book belongs to another project.".into());
+        }
+        Ok(())
+    }
+
     pub fn write_stroke(
         &self,
         open: &Opened,
@@ -254,9 +323,7 @@ impl Book {
         map: &ManagedMap,
         edit: impl FnOnce(&mut Index, Key) -> Result<T, String>,
     ) -> Result<(Self, T), String> {
-        if self.root != open.request.root || self.project != open.project_id() {
-            return Err("This texture note book belongs to another project.".into());
-        }
+        self.assert_project(open)?;
         let key = Key::new(open, map);
         if !key.valid() {
             return Err("Invalid asset texture identity.".into());

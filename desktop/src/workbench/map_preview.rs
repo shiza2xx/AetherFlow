@@ -750,6 +750,32 @@ impl ManagedMap {
         Ok(result)
     }
 
+    pub(crate) fn with_export_pixels<T>(
+        &self,
+        origin: &crate::workbench_asset::Opened,
+        use_source: impl FnOnce(&[u8], ImageFormat, RgbaImage) -> R<T>,
+    ) -> R<T> {
+        self.with_bytes(origin, |bytes| {
+            let source = decode_original(bytes, &self.request)?;
+            // Keep the exact PNG/JPEG bytes, and never describe a lossy
+            // 16-bit-to-8-bit conversion as an unchanged marked image.
+            if !matches!(
+                source.color(),
+                image::ColorType::L8
+                    | image::ColorType::La8
+                    | image::ColorType::Rgb8
+                    | image::ColorType::Rgba8
+            ) {
+                return Err("Texture markup export needs an 8-bit original image.".into());
+            }
+            use_source(
+                bytes,
+                image::guess_format(bytes).map_err(err)?,
+                source.into_rgba8(),
+            )
+        })
+    }
+
     pub(crate) fn preview(&self, origin: &crate::workbench_asset::Opened) -> R<MapPreview> {
         self.with_bytes(origin, |bytes| decode(bytes, &self.request))
     }

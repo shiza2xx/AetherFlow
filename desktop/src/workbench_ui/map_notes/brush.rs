@@ -190,6 +190,108 @@ impl Studio {
         Some(row.child(small(format!("Area strokes: {count}"))))
     }
 
+    pub(super) fn markup_export_controls(
+        &self,
+        v: &MapView,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let n = &v.notes;
+        let (origin, map) = v.selection.managed.as_ref()?;
+        let book = n.managed_book.as_ref()?;
+        if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some() {
+            return None;
+        }
+        let count = book.marked_map_count(origin);
+        let selected = !book.strokes(origin, map).is_empty() && n.brush.overlay.is_some();
+        let mut row = div().flex().flex_wrap().gap_1().items_center();
+        if selected {
+            row = row.child(button(
+                "asset-export-map-markup",
+                "Export marked map",
+                false,
+                cx,
+                |s, cx| s.open_markup_destination(false, cx),
+            ));
+        }
+        if count > 1 {
+            row = row.child(button(
+                "asset-export-revision-markup",
+                "Export all marked maps",
+                false,
+                cx,
+                |s, cx| s.open_markup_destination(true, cx),
+            ));
+        }
+        (selected || count > 1).then_some(row)
+    }
+
+    fn open_markup_destination(&mut self, all: bool, cx: &mut Context<Self>) {
+        if self.entry.is_some() {
+            return;
+        }
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        let Some((origin, map)) = v.selection.managed.as_ref() else {
+            return;
+        };
+        let Some(book) = v.notes.managed_book.as_ref() else {
+            return;
+        };
+        if v.notes.writing
+            || v.notes.brush.path.is_some()
+            || (if all {
+                book.marked_map_count(origin) == 0
+            } else {
+                book.strokes(origin, map).is_empty()
+            })
+        {
+            return;
+        }
+        self.show_path(PathAction::WorkbenchMarkupExport(all), cx);
+    }
+
+    pub(crate) fn export_workbench_markup(
+        &mut self,
+        destination: std::path::PathBuf,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(v) = self.active_map_notes() else {
+            return;
+        };
+        if v.notes.writing {
+            return;
+        }
+        let (Some((origin, map)), Some(book)) =
+            (v.selection.managed.clone(), v.notes.managed_book.clone())
+        else {
+            return;
+        };
+        self.import_busy = true;
+        self.status = Some("Rendering and verifying original-size texture masks…".into());
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            crate::workbench_markup_export::export(&origin, &book, &map, all, &destination)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = job.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = Some(match result {
+                    Ok(package) => format!(
+                        "Verified texture markup: {} map(s) · {}",
+                        package.count,
+                        package.folder.display()
+                    ),
+                    Err(e) => format!("Texture markup not exported: {e}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn brush_move(
         &mut self,
         selected: &Arc<MapSelection>,

@@ -453,8 +453,16 @@ local freehand strokes on release, with a radius in original texels and a
 separate preview overlay. Strokes and point notes can coexist without changing
 the source color/normal images, UVs, or approvals. Changing the active GLB,
 material, or channel does not import strokes from another map. The original
-pixels crop is unmarked. Mask package export and sending the correction
-request are still separate legacy gaps. Standalone BLEND notes are unchanged.
+pixels crop is unmarked. **Export marked map** and **Export all marked maps**
+create a local, original-resolution package from the saved brush draft and
+the exact same live asset revision. It contains byte-exact PNG/JPEG originals,
+PNG marked previews, binary PNG masks (white selects, black protects), and
+a SHA-256 manifest with the material/image binding and source-pixel strokes.
+Empty masks are omitted and an entirely empty package is refused. Up to 16
+targets, 16 Mi texels per map, 32 Mi texels and 100 MiB per package. This is
+not a repaired texture, no model is edited, and nothing is sent to Codex.
+Sending/applying correction requests and 3D surface painting remain separate
+legacy gaps. Standalone BLEND notes are unchanged.
 
 ## Native static asset FBX delivery
 

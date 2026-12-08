@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored local original-size mask packages for one or all marked textures of a managed Asset revision.
+
 - Restored saved paint and erase area markup on managed Asset Workbench texture maps.
 
 - Restored local original-pixel notes on managed Asset Workbench texture maps.

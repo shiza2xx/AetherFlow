@@ -49,6 +49,7 @@ mod workbench_asset_notes;
 mod workbench_brush;
 mod workbench_map_notes;
 mod workbench_marks;
+mod workbench_markup_export;
 mod workbench_packet;
 mod workbench_ui;
 mod workspace;
@@ -141,6 +142,7 @@ enum PathAction {
     WorkbenchFrame(usize),
     WorkbenchMark,
     WorkbenchMapNote,
+    WorkbenchMarkupExport(bool),
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -905,6 +907,10 @@ impl Studio {
             PathAction::WorkbenchFrame(_) => "Sample animation frame",
             PathAction::WorkbenchMark => "Describe this surface defect",
             PathAction::WorkbenchMapNote => "Describe this texture defect",
+            PathAction::WorkbenchMarkupExport(false) => {
+                "Choose selected texture markup export folder"
+            }
+            PathAction::WorkbenchMarkupExport(true) => "Choose full texture markup export folder",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -949,6 +955,7 @@ impl Studio {
                 | PathAction::ProjectHome
                 | PathAction::BackupProject
                 | PathAction::RestoreProject
+                | PathAction::WorkbenchMarkupExport(_)
         );
         Some(
             panel()
@@ -1232,6 +1239,7 @@ impl Studio {
             PathAction::WorkbenchSource => self.inspect_workbench_source(path, cx),
             PathAction::WorkbenchReviewExport => self.export_workbench_packet(path, false, cx),
             PathAction::WorkbenchTaskExport => self.export_workbench_packet(path, true, cx),
+            PathAction::WorkbenchMarkupExport(all) => self.export_workbench_markup(path, all, cx),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle

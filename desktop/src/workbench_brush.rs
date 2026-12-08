@@ -56,6 +56,23 @@ impl Stroke {
 /// original dimensions this is exact, with a thumbnail it samples the same
 /// geometry rather than changing brush radius or thickening erased pixels.
 fn matte(source: (u32, u32), output: (u32, u32), strokes: &[Stroke]) -> Result<Vec<u8>, String> {
+    raster_matte(source, output, strokes, &mut 32_000_000)
+}
+
+pub(crate) fn original_mask(
+    source: (u32, u32),
+    strokes: &[Stroke],
+    budget: &mut u64,
+) -> Result<Vec<u8>, String> {
+    raster_matte(source, source, strokes, budget)
+}
+
+fn raster_matte(
+    source: (u32, u32),
+    output: (u32, u32),
+    strokes: &[Stroke],
+    budget: &mut u64,
+) -> Result<Vec<u8>, String> {
     let (w, h) = source;
     let (ow, oh) = output;
     if !(1..=8192).contains(&w)
@@ -79,7 +96,6 @@ fn matte(source: (u32, u32), output: (u32, u32), strokes: &[Stroke]) -> Result<V
     };
     let xs = samples(ow, sx);
     let ys = samples(oh, sy);
-    let mut budget = 32_000_000u64;
     for s in strokes {
         if !s.valid(source) {
             return Err("A texture stroke is malformed.".into());
@@ -99,7 +115,7 @@ fn matte(source: (u32, u32), output: (u32, u32), strokes: &[Stroke]) -> Result<V
             let (y0, y1) = paired(&ys, ay.min(by) - r, ay.max(by) + r);
             *budget = budget
                 .checked_sub(((x1 - x0) * (y1 - y0)) as u64)
-                .ok_or("Texture markup is too complex for one preview.")?;
+                .ok_or("Texture markup exceeds the rasterization work limit.")?;
             let (dx, dy) = (bx - ax, by - ay);
             let len = dx * dx + dy * dy;
             for y in y0..y1 {
@@ -119,10 +135,10 @@ fn matte(source: (u32, u32), output: (u32, u32), strokes: &[Stroke]) -> Result<V
             Ok(())
         };
         if let [p] = s.points.as_slice() {
-            draw(*p, *p, &mut mask, &mut budget)?;
+            draw(*p, *p, &mut mask, budget)?;
         } else {
             for pair in s.points.windows(2) {
-                draw(pair[0], pair[1], &mut mask, &mut budget)?;
+                draw(pair[0], pair[1], &mut mask, budget)?;
             }
         }
     }

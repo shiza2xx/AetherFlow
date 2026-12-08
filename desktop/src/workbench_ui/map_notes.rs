@@ -465,6 +465,9 @@ impl Studio {
         if let Some(brush) = self.brush_controls(v, cx) {
             controls = controls.child(brush);
         }
+        if let Some(exports) = self.markup_export_controls(v, cx) {
+            controls = controls.child(exports);
+        }
         if n.armed {
             controls = controls.child(small(
                 "Click a point on the image. Blank margins are ignored.",

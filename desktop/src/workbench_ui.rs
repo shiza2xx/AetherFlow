@@ -88,11 +88,12 @@ impl WorkbenchUi {
 
 impl Studio {
     pub(crate) fn close_workbench_map(&mut self) {
-        if self
-            .entry
-            .as_ref()
-            .is_some_and(|e| e.action == PathAction::WorkbenchMapNote)
-        {
+        if self.entry.as_ref().is_some_and(|e| {
+            matches!(
+                e.action,
+                PathAction::WorkbenchMapNote | PathAction::WorkbenchMarkupExport(_)
+            )
+        }) {
             self.entry = None;
         }
         let ui = &mut self.workbench_ui;
