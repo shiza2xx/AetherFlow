@@ -1798,6 +1798,55 @@ mod tests {
         (temp, context, dir, reference, bytes)
     }
 
+    fn textured_triangle(color: [u8; 3]) -> Vec<u8> {
+        let base = super::super::tests::triangles(1);
+        let len = u32::from_le_bytes(base[12..16].try_into().unwrap()) as usize;
+        let mut data: Value = serde_json::from_slice(&base[20..20 + len]).unwrap();
+        let mut buffer = base[28 + len..].to_vec();
+        buffer.extend(
+            [0f32, 0., 1., 0., 0., 1.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        let mut png = io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb(color))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        data["bufferViews"].as_array_mut().unwrap().extend([
+            json!({"buffer":0,"byteOffset":36,"byteLength":24}),
+            json!({"buffer":0,"byteOffset":60,"byteLength":png.len()}),
+        ]);
+        buffer.extend(png);
+        data["buffers"][0]["byteLength"] = json!(buffer.len());
+        data["accessors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}));
+        data["images"] = json!([{"bufferView":2,"mimeType":"image/png"}]);
+        data["textures"] = json!([{"source":0}]);
+        data["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]);
+        data["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(1);
+        data["meshes"][0]["primitives"][0]["material"] = json!(0);
+        let mut desc = serde_json::to_vec(&data).unwrap();
+        desc.resize(desc.len().next_multiple_of(4), b' ');
+        buffer.resize(buffer.len().next_multiple_of(4), 0);
+        let mut out = b"glTF".to_vec();
+        for field in [
+            2,
+            (28 + desc.len() + buffer.len()) as u32,
+            desc.len() as u32,
+        ] {
+            out.extend(field.to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(desc);
+        out.extend((buffer.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(buffer);
+        out
+    }
+
     #[test]
     fn texture_history_pins_face_group_partition_and_ancestry_floor() {
         let (_temp, mut view, dir, _, _) = fixture();
@@ -2331,6 +2380,78 @@ mod tests {
                 );
             }
         }
+        let head_return = Slot::Return(0);
+        let body_return = Slot::Return(1);
+        let mut imported = complete.clone();
+        let accept = |pin: &ReturnReview| {
+            accept_texture_return(&view.root, &view.project, &view.card, &view.source, pin)
+        };
+        let preview = |pin: &ReturnReview| {
+            preview_texture_return(&view.root, &view.project, &view.card, &view.source, pin)
+        };
+        for index in 0..3 {
+            let model = dest.path().join(format!("return-{index}.glb"));
+            fs::write(&model, textured_triangle([32, 19 + index * 30, 82])).unwrap();
+            imported = imported.ingest(&dir, Slot::Return(index), &model).unwrap();
+        }
+        assert!(
+            imported
+                .assemble(&dir)
+                .unwrap_err()
+                .contains("Review and accept")
+        );
+        let pin = imported.return_review(head_return).unwrap();
+        let unchanged = fs::read(dir.join(INDEX)).unwrap();
+        assert_eq!(preview(&pin).unwrap().triangles, 1);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), unchanged);
+        let reviewed = accept(&pin).unwrap();
+        assert_eq!(reviewed.completed, 9);
+        assert_eq!(Route::open(&dir).unwrap(), reviewed);
+        assert!(reviewed.return_accepted(head_return));
+        assert!(!reviewed.return_accepted(body_return));
+        assert!(accept(&pin).is_err()); // old revision, even though bytes remain
+        let body = reviewed.return_review(body_return).unwrap();
+        let file = reviewed.get(body_return).unwrap().path(&dir);
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, vec![0; good.len()]).unwrap();
+        assert!(preview(&body).is_err());
+        assert!(accept(&body).is_err());
+        assert_eq!(Route::open(&dir).unwrap(), reviewed);
+        fs::write(&file, good).unwrap();
+        let reviewed = accept(&body).unwrap();
+        let replacement = dest.path().join("replacement.glb");
+        fs::write(&replacement, textured_triangle([90, 120, 82])).unwrap();
+        let updated = reviewed.ingest(&dir, head_return, &replacement).unwrap();
+        assert!(!updated.return_accepted(head_return));
+        assert!(updated.return_accepted(body_return));
+        assert_eq!(updated.items[&head_return.key()].len(), 2);
+        assert!(
+            updated
+                .assemble(&dir)
+                .unwrap_err()
+                .contains("Review and accept")
+        );
+        assert_eq!(Route::open(&dir).unwrap(), updated);
+        let accepted = accept(&updated.return_review(head_return).unwrap()).unwrap();
+        let accepted = accept(&accepted.return_review(Slot::Return(2)).unwrap()).unwrap();
+        let reopened_returns = Route::open(&dir).unwrap();
+        assert_eq!(reopened_returns, accepted);
+        assert!((0..3).all(|i| accepted.return_accepted(Slot::Return(i))));
+        let model = accepted.get(head_return).unwrap();
+        let bytes = fs::read(model.path(&dir)).unwrap();
+        fs::write(model.path(&dir), vec![0; bytes.len()]).unwrap();
+        let err = accepted.assemble(&dir).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("checksum")
+                || err.contains("hash")
+                || err.contains("digest"),
+            "{err}"
+        );
+        assert_eq!(Route::open(&dir).unwrap(), accepted);
+        fs::write(model.path(&dir), bytes).unwrap();
+        // Restore the earlier fixture state for the existing reopen assertions.
+        fs::write(dir.join(INDEX), serde_json::to_vec(&complete).unwrap()).unwrap();
+
         let legacy = tempfile::tempdir().unwrap();
         let mut legacy_json = serde_json::to_value(&complete).unwrap();
         legacy_json

@@ -4,8 +4,8 @@ use crate::{
     notebook_ui::Editor,
     panel,
     production::{
-        self, LocalReferenceFiles, MeshHistory, Route, Slot, UserMeshZip, ViewPromptEdit,
-        ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
+        self, LocalReferenceFiles, MeshHistory, ReturnReview, Route, Slot, UserMeshZip,
+        ViewPromptEdit, ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
 };
@@ -23,6 +23,7 @@ pub struct ProductionUi {
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
+    return_preview: Option<ReturnReview>,
     rig_view: bool,
     texture_view: Option<bool>,
     weights_view: bool,
@@ -139,6 +140,8 @@ enum Job {
     Reopen(usize),
     Preview(Slot),
     Assemble,
+    PreviewReturn(ReturnReview),
+    AcceptReturn(ReturnReview),
     PrepareRigSource,
     ReceiveRig(PathBuf),
     ScanTextures,
@@ -163,6 +166,7 @@ enum Output {
     State(Route, String),
     ChooseZip(Arc<UserMeshZip>),
     Preview(Slot, Box<glb::Scene>),
+    ReturnPreview(ReturnReview, Box<glb::Scene>),
     AssemblyPreview(bool, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
@@ -221,6 +225,7 @@ impl Studio {
                 self.retired = Some(surface);
             }
             self.production_ui.assembly_view = None;
+            self.production_ui.return_preview = None;
             self.production_ui.rig_view = false;
             self.production_ui.texture_view = None;
             self.production_ui.weights_view = false;
@@ -921,6 +926,16 @@ impl Studio {
                     Output::State(initial,format!("Verified FBX and PBR map reference saved: {}",p.display()))),
                 Job::ExportFinalObj(path) => initial.export_final_obj(&root,&path).map(|p|
                     Output::State(initial,format!("Verified static OBJ and MTL saved: {}",p.display()))),
+                Job::PreviewReturn(review) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let scene = production::preview_texture_return(project, pid, cid, &source, &review)?;
+                    Ok(Output::ReturnPreview(review, Box::new(scene)))
+                }
+                Job::AcceptReturn(review) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let route = production::accept_texture_return(project, pid, cid, &source, &review)?;
+                    Ok(Output::State(route, format!("{} accepted. No assembly was started.", initial.slot_label(review.slot))))
+                }
                 Job::Assemble => initial.assemble(&root).map(|r| Output::State(r,
                     "Textured assembly verified and saved. Inspect the result before fitting the head.".into())),
                 Job::Fit(transform) => initial.fit_head(&root,transform).map(|r| Output::State(r,
@@ -990,6 +1005,7 @@ impl Studio {
                         }
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
+                            s.production_ui.return_preview = None;
                             s.production_ui.assembly_view = None;
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
@@ -1017,7 +1033,19 @@ impl Studio {
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
+                    Ok(Output::ReturnPreview(review, scene)) => {
+                        if let Some(surface) = s.production_ui.preview.take() {
+                            s.retired = Some(surface);
+                        }
+                        s.production_ui.review = None;
+                        s.production_ui.assembly_view = None;
+                        s.production_ui.return_preview = Some(review);
+                        let scene: Arc<glb::Scene> = Arc::from(scene);
+                        s.production_ui.preview =
+                            Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                    }
                     Ok(Output::AssemblyPreview(fitted, scene)) => {
+                        s.production_ui.return_preview = None;
                         if let Some(surface) = s.production_ui.preview.take() {
                             s.retired = Some(surface);
                         }
@@ -1266,6 +1294,7 @@ impl Studio {
             self.retired = Some(surface);
         }
         self.production_ui.review = None;
+        self.production_ui.return_preview = None;
         self.production_ui.chosen = phase;
         self.load_view_prompts(cx);
         self.production_ui.assembly_view = None;
@@ -2927,7 +2956,7 @@ impl Studio {
     fn assembly_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
-            .child(small("Import one self-contained textured GLB per group. Blender matches every returned triangle and UV corner to its saved group without replacing the base geometry."));
+            .child(small("Import, preview and accept the textured GLB for each group. Building the assembly is a separate action."));
         let Some(run) = ui.route.group_run() else {
             return view.child(small(
                 "Complete the group partition and the texture handoff first.",
@@ -2940,8 +2969,14 @@ impl Studio {
             .iter()
             .filter(|s| ui.route.get(**s).is_some())
             .count();
+        let accepted = ui
+            .route
+            .stage_slots(9)
+            .iter()
+            .filter(|s| ui.route.return_accepted(**s))
+            .count();
         let mut actions = div().flex().flex_wrap().gap_2();
-        if active && entered == count && ui.route.assembly().is_none() {
+        if active && accepted == count && ui.route.assembly().is_none() {
             actions = actions.child(button(
                 "assemble-returns",
                 "Build verified assembly",
@@ -3025,11 +3060,15 @@ impl Studio {
             view = view.child(actions);
         }
         view = view.child(small(format!(
-            "{entered} of {count} textured groups saved."
+            "{entered} of {count} textured groups saved · {accepted} of {count} accepted."
         )));
         for (i, g) in run.groups.iter().enumerate() {
             let slot = Slot::Return(i as u8);
             let current = ui.route.get(slot);
+            let is_accepted = ui.route.return_accepted(slot);
+            let pin = ui.route.return_review(slot);
+            let shown =
+                pin.is_some() && pin.as_ref() == ui.return_preview.as_ref() && ui.preview.is_some();
             let mut row = panel().p_2().gap_2().flex_row().items_center().child(
                 div()
                     .flex_1()
@@ -3041,6 +3080,37 @@ impl Studio {
                     ))),
             );
             if active {
+                if let Some(review) = pin {
+                    let inspect = review.clone();
+                    row = row
+                        .child(small(if is_accepted {
+                            "Accepted GLB"
+                        } else {
+                            "Awaiting review"
+                        }))
+                        .child(button(
+                            ("return-preview", i),
+                            "Preview GLB",
+                            shown,
+                            cx,
+                            move |s, cx| s.production_job(Job::PreviewReturn(inspect.clone()), cx),
+                        ))
+                        .children((shown && !is_accepted).then(|| {
+                            button(
+                                ("return-accept", i),
+                                "Accept GLB",
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    if s.production_ui.return_preview.as_ref() == Some(&review)
+                                        && s.production_ui.preview.is_some()
+                                    {
+                                        s.production_job(Job::AcceptReturn(review.clone()), cx);
+                                    }
+                                },
+                            )
+                        }));
+                }
                 row = row
                     .child(button(
                         ("return-pick", i),
@@ -3062,6 +3132,36 @@ impl Studio {
                     ));
             }
             view = view.child(row);
+            if shown && let Some(surface) = &ui.preview {
+                let mut cameras = div()
+                    .flex()
+                    .gap_2()
+                    .child(small(format!("Reviewing {}", g.name)));
+                for (label, yaw) in [
+                    ("Front", 0.),
+                    ("Side", std::f32::consts::FRAC_PI_2),
+                    ("Back", std::f32::consts::PI),
+                ] {
+                    cameras = cameras.child(button(
+                        SharedString::from(format!("return-camera-{label}")),
+                        label,
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if let Some(surface) = &s.production_ui.preview {
+                                surface.update(cx, |p, cx| p.set_view(guide_view(yaw), false, cx));
+                            }
+                        },
+                    ));
+                }
+                view = view.child(
+                    panel()
+                        .p_2()
+                        .gap_2()
+                        .child(cameras)
+                        .child(div().h(px(300.)).bg(rgb(0x171717)).child(surface.clone())),
+                );
+            }
         }
         view
     }

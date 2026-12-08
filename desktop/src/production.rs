@@ -63,6 +63,7 @@ pub(crate) use asset_copy_audit::{
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
+pub(crate) use assembly::{ReturnReview, accept_texture_return, preview_texture_return};
 mod final_export;
 mod final_fbx;
 mod final_obj;
@@ -320,6 +321,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     texture_approvals: BTreeMap<String, view_history::TextureApproval>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    return_approvals: BTreeMap<String, assembly::ReturnBinding>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
@@ -350,6 +353,7 @@ impl Default for Route {
             mesh_rejections: Vec::new(),
             texture_rejections: BTreeMap::new(),
             texture_approvals: BTreeMap::new(),
+            return_approvals: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
@@ -758,6 +762,7 @@ impl Route {
             versions.push(a.clone());
             next.texture_approvals.remove(&slot.key());
             if matches!(slot, Slot::Return(_)) {
+                next.return_approvals.remove(&slot.key());
                 next.invalidate_assembly();
             }
             writes.push((a, bytes));
@@ -846,6 +851,7 @@ impl Route {
         next.reopen_final(phase);
         if phase < 9 {
             next.texture_approvals.clear();
+            next.return_approvals.clear();
             next.invalidate_assembly();
         }
         for (key, records) in &next.items {

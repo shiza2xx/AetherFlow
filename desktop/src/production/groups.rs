@@ -1109,10 +1109,31 @@ mod tests {
                 )
                 .unwrap();
         }
+        let accept_return = |route: Route, index| {
+            let pin = route.return_review(Slot::Return(index)).unwrap();
+            super::super::accept_texture_return(
+                &project.root,
+                &project.info.id,
+                &card.id,
+                &src,
+                &pin,
+            )
+            .unwrap()
+        };
+        assert!(
+            candidate
+                .assemble(&dir)
+                .unwrap_err()
+                .contains("Review and accept")
+        );
+        for i in 0..ids.len() {
+            candidate = accept_return(candidate, i as u8);
+        }
         let h = ids.iter().position(|k| k == "head").unwrap() as u8;
         let bad = candidate
             .ingest(&dir, Slot::Return(h), &fixture.join("bad-head.glb"))
             .unwrap();
+        let bad = accept_return(bad, h);
         assert!(
             bad.assemble(&dir).is_err(),
             "moved triangles must fail correspondence"
@@ -1121,6 +1142,7 @@ mod tests {
         candidate = bad
             .ingest(&dir, Slot::Return(h), &fixture.join("head.glb"))
             .unwrap();
+        let candidate = accept_return(candidate, h);
         let assembled = candidate.assemble(&dir).unwrap();
         assert_eq!(assembled.assembly().unwrap().mapped_faces, 4);
         assert!(assembled.advance(&dir, &src).is_err());

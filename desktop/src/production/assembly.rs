@@ -1,6 +1,7 @@
 //! Native stage 10: material correspondence first, then a visual head-fit
 //! candidate. A preview is a separate verified derivative, never the BLEND.
 use super::{groups::*, *};
+use crate::projects;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -17,6 +18,112 @@ const FINGERPRINT: &str = include_str!(
     "../../../app/docs/skills/aetherflow-character-pipeline/scripts/preservation_fingerprint.py"
 );
 const PREVIEW: &str = include_str!("stage10_preview.py");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReturnBinding {
+    version: usize,
+    sha256: String,
+    partition: String,
+    group: String,
+    group_model: String,
+}
+
+/// Pin the inspected model to this exact route revision. The project and
+/// character are separately pinned by Scope when loading or saving.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReturnReview {
+    pub slot: Slot,
+    revision: u64,
+    binding: ReturnBinding,
+}
+
+fn checked_return(
+    scope: &staged_return::Scope,
+    route: &Route,
+    review: &ReturnReview,
+) -> R<glb::Scene> {
+    if route.return_review(review.slot).as_ref() != Some(review) {
+        return Err("The returned model changed. Preview the current version again.".into());
+    }
+    let Slot::Return(index) = review.slot else {
+        unreachable!();
+    };
+    let run = route.group_run().ok_or("Missing saved component groups.")?;
+    let group = &run.groups[index as usize];
+    for a in [&run.manifest, &group.model] {
+        let path = a.path(&scope.folder);
+        let relative = path.strip_prefix(scope.root).map_err(err)?;
+        let file = projects::open_regular_member(scope.root, relative)?;
+        let mut hash = Sha256::new();
+        if io::copy(&mut file.take(a.bytes + 1), &mut hash).map_err(err)? != a.bytes
+            || format!("{:x}", hash.finalize()) != a.sha256
+        {
+            return Err("The saved group binding changed. Reopen the current partition.".into());
+        }
+    }
+    let a = route
+        .get(review.slot)
+        .ok_or("Import a textured GLB first.")?;
+    let path = a.path(&scope.folder);
+    let relative = path.strip_prefix(scope.root).map_err(err)?;
+    let file = projects::open_regular_member(scope.root, relative)?;
+    let scene = glb::load_sized_verified_stream(path, file, a.bytes, &a.sha256)?;
+    if Some(scene.triangles) != a.triangles
+        || !scene.parts.iter().any(|part| {
+            scene
+                .materials
+                .get(part.mat)
+                .is_some_and(|m| m.albedo.is_some())
+        })
+    {
+        return Err(
+            "The returned GLB must match its saved triangle count and use embedded Base Color."
+                .into(),
+        );
+    }
+    Ok(scene)
+}
+
+pub(crate) fn preview_texture_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &ReturnReview,
+) -> R<glb::Scene> {
+    let scope = staged_return::Scope::new(root, project, project, card, review.revision, source)?;
+    let route = scope.load()?;
+    let scene = checked_return(&scope, &route, review)?;
+    if scope.load()? != route {
+        return Err("The production revision changed. Preview the current return again.".into());
+    }
+    Ok(scene)
+}
+
+pub(crate) fn accept_texture_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    review: &ReturnReview,
+) -> R<Route> {
+    let scope = staged_return::Scope::new(root, project, project, card, review.revision, source)?;
+    let route = scope.load()?;
+    let _guards = scope.lock_for_commit(&route)?;
+    checked_return(&scope, &route, review)?;
+    if scope.load()? != route {
+        return Err("The production revision changed. Preview the current return again.".into());
+    }
+    if route.return_accepted(review.slot) {
+        return Ok(route);
+    }
+    let mut next = route;
+    next.return_approvals
+        .insert(review.slot.key(), review.binding.clone());
+    next.save(&scope.folder)?;
+    Ok(next)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -313,8 +420,65 @@ impl Route {
                     .flat_map(|a| [&a.model, &a.preview, &a.proof]),
             )
     }
+    fn return_binding(&self, slot: Slot) -> Option<ReturnBinding> {
+        let Slot::Return(index) = slot else {
+            return None;
+        };
+        if self.completed < 9 {
+            return None;
+        }
+        let run = self.group_run()?;
+        let group = run.groups.get(index as usize)?;
+        let a = self.get(slot)?;
+        Some(ReturnBinding {
+            version: self.items.get(&slot.key())?.len().checked_sub(1)?,
+            sha256: a.sha256.clone(),
+            partition: run.manifest.sha256.clone(),
+            group: group.id.clone(),
+            group_model: group.model.sha256.clone(),
+        })
+    }
+
+    pub(crate) fn return_review(&self, slot: Slot) -> Option<ReturnReview> {
+        self.check_stage(slot).ok()?;
+        Some(ReturnReview {
+            slot,
+            revision: self.revision,
+            binding: self.return_binding(slot)?,
+        })
+    }
+
+    pub(crate) fn return_accepted(&self, slot: Slot) -> bool {
+        self.return_approvals
+            .get(&slot.key())
+            .is_some_and(|saved| self.return_binding(slot).as_ref() == Some(saved))
+    }
+
+    fn require_accepted_returns(&self) -> R<()> {
+        let run = self.group_run().ok_or("Missing saved component groups.")?;
+        for (index, group) in run.groups.iter().enumerate() {
+            let slot = Slot::Return(index as u8);
+            if !self.return_accepted(slot) {
+                return Err(format!(
+                    "Review and accept {} before building the assembly.",
+                    group.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_assembly(&self) -> R<()> {
         let g = &self.assembly;
+        if self
+            .return_approvals
+            .keys()
+            .any(|key| !slot_for(key).is_some_and(|slot| self.return_accepted(slot)))
+        {
+            return Err(
+                "A saved texture return approval does not match its current group version.".into(),
+            );
+        }
         if g.assemblies.len() > MAX_REVISIONS
             || g.fits.len() > MAX_REVISIONS
             || g.assembly.is_some() && self.assembly().is_none()
@@ -379,6 +543,7 @@ impl Route {
         let hashes = self
             .input_hashes()
             .ok_or("Import one textured GLB for every named group.")?;
+        self.require_accepted_returns()?;
         if hashes
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
