@@ -448,8 +448,13 @@ note is scoped to its project, asset card, exact GLB SHA-256, material index,
 channel and image binding. Notes follow the same bytes from Candidate to
 Current once reopened, not a replacement GLB. Select a note to inspect its
 original pixels or remove only that note. Backup/restore includes the note
-index and referenced verified GLBs. These are point notes, not the legacy
-freehand annotation/correction pipeline. Standalone BLEND notes are unchanged.
+index and referenced verified GLBs. **Paint area** and **Erase area** save
+local freehand strokes on release, with a radius in original texels and a
+separate preview overlay. Strokes and point notes can coexist without changing
+the source color/normal images, UVs, or approvals. Changing the active GLB,
+material, or channel does not import strokes from another map. The original
+pixels crop is unmarked. Mask package export and sending the correction
+request are still separate legacy gaps. Standalone BLEND notes are unchanged.
 
 ## Native static asset FBX delivery
 

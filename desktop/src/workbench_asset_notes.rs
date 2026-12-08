@@ -4,6 +4,7 @@ use crate::{
     assets_catalog, characters, glb, projects,
     workbench::ManagedMap,
     workbench_asset::Opened,
+    workbench_brush::{self, Stroke},
     workbench_map_notes::{Edit, ImagePoint},
     workbench_marks::text_shape,
 };
@@ -68,11 +69,20 @@ impl Note {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Draft {
+    key: Key,
+    strokes: Vec<Stroke>,
+}
+
 #[derive(Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
     revision: u64,
     notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drafts: Vec<Draft>,
 }
 
 impl Index {
@@ -98,7 +108,30 @@ impl Index {
         {
             return Err("Invalid asset texture notes; nothing was overwritten.".into());
         }
+        index.validate_drafts()?;
         Ok(index)
+    }
+
+    fn validate_drafts(&self) -> Result<(), String> {
+        let mut keys = HashSet::new();
+        let mut total = 0;
+        if self.drafts.len() > MAX_NOTES
+            || self.drafts.iter().any(|d| {
+                let points = d.strokes.iter().map(|s| s.points.len()).sum::<usize>();
+                total += points;
+                let size = (d.key.map.request.width, d.key.map.request.height);
+                !d.key.valid()
+                    || !keys.insert(&d.key)
+                    || d.strokes.is_empty()
+                    || d.strokes.len() > workbench_brush::MAX_STROKES
+                    || points > workbench_brush::MAX_MAP_POINTS
+                    || total > workbench_brush::MAX_PROJECT_POINTS
+                    || !d.strokes.iter().all(|s| s.valid(size))
+            })
+        {
+            return Err("Invalid or oversized texture markup; nothing was overwritten.".into());
+        }
+        Ok(())
     }
 }
 
@@ -136,27 +169,7 @@ impl Book {
     }
 
     pub fn write(&self, open: &Opened, map: &ManagedMap, edit: Edit) -> Result<Self, String> {
-        if self.root != open.request.root || self.project != open.project_id() {
-            return Err("This texture note book belongs to another project.".into());
-        }
-        let key = Key::new(open, map);
-        if !key.valid() {
-            return Err("Invalid asset texture identity.".into());
-        }
-        map.verify_encoded(open.encoded())?;
-        open.with_note_target(|| {
-            let _lock = projects::lease(&self.root, LOCK)?;
-            let mut index = Index::load(&self.root)?;
-            if index != self.index {
-                return Err(
-                    "Texture notes changed in another window. Reopen this map before editing."
-                        .into(),
-                );
-            }
-            index.revision = index
-                .revision
-                .checked_add(1)
-                .ok_or("Texture notes revision limit reached.")?;
+        self.transact(open, map, |index, key| {
             match edit {
                 Edit::Add(p, text) => {
                     let text = text.trim();
@@ -187,13 +200,92 @@ impl Book {
                     index.notes.remove(i);
                 }
             }
+            Ok(())
+        })
+        .map(|(book, ())| book)
+    }
+
+    pub fn strokes(&self, open: &Opened, map: &ManagedMap) -> &[Stroke] {
+        if self.root != open.request.root || self.project != open.project_id() {
+            return &[];
+        }
+        let key = Key::new(open, map);
+        self.index
+            .drafts
+            .iter()
+            .find(|d| d.key == key)
+            .map_or(&[], |d| d.strokes.as_slice())
+    }
+
+    pub fn write_stroke(
+        &self,
+        open: &Opened,
+        map: &ManagedMap,
+        stroke: Stroke,
+        shown: (u32, u32),
+    ) -> Result<(Self, Option<image::RgbaImage>), String> {
+        let size = (map.request.width, map.request.height);
+        if !stroke.valid(size) {
+            return Err(
+                "The texture stroke is outside the original image or exceeds the limit.".into(),
+            );
+        }
+        self.transact(open, map, |index, key| {
+            let i = index
+                .drafts
+                .iter()
+                .position(|d| d.key == key)
+                .unwrap_or(index.drafts.len());
+            if i == index.drafts.len() {
+                index.drafts.push(Draft {
+                    key,
+                    strokes: Vec::new(),
+                });
+            }
+            index.drafts[i].strokes.push(stroke);
+            index.validate_drafts()?;
+            workbench_brush::overlay(size, shown, &index.drafts[i].strokes)
+        })
+    }
+
+    fn transact<T>(
+        &self,
+        open: &Opened,
+        map: &ManagedMap,
+        edit: impl FnOnce(&mut Index, Key) -> Result<T, String>,
+    ) -> Result<(Self, T), String> {
+        if self.root != open.request.root || self.project != open.project_id() {
+            return Err("This texture note book belongs to another project.".into());
+        }
+        let key = Key::new(open, map);
+        if !key.valid() {
+            return Err("Invalid asset texture identity.".into());
+        }
+        map.verify_encoded(open.encoded())?;
+        open.with_note_target(|| {
+            let _lock = projects::lease(&self.root, LOCK)?;
+            let mut index = Index::load(&self.root)?;
+            if index != self.index {
+                return Err(
+                    "Texture notes changed in another window. Reopen this map before editing."
+                        .into(),
+                );
+            }
+            index.revision = index
+                .revision
+                .checked_add(1)
+                .ok_or("Texture notes revision limit reached.")?;
+            let result = edit(&mut index, key)?;
             open.recheck()?;
             projects::write_json(&self.root, INDEX, &index, false)?;
-            Ok(Self {
-                root: self.root.clone(),
-                project: self.project.clone(),
-                index,
-            })
+            Ok((
+                Self {
+                    root: self.root.clone(),
+                    project: self.project.clone(),
+                    index,
+                },
+                result,
+            ))
         })
     }
 }
@@ -202,14 +294,18 @@ impl Book {
 /// review revision drops out of history. Never rebind notes to a newer file.
 pub(crate) fn backup_files(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let index = Index::load(root)?;
-    if index.notes.is_empty() {
+    if index.notes.is_empty() && index.drafts.is_empty() {
         return Ok(Vec::new());
     }
     let catalog = assets_catalog::Catalog::open(root)?;
     let mut files = BTreeMap::<_, Vec<&Key>>::new();
     let mut seen = HashSet::new();
-    for note in &index.notes {
-        let key = &note.key;
+    for key in index
+        .notes
+        .iter()
+        .map(|n| &n.key)
+        .chain(index.drafts.iter().map(|d| &d.key))
+    {
         if catalog.get(&key.asset).is_none() {
             return Err("Texture note refers to a missing asset card.".into());
         }
@@ -431,5 +527,169 @@ mod tests {
             1
         );
         assert_eq!(fs::read(root.join(INDEX)).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod brush_tests {
+    use super::*;
+    use crate::{
+        assets_catalog::{Catalog, Kind},
+        workbench::{MapRole, managed_maps},
+        workbench_asset::Request,
+        workbench_brush::{Mode, Pixel},
+        workspace::Slot,
+    };
+    use std::{fs, sync::Barrier};
+
+    #[test]
+    #[ignore = "requires a textured lantern GLB with distinct Base Color and Normal maps"]
+    fn real_managed_brush_preserves_notes_images_and_portable_draft() {
+        let bytes = fs::read(std::env::var_os("AETHERFLOW_QA_ASSET_MAP_GLB").unwrap()).unwrap();
+        let mut glb = gltf::binary::Glb::from_slice(&bytes).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+        doc["asset"]["generator"] = "Texture draft revision B".into();
+        glb.json = serde_json::to_vec(&doc).unwrap().into();
+        let second = glb.to_vec().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("app"));
+        let project = lib.create("Asset brush").unwrap();
+        let root = &project.root;
+        let (catalog, review) = Catalog::default()
+            .add(root, "Brush.glb", Kind::Prop, &bytes)
+            .unwrap();
+        let card = &catalog.entries[0];
+        let folder = card.path(root);
+        let current = review.current.as_ref().unwrap();
+        let req = Request {
+            root: root.clone(),
+            asset: card.id.clone(),
+            slot: Slot::Current,
+            digest: current.id().into(),
+        };
+        let open = |r: &Request| r.clone().open().unwrap().0;
+        let origin = open(&req);
+        let maps = managed_maps(&origin).unwrap();
+        let normal = maps
+            .iter()
+            .find(|m| m.request.channel == MapRole::Normal)
+            .unwrap();
+        let base = maps
+            .iter()
+            .find(|m| {
+                m.request.channel == MapRole::BaseColor && m.material_index == normal.material_index
+            })
+            .unwrap();
+        let work = |mode, points| Stroke {
+            mode,
+            radius: 1,
+            points,
+        };
+        let a = work(
+            Mode::Paint,
+            vec![Pixel { x: 0, y: 1 }, Pixel { x: 3, y: 1 }],
+        );
+        let b = work(Mode::Erase, vec![Pixel { x: 1, y: 1 }]);
+        let ink = |overlay: &image::RgbaImage, x, y| overlay.get_pixel(x, y).0[3] != 0;
+        let orig_pixels = normal.preview(&origin).unwrap().pixels;
+        let book = Book::load(&origin)
+            .unwrap()
+            .write(
+                &origin,
+                normal,
+                Edit::Add(ImagePoint { u: 0.1, v: 0.1 }, "Point note".into()),
+            )
+            .unwrap();
+        let (book, overlay) = book
+            .write_stroke(&origin, normal, a.clone(), (4, 4))
+            .unwrap();
+        let overlay = overlay.unwrap();
+        assert!(ink(&overlay, 0, 1) && ink(&overlay, 3, 1) && !ink(&overlay, 2, 3));
+        assert!(book.strokes(&origin, base).is_empty());
+        let starting = book.strokes(&origin, normal).len();
+        let race = Barrier::new(2);
+        let outcomes = std::thread::scope(|s| {
+            let competing = || {
+                race.wait();
+                book.write_stroke(&origin, normal, b.clone(), (4, 4))
+                    .is_ok()
+            };
+            let x = s.spawn(competing);
+            let y = s.spawn(competing);
+            [x.join().unwrap(), y.join().unwrap()]
+        });
+        assert_ne!(outcomes[0], outcomes[1]);
+        let book = Book::load(&origin).unwrap();
+        assert_eq!(book.strokes(&origin, normal).len(), starting + 1);
+        assert!(book.matching(&origin, normal).next().is_some());
+        let applied = workbench_brush::overlay((4, 4), (4, 4), book.strokes(&origin, normal))
+            .unwrap()
+            .unwrap();
+        assert!(!ink(&applied, 1, 1) && ink(&applied, 3, 1));
+        assert_eq!(normal.preview(&origin).unwrap().pixels, orig_pixels);
+        assert!(
+            book.write_stroke(
+                &origin,
+                normal,
+                work(Mode::Paint, vec![Pixel { x: 4, y: 0 }]),
+                (4, 4)
+            )
+            .is_err()
+        );
+
+        let (staged, _) = review.stage(&folder, "New brush.glb", &second).unwrap();
+        let candidate = staged.candidate.as_ref().unwrap();
+        let next = Request {
+            slot: Slot::Candidate,
+            digest: candidate.id().into(),
+            ..req.clone()
+        };
+        let next_open = open(&next);
+        let next_maps = managed_maps(&next_open).unwrap();
+        let next_normal = next_maps
+            .iter()
+            .find(|m| m.request.channel == MapRole::Normal)
+            .unwrap();
+        assert_eq!(
+            normal.request.payload_sha256,
+            next_normal.request.payload_sha256
+        );
+        assert!(book.strokes(&next_open, next_normal).is_empty());
+        let (book, _) = book
+            .write_stroke(&next_open, next_normal, a, (4, 4))
+            .unwrap();
+        assert_eq!(book.strokes(&origin, normal).len(), 2);
+
+        let backup = lib.backup(&project, None).unwrap();
+        let moved = temp.path().join("portable");
+        fs::rename(backup, &moved).unwrap();
+        let copy = lib.restore(&moved).unwrap();
+        let copied = open(&Request {
+            root: copy.root.clone(),
+            ..next
+        });
+        let restored = Book::load(&copied).unwrap();
+        assert_eq!(restored.strokes(&copied, next_normal).len(), 1);
+        assert!(restored.matching(&copied, next_normal).next().is_none());
+        assert!(
+            book.write_stroke(&copied, next_normal, b.clone(), (4, 4))
+                .is_err()
+        );
+        assert!(
+            restored
+                .write_stroke(&copied, next_normal, b.clone(), (4, 4))
+                .is_ok()
+        );
+
+        let live_snapshot = fs::read(root.join(INDEX)).unwrap();
+        let object = current.path(&folder);
+        let mut damaged = bytes.clone();
+        damaged[25] ^= 1;
+        fs::write(&object, damaged).unwrap();
+        assert!(book.write_stroke(&origin, normal, b, (4, 4)).is_err());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), live_snapshot);
+        fs::write(&object, &bytes).unwrap();
+        assert_eq!(fs::read(current.path(&folder)).unwrap(), bytes);
+        assert_eq!(fs::read(candidate.path(&folder)).unwrap(), second);
     }
 }

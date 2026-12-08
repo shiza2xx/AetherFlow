@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod brush;
 mod crop;
 use crate::workbench_map_notes::{Book, Edit, Fit, ImagePoint};
 use gpui::{Bounds, canvas, fill, point, size};
@@ -15,12 +16,22 @@ pub(super) struct MapNotes {
     focused: Option<u64>,
     writing: bool,
     crop: Option<crop::CropView>,
+    brush: brush::Brush,
 }
 impl MapNotes {
-    pub(super) fn load(&mut self, selection: &MapSelection) {
-        if let Some((origin, _)) = &selection.managed {
-            match crate::workbench_asset_notes::Book::load(origin) {
-                Ok(book) => self.managed_book = Some(Arc::new(book)),
+    pub(super) fn take_brush_overlay(&mut self) -> Option<Arc<RenderImage>> {
+        self.brush.overlay.take()
+    }
+
+    pub(super) fn load(&mut self, selection: &MapSelection, managed: Option<brush::Load>) {
+        if let Some(result) = managed {
+            match result {
+                Ok((book, overlay)) => {
+                    self.managed_book = Some(book);
+                    self.brush.overlay = overlay;
+                    self.brush.radius = (selection.request.width.max(selection.request.height) / 96)
+                        .clamp(1, 16) as u16;
+                }
                 Err(e) => self.issue = Some(e),
             }
         } else if let Some(root) = &selection.project {
@@ -81,6 +92,8 @@ impl Studio {
         let n = &mut view.notes;
         if n.available() && !n.writing {
             n.armed = !n.armed;
+            n.brush.mode = None;
+            n.brush.cancel();
             n.pending = None;
             n.issue = None;
             cx.notify();
@@ -101,6 +114,21 @@ impl Studio {
         };
         let n = &mut view.notes;
         if !Arc::ptr_eq(selected, &view.selection) || n.writing {
+            return;
+        }
+        if n.brush.mode.is_some() && selected.managed.is_some() {
+            n.brush.cancel();
+            if let Some(p) = n
+                .fitted
+                .get()
+                .and_then(|r| r.pick(click.position.x.into(), click.position.y.into()))
+            {
+                n.brush.start(crate::workbench_brush::Pixel::from_pick(
+                    p,
+                    (selected.request.width, selected.request.height),
+                ));
+            }
+            cx.notify();
             return;
         }
         if !n.armed {
@@ -282,6 +310,14 @@ impl Studio {
         let pending = notes.pending;
         let fitted = notes.fitted.clone();
         let target = view.selection.clone();
+        let moving = target.clone();
+        let ending = target.clone();
+        let ending_out = target.clone();
+        let texture_size = (target.request.width, target.request.height);
+        let overlay = notes.brush.overlay.clone();
+        let live_stroke = notes.brush.path();
+        let outside_owner = cx.entity().downgrade();
+        let outside_selection = target.clone();
         div()
             .flex_1()
             .min_h_0()
@@ -301,6 +337,22 @@ impl Studio {
                         );
                         fitted.set(None);
                         let Some(fit) = fit else { return };
+                        if live_stroke.is_some() {
+                            let owner = outside_owner.clone();
+                            let selected = outside_selection.clone();
+                            window.on_mouse_event(
+                                move |e: &gpui::MouseMoveEvent, phase, _, app| {
+                                    if phase == gpui::DispatchPhase::Capture
+                                        && fit
+                                            .pick(e.position.x.into(), e.position.y.into())
+                                            .is_none()
+                                    {
+                                        let _ = owner
+                                            .update(app, |s, cx| s.brush_move(&selected, e, cx));
+                                    }
+                                },
+                            );
+                        }
                         let rect = Bounds::new(
                             point(px(fit.x), px(fit.y)),
                             size(px(fit.width), px(fit.height)),
@@ -315,6 +367,18 @@ impl Studio {
                                     return;
                                 }
                                 fitted.set(Some(fit));
+                                if let Some(image) = &overlay {
+                                    let _ = window.paint_image(
+                                        rect,
+                                        Default::default(),
+                                        image.clone(),
+                                        0,
+                                        false,
+                                    );
+                                }
+                                if let Some(stroke) = &live_stroke {
+                                    brush::live_path(window, fit, texture_size, stroke);
+                                }
                                 for (p, focused) in
                                     pts.iter().copied().chain(pending.map(|p| (p, true)))
                                 {
@@ -342,6 +406,15 @@ impl Studio {
                 MouseButton::Left,
                 cx.listener(move |s, e, _, cx| s.pick_map_note(&target, e, cx)),
             )
+            .on_mouse_move(cx.listener(move |s, e, _, cx| s.brush_move(&moving, e, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, e, _, cx| s.brush_end(&ending, e, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |s, e, _, cx| s.brush_end(&ending_out, e, cx)),
+            )
     }
 
     pub(super) fn workbench_map_controls(&self, v: &MapView, cx: &mut Context<Self>) -> Div {
@@ -353,7 +426,9 @@ impl Studio {
         let mut row = div().flex().flex_wrap().gap_1().items_center();
         if n.available() {
             if n.writing {
-                row = row.child(small("Rechecking source before saving texture notes…"));
+                row = row.child(small(
+                    "Rechecking source before saving texture annotations…",
+                ));
             } else if self.entry.is_none() {
                 row = row.child(button(
                     "texture-note-arm",
@@ -387,10 +462,15 @@ impl Studio {
             }
         }
         controls = controls.child(row);
+        if let Some(brush) = self.brush_controls(v, cx) {
+            controls = controls.child(brush);
+        }
         if n.armed {
             controls = controls.child(small(
                 "Click a point on the image. Blank margins are ignored.",
             ));
+        } else if n.brush.mode.is_some() {
+            controls = controls.child(small("Drag on the image. Each stroke is saved on release."));
         } else if v.selection.managed.is_some() {
             controls = controls.child(small("Click the image to inspect original pixels."));
         }

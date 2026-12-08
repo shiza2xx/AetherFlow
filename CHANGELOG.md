@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored saved paint and erase area markup on managed Asset Workbench texture maps.
+
 - Restored local original-pixel notes on managed Asset Workbench texture maps.
 
 - Restored exact read-only Base Color and Normal map inspection for managed Assets GLB revisions.

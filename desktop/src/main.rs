@@ -46,6 +46,7 @@ mod viewer_inspect;
 mod workbench;
 mod workbench_asset;
 mod workbench_asset_notes;
+mod workbench_brush;
 mod workbench_map_notes;
 mod workbench_marks;
 mod workbench_packet;

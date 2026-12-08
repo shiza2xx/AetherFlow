@@ -100,6 +100,9 @@ impl Studio {
             if let Some(Ok(pixels)) = view.result {
                 ui.retired_map_images.push(pixels.image);
             }
+            if let Some(overlay) = view.notes.take_brush_overlay() {
+                ui.retired_map_images.push(overlay);
+            }
             if let Some(images) = view.notes.take_crop_images() {
                 ui.retired_map_images.extend(images);
             }
@@ -225,11 +228,15 @@ impl Studio {
                 for pixel in pixels.pixels_mut() {
                     pixel.0.swap(0, 2);
                 }
-                MapPixels {
-                    image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
-                    thumbnail,
-                    dimensions,
-                }
+                let managed = map_notes::brush::load_managed(&job, dimensions);
+                (
+                    MapPixels {
+                        image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                        thumbnail,
+                        dimensions,
+                    },
+                    managed,
+                )
             })
         });
         cx.spawn(async move |this, cx| {
@@ -245,10 +252,10 @@ impl Studio {
                 if let Some(view) = &mut ui.map_view
                     && Arc::ptr_eq(&view.selection, &selection)
                 {
-                    if result.is_ok() {
-                        view.notes.load(&selection);
-                    }
-                    view.result = Some(result);
+                    view.result = Some(result.map(|(pixels, managed)| {
+                        view.notes.load(&selection, managed);
+                        pixels
+                    }));
                 }
                 // A superseded or closed job can never supply pixels to the
                 // current selection. Run only the newest still-open request.
