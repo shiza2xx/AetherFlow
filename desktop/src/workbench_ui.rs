@@ -55,6 +55,7 @@ pub struct WorkbenchUi {
     last: Option<PathBuf>,
     asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
     copy_origin: Option<Arc<crate::workbench_asset::Opened>>,
+    geometry_audit: Option<(Arc<crate::workbench_asset::Opened>, String)>,
     asset_maps: Vec<workbench::ManagedMap>,
     source: Option<PathBuf>,
     inspection: Option<workbench::Inspection>,
@@ -98,12 +99,15 @@ impl Studio {
                     | PathAction::WorkbenchTextureRequest
                     | PathAction::WorkbenchAssetBlendCopy
                     | PathAction::WorkbenchTextureCopyAudit
+                    | PathAction::WorkbenchGeometryObject
+                    | PathAction::WorkbenchGeometryCopyAudit
             )
         }) {
             self.entry = None;
         }
         let ui = &mut self.workbench_ui;
         ui.copy_origin = None;
+        ui.geometry_audit = None;
         if let Some(mut view) = ui.map_view.take() {
             if let Some(Ok(pixels)) = view.result {
                 ui.retired_map_images.push(pixels.image);
@@ -149,8 +153,81 @@ impl Studio {
         self.show_path(PathAction::WorkbenchAssetBlendCopy, cx);
     }
 
+    pub(crate) fn select_workbench_geometry_object(
+        &mut self,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(origin) = self.workbench_ui.asset_origin.clone() else {
+            return;
+        };
+        if !self.can_copy_asset(&origin) {
+            return;
+        }
+        if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
+            self.status = Some("Enter one exact Blender mesh object name.".into());
+            self.show_path(PathAction::WorkbenchGeometryObject, cx);
+            return;
+        }
+        self.workbench_ui.geometry_audit = Some((origin, name));
+        self.show_path(PathAction::WorkbenchGeometryCopyAudit, cx);
+    }
+
+    pub(crate) fn audit_workbench_geometry_copy(
+        &mut self,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((origin, name)) = self.workbench_ui.geometry_audit.take() else {
+            return;
+        };
+        if self.page != Page::Workbench
+            || self.import_busy
+            || self.chat.busy()
+            || !self.can_copy_asset(&origin)
+            || self
+                .workbench_ui
+                .asset_origin
+                .as_ref()
+                .is_none_or(|o| !Arc::ptr_eq(o, &origin))
+        {
+            self.status = Some("The selected approved Current asset changed.".into());
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some(format!("Auditing saved vertex edits to {name}…"));
+        cx.notify();
+        let bound = origin.clone();
+        let selected = name.clone();
+        let task = cx.background_executor().spawn(async move {
+            crate::production::audit_asset_copy_geometry(&bound, &selected, &folder)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.page == Page::Workbench && s.can_copy_asset(&origin)
+                    && s.workbench_ui.asset_origin.as_ref().is_some_and(|o| Arc::ptr_eq(o, &origin))
+                {
+                    s.status = Some(match result {
+                        Ok(report) => format!(
+                            "Geometry audit passed: {name}, {} / {} vertices moved. No Candidate created.",
+                            report.changed_vertices, report.total_vertices),
+                        Err(e) => format!("Geometry audit refused: {e}"),
+                    });
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(crate) fn cancel_asset_copy_folder(&mut self) {
         self.workbench_ui.copy_origin = None;
+        self.workbench_ui.geometry_audit = None;
     }
 
     pub(crate) fn browse_asset_copy_folder(&mut self, cx: &mut Context<Self>) {
@@ -1557,6 +1634,19 @@ impl Studio {
                             false,
                             cx,
                             |s, cx| s.choose_asset_copy_folder(cx),
+                        )
+                    }))
+                    .children((self.can_copy_asset(o) && !self.import_busy).then(|| {
+                        button(
+                            "asset-blend-geometry-audit",
+                            "Audit saved geometry edit",
+                            false,
+                            cx,
+                            |s, cx| {
+                                if s.entry.is_none() && !s.chat.busy() {
+                                    s.show_path(PathAction::WorkbenchGeometryObject, cx);
+                                }
+                            },
                         )
                     }))
             }))

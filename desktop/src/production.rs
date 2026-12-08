@@ -18,7 +18,9 @@ mod asset_texture_candidate;
 pub(crate) use asset_texture_candidate::submit_texture_candidate;
 mod asset_fbx;
 mod asset_working_copy;
-pub(crate) use asset_copy_audit::{Audit as AssetCopyTextureAudit, audit_asset_copy_texture};
+pub(crate) use asset_copy_audit::{
+    Audit as AssetCopyTextureAudit, audit_asset_copy_geometry, audit_asset_copy_texture,
+};
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;

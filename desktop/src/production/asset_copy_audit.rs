@@ -99,12 +99,7 @@ fn local_path(source: &Opened, folder: &Path) -> R<PathBuf> {
     Ok(folder)
 }
 
-fn pinned_inputs(
-    source: &Opened,
-    map: &ManagedMap,
-    folder: &Path,
-    work: &Path,
-) -> R<(Manifest, Vec<FilePin>)> {
+fn pinned_inputs(source: &Opened, folder: &Path, work: &Path) -> R<(Manifest, Vec<FilePin>)> {
     let mut manifest = Vec::new();
     let manifest_pin = capture(folder, "manifest.json", JSON_LIMIT, &mut manifest)?;
     let manifest: Manifest = serde_json::from_slice(&manifest).map_err(err)?;
@@ -123,10 +118,6 @@ fn pinned_inputs(
     {
         return Err("This package does not match the exact approved asset revision.".into());
     }
-    if !map.bounded(&source.request.digest) {
-        return Err("Audit requires the exact selected Base Color or Normal map.".into());
-    }
-    map.verify_encoded(source.encoded())?;
     let expected: BTreeMap<_, _> = manifest
         .files
         .iter()
@@ -194,7 +185,7 @@ fn pinned_inputs(
     }
     let working = capture_blend("working.blend")?;
     if working.sha256 == baseline.sha256 {
-        return Err("Working copy is unchanged. Save a packed texture edit first.".into());
+        return Err("Working copy is unchanged. Save the Blender edit first.".into());
     }
     Ok((
         manifest,
@@ -301,7 +292,11 @@ fn audit_with_hook(
         .tempdir()
         .map_err(err)?;
     let work = tmp.path().canonicalize().map_err(err)?;
-    let (manifest, pins) = pinned_inputs(source, map, &package, &work)?;
+    if !map.bounded(&source.request.digest) {
+        return Err("Audit requires the exact selected Base Color or Normal map.".into());
+    }
+    map.verify_encoded(source.encoded())?;
+    let (manifest, pins) = pinned_inputs(source, &package, &work)?;
     let working_pin = pins.last().ok_or("Captured working copy disappeared.")?;
     setup_polish(&work)?;
     fs::write(work.join("approved.glb"), source.encoded()).map_err(err)?;
@@ -382,6 +377,74 @@ fn audit_with_hook(
             "materialIndex":map.material_index,"imageIndex":map.image_index,"texCoord":map.tex_coord,
             "changedDecodedRgbPixels":changed_pixels,"alphaUnchanged":true,
             "modelSubmitted":false,"blenderEvidence":report}),
+    })
+}
+
+pub(crate) struct GeometryAudit {
+    pub changed_vertices: u64,
+    pub total_vertices: u64,
+}
+
+pub(crate) fn audit_asset_copy_geometry(
+    source: &Opened,
+    object: &str,
+    folder: &Path,
+) -> R<GeometryAudit> {
+    if object.is_empty() || object.len() > 255 || object.chars().any(char::is_control) {
+        return Err("Supply the exact mesh object name.".into());
+    }
+    source.check_approved_current()?;
+    let package = local_path(source, folder)?;
+    let tmp = tempfile::Builder::new()
+        .prefix("aetherflow-copy-geometry-audit-")
+        .tempdir()
+        .map_err(err)?;
+    let work = tmp.path().canonicalize().map_err(err)?;
+    let (manifest, pins) = pinned_inputs(source, &package, &work)?;
+    let working = pins.last().ok_or("Captured working copy disappeared.")?;
+    setup_polish(&work)?;
+    fs::write(work.join("approved.glb"), source.encoded()).map_err(err)?;
+    let script = "asset_copy_geometry_audit.py";
+    for (name, body) in [
+        (script, include_str!("asset_copy_geometry_audit.py")),
+        (SCRIPT, include_str!("asset_copy_texture_audit.py")),
+        (
+            "asset_working_copy.py",
+            include_str!("asset_working_copy.py"),
+        ),
+        ("preflight.py", include_str!("../workbench/preflight.py")),
+    ] {
+        fs::write(work.join(name), body).map_err(err)?;
+    }
+    let report = polish_request(
+        &work,
+        script,
+        "audit-mesh-positions",
+        &json!({
+            "inputHash":source.request.digest,"baselineHash":manifest.baseline_sha256,
+            "workingHash":working.sha256,"sourceSceneSha256":manifest.source_scene_sha256,
+            "objectName":object,
+        }),
+    )?;
+    let changed_vertices = report["changedVertices"].as_u64().unwrap_or(0);
+    let total_vertices = report["vertexCount"].as_u64().unwrap_or(0);
+    if report["baselineHash"] != manifest.baseline_sha256
+        || report["workingHash"] != working.sha256
+        || report["sourceSceneSha256"] != manifest.source_scene_sha256
+        || report["objectName"] != object
+        || report["protectedGeometryAndBindingsUnchanged"] != true
+        || changed_vertices == 0
+        || changed_vertices > total_vertices
+        || report["maxLocalDisplacement"]
+            .as_f64()
+            .is_none_or(|v| !v.is_finite() || v <= 0.0)
+    {
+        return Err("Blender audit did not verify the exact selected mesh scope.".into());
+    }
+    recheck(source, &package, &pins)?;
+    Ok(GeometryAudit {
+        changed_vertices,
+        total_vertices,
     })
 }
 
@@ -469,6 +532,77 @@ mod tests {
         );
         assert!(pixel_difference(&original, &png([11, 20, 30, 254]), (1, 1)).is_err());
         assert!(pixel_difference(&original, &original, (1, 1)).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires actual Blender 5.3 working-copy edit fixtures"]
+    fn real_asset_geometry_audit_keeps_other_meshes_uv_attributes_and_review() {
+        let fixtures = PathBuf::from(std::env::var_os("AETHERFLOW_QA_ASSET_GEOMETRY").unwrap());
+        let raw = fs::read(fixtures.join("source.glb")).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("app"));
+        let project = lib.create("Geometry audit test").unwrap();
+        let (catalog, review) = Catalog::default()
+            .add(&project.root, "Lantern.glb", Kind::Prop, &raw)
+            .unwrap();
+        let card = &catalog.entries[0];
+        let folder = card.path(&project.root);
+        let rev = review.current.as_ref().unwrap();
+        catalog.approve(&project.root, &card.id, rev.id()).unwrap();
+        let req = Request {
+            root: project.root.clone(),
+            asset: card.id.clone(),
+            slot: Slot::Current,
+            digest: rev.id().into(),
+        };
+        let opened = req.open().unwrap().0;
+        let review_json = fs::read(folder.join("review.json")).unwrap();
+        let catalog_json = fs::read(project.root.join(crate::assets_catalog::INDEX)).unwrap();
+        let package = temp.path().join("external-package");
+        fs::create_dir(&package).unwrap();
+        for f in ["source.glb", "baseline.blend", "verification.json"] {
+            fs::copy(fixtures.join(f), package.join(f)).unwrap();
+        }
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(fixtures.join("manifest.json")).unwrap()).unwrap();
+        manifest["projectId"] = project.info.id.clone().into();
+        manifest["assetId"] = card.id.clone().into();
+        fs::write(
+            package.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        for (case, expected) in [
+            ("vertex", None),
+            ("other", Some("other meshes")),
+            ("uv", Some("attributes")),
+            ("topology", Some("attributes")),
+            ("attributes", Some("attributes")),
+        ] {
+            fs::copy(
+                fixtures.join(format!("{case}.blend")),
+                package.join("working.blend"),
+            )
+            .unwrap();
+            let saved = fs::read(package.join("working.blend")).unwrap();
+            let result = audit_asset_copy_geometry(&opened, "Cone", &package);
+            if let Some(expected) = expected {
+                let error = result.err().expect(case);
+                assert!(error.contains(expected), "{case}: {error}");
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.changed_vertices, 1);
+                assert!(result.total_vertices > 1);
+                assert!(audit_asset_copy_geometry(&opened, "cone", &package).is_err());
+            }
+            assert_eq!(fs::read(package.join("working.blend")).unwrap(), saved);
+        }
+        assert_eq!(fs::read(folder.join("review.json")).unwrap(), review_json);
+        assert_eq!(
+            fs::read(project.root.join(crate::assets_catalog::INDEX)).unwrap(),
+            catalog_json
+        );
     }
 
     #[test]

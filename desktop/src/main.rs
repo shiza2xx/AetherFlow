@@ -147,6 +147,8 @@ enum PathAction {
     WorkbenchTextureRequest,
     WorkbenchAssetBlendCopy,
     WorkbenchTextureCopyAudit,
+    WorkbenchGeometryObject,
+    WorkbenchGeometryCopyAudit,
     WorkbenchReviewExport,
     WorkbenchTaskExport,
     Reference,
@@ -918,7 +920,10 @@ impl Studio {
             PathAction::WorkbenchTextureIssue => "Describe the texture defect",
             PathAction::WorkbenchTextureRequest => "Choose texture request output folder",
             PathAction::WorkbenchAssetBlendCopy => "Choose Blender working copy folder",
-            PathAction::WorkbenchTextureCopyAudit => "Choose saved working copy folder to audit",
+            PathAction::WorkbenchTextureCopyAudit | PathAction::WorkbenchGeometryCopyAudit => {
+                "Choose saved working copy folder to audit"
+            }
+            PathAction::WorkbenchGeometryObject => "Geometry audit: exact Blender mesh object name",
             PathAction::WorkbenchReviewExport => "Choose review package destination folder",
             PathAction::WorkbenchTaskExport => "Choose task packet destination folder",
             PathAction::Reference => "Add reference image",
@@ -958,6 +963,7 @@ impl Studio {
             PathAction::WorkbenchMark | PathAction::WorkbenchMapNote
         );
         let is_texture_issue = entry.action == PathAction::WorkbenchTextureIssue;
+        let is_geometry_object = entry.action == PathAction::WorkbenchGeometryObject;
         let is_project_folder = matches!(
             entry.action,
             PathAction::OpenProject
@@ -972,7 +978,10 @@ impl Studio {
                 | PathAction::WorkbenchTextureCopyAudit
         );
         let is_asset_copy_folder = entry.action == PathAction::WorkbenchAssetBlendCopy;
-        let is_folder = is_project_folder || is_texture_folder || is_asset_copy_folder;
+        let is_folder = is_project_folder
+            || is_texture_folder
+            || is_asset_copy_folder
+            || entry.action == PathAction::WorkbenchGeometryCopyAudit;
         Some(
             panel()
                 .p_3()
@@ -986,6 +995,8 @@ impl Studio {
                     "Choose the response to this exact job. The filename is not used to match it. Return creates a Candidate only."
                 } else if is_texture_issue {
                     "Describe what is wrong in the masked regions (up to 2,000 characters). Enter continues to the folder; nothing is sent."
+                } else if is_geometry_object {
+                    "Enter the exact Blender object name, not the mesh data name. Only saved vertex position changes are checked."
                 } else if is_mark {
                     "Enter a short, single-line note. Enter saves; Esc cancels."
                 } else if is_frame {
@@ -1082,7 +1093,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if is_mark || is_texture_issue { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name { "Paste name" } else { "Paste path" },
+                            if is_mark || is_texture_issue { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name || is_geometry_object { "Paste name" } else { "Paste path" },
                             false,
                             cx,
                             |s, cx| {
@@ -1141,7 +1152,12 @@ impl Studio {
                 self.cancel_pending_workbench_mark(cx);
             } else if entry.action == PathAction::WorkbenchMapNote {
                 self.cancel_pending_map_note(cx);
-            } else if entry.action == PathAction::WorkbenchAssetBlendCopy {
+            } else if matches!(
+                entry.action,
+                PathAction::WorkbenchAssetBlendCopy
+                    | PathAction::WorkbenchGeometryObject
+                    | PathAction::WorkbenchGeometryCopyAudit
+            ) {
                 self.cancel_asset_copy_folder();
             } else if matches!(
                 entry.action,
@@ -1184,6 +1200,10 @@ impl Studio {
         }
         if entry.action == PathAction::WorkbenchMapNote {
             self.save_workbench_map_note(&entry.value, cx);
+            return;
+        }
+        if entry.action == PathAction::WorkbenchGeometryObject {
+            self.select_workbench_geometry_object(entry.value, cx);
             return;
         }
         if entry.action == PathAction::WorkbenchTextureIssue {
@@ -1279,6 +1299,8 @@ impl Studio {
             PathAction::WorkbenchTextureRequest => self.prepare_workbench_texture_request(path, cx),
             PathAction::WorkbenchAssetBlendCopy => self.create_asset_workbench_copy(path, cx),
             PathAction::WorkbenchTextureCopyAudit => self.audit_workbench_texture_copy(path, cx),
+            PathAction::WorkbenchGeometryCopyAudit => self.audit_workbench_geometry_copy(path, cx),
+            PathAction::WorkbenchGeometryObject => unreachable!("mesh name handled before paths"),
             PathAction::AssetBatchPaths
             | PathAction::PropBatchName
             | PathAction::AssetJobTitle

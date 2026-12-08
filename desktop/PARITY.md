@@ -506,6 +506,19 @@ provenance. No Candidate is created if the package or approval changed,
 the image is shared, or the Candidate slot is already occupied. This does
 not auto-approve, import a general edited BLEND, or return geometry changes.
 
+The explicit **Accept candidate** and **Keep current** decisions were checked
+independently in the native Linux UI, including restart. Accept promotes the
+exact edited GLB and moves the former Current to Previous; Keep Current
+clears Candidate without changing the approved digest.
+
+**Audit saved geometry edit** takes one exact Blender mesh object name and
+the saved package folder. The app reimports the current source, checks both
+BLEND files with auto-execution disabled, and reports the number of moved
+vertices only if topology, protected mesh attributes, UVs, material bindings,
+packed images, object transforms and all other meshes are preserved. Shared
+meshes and non-static or external files are refused. This is a scope check,
+not visual quality validation or a geometry Candidate submission.
+
 ## Native static asset FBX delivery
 
 Once a single Props/Modular Current is approved and there is no Candidate,
