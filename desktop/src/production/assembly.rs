@@ -46,7 +46,19 @@ fn checked_return(
     if route.return_review(review.slot).as_ref() != Some(review) {
         return Err("The returned model changed. Preview the current version again.".into());
     }
-    let Slot::Return(index) = review.slot else {
+    let a = route
+        .get(review.slot)
+        .ok_or("Import a textured GLB first.")?;
+    checked_return_bytes(scope, route, review.slot, a)
+}
+
+fn checked_return_bytes(
+    scope: &staged_return::Scope,
+    route: &Route,
+    slot: Slot,
+    a: &Artifact,
+) -> R<glb::Scene> {
+    let Slot::Return(index) = slot else {
         unreachable!();
     };
     let run = route.group_run().ok_or("Missing saved component groups.")?;
@@ -62,9 +74,6 @@ fn checked_return(
             return Err("The saved group binding changed. Reopen the current partition.".into());
         }
     }
-    let a = route
-        .get(review.slot)
-        .ok_or("Import a textured GLB first.")?;
     let path = a.path(&scope.folder);
     let relative = path.strip_prefix(scope.root).map_err(err)?;
     let file = projects::open_regular_member(scope.root, relative)?;
@@ -151,6 +160,93 @@ pub(crate) fn reject_texture_return(
         .insert(review.binding.version, review.binding.sha256.clone());
     // A pre-review Rust save may already have an assembly built from this
     // pending return. Keep its immutable evidence, not an active stale fit.
+    next.invalidate_assembly();
+    next.save(&scope.folder)?;
+    Ok(next)
+}
+
+/// An archive inspection is never a live review, even for identical bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReturnHistory {
+    pub slot: Slot,
+    pub version: usize,
+    revision: u64,
+    binding: ReturnBinding,
+    root: PathBuf,
+    project: String,
+    card: String,
+}
+
+impl ReturnHistory {
+    fn load<'a>(
+        &self,
+        root: &'a Path,
+        project: &'a str,
+        card: &'a str,
+        source: &'a [String],
+    ) -> R<(staged_return::Scope<'a>, Route)> {
+        if root != self.root || card != self.card {
+            return Err("The selected character changed. Reopen GLB history.".into());
+        }
+        let scope =
+            staged_return::Scope::new(root, project, &self.project, card, self.revision, source)?;
+        let route = scope.load()?;
+        if route
+            .return_history_pin(self.slot, self.version, root, project, card)
+            .as_ref()
+            != Some(self)
+        {
+            return Err("This GLB is not in the current group's available history.".into());
+        }
+        Ok((scope, route))
+    }
+}
+
+pub(crate) fn preview_return_history(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    pin: &ReturnHistory,
+) -> R<glb::Scene> {
+    let (scope, route) = pin.load(root, project, card, source)?;
+    let a = &route.items[&pin.slot.key()][pin.version];
+    let scene = checked_return_bytes(&scope, &route, pin.slot, a)?;
+    if scope.load()? != route {
+        return Err("Production changed during inspection. Reopen GLB history.".into());
+    }
+    Ok(scene)
+}
+
+pub(crate) fn restore_return_history(
+    root: &Path,
+    project: &str,
+    card: &str,
+    source: &[String],
+    pin: &ReturnHistory,
+) -> R<Route> {
+    let (scope, route) = pin.load(root, project, card, source)?;
+    let _guards = scope.lock_for_commit(&route)?;
+    if !route.can_restore_return(pin.slot) {
+        return Err(
+            "This slot already has eight immutable revisions or reached its revision limit.".into(),
+        );
+    }
+    let key = pin.slot.key();
+    let a = &route.items[&key][pin.version];
+    checked_return_bytes(&scope, &route, pin.slot, a)?;
+    if scope.load()? != route {
+        return Err("Production changed during verification. Reopen GLB history.".into());
+    }
+    let mut next = route.clone();
+    let history = next.items.get_mut(&key).ok_or("Missing return history.")?;
+    let version = history.len();
+    history.push(a.clone());
+    next.return_restores
+        .entry(key.clone())
+        .or_default()
+        .insert(version, pin.version);
+    next.return_approvals.remove(&key);
     next.invalidate_assembly();
     next.save(&scope.folder)?;
     Ok(next)
@@ -470,6 +566,59 @@ impl Route {
         })
     }
 
+    pub(crate) fn return_history(&self, slot: Slot) -> impl Iterator<Item = (usize, &Artifact)> {
+        let key = slot.key();
+        let floor = self.floors.get(&key).copied().unwrap_or(0);
+        let active = usize::from(self.get(slot).is_some());
+        self.items
+            .get(&key)
+            .filter(|_| matches!(slot, Slot::Return(_)) && self.check_stage(slot).is_ok())
+            .into_iter()
+            .flat_map(move |versions| {
+                versions
+                    .iter()
+                    .enumerate()
+                    .take(versions.len().saturating_sub(active))
+                    .skip(floor)
+                    .rev()
+            })
+    }
+
+    pub(crate) fn return_history_pin(
+        &self,
+        slot: Slot,
+        version: usize,
+        root: &Path,
+        project: &str,
+        card: &str,
+    ) -> Option<ReturnHistory> {
+        let Slot::Return(index) = slot else {
+            return None;
+        };
+        let (_, artifact) = self.return_history(slot).find(|(i, _)| *i == version)?;
+        let run = self.group_run()?;
+        let group = run.groups.get(index as usize)?;
+        Some(ReturnHistory {
+            slot,
+            version,
+            revision: self.revision,
+            root: root.to_path_buf(),
+            project: project.into(),
+            card: card.into(),
+            binding: ReturnBinding {
+                version,
+                sha256: artifact.sha256.clone(),
+                partition: run.manifest.sha256.clone(),
+                group: group.id.clone(),
+                group_model: group.model.sha256.clone(),
+            },
+        })
+    }
+
+    pub(crate) fn can_restore_return(&self, slot: Slot) -> bool {
+        self.revision < u64::MAX && self.items.get(&slot.key()).is_some_and(|v| v.len() < 8)
+    }
+
     pub(crate) fn return_review(&self, slot: Slot) -> Option<ReturnReview> {
         self.check_stage(slot).ok()?;
         Some(ReturnReview {
@@ -485,7 +634,7 @@ impl Route {
             .is_some_and(|saved| self.return_binding(slot).as_ref() == Some(saved))
     }
 
-    pub(super) fn return_version_rejected(&self, slot: Slot, version: usize) -> bool {
+    pub(crate) fn return_version_rejected(&self, slot: Slot, version: usize) -> bool {
         matches!(slot, Slot::Return(_))
             && !self.return_rejections.is_empty()
             && self
@@ -524,6 +673,20 @@ impl Route {
 
     pub(super) fn validate_assembly(&self) -> R<()> {
         let g = &self.assembly;
+        for (key, restored) in &self.return_restores {
+            let versions = self.items.get(key).ok_or("Missing restored GLB slot.")?;
+            if !matches!(slot_for(key), Some(Slot::Return(_)))
+                || restored.is_empty()
+                || restored.iter().any(|(&version, &from)| {
+                    from >= version
+                        || version >= 8
+                        || version >= versions.len()
+                        || versions[version] != versions[from]
+                })
+            {
+                return Err("Saved GLB restore does not match its exact earlier version.".into());
+            }
+        }
         for (key, rejected) in &self.return_rejections {
             if !matches!(slot_for(key), Some(Slot::Return(_)))
                 || rejected.is_empty()

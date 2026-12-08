@@ -64,7 +64,8 @@ pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
 pub(crate) use assembly::{
-    ReturnReview, accept_texture_return, preview_texture_return, reject_texture_return,
+    ReturnHistory, ReturnReview, accept_texture_return, preview_return_history,
+    preview_texture_return, reject_texture_return, restore_return_history,
 };
 mod final_export;
 mod final_fbx;
@@ -327,6 +328,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     return_rejections: BTreeMap<String, BTreeMap<usize, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    return_restores: BTreeMap<String, BTreeMap<usize, usize>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
@@ -359,6 +362,7 @@ impl Default for Route {
             texture_approvals: BTreeMap::new(),
             return_approvals: BTreeMap::new(),
             return_rejections: BTreeMap::new(),
+            return_restores: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),

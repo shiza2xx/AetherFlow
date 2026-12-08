@@ -4,8 +4,8 @@ use crate::{
     notebook_ui::Editor,
     panel,
     production::{
-        self, LocalReferenceFiles, MeshHistory, ReturnReview, Route, Slot, UserMeshZip,
-        ViewPromptEdit, ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
+        self, LocalReferenceFiles, MeshHistory, ReturnHistory, ReturnReview, Route, Slot,
+        UserMeshZip, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts,
     },
     raster, small, title,
 };
@@ -24,6 +24,8 @@ pub struct ProductionUi {
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
     return_preview: Option<ReturnReview>,
+    return_history: Option<Slot>,
+    return_history_preview: Option<ReturnHistory>,
     rig_view: bool,
     texture_view: Option<bool>,
     weights_view: bool,
@@ -141,6 +143,8 @@ enum Job {
     Preview(Slot),
     Assemble,
     PreviewReturn(ReturnReview),
+    PreviewReturnHistory(ReturnHistory),
+    RestoreReturnHistory(ReturnHistory),
     AcceptReturn(ReturnReview),
     RejectReturn(ReturnReview),
     PrepareRigSource,
@@ -168,6 +172,7 @@ enum Output {
     ChooseZip(Arc<UserMeshZip>),
     Preview(Slot, Box<glb::Scene>),
     ReturnPreview(ReturnReview, Box<glb::Scene>),
+    ReturnHistoryPreview(ReturnHistory, Box<glb::Scene>),
     AssemblyPreview(bool, Box<glb::Scene>),
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
@@ -227,6 +232,8 @@ impl Studio {
             }
             self.production_ui.assembly_view = None;
             self.production_ui.return_preview = None;
+            self.production_ui.return_history = None;
+            self.production_ui.return_history_preview = None;
             self.production_ui.rig_view = false;
             self.production_ui.texture_view = None;
             self.production_ui.weights_view = false;
@@ -932,6 +939,16 @@ impl Studio {
                     let scene = production::preview_texture_return(project, pid, cid, &source, &review)?;
                     Ok(Output::ReturnPreview(review, Box::new(scene)))
                 }
+                Job::PreviewReturnHistory(pin) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let scene = production::preview_return_history(project, pid, cid, &source, &pin)?;
+                    Ok(Output::ReturnHistoryPreview(pin, Box::new(scene)))
+                }
+                Job::RestoreReturnHistory(pin) => {
+                    let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    let route = production::restore_return_history(project, pid, cid, &source, &pin)?;
+                    Ok(Output::State(route, format!("Version {} restored to {} for review. No assembly was started.", pin.version + 1, initial.slot_label(pin.slot))))
+                }
                 Job::AcceptReturn(review) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let route = production::accept_texture_return(project, pid, cid, &source, &review)?;
@@ -1012,6 +1029,8 @@ impl Studio {
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
                             s.production_ui.return_preview = None;
+                            s.production_ui.return_history = None;
+                            s.production_ui.return_history_preview = None;
                             s.production_ui.assembly_view = None;
                             s.production_ui.rig_view = false;
                             s.production_ui.texture_view = None;
@@ -1045,13 +1064,31 @@ impl Studio {
                         }
                         s.production_ui.review = None;
                         s.production_ui.assembly_view = None;
+                        s.production_ui.return_history = None;
+                        s.production_ui.return_history_preview = None;
                         s.production_ui.return_preview = Some(review);
                         let scene: Arc<glb::Scene> = Arc::from(scene);
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
                     }
+                    Ok(Output::ReturnHistoryPreview(pin, scene)) => {
+                        let ui = &mut s.production_ui;
+                        if ui.return_history == Some(pin.slot) {
+                            if let Some(surface) = ui.preview.take() {
+                                s.retired = Some(surface);
+                            }
+                            ui.review = None;
+                            ui.assembly_view = None;
+                            ui.return_preview = None;
+                            ui.return_history_preview = Some(pin);
+                            let scene: Arc<glb::Scene> = Arc::from(scene);
+                            ui.preview = Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                        }
+                    }
                     Ok(Output::AssemblyPreview(fitted, scene)) => {
                         s.production_ui.return_preview = None;
+                        s.production_ui.return_history = None;
+                        s.production_ui.return_history_preview = None;
                         if let Some(surface) = s.production_ui.preview.take() {
                             s.retired = Some(surface);
                         }
@@ -1301,6 +1338,8 @@ impl Studio {
         }
         self.production_ui.review = None;
         self.production_ui.return_preview = None;
+        self.production_ui.return_history = None;
+        self.production_ui.return_history_preview = None;
         self.production_ui.chosen = phase;
         self.load_view_prompts(cx);
         self.production_ui.assembly_view = None;
@@ -3075,8 +3114,16 @@ impl Studio {
             let pin = ui.route.return_review(slot);
             let rejected = ui.route.rejected_return(slot);
             let rejectable = ui.route.rejectable_return(slot);
-            let shown =
-                pin.is_some() && pin.as_ref() == ui.return_preview.as_ref() && ui.preview.is_some();
+            let shown = ui.return_history.is_none()
+                && pin.is_some()
+                && pin.as_ref() == ui.return_preview.as_ref()
+                && ui.preview.is_some();
+            let history_open = active && ui.return_history == Some(slot);
+            let history_shown = ui
+                .return_history_preview
+                .as_ref()
+                .filter(|old| history_open && old.slot == slot);
+
             let mut row = panel().p_2().gap_2().flex_row().items_center().child(
                 div()
                     .flex_1()
@@ -3111,7 +3158,8 @@ impl Studio {
                                 false,
                                 cx,
                                 move |s, cx| {
-                                    if s.production_ui.return_preview.as_ref() == Some(&review)
+                                    if s.production_ui.return_history.is_none()
+                                        && s.production_ui.return_preview.as_ref() == Some(&review)
                                         && s.production_ui.preview.is_some()
                                     {
                                         s.production_job(Job::AcceptReturn(review.clone()), cx);
@@ -3128,7 +3176,8 @@ impl Studio {
                             false,
                             cx,
                             move |s, cx| {
-                                if s.production_ui.return_preview.as_ref() == Some(&review)
+                                if s.production_ui.return_history.is_none()
+                                    && s.production_ui.return_preview.as_ref() == Some(&review)
                                     && s.production_ui.preview.is_some()
                                 {
                                     s.production_job(Job::RejectReturn(review.clone()), cx);
@@ -3138,6 +3187,32 @@ impl Studio {
                     } else {
                         row = row.child(small("History full · no replacement slot"));
                     }
+                }
+                if ui.route.return_history(slot).next().is_some() {
+                    row = row.child(button(
+                        ("return-history", i),
+                        if history_open {
+                            "Close history"
+                        } else {
+                            "GLB history"
+                        },
+                        history_open,
+                        cx,
+                        move |s, cx| {
+                            if s.import_busy {
+                                return;
+                            }
+                            let ui = &mut s.production_ui;
+                            ui.return_history = (ui.return_history != Some(slot)).then_some(slot);
+                            ui.return_history_preview = None;
+                            ui.return_preview = None;
+                            ui.assembly_view = None;
+                            if let Some(surface) = ui.preview.take() {
+                                s.retired = Some(surface);
+                            }
+                            cx.notify();
+                        },
+                    ));
                 }
                 row = row
                     .child(button(
@@ -3160,11 +3235,79 @@ impl Studio {
                     ));
             }
             view = view.child(row);
-            if shown && let Some(surface) = &ui.preview {
-                let mut cameras = div()
-                    .flex()
+            if history_open
+                && let Some((project, card)) = self.project.as_ref().zip(self.catalog.selected())
+            {
+                let mut archive = panel()
+                    .p_2()
                     .gap_2()
-                    .child(small(format!("Reviewing {}", g.name)));
+                    .child(small(format!("GLB history · {}", g.name)));
+                for (version, a) in ui.route.return_history(slot) {
+                    let Some(pin) = ui.route.return_history_pin(
+                        slot,
+                        version,
+                        &project.root,
+                        &project.info.id,
+                        &card.id,
+                    ) else {
+                        continue;
+                    };
+                    let selected = history_shown == Some(&pin);
+                    let preview = pin.clone();
+                    let mut entry = div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(small(format!(
+                            "Version {} · {} · {}",
+                            version + 1,
+                            if ui.route.return_version_rejected(slot, version) {
+                                "Returned for changes"
+                            } else {
+                                "Earlier"
+                            },
+                            a.original
+                        )))
+                        .child(button(
+                            ("return-history-preview", version),
+                            "Inspect version",
+                            selected,
+                            cx,
+                            move |s, cx| {
+                                s.production_job(Job::PreviewReturnHistory(preview.clone()), cx)
+                            },
+                        ));
+                    if selected && ui.route.can_restore_return(slot) {
+                        entry = entry.child(button(
+                            ("return-history-restore", version),
+                            "Restore for review",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if s.production_ui.return_history_preview.as_ref() == Some(&pin) {
+                                    s.production_job(Job::RestoreReturnHistory(pin.clone()), cx);
+                                }
+                            },
+                        ));
+                    }
+                    archive = archive.child(entry);
+                }
+                if !ui.route.can_restore_return(slot) {
+                    archive = archive.child(small("History full · inspection only"));
+                }
+                view = view.child(archive);
+            }
+            if (shown || history_shown.is_some())
+                && let Some(surface) = &ui.preview
+            {
+                let mut cameras = div().flex().flex_wrap().gap_2().child(small(
+                    if let Some(pin) = history_shown {
+                        format!("History only · version {} · {}", pin.version + 1, g.name)
+                    } else {
+                        format!("Reviewing {}", g.name)
+                    },
+                ));
                 for (label, yaw) in [
                     ("Front", 0.),
                     ("Side", std::f32::consts::FRAC_PI_2),

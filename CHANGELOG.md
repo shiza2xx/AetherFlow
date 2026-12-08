@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Inspect earlier textured GLBs per group and restore a version for fresh review without changing sibling approvals.
+
 - Return a pending textured GLB for changes without deleting its saved version or accepting an older return.
 
 - Preview and explicitly accept each returned textured GLB before starting the separate assembly.

@@ -2507,6 +2507,65 @@ mod tests {
         assert!(!received.return_version_rejected(head_return, last));
         assert!(!received.return_accepted(head_return));
         assert!(received.return_accepted(body_return));
+        let history = received
+            .return_history_pin(head_return, last - 1, &view.root, &view.project, &view.card)
+            .unwrap();
+        assert!(
+            received
+                .return_history_pin(head_return, last, &view.root, &view.project, &view.card)
+                .is_none()
+        );
+        let inspect_old = |pin: &ReturnHistory| {
+            preview_return_history(&view.root, &view.project, &view.card, &view.source, pin)
+        };
+        let restore_old = |pin: &ReturnHistory| {
+            restore_return_history(&view.root, &view.project, &view.card, &view.source, pin)
+        };
+        let snapshot = fs::read(dir.join(INDEX)).unwrap();
+        assert_eq!(inspect_old(&history).unwrap().triangles, 1);
+        assert!(
+            restore_return_history(
+                &restored_view.root,
+                &restored_view.project,
+                &view.card,
+                &view.source,
+                &history
+            )
+            .is_err()
+        );
+        assert!(
+            preview_return_history(
+                &view.root,
+                &view.project,
+                "character-WRONGX",
+                &view.source,
+                &history
+            )
+            .is_err()
+        );
+        fs::write(&managed, vec![0; bytes.len()]).unwrap();
+        assert!(inspect_old(&history).is_err());
+        assert!(restore_old(&history).is_err());
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), snapshot);
+        fs::write(&managed, &bytes).unwrap();
+        let old_pending = received.return_review(head_return).unwrap();
+        let restored_return = restore_old(&history).unwrap();
+        assert_eq!(restored_return.items[&key].len(), last + 2);
+        assert_eq!(restored_return.get(head_return), Some(artifact));
+        assert_eq!(restored_return.return_restores[&key][&(last + 1)], last - 1);
+        assert!(restored_return.return_version_rejected(head_return, last - 1));
+        assert!(!restored_return.return_version_rejected(head_return, last + 1));
+        assert!(!restored_return.return_accepted(head_return));
+        assert!(
+            restored_return.return_accepted(body_return)
+                && restored_return.return_accepted(Slot::Return(2))
+        );
+        assert!(inspect_old(&history).is_err());
+        assert!(restore_old(&history).is_err());
+        assert!(accept(&old_pending).is_err());
+        assert_eq!(Route::open(&dir).unwrap(), restored_return);
+        assert_eq!(fs::read(&managed).unwrap(), bytes);
+        received = restored_return;
         while received.items[&key].len() < 7 {
             let step = received.items[&key].len() as u8;
             fs::write(&candidate_file, textured_triangle([step, 200, 80])).unwrap();
@@ -2516,6 +2575,24 @@ mod tests {
         let eighth = seventh.ingest(&dir, head_return, &candidate_file).unwrap();
         assert_eq!(eighth.items[&key].len(), 8);
         assert!(eighth.rejectable_return(head_return).is_none());
+        let old = eighth
+            .return_history_pin(head_return, 0, &view.root, &view.project, &view.card)
+            .unwrap();
+        assert!(inspect_old(&old).is_ok());
+        assert!(restore_old(&old).is_err());
+        let mut partition_changed = eighth.clone();
+        partition_changed.floors.insert(key.clone(), 8);
+        assert!(
+            partition_changed
+                .return_history(head_return)
+                .next()
+                .is_none()
+        );
+        assert!(
+            partition_changed
+                .return_history_pin(head_return, 0, &view.root, &view.project, &view.card)
+                .is_none()
+        );
         assert!(reject(&eighth.return_review(head_return).unwrap()).is_err());
         assert_eq!(
             accept(&eighth.return_review(head_return).unwrap())
