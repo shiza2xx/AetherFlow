@@ -2592,7 +2592,13 @@ mod tests {
                 "assembly":0,"model":fit_model,"preview":preview_file,"proof":fit_proof,
             }]);
             rig_state["assembly"]["fit"] = json!(0);
-            let mesh = stored("rig-source.fbx", b"old rig-source fixture", None);
+            let binary = |marker: u8| {
+                let mut bytes = b"Kaydara FBX Binary  \x00\x1a\x00".to_vec();
+                bytes.resize(80, marker);
+                bytes
+            };
+            let mesh_bytes = binary(20);
+            let mesh = stored("rig-source.fbx", &mesh_bytes, None);
             let rig_report = stored("old-rig-geometry.json", b"{\"test\":\"geometry\"}", None);
             rig_state["rig"] = json!({"sources":[{
                 "mesh":mesh,"baseline":fit_model,"geometry":rig_report,"surface":rig_report,
@@ -2656,6 +2662,127 @@ mod tests {
             assert_eq!(resumed.rig_handoff_receipt(), Some(managed_receipt));
             assert_eq!(Route::open(&dir).unwrap(), resumed);
             assert!(pending.advance(&dir, &view.source).is_err());
+            let resumed_bytes = fs::read(dir.join(INDEX)).unwrap();
+            let files = tempfile::tempdir().unwrap();
+            let a_path = files.path().join("first-return.fbx");
+            let b_path = files.path().join("other-return.fbx");
+            let ascii_path = files.path().join("wrong.fbx");
+            let upload_path = files.path().join("mesh-only-upload.fbx");
+            fs::write(&a_path, binary(31)).unwrap();
+            fs::write(&b_path, binary(42)).unwrap();
+            fs::write(&ascii_path, b"not binary FBX").unwrap();
+            fs::write(&upload_path, &mesh_bytes).unwrap();
+            assert!(resumed.capture_rig_return(&dir, &ascii_path).is_err());
+            assert!(
+                resumed
+                    .capture_rig_return(&dir, &upload_path)
+                    .unwrap_err()
+                    .contains("mesh-only upload")
+            );
+            let bad_ext = files.path().join("wrong.glb");
+            fs::write(&bad_ext, binary(50)).unwrap();
+            assert!(
+                resumed
+                    .capture_rig_return(&dir, &bad_ext)
+                    .unwrap_err()
+                    .contains("binary FBX")
+            );
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), resumed_bytes);
+            let imported = file_rig_return(
+                &view.root,
+                &view.project,
+                &view.card,
+                resumed.revision,
+                &view.source,
+                &a_path,
+            )
+            .unwrap();
+            assert_eq!(
+                (imported.completed, imported.revision),
+                (12, resumed.revision + 1)
+            );
+            assert!(imported.returned_rig().is_none());
+            assert!(imported.advance(&dir, &view.source).is_err());
+            let a = imported.staged_rig_fbx().unwrap().clone();
+            assert_eq!(fs::read(a.path(&dir)).unwrap(), binary(31));
+            assert_eq!(fs::read(&a_path).unwrap(), binary(31));
+            let restarted = Route::open(&dir).unwrap();
+            assert_eq!(restarted, imported);
+            assert_eq!(
+                restarted.capture_rig_return(&dir, &a_path).unwrap(),
+                restarted
+            );
+            assert!(
+                file_rig_return(
+                    &view.root,
+                    &view.project,
+                    &view.card,
+                    resumed.revision,
+                    &view.source,
+                    &b_path
+                )
+                .is_err()
+            );
+            let receipt_path = managed_receipt.path(&dir);
+            let receipt_bytes = fs::read(&receipt_path).unwrap();
+            fs::write(&receipt_path, vec![0; receipt_bytes.len()]).unwrap();
+            let before = fs::read(dir.join(INDEX)).unwrap();
+            assert!(restarted.capture_rig_return(&dir, &b_path).is_err());
+            assert!(
+                restarted
+                    .verify_staged_rig(&dir, &a.sha256)
+                    .unwrap_err()
+                    .contains("receipt failed")
+            );
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+            fs::write(&receipt_path, &receipt_bytes).unwrap();
+
+            let a_store = a.path(&dir);
+            fs::write(&a_store, binary(62)).unwrap();
+            assert!(
+                restarted
+                    .verify_staged_rig(&dir, &a.sha256)
+                    .unwrap_err()
+                    .contains("returned FBX failed")
+            );
+            assert!(restarted.capture_rig_return(&dir, &a_path).is_err());
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+            fs::write(&a_store, binary(31)).unwrap();
+            let second = restarted.capture_rig_return(&dir, &b_path).unwrap();
+            assert_ne!(second.staged_rig_fbx(), Some(&a));
+            assert!(second.returned_rig().is_none());
+            assert_eq!(second.completed, 12);
+            assert_eq!(fs::read(&a_store).unwrap(), binary(31));
+            assert_eq!(fs::read(&b_path).unwrap(), binary(42));
+            assert!(
+                second
+                    .verify_staged_rig(&dir, &a.sha256)
+                    .unwrap_err()
+                    .contains("FBX changed")
+            );
+            assert!(
+                restarted
+                    .verify_staged_rig(&dir, &a.sha256)
+                    .unwrap_err()
+                    .contains("Production changed")
+            );
+            assert!(
+                process_rig_return(
+                    &view.root,
+                    "project-Other",
+                    &view.card,
+                    second.revision,
+                    &view.source,
+                    &a.sha256
+                )
+                .is_err()
+            );
+            let saved = Route::backup_paths(&dir).unwrap();
+            assert!(
+                saved.contains(&a_store)
+                    && saved.contains(&second.staged_rig_fbx().unwrap().path(&dir))
+            );
+            fs::write(dir.join(INDEX), resumed_bytes).unwrap();
             // Old completed routes used this same shape without a new flag.
             let pending_json = serde_json::to_value(&pending).unwrap();
             let mut full = pending_json.clone();

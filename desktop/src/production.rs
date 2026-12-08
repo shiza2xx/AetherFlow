@@ -73,7 +73,9 @@ mod final_fbx;
 mod final_obj;
 mod polish;
 mod rig;
-pub(crate) use rig::{verify_saved_handoff, verify_saved_return};
+pub(crate) use rig::{
+    file_rig_return, process_rig_return, verify_saved_handoff, verify_saved_return,
+};
 mod mesh_fbx;
 pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
 mod mesh_gltf;

@@ -153,6 +153,7 @@ enum Job {
     RejectReturn(ReturnReview),
     PrepareRigSource,
     ReceiveRig(PathBuf),
+    ProcessRigReturn(String),
     ScanTextures,
     RepairTexture(Option<(usize, PathBuf)>),
     PreviewTexture(bool),
@@ -895,8 +896,16 @@ impl Studio {
                 }),
                 Job::PrepareRigSource => initial.prepare_rig_source(&root).map(|state|
                     Output::State(state, "Mesh-only FBX reopened and verified. Its geometry and surface baselines were saved.".into())),
-                Job::ReceiveRig(path) => initial.receive_rig(&root,&path).map(|state|
-                    Output::State(state,"Returned FBX verified. Materials, UVs and normals restored; skeleton and weights preserved.".into())),
+                Job::ReceiveRig(path) => {
+                    let (project,pid,cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    production::file_rig_return(project,pid,cid,initial.revision,&source,&path).map(|r|
+                        Output::State(r,"Returned FBX saved. No Blender check has run; this did not approve the rig.".into()))
+                }
+                Job::ProcessRigReturn(sha) => {
+                    let (project,pid,cid) = managed.as_ref().ok_or("Open a character first.")?;
+                    production::process_rig_return(project,pid,cid,initial.revision,&source,&sha).map(|r|
+                        Output::State(r,"Returned FBX verified. Materials, UVs and normals restored; skeleton and weights preserved.".into()))
+                }
                 Job::PreviewRig => {
                     let file=&initial.returned_rig().ok_or("No verified rig candidate.")?.preview;
                     let scene=glb::load_reusing(&file.path(&root),None)?;
@@ -3628,7 +3637,7 @@ impl Studio {
     fn returned_rig_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
-            .child(small("Use the binary FBX returned for this exact rig handoff. Blender verifies all triangles and skin bindings, restores the baseline surface data, and reopens the new BLEND. GLB and ZIP are not accepted here."));
+            .child(small("Import the binary FBX returned for this exact rig handoff. Import only saves the file. Restoring materials and checking the rig are a separate action. GLB and ZIP are not accepted."));
         if active {
             view = view.child(
                 div()
@@ -3637,7 +3646,12 @@ impl Studio {
                     .flex_wrap()
                     .child(button(
                         "receive-skeletal-fbx",
-                        "Import and verify returned FBX",
+                        if ui.route.staged_rig_fbx().is_some() || ui.route.returned_rig().is_some()
+                        {
+                            "Replace returned FBX"
+                        } else {
+                            "Import returned FBX"
+                        },
                         true,
                         cx,
                         |s, cx| s.production_rig_picker(cx),
@@ -3652,7 +3666,21 @@ impl Studio {
             );
         }
         let Some(rig) = ui.route.returned_rig() else {
-            return view.child(small("No verified candidate yet. The rig-source upload itself does not contain a skeleton."));
+            if let Some(fbx) = ui.route.staged_rig_fbx() {
+                let sha = fbx.sha256.clone();
+                view = view.child(panel().p_3().gap_2()
+                    .child(title("Returned FBX saved"))
+                    .child(small(fbx.original.clone()))
+                    .child(small("Awaiting materials restoration and independent rig audit. Not approved."))
+                    .children(active.then(|| div().flex().child(button("process-returned-fbx",
+                        "Restore materials and check rig", true, cx, move |s,cx| {
+                            s.production_job(Job::ProcessRigReturn(sha.clone()),cx);
+                        })))));
+                return view;
+            }
+            return view.child(small(
+                "No returned FBX saved. The rig-source upload itself does not contain a skeleton.",
+            ));
         };
         view=view.child(panel().p_3().gap_2()
             .child(title(if ui.route.completed>12 {"Approved rig"}else{"Verified rig candidate"}))

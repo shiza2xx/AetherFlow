@@ -10,6 +10,16 @@ const MAX_BONES: usize = 1024;
 pub(super) struct ReturnedState {
     versions: Vec<ReturnedRig>,
     current: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    submissions: Vec<RigSubmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RigSubmission {
+    fbx: Artifact,
+    handoff: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +118,33 @@ pub(crate) fn verify_saved_return(
     }))
 }
 
+pub(crate) fn file_rig_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    revision: u64,
+    references: &[String],
+    upload: &Path,
+) -> R<Route> {
+    let scope = staged_return::Scope::new(root, project, project, card, revision, references)?;
+    let _catalog = crate::projects::lease(root, ".characters.lock")?;
+    scope.load()?.capture_rig_return(&scope.folder, upload)
+}
+
+pub(crate) fn process_rig_return(
+    root: &Path,
+    project: &str,
+    card: &str,
+    revision: u64,
+    references: &[String],
+    expected_sha: &str,
+) -> R<Route> {
+    let scope = staged_return::Scope::new(root, project, project, card, revision, references)?;
+    scope
+        .load()?
+        .verify_staged_rig_with_scope(&scope.folder, expected_sha, Some(&scope))
+}
+
 fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
     if !path
         .extension()
@@ -184,26 +221,60 @@ impl Route {
             .current
             .and_then(|i| self.rig.returned.versions.get(i))
     }
+    fn rig_submission(&self) -> Option<&RigSubmission> {
+        let r = &self.rig.returned;
+        r.submitted.and_then(|i| r.submissions.get(i))
+    }
+    pub(crate) fn staged_rig_fbx(&self) -> Option<&Artifact> {
+        self.rig_submission().map(|r| &r.fbx)
+    }
     pub(super) fn returned_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.rig
             .returned
             .versions
             .iter()
             .flat_map(ReturnedRig::artifacts)
+            .chain(self.rig.returned.submissions.iter().map(|s| &s.fbx))
     }
     pub(super) fn reopen_returned(&mut self, phase: usize) {
         if phase <= 12 {
             self.rig.returned.current = None;
+            self.rig.returned.submitted = None;
         }
     }
     pub(super) fn validate_returned(&self) -> R<()> {
         let r = &self.rig.returned;
         if r.versions.len() > MAX_RIG_REVISIONS
+            || r.submissions.len() > MAX_RIG_REVISIONS
+            || r.submitted.is_some() && self.rig_submission().is_none()
+            || self.completed < 12 && r.submitted.is_some()
             || r.current.is_some() && self.returned_rig().is_none()
             || self.completed < 12 && r.current.is_some()
             || self.completed > 12 && r.current.is_none()
         {
             return Err("Invalid returned-rig history or approval.".into());
+        }
+        for submission in &r.submissions {
+            let source = self
+                .rig
+                .handoffs
+                .get(submission.handoff)
+                .and_then(|h| self.rig.sources.get(h.source))
+                .ok_or("Saved rig FBX lacks its source and handoff.")?;
+            if !artifact_shape(&submission.fbx, "fbx")
+                || submission.fbx.bytes < 32
+                || submission.fbx.sha256 == source.mesh.sha256
+            {
+                return Err("Malformed saved rig FBX submission.".into());
+            }
+        }
+        if let Some(s) = self.rig_submission()
+            && (Some(s.handoff) != self.rig.handoff
+                || self.returned_rig().is_some_and(|r| r.input != s.fbx))
+        {
+            return Err(
+                "Saved rig FBX does not match the active handoff or checked candidate.".into(),
+            );
         }
         for item in &r.versions {
             let handoff = self
@@ -238,34 +309,98 @@ impl Route {
         Ok(())
     }
 
-    pub fn receive_rig(&self, dir: &Path, upload: &Path) -> R<Self> {
+    pub(crate) fn capture_rig_return(&self, dir: &Path, upload: &Path) -> R<Self> {
         if self.completed != 12 {
-            return Err("Create the manual rig handoff before receiving a rigged FBX.".into());
+            return Err("Complete the manual rig handoff before importing a returned FBX.".into());
         }
-        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS {
+        let source = self
+            .rig_source()
+            .ok_or("Missing the approved rig source.")?;
+        let handoff_index = self
+            .rig
+            .handoff
+            .ok_or("Missing the exact manual rig handoff receipt.")?;
+        let scratch = tempfile::Builder::new()
+            .prefix("aetherflow-rig-import-")
+            .tempdir()
+            .map_err(err)?;
+        let work = scratch.path().canonicalize().map_err(err)?;
+        let out = work.join("outputs");
+        fs::create_dir(&out).map_err(err)?;
+        let path = out.join("returned.fbx");
+        let input = stage_input(upload, &path)?;
+        if input.sha256 == source.mesh.sha256 {
+            return Err("This is the mesh-only upload, not the returned rig.".into());
+        }
+        let _lock = self.guard(dir)?;
+        self.verify_manual_rig_continue(dir)?;
+        let same = self
+            .staged_rig_fbx()
+            .or_else(|| self.returned_rig().map(|r| &r.input));
+        if let Some(saved) = same.filter(|a| a.sha256 == input.sha256) {
+            Self::copy_saved_return(dir, saved, io::sink())?;
+            return Ok(self.clone());
+        }
+        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS
+            || self.rig.returned.submissions.len() >= MAX_RIG_REVISIONS
+        {
             return Err("Rig return history is full.".into());
         }
+        let mut captured =
+            store_output(dir, &work, &json!({"path":path,"hash":input.sha256}), "fbx")?;
+        captured.original = input.original;
+        let mut next = self.clone();
+        let r = &mut next.rig.returned;
+        r.current = None;
+        r.submitted = Some(r.submissions.len());
+        r.submissions.push(RigSubmission {
+            fbx: captured,
+            handoff: handoff_index,
+        });
+        next.save(dir)?;
+        Ok(next)
+    }
+
+    fn copy_saved_return(dir: &Path, a: &Artifact, sink: impl Write) -> R<()> {
+        let path = a.path(dir);
+        let file = crate::projects::open_regular_member(dir, path.strip_prefix(dir).map_err(err)?)?;
+        if crate::projects::stream(file, sink, a.bytes)?.1 != a.sha256 {
+            return Err("Saved returned FBX failed its SHA-256 check.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verify_staged_rig(&self, dir: &Path, expected_sha: &str) -> R<Self> {
+        self.verify_staged_rig_with_scope(dir, expected_sha, None)
+    }
+    fn verify_staged_rig_with_scope(
+        &self,
+        dir: &Path,
+        expected_sha: &str,
+        scope: Option<&staged_return::Scope>,
+    ) -> R<Self> {
+        if self.completed != 12 {
+            return Err("Open the active returned rig stage before checking an FBX.".into());
+        }
+        let input = self
+            .staged_rig_fbx()
+            .filter(|a| a.sha256 == expected_sha)
+            .ok_or("The saved FBX changed. Open the latest rig return.")?;
         let source = self
             .rig_source()
             .ok_or("Missing the approved rig-source baseline.")?;
         let handoff = self
             .rig_handoff_receipt()
-            .ok_or("Missing the exact manual rig handoff receipt.")?;
-        for a in source.artifacts().chain([handoff]) {
-            check_artifact(dir, a)?;
+            .ok_or("Missing manual rig handoff receipt.")?;
+        let preflight = self.guard(dir)?;
+        self.verify_manual_rig_continue(dir)?;
+        if self.returned_rig().is_some() {
+            self.verify_returned(dir)?;
+            return Ok(self.clone());
         }
-        let receipt = json_read(&handoff.path(dir), 1 << 20)?;
-        if receipt["upload"]["sha256"] != source.mesh.sha256
-            || receipt["rigBaselineSha256"] != source.baseline.sha256
-            || receipt["geometryBaselineSha256"] != source.geometry.sha256
-            || receipt["surfaceBaselineSha256"] != source.surface.sha256
-            || receipt["submitted"] != false
-            || receipt["remoteRigVerified"] != false
-        {
-            return Err(
-                "Stored handoff does not match the baseline needed to check the returned rig."
-                    .into(),
-            );
+        if self.rig.returned.versions.len() >= MAX_RIG_REVISIONS {
+            return Err("Rig return history is full.".into());
         }
         let tmp = tempfile::Builder::new()
             .prefix("aetherflow-rig-return-")
@@ -275,16 +410,13 @@ impl Route {
         let outputs = work.join("outputs");
         fs::create_dir(&outputs).map_err(err)?;
         let raw = work.join("returned.fbx");
-        let input = stage_input(upload, &raw)?;
-        if input.sha256 == source.mesh.sha256 {
-            return Err("This is the mesh-only upload, not the returned rig.".into());
-        }
-        if self
-            .returned_rig()
-            .is_some_and(|a| a.input.sha256 == input.sha256)
-        {
-            return Ok(self.clone());
-        }
+        let copy = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&raw)
+            .map_err(err)?;
+        Self::copy_saved_return(dir, input, copy)?;
+        drop(preflight);
         let baseline = work.join("baseline.blend");
         copy_checked(&source.baseline.path(dir), &baseline, &source.baseline)?;
         let req = json!({"mode":"restore-rig-materials","inputs":[{"path":raw,"hash":input.sha256,"source":"rigged"}],
@@ -413,21 +545,23 @@ impl Route {
             bytes: scene.bytes.len() as u64,
             triangles: Some(scene.triangles),
         };
+        let _catalog = scope
+            .map(|scope| crate::projects::lease(scope.root, ".characters.lock"))
+            .transpose()?;
+        if let Some(scope) = scope
+            && scope.load()? != *self
+        {
+            return Err("The production scope changed during rig verification.".into());
+        }
         let _lock = self.guard(dir)?;
-        for a in source.artifacts().chain([handoff]) {
-            check_artifact(dir, a)?;
+        self.verify_manual_rig_continue(dir)?;
+        Self::copy_saved_return(dir, input, io::sink())?;
+        let (_, hash) = crate::projects::stream(marked(&raw)?, io::sink(), input.bytes)?;
+        if hash != input.sha256 {
+            return Err("Working FBX changed during the rig check.".into());
         }
         let model = store_output(dir, &work, &files[0], "blend")?;
-        let captured = outputs.join("returned.fbx");
-        fs::rename(&raw, &captured).map_err(err)?;
-        let mut saved = store_output(
-            dir,
-            &work,
-            &json!({"path":captured,"hash":input.sha256}),
-            "fbx",
-        )?;
-        // Use the sanitized original display filename, not the staging name.
-        saved.original = input.original;
+        let saved = input.clone();
         store_bytes(dir, &preview, &scene.bytes)?;
         let mut proof = audit;
         proof["mapping"] = json!({"triangles":swap["mappedFaceCount"],"maxPositionError":swap["maxPositionError"],

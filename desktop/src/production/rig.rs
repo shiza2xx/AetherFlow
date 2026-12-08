@@ -226,7 +226,7 @@ pub(crate) fn verify_saved_handoff(
         "exportDirectoryChecked":false,"providerSubmissionVerified":false,"returnedRigVerified":false,
     }))
 }
-pub(crate) use returned::verify_saved_return;
+pub(crate) use returned::{file_rig_return, process_rig_return, verify_saved_return};
 
 fn validated_counts(
     proof: &Value,

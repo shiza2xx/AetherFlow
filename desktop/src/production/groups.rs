@@ -1234,7 +1234,7 @@ mod tests {
         assert!(ready.advance(&dir, &src).is_err());
         assert!(
             ready
-                .receive_rig(&dir, &bundle.join("rig-source.fbx"))
+                .capture_rig_return(&dir, &bundle.join("rig-source.fbx"))
                 .is_err()
         );
         let return_fixtures = base.join("rig-return-fixtures");
@@ -1265,8 +1265,12 @@ mod tests {
             Duration::from_secs(60),
         )
         .unwrap();
-        let candidate = ready
-            .receive_rig(&dir, &return_fixtures.join("offline-rig-return.fbx"))
+        let raw = ready
+            .capture_rig_return(&dir, &return_fixtures.join("offline-rig-return.fbx"))
+            .unwrap();
+        assert!(raw.returned_rig().is_none());
+        let candidate = raw
+            .verify_staged_rig(&dir, &raw.staged_rig_fbx().unwrap().sha256)
             .unwrap();
         assert_eq!(candidate.completed, 12);
         let r = candidate.returned_rig().unwrap();
@@ -1280,11 +1284,15 @@ mod tests {
             "offline-rig-shifted.fbx",
             "offline-rig-return.glb",
         ] {
-            failures.push(
-                candidate
-                    .receive_rig(&dir, &return_fixtures.join(bad))
+            let original = fs::read(dir.join(INDEX)).unwrap();
+            let trial = candidate.capture_rig_return(&dir, &return_fixtures.join(bad));
+            failures.push(match trial {
+                Err(message) => message,
+                Ok(raw) => raw
+                    .verify_staged_rig(&dir, &raw.staged_rig_fbx().unwrap().sha256)
                     .unwrap_err(),
-            );
+            });
+            fs::write(dir.join(INDEX), original).unwrap();
             assert_eq!(Route::open(&dir).unwrap(), candidate);
         }
         assert!(
@@ -1422,8 +1430,11 @@ mod tests {
         .unwrap();
         let earlier = compliant.reopen(&dir, 12).unwrap();
         assert!(earlier.weight_candidate().is_none());
-        let return_multi = earlier
-            .receive_rig(&dir, &multi.join("offline-rig-return.fbx"))
+        let raw = earlier
+            .capture_rig_return(&dir, &multi.join("offline-rig-return.fbx"))
+            .unwrap();
+        let return_multi = raw
+            .verify_staged_rig(&dir, &raw.staged_rig_fbx().unwrap().sha256)
             .unwrap();
         assert_eq!(return_multi.returned_rig().unwrap().max_influences, 6);
         let accepted = return_multi.advance(&dir, &src).unwrap();

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Store a returned binary FBX without launching Blender; restoration and rig verification run separately on the exact saved return.
+
 - Save the local manual-rig package separately from continuing to FBX import; copying the same package does not add another handoff revision.
 
 - Return to head fitting after rig production without replacing the accepted textured assembly or deleting the previous fit and rig artifacts.
