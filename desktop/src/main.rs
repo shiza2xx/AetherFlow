@@ -2255,6 +2255,7 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.release_workbench_map_images(window);
+        self.production_ui.release_color_history_images(window);
         if let Some(old) = self.retired.take() {
             old.read(cx).clear_gpu_cache(window);
         }

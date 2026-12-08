@@ -843,6 +843,13 @@ one current alternate color anchor for the same part, never the target slot.
 Each **Copy file path** and **Open reference folder** rechecks this exact set
 before handing over the local files.
 
+On an active color row with earlier candidates, **Versions** lists only that
+slot's current-lineage history. **View candidate** decodes verified stored
+bytes for the preview. **Restore as pending** appends a new version pointing
+to those same immutable bytes; it does not advance the stage or touch other
+slots. Stale revisions, changed source or candidate bytes, and upstream-cut
+versions are refused. This does not add image history to the MCP API.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the

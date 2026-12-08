@@ -668,7 +668,7 @@ pub(crate) struct ViewPromptScope {
 }
 
 impl ViewPromptScope {
-    fn scope(&self) -> R<Scope<'_>> {
+    pub(super) fn scope(&self) -> R<Scope<'_>> {
         Scope::new(
             &self.root,
             &self.project,
@@ -677,6 +677,11 @@ impl ViewPromptScope {
             self.revision,
             &self.source,
         )
+    }
+
+    pub(super) fn verify_source_art(&self, scope: &Scope) -> R<()> {
+        let mut total = 0;
+        verified_originals(scope, &self.card, &self.source, &mut total).map(|_| ())
     }
 
     pub(crate) fn visible(&self) -> R<VisibleViewPrompts> {
@@ -1553,6 +1558,97 @@ mod tests {
             texture_group: None,
         };
         (temp, context, dir, reference, bytes)
+    }
+
+    #[test]
+    fn color_version_preview_and_restore_use_exact_current_slot_and_bytes() {
+        let (_temp, mut view, dir, source, source_bytes) = fixture();
+        let front = view_slot("reference-head-front").unwrap();
+        let other = view_slot("reference-body-back").unwrap();
+        let depth = view_slot("depth-head-front").unwrap();
+        let mut route = Route::open(&dir).unwrap();
+        for (slot, r) in [(front, 33), (front, 111), (other, 160), (other, 222)] {
+            let path = dir.join(format!("candidate-{r}.png"));
+            image::RgbImage::from_pixel(24, 24, image::Rgb([r, 55, 83]))
+                .save(&path)
+                .unwrap();
+            route = route.ingest(&dir, slot, &path).unwrap();
+        }
+        view.revision = route.revision;
+        let index = 0;
+        let earlier = &route.items[&front.key()][index];
+        let other_sha = &route.items[&other.key()][0].sha256;
+        let before = fs::read(dir.join(INDEX)).unwrap();
+        assert!(view.preview_color_version(front, index, other_sha).is_err());
+        assert!(
+            view.restore_color_version(depth, index, &earlier.sha256)
+                .is_err()
+        );
+        assert!(
+            view.restore_color_version(other, index, &earlier.sha256)
+                .is_err()
+        );
+        let preview = view
+            .preview_color_version(front, index, &earlier.sha256)
+            .unwrap()
+            .0;
+        assert_eq!(preview.get_pixel(0, 0).0, [33, 55, 83, 255]);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+        let path = earlier.path(&dir);
+        let bytes = fs::read(&path).unwrap();
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&path, &changed).unwrap();
+        assert!(
+            view.preview_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        assert!(
+            view.restore_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), changed);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(), before);
+        fs::write(&path, &bytes).unwrap();
+        fs::write(&source, &changed).unwrap();
+        assert!(
+            view.restore_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        fs::write(&source, &source_bytes).unwrap();
+        let restored = view
+            .restore_color_version(front, index, &earlier.sha256)
+            .unwrap();
+        assert_eq!(restored.completed, 1);
+        assert_eq!(restored.revision, route.revision + 1);
+        assert_eq!(restored.get(front), Some(earlier));
+        assert_eq!(restored.items[&front.key()][..2], route.items[&front.key()]);
+        assert_eq!(restored.items[&other.key()], route.items[&other.key()]);
+        assert_eq!(Route::open(&dir).unwrap(), restored);
+        assert!(
+            view.restore_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        let mut restored = restored;
+        restored.floors.insert(front.key(), 1);
+        restored.save(&dir).unwrap();
+        view.revision = restored.revision;
+        assert_eq!(
+            restored
+                .color_history(front)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert!(
+            view.preview_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        assert!(
+            view.restore_color_version(front, index, &earlier.sha256)
+                .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Preview a previous color candidate and restore it for review in its native slot.
+
 - List, open, and copy verified local texture-reference files for the selected group and view.
 
 - Edit, save, and copy manual texture prompts on their exact native group and view rows.

@@ -10,6 +10,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
+    let format = image::guess_format(bytes).map_err(err)?;
+    let ext = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::WebP => "webp",
+        _ => return Err("Choose PNG, JPEG or WebP.".into()),
+    };
+    let mut reader = image::ImageReader::with_format(io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(err)?;
+    Ok((ext, decoded))
+}
+
 pub const INDEX: &str = "production.json";
 pub const FILES: &str = "production-files";
 pub const IMPLEMENTED: usize = 16;
@@ -41,6 +59,7 @@ pub(crate) use mesh_history::{
     MeshHistory, list_guided_mesh_candidates, reject_mesh_revision, restore_guided_mesh_candidate,
     restore_mesh_revision,
 };
+mod color_history;
 mod manual_view_prompts;
 pub(crate) use manual_view_prompts::{
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
@@ -669,20 +688,7 @@ impl Route {
             if raw.len() as u64 != size {
                 return Err("Image changed during import.".into());
             }
-            let format = image::guess_format(&raw).map_err(err)?;
-            let ext = match format {
-                image::ImageFormat::Png => "png",
-                image::ImageFormat::Jpeg => "jpg",
-                image::ImageFormat::WebP => "webp",
-                _ => return Err("Choose PNG, JPEG or WebP.".into()),
-            };
-            let mut reader = image::ImageReader::with_format(io::Cursor::new(&raw), format);
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(192 * 1024 * 1024);
-            reader.limits(limits);
-            let decoded = reader.decode().map_err(err)?;
+            let (ext, decoded) = decode_image(&raw)?;
             if matches!(slot, Slot::View(_, _, true)) {
                 let sample = decoded.thumbnail(128, 128).into_rgba8();
                 let (mut seen, mut chromatic, mut light, mut dark) = (0usize, 0usize, 0u8, 255u8);

@@ -10,8 +10,8 @@ use crate::{
     raster, small, title,
 };
 use gpui::{
-    Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Subscription, div,
-    prelude::*, px, rgb,
+    Context, Div, Entity, ExternalPaths, ObjectFit, PathPromptOptions, RenderImage, SharedString,
+    Subscription, div, img, prelude::*, px, rgb,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -34,12 +34,22 @@ pub struct ProductionUi {
     note: Option<String>,
     pub(crate) zip: Option<Arc<UserMeshZip>>,
     pub(crate) mesh_history: Option<MeshHistory>,
+    color_history: Option<ColorHistory>,
+    retired_color_images: Vec<Arc<RenderImage>>,
     view_prompt_job: Arc<()>,
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
     view_prompt_notice: Option<String>,
     view_prompt_draft: Option<ViewPromptDraft>,
     reference_job: Arc<()>,
     local_references: Option<(ViewPromptScope, Slot, LocalReferenceFiles)>,
+}
+
+struct ColorHistory {
+    scope: ViewPromptScope,
+    slot: Slot,
+    epoch: Arc<()>,
+    shown: Option<(usize, Arc<RenderImage>)>,
+    error: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +93,19 @@ impl ProductionUi {
         self.view_prompt_draft = None;
         self.reference_job = Arc::new(());
         self.local_references = None;
+        self.close_color_history();
+    }
+
+    fn close_color_history(&mut self) {
+        if let Some((_, image)) = self.color_history.take().and_then(|h| h.shown) {
+            self.retired_color_images.push(image);
+        }
+    }
+
+    pub(crate) fn release_color_history_images(&mut self, window: &mut gpui::Window) {
+        for image in self.retired_color_images.drain(..) {
+            let _ = window.drop_image(image);
+        }
     }
 }
 
@@ -94,6 +117,7 @@ enum Job {
     OpenMeshZip(Slot, PathBuf),
     ChooseMeshZip(Arc<UserMeshZip>, String),
     RestoreMeshVersion(MeshHistory, usize, String),
+    RestoreColorVersion(ViewPromptScope, Slot, usize, String),
     RejectMeshVersion(MeshHistory, usize, String),
     Handoff(PathBuf),
     Inventory,
@@ -193,8 +217,12 @@ impl Studio {
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
             if self.production_ui.root.as_ref() != Some(&root) {
+                self.production_ui.close_color_history();
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
+                    retired_color_images: std::mem::take(
+                        &mut self.production_ui.retired_color_images,
+                    ),
                     ..Default::default()
                 };
             }
@@ -745,6 +773,10 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
+                Job::RestoreColorVersion(scope, slot, index, hash) => {
+                    let route = scope.restore_color_version(slot, index, &hash)?;
+                    Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, slot.key())))
+                }
                 Job::RejectMeshVersion(selected, index, hash) => {
                     let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                     let r = production::reject_mesh_revision(project, pid, cid, &source, &selected, index, &hash)?;
@@ -1222,6 +1254,210 @@ impl Studio {
         cx.notify();
     }
 
+    fn show_color_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let Some(scope) = self.active_view_prompt_scope() else {
+            return;
+        };
+        if self
+            .production_ui
+            .route
+            .color_history(slot)
+            .next()
+            .is_none()
+        {
+            return;
+        }
+        self.production_ui.close_color_history();
+        self.production_ui.color_history = Some(ColorHistory {
+            scope,
+            slot,
+            epoch: Arc::new(()),
+            shown: None,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn preview_past_color(
+        &mut self,
+        scope: ViewPromptScope,
+        slot: Slot,
+        index: usize,
+        sha: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_view_prompt_scope().as_ref() != Some(&scope) {
+            return;
+        }
+        let Some(panel) = self
+            .production_ui
+            .color_history
+            .as_mut()
+            .filter(|h| h.scope == scope && h.slot == slot)
+        else {
+            return;
+        };
+        let retired = panel.shown.take();
+        panel.error = None;
+        panel.epoch = Arc::new(());
+        let epoch = panel.epoch.clone();
+        if let Some((_, image)) = retired {
+            self.production_ui.retired_color_images.push(image);
+        }
+        let work = scope.clone();
+        let task = cx.background_executor().spawn(async move {
+            let (mut pixels, guards) = work.preview_color_version(slot, index, &sha)?;
+            for pixel in pixels.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            Ok::<_, String>((
+                Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                guards,
+            ))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |studio, cx| {
+                if studio.active_view_prompt_scope().as_ref() != Some(&scope) {
+                    return;
+                }
+                let Some(panel) = studio
+                    .production_ui
+                    .color_history
+                    .as_mut()
+                    .filter(|h| h.slot == slot && Arc::ptr_eq(&h.epoch, &epoch))
+                else {
+                    return;
+                };
+                match result {
+                    Ok((pixels, _guards)) => panel.shown = Some((index, pixels)),
+                    Err(error) => panel.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_past_color(
+        &mut self,
+        scope: ViewPromptScope,
+        slot: Slot,
+        index: usize,
+        sha: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_view_prompt_scope().as_ref() != Some(&scope) {
+            return;
+        }
+        if self
+            .production_ui
+            .color_history
+            .as_ref()
+            .is_some_and(|h| h.slot == slot && h.scope == scope)
+        {
+            self.production_job(Job::RestoreColorVersion(scope, slot, index, sha), cx);
+        }
+    }
+
+    fn color_history_panel(&self, slot: Slot, cx: &mut Context<Self>) -> Option<Div> {
+        let scope = self.active_view_prompt_scope()?;
+        let state = self
+            .production_ui
+            .color_history
+            .as_ref()
+            .filter(|h| h.slot == slot && h.scope == scope)?;
+        let mut versions = panel().p_2().flex_col().gap_2().flex_shrink_0()
+            .child(title(format!("Previous versions: {}", slot.key())))
+            .child(small("Restoring puts the selected image back in the slot for review. It does not approve the stage."))
+            .child(button("close-color-history", "Close versions", false, cx, |s, cx| {
+                s.production_ui.close_color_history();
+                cx.notify();
+            }))
+            .children(state.error.as_ref().map(|e| small(format!("Version not shown. {e}"))));
+        let full = self
+            .production_ui
+            .route
+            .items
+            .get(&slot.key())
+            .is_some_and(|v| v.len() >= 8);
+        if full {
+            versions = versions.child(small("This slot already has eight immutable revisions."));
+        }
+        for (index, artifact) in self.production_ui.route.color_history(slot) {
+            let preview_sha = artifact.sha256.clone();
+            let preview_scope = scope.clone();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(small(format!(
+                    "Version {} · {} · {}",
+                    index + 1,
+                    artifact.original,
+                    &artifact.sha256[..10]
+                )))
+                .child(button(
+                    ("preview-color-version", index),
+                    "View candidate",
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.preview_past_color(
+                            preview_scope.clone(),
+                            slot,
+                            index,
+                            preview_sha.clone(),
+                            cx,
+                        )
+                    },
+                ));
+            if !full {
+                let restore_sha = artifact.sha256.clone();
+                let restore_scope = scope.clone();
+                row = row.child(button(
+                    ("restore-color-version", index),
+                    "Restore as pending",
+                    false,
+                    cx,
+                    move |s, cx| {
+                        s.restore_past_color(
+                            restore_scope.clone(),
+                            slot,
+                            index,
+                            restore_sha.clone(),
+                            cx,
+                        )
+                    },
+                ));
+            }
+            versions = versions.child(row);
+            if let Some((shown, image)) = &state.shown
+                && *shown == index
+            {
+                versions = versions.child(
+                    div()
+                        .h(px(160.))
+                        .flex_shrink_0()
+                        .relative()
+                        .overflow_hidden()
+                        .bg(rgb(0x191919))
+                        .child(
+                            img(image.clone())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                );
+            }
+        }
+        Some(versions)
+    }
+
     fn production_mesh_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
         if self.page != Page::Production
             || self.import_busy
@@ -1490,6 +1726,15 @@ impl Studio {
                             move |s, cx| s.show_path(PathAction::ProductionInput(slot), cx),
                         ));
                 }
+                if active && phase == 1 && ui.route.color_history(slot).next().is_some() {
+                    row = row.child(button(
+                        SharedString::from(format!("color-history-{}", slot.key())),
+                        "Versions",
+                        false,
+                        cx,
+                        move |s, cx| s.show_color_history(slot, cx),
+                    ));
+                }
                 if active && ui.route.mesh_history(slot).next().is_some() {
                     row = row.child(button(
                         SharedString::from(format!("history-{}", slot.key())),
@@ -1615,6 +1860,9 @@ impl Studio {
                     stage_view = stage_view.child(references);
                 }
                 stage_view = stage_view.children(self.manual_prompt_panel(slot, view_prompts, cx));
+                if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
+                    stage_view = stage_view.children(self.color_history_panel(slot, cx));
+                }
                 if let Some(history) = ui
                     .mesh_history
                     .as_ref()
