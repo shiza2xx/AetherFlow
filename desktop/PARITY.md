@@ -792,7 +792,7 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 43
+count as ports of old tool names. The native project endpoint lists 45
 registered tools (including the two native Review queries); the separate
 Review endpoint is not included in that count.
 
@@ -807,6 +807,18 @@ Repeating the exact request replays only the immediate unchanged result;
 changed lineage and conflicting key reuse are refused. Electron UUIDs,
 invalidated upstream branches, image/depth histories and Model Review
 Archive are not part of this native contract.
+
+For native manual color-view prompts, `guided_manual_image_prompts_context`
+checks the exact stored original artwork and the current pending, same-part
+color anchor when available. It returns SHA-256, format, role, target slot,
+lineage hash and saved plain text, never image bytes or local paths.
+`guided_manual_image_prompts_save` writes valid fresh outputs together, with
+per-slot duplicate, stale and invalid statuses. It preserves saved text for
+the same lineage and keeps up to four prompt lineages per color slot. Changed
+conditioning requires a new context; saving prompts does not fill the image
+slot, approve a candidate, send the text or run a provider. Native color
+only, no old Electron request IDs, depth style, texture projection or prompt
+editing panel.
 
 | Electron tool | Rust status |
 |---|---|
@@ -894,7 +906,7 @@ Archive are not part of this native contract.
 | `guided_handoff_inspect` | Limited native equivalent `guided_rig_handoff_verify`; local managed Rig receipt and FBX only, not Electron delivery paths or other stage packages |
 | `guided_handoff_export_directory` | Not yet |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
-| `guided_manual_image_prompts_save` | Not yet |
+| `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Not yet |
 | `guided_source_add` | Not yet |
 | `guided_output_submit` | Narrow native paths `guided_color_view_stage` and `guided_mesh_slot_stage` for one explicit local file in an eligible empty color/mesh slot; not the legacy artifact contract |

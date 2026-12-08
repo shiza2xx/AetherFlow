@@ -92,6 +92,30 @@ fn mesh_candidate_history_schema(restore: bool) -> J {
     schema(keys, &required)
 }
 
+fn manual_color_prompt_schema(save: bool) -> J {
+    let mut fields = json!({
+        "projectId":{"type":"string"}, "id":{"type":"string","description":"Exact native character card ID"},
+        "expectedRevision":{"type":"integer","minimum":0},
+        "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}
+    });
+    let mut required = vec![
+        "projectId",
+        "id",
+        "expectedRevision",
+        "expectedSourceSha256s",
+    ];
+    if save {
+        fields["outputs"] = json!({"type":"array","minItems":1,"maxItems":8,"items":schema(
+            json!({"slotId":{"type":"string","pattern":"^reference-(head|body)-(front|back|left|right)$"},
+                "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "prompt":{"type":"string","minLength":24,"maxLength":20000}}),
+            &["slotId", "lineageHash", "prompt"])});
+        required.push("outputs");
+    }
+    schema(fields, &required)
+}
+
 fn catalog() -> Vec<Tool> {
     let list = || {
         schema(
@@ -273,6 +297,18 @@ fn catalog() -> Vec<Tool> {
                     "views",
                 ],
             ),
+        ),
+        tool(
+            "guided_manual_image_prompts_context",
+            "Read the verified original artwork, current pending same-part color anchor (when present) and exact lineage per native color slot. Manifest and saved text only; no image generation or external services.",
+            true,
+            manual_color_prompt_schema(false),
+        ),
+        tool(
+            "guided_manual_image_prompts_save",
+            "Save plain text for one to eight exact empty active native color slots. Use the lineage from guided_manual_image_prompts_context. Preserves already-saved text and reports each supplied slot. No generation, approval or progression.",
+            false,
+            manual_color_prompt_schema(true),
         ),
         tool(
             "guided_candidates_list",
@@ -767,6 +803,16 @@ impl Scope {
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
         }
+        if name == "guided_manual_image_prompts_context" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native color prompt context arguments.")?;
+            return crate::production::manual_color_prompt_context(&self.root, &self.id, req);
+        }
+        if name == "guided_manual_image_prompts_save" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native manual prompt save arguments.")?;
+            return crate::production::save_manual_color_prompts(&self.root, &self.id, req);
+        }
         if name == "guided_candidates_list" {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid exact native candidate history arguments.")?;
@@ -918,6 +964,11 @@ impl Scope {
                             .map(|s| s.key()).collect::<Vec<_>>(),
                         "maxItems":crate::production::VIEW_BATCH_ITEMS,
                         "maxInputBytes":crate::production::VIEW_BATCH_BYTES,
+                    });
+                    out["manualColorPromptContext"] = json!({
+                        "id":ch.id,"expectedSourceSha256s":references,
+                        "contextTool":"guided_manual_image_prompts_context",
+                        "saveTool":"guided_manual_image_prompts_save",
                     });
                     out["colorViewReturn"] = json!({
                         "expectedSourceSha256s":references,
@@ -1800,7 +1851,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore") {
+                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -1979,6 +2030,8 @@ mod tests {
         assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_candidates_list"));
+        assert!(names.contains(&"guided_manual_image_prompts_context"));
+        assert!(names.contains(&"guided_manual_image_prompts_save"));
         assert!(names.contains(&"guided_candidate_restore"));
         assert!(names.contains(&"guided_mesh_zip_stage"));
         assert!(names.contains(&"guided_mesh_zip_list"));

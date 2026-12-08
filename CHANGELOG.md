@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Restored scoped manual prompt context and plain-text saving for native color views over MCP.
+
 - Restored scoped MCP candidate history and explicit pending restore for the four native manual mesh slots.
 
 - Added explicit follow-up to a verified offline Codex Review thread after restarting the desktop.

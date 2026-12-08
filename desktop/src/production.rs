@@ -41,6 +41,8 @@ pub(crate) use mesh_history::{
     MeshHistory, list_guided_mesh_candidates, reject_mesh_revision, restore_guided_mesh_candidate,
     restore_mesh_revision,
 };
+mod manual_view_prompts;
+pub(crate) use manual_view_prompts::{manual_color_prompt_context, save_manual_color_prompts};
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};
 mod mesh_pair_return;
@@ -273,6 +275,8 @@ pub struct Route {
     mesh_restores: Vec<mesh_history::RestoreRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mesh_rejections: Vec<mesh_history::RejectRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -300,6 +304,7 @@ impl Default for Route {
             gltf_inputs: Vec::new(),
             mesh_restores: Vec::new(),
             mesh_rejections: Vec::new(),
+            manual_view_prompts: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -419,6 +424,7 @@ impl Route {
         self.validate_gltf_inputs()?;
         self.validate_mesh_restores()?;
         self.validate_mesh_rejections()?;
+        self.validate_view_prompts()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -575,8 +581,12 @@ impl Route {
             .revision
             .checked_add(1)
             .ok_or("Production revision limit reached.")?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(err)?;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err("Production index is too large.".into());
+        }
         let mut f = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-        serde_json::to_writer_pretty(f.as_file_mut(), &self).map_err(err)?;
+        f.write_all(&bytes).map_err(err)?;
         f.as_file().sync_all().map_err(err)?;
         f.persist(dir.join(INDEX)).map_err(err)?;
         sync_dir(dir);
