@@ -1,4 +1,5 @@
 //! Stdio App Server adapter. Test probes never start a model turn.
+use crate::{chat_history::Scope, projects, workspace::Revision};
 use serde_json::{Value as Json, json};
 use std::{
     collections::VecDeque,
@@ -45,8 +46,7 @@ impl Backend {
                 c
             }
             Self::Offline(fixture) => {
-                let exe = std::env::current_exe()
-                    .map_err(|e| format!("Cannot locate offline test server: {e}"))?;
+                let exe = offline_executable()?;
                 let mut c = Command::new(exe);
                 c.arg("--offline-codex-server").arg(fixture).env_clear();
                 c
@@ -63,6 +63,14 @@ impl Backend {
             .stderr(Stdio::null());
         Ok(c)
     }
+}
+
+fn offline_executable() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("AETHERFLOW_QA_CODEX_APP") {
+        return Ok(path.into());
+    }
+    std::env::current_exe().map_err(|e| format!("Cannot locate offline test server: {e}"))
 }
 
 pub enum SessionEvent {
@@ -330,20 +338,145 @@ impl Job {
     }
 }
 
-pub fn submit(
-    backend: &Backend,
-    root: &Path,
-    current: &[u8],
-    revision: &crate::workspace::Revision,
-    prompt: &str,
-    cancel: Arc<AtomicBool>,
-    mut event: impl FnMut(SessionEvent),
-) -> Result<Job, String> {
+/// A live, app-owned offline protocol session. No thread ID is taken from
+/// user input, imported history, another profile, or the user's Codex files.
+pub(crate) struct ReviewSession {
+    server: Server,
+    job: Job,
+    binding: Scope,
+    root: PathBuf,
+    revision: Revision,
+    fixture: PathBuf,
+    thread_id: String,
+    directory_stamp: fs::Metadata,
+}
+
+pub(crate) enum SubmitResult {
+    Candidate(Job),
+    ContinuedAvailable(ReviewSession),
+}
+
+impl ReviewSession {
+    pub(crate) fn matches(&self, backend: &Backend, scope: &Scope, revision: &Revision) -> bool {
+        matches!(backend, Backend::Offline(path) if path == &self.fixture)
+            && self.binding.same_review(scope)
+            && self.revision == *revision
+    }
+
+    fn verify_job(&self) -> Result<(), String> {
+        let cwd = self.job.directory.path();
+        let jobs = self.root.join("codex-jobs");
+        if projects::directory(cwd)? != cwd
+            || projects::directory(&jobs)? != jobs
+            || cwd.parent() != Some(&jobs)
+            || !crate::viewer_inspect::same_object(
+                &self.directory_stamp,
+                &fs::metadata(cwd).map_err(|e| e.to_string())?,
+            )
+            || projects::checked(cwd, Path::new("candidate.glb"))?.is_some()
+        {
+            return Err("The bound test job directory or output changed.".into());
+        }
+        let f = projects::open_regular_member(cwd, Path::new("input.glb"))?;
+        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        if len == 0
+            || len > crate::glb::MAX_FILE
+            || projects::stream(f, std::io::sink(), len)?.1 != self.revision.id()
+        {
+            return Err("The bound test model copy changed; no test turn was sent.".into());
+        }
+        Ok(())
+    }
+}
+
+fn verify_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Cancelled. Current model unchanged.".into());
+    }
+    Ok(())
+}
+
+fn checked_prompt(prompt: &str) -> Result<(), String> {
     if prompt.trim().is_empty() || prompt.len() > MAX_INPUT {
         return Err("Enter a note of 1–8,192 bytes.".into());
     }
+    Ok(())
+}
+
+fn job_cwd(directory: &Path) -> Result<&str, String> {
+    let cwd = directory
+        .to_str()
+        .ok_or("Codex requires a Unicode job path.")?;
+    #[cfg(windows)]
+    let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
+    Ok(cwd)
+}
+
+pub(crate) fn submit(
+    backend: &Backend,
+    scope: &Scope,
+    root: &Path,
+    current: &[u8],
+    revision: &Revision,
+    prompt: &str,
+    resume: Option<ReviewSession>,
+    cancel: Arc<AtomicBool>,
+    mut event: impl FnMut(SessionEvent),
+) -> Result<SubmitResult, String> {
+    checked_prompt(prompt)?;
+    verify_cancel(&cancel)?;
+    scope.verify_current(root, revision)?;
+    if !revision.verify_data(current) {
+        return Err("Selected Current preview does not match the saved revision.".into());
+    }
+    if let Some(mut session) = resume {
+        if !session.matches(backend, scope, revision) || session.root != root {
+            return Err(
+                "The offline thread is bound to another review. No new thread was started.".into(),
+            );
+        }
+        session.verify_job()?;
+        let cwd = job_cwd(session.job.directory.path())?;
+        let info = session.server.request(
+            "thread/resume",
+            json!({"threadId": session.thread_id, "cwd":cwd,"excludeTurns":true}),
+            RPC_TIMEOUT,
+            &cancel,
+        )?;
+        if info["thread"]["id"] != session.thread_id || info["thread"]["cwd"] != cwd {
+            return Err(
+                "The test server returned a different thread or job folder. No follow-up was sent."
+                    .into(),
+            );
+        }
+        scope.verify_current(root, revision)?;
+        session.verify_job()?;
+        verify_cancel(&cancel)?;
+        // This is a new, explicit note in the same server thread. The app
+        // does not replay saved messages or automatically start a new thread.
+        run_turn(
+            &mut session.server,
+            cwd,
+            &session.thread_id,
+            prompt,
+            &cancel,
+            &mut event,
+        )?;
+        scope.verify_current(root, revision)?;
+        verify_cancel(&cancel)?;
+        return finish_offline(session);
+    }
     let jobs = root.join("codex-jobs");
-    fs::create_dir_all(&jobs).map_err(|e| format!("Cannot create review job: {e}"))?;
+    if !projects::checked(root, Path::new("codex-jobs"))?.is_some_and(|m| m.is_dir()) {
+        match fs::create_dir(&jobs) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(format!("Cannot create review job: {e}")),
+        }
+    }
+    if projects::directory(&jobs)? != jobs {
+        return Err("Review job folder is not in the exact workspace.".into());
+    }
     let jobs = jobs
         .canonicalize()
         .map_err(|e| format!("Cannot locate job storage: {e}"))?;
@@ -380,12 +513,7 @@ pub fn submit(
         return Err("Codex CLI is not signed in. No model request was sent.".into());
     }
 
-    let cwd = directory
-        .path()
-        .to_str()
-        .ok_or("Codex requires a Unicode job path.")?;
-    #[cfg(windows)]
-    let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
+    let cwd = job_cwd(directory.path())?;
     let thread = server.request(
         "thread/start",
         json!({
@@ -396,7 +524,56 @@ pub fn submit(
     )?;
     let thread_id = thread["thread"]["id"]
         .as_str()
-        .ok_or("App Server did not return a thread ID.")?;
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+        .ok_or("App Server did not return a valid thread ID.")?
+        .to_owned();
+    if backend.offline() && thread["thread"]["cwd"] != cwd {
+        return Err("Offline thread opened a different job folder.".into());
+    }
+    scope.verify_current(root, revision)?;
+    verify_cancel(&cancel)?;
+    run_turn(&mut server, cwd, &thread_id, prompt, &cancel, &mut event)?;
+    verify_cancel(&cancel)?;
+    scope.verify_current(root, revision)?;
+    let directory_stamp = fs::metadata(directory.path()).map_err(|e| e.to_string())?;
+    let job = Job { directory };
+    match backend {
+        Backend::Offline(fixture) => finish_offline(ReviewSession {
+            server,
+            job,
+            binding: scope.clone(),
+            root: root.into(),
+            revision: revision.clone(),
+            fixture: fixture.clone(),
+            thread_id,
+            directory_stamp,
+        }),
+        Backend::Local(_) => Ok(SubmitResult::Candidate(job)),
+    }
+}
+
+fn finish_offline(session: ReviewSession) -> Result<SubmitResult, String> {
+    if projects::checked(session.job.directory.path(), Path::new("candidate.glb"))?.is_some() {
+        return Ok(SubmitResult::Candidate(session.job));
+    }
+    session.verify_job()?;
+    Ok(SubmitResult::ContinuedAvailable(session))
+}
+
+fn run_turn(
+    server: &mut Server,
+    cwd: &str,
+    thread_id: &str,
+    prompt: &str,
+    cancel: &AtomicBool,
+    event: &mut impl FnMut(SessionEvent),
+) -> Result<(), String> {
+    verify_cancel(cancel)?;
     let text = format!(
         "AetherFlow model review. Work only in this job directory. input.glb is a disposable copy of the user's accepted model; leave it unchanged. Save the edited, self-contained result to candidate.glb in this directory. Do not use any other output location. If available, use the aetherflow_review MCP tools to inspect the revision, get the job paths, and validate the output before finishing. If you cannot complete the edit, say why and do not write candidate.glb.\n\nUser request:\n{}",
         prompt.trim()
@@ -483,8 +660,7 @@ pub fn submit(
             "turn/completed" if p["turn"]["id"] == turn_id => {
                 let status = p["turn"]["status"].as_str().unwrap_or("unknown");
                 if status == "completed" {
-                    drop(server);
-                    return Ok(Job { directory });
+                    return Ok(());
                 }
                 let details = clean_text(p["turn"]["error"]["message"].as_str().unwrap_or(""), 450);
                 return Err(format!("Codex turn {status}. {details}").trim().to_owned());
@@ -510,6 +686,14 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
             .and_then(|_| writer.flush())
             .map_err(|e| e.to_string())
     };
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cwd = job_cwd(&cwd)?;
+    use sha2::{Digest, Sha256};
+    let thread_id = format!("offline-{:x}", Sha256::digest(cwd.as_bytes()));
+    let mut started = false;
+    let mut resumed = false;
+    let mut turn = 0u8;
+    let mut resume_fault = "";
     for line in reader.lines() {
         let line = line.map_err(|e| e.to_string())?;
         let request: Json = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -522,19 +706,71 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
             "account/read" => {
                 write(json!({"id":id,"result":{"account":null,"requiresOpenaiAuth":true}}))?
             }
-            "thread/start" => write(json!({"id":id,"result":{"thread":{"id":"offline-thread"}}}))?,
-            "turn/start" => {
+            "thread/start" if !started && request["params"]["cwd"] == cwd => {
+                started = true;
+                write(json!({"id":id,"result":{"thread":{"id":thread_id,"cwd":cwd}}}))?;
+            }
+            "thread/resume"
+                if started
+                    && turn > 0
+                    && !resumed
+                    && request["params"]["threadId"] == thread_id
+                    && request["params"]["cwd"] == cwd
+                    && request["params"]["excludeTurns"] == true =>
+            {
+                if resume_fault == "closed" {
+                    write(
+                        json!({"id":id,"error":{"code":-32000,"message":"Saved test thread is gone."}}),
+                    )?;
+                    continue;
+                }
+                resumed = true;
+                let id_value = if resume_fault == "id" {
+                    "different-thread"
+                } else {
+                    thread_id.as_str()
+                };
+                let cwd_value = if resume_fault == "cwd" {
+                    "other-workspace"
+                } else {
+                    cwd
+                };
+                write(json!({"id":id,"result":{"thread":{"id":id_value,"cwd":cwd_value}}}))?;
+            }
+            "turn/start"
+                if started
+                    && (turn == 0 || resumed)
+                    && request["params"]["threadId"] == thread_id
+                    && request["params"]["cwd"] == cwd
+                    && request["params"]["approvalPolicy"] == "never"
+                    && request["params"]["sandboxPolicy"]["networkAccess"] == false
+                    && request["params"]["sandboxPolicy"]["writableRoots"] == json!([cwd]) =>
+            {
                 let text = request["params"]["input"][0]["text"].as_str().unwrap_or("");
-                write(
-                    json!({"id":id,"result":{"turn":{"id":"offline-turn","status":"inProgress"}}}),
-                )?;
+                if turn == 0 {
+                    resume_fault = if text.ends_with("mock:wrong-thread mock:no-file") {
+                        "id"
+                    } else if text.ends_with("mock:wrong-cwd mock:no-file") {
+                        "cwd"
+                    } else if text.ends_with("mock:closed-thread mock:no-file") {
+                        "closed"
+                    } else {
+                        ""
+                    };
+                }
+                turn = turn.checked_add(1).ok_or("Offline turn limit.")?;
+                let turn_id = format!("offline-turn-{turn}");
+                write(json!({"id":id,"result":{"turn":{"id":turn_id,"status":"inProgress"}}}))?;
                 if text.ends_with("mock:wait") {
                     continue;
                 }
                 let fail = text.ends_with("mock:fail");
                 let no_file = text.ends_with("mock:no-file");
-                let delta = |s: &str| json!({"method":"item/agentMessage/delta","params":{"threadId":"offline-thread","turnId":"offline-turn","itemId":"offline-reply","delta":s}});
+                let delta = |s: &str| json!({"method":"item/agentMessage/delta","params":{"threadId":thread_id,"turnId":turn_id,"itemId":"offline-reply","delta":s}});
                 write(delta("Offline test. No model request was sent.\n\n"))?;
+                if resumed {
+                    write(delta("Continued the same offline thread.\n\n"))?;
+                }
                 std::thread::sleep(Duration::from_millis(260));
                 if !fail && !no_file {
                     if !Path::new("input.glb").is_file() {
@@ -557,8 +793,9 @@ pub fn offline_server(fixture: &Path) -> Result<(), String> {
                     Json::Null
                 };
                 write(
-                    json!({"method":"turn/completed","params":{"threadId":"offline-thread","turn":{"id":"offline-turn","status":status,"error":error}}}),
+                    json!({"method":"turn/completed","params":{"threadId":thread_id,"turn":{"id":turn_id,"status":status,"error":error}}}),
                 )?;
+                resumed = false;
             }
             "turn/interrupt" => write(json!({"id":id,"result":{}}))?,
             _ => write(
@@ -601,5 +838,195 @@ mod tests {
         fs::write(&target, b"abc").unwrap();
         std::os::unix::fs::symlink(target, j.directory.path().join("candidate.glb")).unwrap();
         assert!(j.safe_candidate().is_err());
+    }
+    #[test]
+    #[ignore = "requires a built desktop binary and a local offline GLB fixture"]
+    fn real_offline_codex_continuation_requires_exact_owned_scope_thread_job_and_revision() {
+        use crate::workspace::{Review, Slot};
+        let fake = PathBuf::from(std::env::var_os("AETHERFLOW_QA_CODEX_FIXTURE").unwrap());
+        let backend = Backend::Offline(fake.clone());
+        let temp = tempfile::tempdir().unwrap();
+        let project_a = temp.path().join("project-a");
+        let project_b = temp.path().join("project-b");
+        let cards = [
+            project_a.join("assets/asset-one"),
+            project_a.join("assets/asset-two"),
+            project_b.join("assets/asset-one"),
+        ];
+        let current_bytes = b"immutable fake Current";
+        let ready = cards
+            .iter()
+            .map(|card| {
+                fs::create_dir_all(card).unwrap();
+                let (r, slot) = Review::default()
+                    .stage(card, "source.glb", current_bytes)
+                    .unwrap();
+                assert!(slot == Slot::Current);
+                r
+            })
+            .collect::<Vec<_>>();
+        let current = ready[0].current.as_ref().unwrap();
+        let scope = Scope::new(&project_a, &cards[0]).unwrap();
+        let sibling = Scope::new(&project_a, &cards[1]).unwrap();
+        let foreign = Scope::new(&project_b, &cards[2]).unwrap();
+        let session = |note| {
+            let r = submit(
+                &backend,
+                &scope,
+                &cards[0],
+                current_bytes,
+                current,
+                note,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .unwrap();
+            let SubmitResult::ContinuedAvailable(s) = r else {
+                panic!("Expected a reply-only test");
+            };
+            s
+        };
+        let one = session("first request mock:no-file");
+        let id = one.thread_id.clone();
+        let pid = one.server.process.id();
+        let dir = one.job.directory.path().to_path_buf();
+        let mut reply = String::new();
+        let two = submit(
+            &backend,
+            &scope,
+            &cards[0],
+            current_bytes,
+            current,
+            "explicit second request mock:no-file",
+            Some(one),
+            Arc::new(AtomicBool::new(false)),
+            |e| match e {
+                SessionEvent::Delta(t) | SessionEvent::FinalText(t) => reply.push_str(&t),
+            },
+        )
+        .unwrap();
+        let SubmitResult::ContinuedAvailable(two) = two else {
+            panic!("Expected text only");
+        };
+        assert_eq!(
+            (
+                two.thread_id.as_str(),
+                two.server.process.id(),
+                two.job.directory.path()
+            ),
+            (id.as_str(), pid, dir.as_path())
+        );
+        assert!(reply.contains("Continued the same offline thread"));
+        let done = submit(
+            &backend,
+            &scope,
+            &cards[0],
+            current_bytes,
+            current,
+            "explicit fixture return",
+            Some(two),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        let SubmitResult::Candidate(job) = done else {
+            panic!("Expected Candidate fixture");
+        };
+        assert_eq!(
+            fs::read(job.safe_candidate().unwrap()).unwrap(),
+            fs::read(&fake).unwrap()
+        );
+        assert_eq!(Review::open(&cards[0]).unwrap().candidate, None);
+
+        for (setup, message) in [
+            ("mock:wrong-thread mock:no-file", "different thread"),
+            ("mock:wrong-cwd mock:no-file", "different thread"),
+            (
+                "mock:closed-thread mock:no-file",
+                "Saved test thread is gone",
+            ),
+        ] {
+            let bound = session(setup);
+            let error = submit(
+                &backend,
+                &scope,
+                &cards[0],
+                current_bytes,
+                current,
+                "not sent",
+                Some(bound),
+                Arc::new(AtomicBool::new(false)),
+                |_| panic!("Invalid resume sent a follow-up"),
+            )
+            .err()
+            .unwrap();
+            assert!(error.contains(message), "{error}");
+        }
+        let no_turn = |session, scope: &Scope, root: &Path, backend: &Backend, cancelled| {
+            submit(
+                backend,
+                scope,
+                root,
+                current_bytes,
+                current,
+                "not sent",
+                Some(session),
+                Arc::new(AtomicBool::new(cancelled)),
+                |_| panic!("Invalid scope reached a turn"),
+            )
+            .err()
+            .unwrap()
+        };
+        let one = || session("scope test mock:no-file");
+        for (target, path) in [(&sibling, &cards[1]), (&foreign, &cards[2])] {
+            assert!(no_turn(one(), target, path, &backend, false).contains("another review"));
+        }
+        assert!(
+            no_turn(
+                one(),
+                &scope,
+                &cards[0],
+                &Backend::Local(fake.clone()),
+                false
+            )
+            .contains("another review")
+        );
+        assert!(no_turn(one(), &scope, &cards[0], &backend, true).contains("Cancelled"));
+        let changed = one();
+        fs::write(changed.job.directory.path().join("input.glb"), b"new data").unwrap();
+        assert!(
+            no_turn(changed, &scope, &cards[0], &backend, false).contains("model copy changed")
+        );
+        let occupied = one();
+        let (r, _) = ready[0]
+            .stage(&cards[0], "other.glb", b"different fixture")
+            .unwrap();
+        assert!(
+            no_turn(occupied, &scope, &cards[0], &backend, false)
+                .contains("Current or Candidate changed")
+        );
+        let r = r.keep(&cards[0]).unwrap();
+        let stale = one();
+        let (r, _) = r
+            .stage(&cards[0], "other.glb", b"different fixture")
+            .unwrap();
+        let r = r.accept(&cards[0]).unwrap();
+        let newer = r.current.as_ref().unwrap();
+        let e = submit(
+            &backend,
+            &scope,
+            &cards[0],
+            b"different fixture",
+            newer,
+            "not sent",
+            Some(stale),
+            Arc::new(AtomicBool::new(false)),
+            |_| panic!("Stale revision reached a turn"),
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("another review"));
+        assert!(Review::open(&cards[0]).unwrap().candidate.is_none());
     }
 }

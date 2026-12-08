@@ -768,6 +768,15 @@ Reopening or reloading never starts a turn, replays a request, or resumes a
 server thread. A successful *new* job still stages a Candidate for manual review.
 A stale save, wrong scope, damaged record, or conflicting writer is refused.
 
+The offline protocol fixture supports **Continue test** after a reply-only
+turn. An explicit follow-up calls `thread/resume` on the same app-owned local
+test server and verifies its thread ID and job folder before starting a turn.
+The original project/card, Current revision, immutable model copy and empty
+Candidate slot are checked again. Failure does not start a fresh thread.
+This is a test-only, in-memory binding: reopening the app restores the
+visible history, not the live thread. Signed-in or cross-restart Codex
+continuation is not enabled by this fixture flow.
+
 ## MCP inventory
 
 The Electron registry currently lists 124 names. “Native endpoint” means

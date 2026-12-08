@@ -32,11 +32,17 @@ pub struct Chat {
     status: Option<String>,
     probe: bool,
     running: Option<Running>,
+    continuation: Option<bridge::ReviewSession>,
 }
 
 enum Event {
     Stream(SessionEvent),
     Saving,
+}
+
+enum RunResult {
+    Candidate(crate::workspace::Review, Arc<glb::Scene>),
+    ReplyOnly(bridge::ReviewSession),
 }
 
 impl Chat {
@@ -54,6 +60,7 @@ impl Chat {
             status: None,
             probe: false,
             running: None,
+            continuation: None,
         }
     }
 
@@ -63,6 +70,7 @@ impl Chat {
 
     pub fn clear_context(&mut self) {
         self.draft.clear();
+        self.continuation = None;
         self.generation = self.generation.wrapping_add(1);
         self.probe = false;
         self.history = History::default();
@@ -159,7 +167,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn start_codex(&mut self, cx: &mut Context<Self>) {
+    fn start_codex(&mut self, continue_test: bool, cx: &mut Context<Self>) {
         if self.chat.busy() || self.chat.probe || self.import_busy {
             return;
         }
@@ -193,6 +201,22 @@ impl Studio {
         if self.chat.history_error.is_some() {
             return;
         }
+        if continue_test {
+            let valid = self.chat_scope().is_ok_and(|scope| {
+                self.chat
+                    .continuation
+                    .as_ref()
+                    .is_some_and(|session| session.matches(&self.chat.backend, &scope, &current))
+            });
+            if !valid {
+                self.chat.continuation = None;
+                self.chat.status = Some(
+                    "The bound test session is no longer available. No request was sent.".into(),
+                );
+                cx.notify();
+                return;
+            }
+        }
         let mut started = self.chat.history.clone();
         started.begin(note.clone(), self.chat.backend.offline());
         let storage = self.chat_scope().and_then(|scope| {
@@ -208,12 +232,15 @@ impl Studio {
                 return;
             }
         };
+        let session = self.chat.continuation.take().filter(|_| continue_test);
         self.chat.history = started;
         self.chat.draft.clear();
         self.chat.scroll.scroll_to_bottom();
         self.chat.reply.clear();
         self.chat.status = Some(
-            if self.chat.backend.offline() {
+            if continue_test {
+                "Continuing the bound offline thread…"
+            } else if self.chat.backend.offline() {
                 "Running offline replay…"
             } else {
                 "Starting local Codex…"
@@ -230,18 +257,29 @@ impl Studio {
         let state = self.review_state.clone();
         let (send, recv) = async_channel::bounded(32);
         cx.notify();
+        let worker_scope = scope.clone();
+        let generation = self.chat.generation;
+        let worker_cancel = cancel.clone();
         let worker = cx.background_executor().spawn(async move {
-            let job = bridge::submit(
+            let result = bridge::submit(
                 &backend,
+                &worker_scope,
                 &root,
                 &scene.bytes,
                 &current,
                 &note,
-                cancel.clone(),
+                session,
+                worker_cancel.clone(),
                 |event| {
                     let _ = send.send_blocking(Event::Stream(event));
                 },
             )?;
+            let job = match result {
+                bridge::SubmitResult::Candidate(job) => job,
+                bridge::SubmitResult::ContinuedAvailable(session) => {
+                    return Ok(RunResult::ReplyOnly(session));
+                }
+            };
             let path = job.safe_candidate()?;
             let mut candidate = glb::load_reusing(&path, Some(&scene))
                 .map_err(|e| format!("Returned GLB was not imported: {e}"))?;
@@ -256,7 +294,7 @@ impl Studio {
             .into();
             {
                 let mut saving = saving.lock().map_err(|_| "Cannot finalize review job.")?;
-                if cancel.load(Ordering::Acquire) {
+                if worker_cancel.load(Ordering::Acquire) {
                     return Err("Cancelled. Current model unchanged.".into());
                 }
                 *saving = true;
@@ -266,12 +304,15 @@ impl Studio {
             if slot != Slot::Candidate {
                 return Err("Review workspace lost its current model.".into());
             }
-            Ok::<_, String>((state, Arc::new(candidate)))
+            Ok::<_, String>(RunResult::Candidate(state, Arc::new(candidate)))
         });
         cx.spawn(async move |this, cx| {
             while let Ok(event) = recv.recv().await {
                 if this
                     .update(cx, |s, cx| {
+                        if s.chat.generation != generation {
+                            return;
+                        }
                         match event {
                             Event::Stream(SessionEvent::Delta(text)) => {
                                 s.chat.reply.push_str(&text)
@@ -291,9 +332,16 @@ impl Studio {
             }
             let result = worker.await;
             let _ = this.update(cx, |s, cx| {
+                if s.chat.generation != generation {
+                    return;
+                }
                 s.chat.running = None;
                 let outcome = match &result {
-                    Ok(_) => Outcome::CandidateReady,
+                    Ok(RunResult::Candidate(..)) => Outcome::CandidateReady,
+                    Ok(RunResult::ReplyOnly(_)) if cancel.load(Ordering::Acquire) => {
+                        Outcome::Cancelled
+                    }
+                    Ok(RunResult::ReplyOnly(_)) => Outcome::ReplyOnly,
                     Err(e) if e == "Cancelled. Current model unchanged." => Outcome::Cancelled,
                     Err(_) => Outcome::Failed,
                 };
@@ -306,11 +354,21 @@ impl Studio {
                 s.chat.reply.clear();
                 s.chat.scroll.scroll_to_bottom();
                 match result {
-                    Ok((state, candidate)) => {
+                    Ok(RunResult::Candidate(state, candidate)) => {
                         s.review_state = state;
                         s.show_revision(Slot::Candidate, candidate, cx);
                         s.tab = Tab::Codex;
                         s.chat.status = Some("Candidate ready. Current unchanged.".into());
+                    }
+                    Ok(RunResult::ReplyOnly(session)) if outcome == Outcome::ReplyOnly => {
+                        s.chat.continuation = Some(session);
+                        s.chat.status = Some(
+                            "Test reply finished without candidate.glb. Current model unchanged."
+                                .into(),
+                        );
+                    }
+                    Ok(RunResult::ReplyOnly(_)) => {
+                        s.chat.status = Some("Cancelled. Current model unchanged.".into())
                     }
                     Err(e) => s.chat.status = Some(e),
                 }
@@ -365,7 +423,11 @@ impl Studio {
                                 s.chat.set_draft(&t);
                             }
                         } else if k.key == "enter" && !k.modifiers.shift {
-                            s.start_codex(cx);
+                            if s.chat.continuation.is_some() {
+                                s.chat.status = Some("Choose Continue test or New.".into());
+                            } else {
+                                s.start_codex(false, cx);
+                            }
                         } else if k.key == "enter" {
                             if s.chat.draft.len() < crate::chat_history::MAX_NOTE {
                                 s.chat.draft.push('\n');
@@ -405,17 +467,33 @@ impl Studio {
                     } else {
                         button(
                             "start-codex",
-                            if self.chat.backend.offline() {
+                            if self.chat.continuation.is_some() {
+                                "New"
+                            } else if self.chat.backend.offline() {
                                 "Run test"
                             } else {
                                 "Send"
                             },
                             true,
                             cx,
-                            |s, cx| s.start_codex(cx),
+                            |s, cx| s.start_codex(false, cx),
                         )
                         .into_any_element()
-                    }),
+                    })
+                    .children(
+                        (!self.chat.busy()
+                            && self.slot == Some(Slot::Current)
+                            && self.chat.continuation.is_some())
+                        .then(|| {
+                            button(
+                                "continue-codex-test",
+                                "Continue test",
+                                false,
+                                cx,
+                                |s, cx| s.start_codex(true, cx),
+                            )
+                        }),
+                    ),
             );
         div().flex().flex_col().gap_2().p_2().flex_1().min_h_0()
             .child(title("Codex review"))
@@ -434,7 +512,7 @@ impl Studio {
                         .children((!reply.is_empty()).then(|| div().text_size(px(12.)).text_color(rgb(MUTED)).child(reply.clone())))
                         .children((!running).then(|| small(turn.outcome.label())))
                 }))
-                .children(self.chat.history.turns().is_empty().then(||small("One request per review job. Codex receives a copy; only you can accept a result."))))
+                .children(self.chat.history.turns().is_empty().then(||small("Codex receives a model copy; only you can accept a result."))))
             .children(self.chat.history_error.as_ref().map(|error| {
                 div().flex().flex_col().gap_1()
                     .child(small(error.clone()))

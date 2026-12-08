@@ -36,6 +36,7 @@ pub enum Outcome {
     Cancelled,
     Failed,
     CandidateReady,
+    ReplyOnly,
 }
 
 impl Outcome {
@@ -46,6 +47,7 @@ impl Outcome {
             Self::Cancelled => "Cancelled.",
             Self::Failed => "Previous request failed. Technical details are not stored.",
             Self::CandidateReady => "Candidate was staged for review.",
+            Self::ReplyOnly => "Test reply completed without a candidate.",
         }
     }
 }
@@ -111,6 +113,36 @@ impl Scope {
             return Err("Review history folder changed.".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn same_review(&self, other: &Self) -> bool {
+        self.key == other.key && self.path == other.path
+    }
+
+    pub(crate) fn verify_current(
+        &self,
+        workspace: &Path,
+        revision: &crate::workspace::Revision,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if self.path != workspace {
+            return Err("The review session is bound to another workspace.".into());
+        }
+        let state = crate::workspace::Review::open(workspace)?;
+        let _lock = state.lock(workspace)?;
+        if state.current.as_ref() != Some(revision) || state.candidate.is_some() {
+            return Err("Current or Candidate changed. Review first; no turn was sent.".into());
+        }
+        let path = PathBuf::from("objects").join(format!("{}.glb", revision.id()));
+        let f = projects::open_regular_member(workspace, &path)?;
+        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        if len == 0
+            || len > crate::glb::MAX_FILE
+            || projects::stream(f, std::io::sink(), len)?.1 != revision.id()
+        {
+            return Err("The saved Current GLB no longer matches the review.".into());
+        }
+        self.validate()
     }
 
     pub fn read(&self) -> Result<History, String> {
