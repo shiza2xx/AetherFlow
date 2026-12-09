@@ -89,6 +89,10 @@ pub(crate) struct Draft {
     pub reference_plan: reference_plan::State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<catalog::Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_catalog: Option<catalog::Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_review_sequence: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,7 +328,7 @@ impl Draft {
             && valid_brief_lines(&self.exclusions)
             && valid_dimensions(&self.dimensions)
             && self.reference_plan.valid()
-            && self.catalog.as_ref().is_none_or(catalog::Pending::valid)
+            && catalog::valid(self)
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -344,9 +348,13 @@ impl Draft {
                    "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
                    "stage":self.stage,"sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
                    "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),
-                   "catalogStatus":if self.catalog.is_some() {"pending"} else {"idle"}},
+                   "catalogStatus":if self.catalog.is_some() {"pending"} else if self.accepted_catalog.is_some() {"accepted"} else {"idle"},
+                   "catalogPreviouslyAccepted":self.catalog.is_some() && self.accepted_catalog.is_some()},
             "workflow":{"id":self.workflow_id,"revision":catalog::revision(self,project,b"workflow"),
-                        "assetJobId":self.id,"stages":STAGES,"items":[],"instances":[],
+                        "assetJobId":self.id,"stages":STAGES,
+                        "items":catalog::accepted_items(self),"instances":catalog::accepted_instances(self),
+                        "catalogAssumptions":catalog::accepted_assumptions(self),
+                        "acceptedCatalogCurrent":catalog::accepted_current(self),
                         "catalogProposal":self.catalog.as_ref().map(|c| &c.proposal),
                         "catalogProposalCurrent":self.catalog.as_ref().is_some_and(|c| c.current(self))},
             "sourceReady":self.source.is_some(),"startsGeneration":false
@@ -831,6 +839,8 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         crop: None,
         reference_plan: Default::default(),
         catalog: None,
+        accepted_catalog: None,
+        catalog_review_sequence: None,
     };
     let id = draft.id.clone();
     let save = |source| {

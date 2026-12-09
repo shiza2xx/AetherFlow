@@ -31,7 +31,10 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft) -> R<String>
         "acceptedReferencePlan": plan.map(|markdown| {
             json!({"binding": reference_plan::active_summary(draft), "markdown": markdown})
         }),
-        "currentCatalog": {"items": [], "instances": [], "assumptions": [], "pendingProposal": null},
+        "currentCatalog": {"items": catalog::accepted_items(draft),
+                           "instances": catalog::accepted_instances(draft),
+                           "assumptions": catalog::accepted_assumptions(draft),
+                           "pendingProposal": null},
         "recordedColorOutputs": [],
     });
     let mode = match draft.mode {

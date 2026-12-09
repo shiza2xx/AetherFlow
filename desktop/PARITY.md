@@ -378,8 +378,14 @@ placements, creating output slots, starting generation or advancing the
 stage. Use the exact numeric workflow revision from job readback (and job
 revision if supplied). These are project-scoped snapshot tokens, not counters
 to increment yourself. Wall and window modules resolve to front and side;
-missing placements are not manufactured. Human catalog review is still
-separate and not yet available in this slice.
+missing placements are not manufactured. In **Composition**, review the
+masters, sizes, views, placements and assumptions, then **Accept composition**
+or **Request changes**. Acceptance rechecks the exact displayed proposal and
+its source inputs. Rejecting clears the pending proposal without overwriting
+the working catalog. Existing masters omitted from a revision are retained;
+omitting placements retains active placements, while an explicit empty list
+stays empty. An accepted empty composite is not ready to assemble. Review
+does not advance to Images, generate assets, or expose an MCP approval tool.
 
 ## Native character production, stages 1–16
 
@@ -1044,7 +1050,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
 | `asset_job_get` | Native exact manual job and Review slots or exact Asset Studio draft, no file verification. |
 | `asset_job_update` | Not yet |
-| `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; no human review or promotion yet. |
+| `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
 | `asset_job_manual_image_prompts_save` | Not yet |
 | `asset_job_list_deleted` | Not yet |

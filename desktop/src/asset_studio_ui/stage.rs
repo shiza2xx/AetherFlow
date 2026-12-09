@@ -68,7 +68,10 @@ impl Studio {
     }
 
     pub(super) fn studio_composition(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
-        div()
+        use asset_studio_jobs::catalog::{self, Decision};
+        let review = catalog::review_text(draft);
+        let pending = review.as_ref().is_some_and(|r| r.pending);
+        let mut page = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -81,28 +84,137 @@ impl Studio {
                 "Reference plan disabled. There is no active plan input."
             }))
             .child(small(
-                "The catalog editor is not available in this build. No catalog has been generated.",
-            ))
-            .child(button(
+                "Catalog review does not generate images or advance the stage.",
+            ));
+        if !pending {
+            page = page.child(button(
                 "studio-prepare-composition",
                 "Prepare composition request",
                 true,
                 cx,
                 |s, cx| s.composition_request(false, cx),
-            ))
-            .child(button(
-                "studio-return-source",
-                "Back to Source",
-                false,
-                cx,
-                |s, cx| {
-                    s.switch_studio_stage(Stage::Source, cx);
-                },
-            ))
+            ));
+        }
+        page = page.child(button(
+            "studio-return-source",
+            "Back to Source",
+            false,
+            cx,
+            |s, cx| s.switch_studio_stage(Stage::Source, cx),
+        ));
+        if let Some(review) = review {
+            page = page.child(title(if review.pending {
+                "Pending catalog proposal"
+            } else {
+                "Accepted catalog"
+            }));
+            if !review.current {
+                page = page.child(small(
+                    "This catalog was prepared for different saved inputs.",
+                ));
+            }
+            if review.unplaced_composite {
+                page = page.child(small(
+                    "No placements. This composite is not ready to assemble.",
+                ));
+            }
+            if review.pending {
+                let shown = draft.clone();
+                let mut actions = div().flex().flex_wrap().gap_2();
+                if review.current {
+                    actions = actions.child(button(
+                        "studio-accept-catalog",
+                        "Accept composition",
+                        true,
+                        cx,
+                        move |s, cx| s.review_studio_catalog(shown.clone(), Decision::Accept, cx),
+                    ));
+                }
+                let shown = draft.clone();
+                actions = actions.child(button(
+                    "studio-reject-catalog",
+                    "Request changes",
+                    false,
+                    cx,
+                    move |s, cx| s.review_studio_catalog(shown.clone(), Decision::Reject, cx),
+                ));
+                page = page.child(actions);
+            }
+            page = page.child(div().min_w_0().child(review.details));
+        }
+        page
     }
 }
 
 impl Studio {
+    fn review_studio_catalog(
+        &mut self,
+        shown: Draft,
+        decision: asset_studio_jobs::catalog::Decision,
+        cx: &mut Context<Self>,
+    ) {
+        use asset_studio_jobs::catalog::{self, Decision};
+        if self.import_busy
+            || self.chat.busy()
+            || self.page != Page::Assets
+            || !self.asset_studio_ui.open
+            || self.asset_studio_ui.selected.as_ref() != Some(&shown)
+        {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let scope = (root.clone(), pid.clone(), shown.id.clone());
+        self.import_busy = true;
+        self.status = Some("Checking the displayed composition…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog::review(&root, &pid, &shown, decision) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.page == Page::Assets
+                    && s.asset_studio_ui.open
+                    && s.project
+                        .as_ref()
+                        .is_some_and(|p| p.root == scope.0 && p.info.id == scope.1)
+                    && s.asset_studio_ui
+                        .selected
+                        .as_ref()
+                        .is_some_and(|d| d.id == scope.2)
+                {
+                    match result {
+                        Ok(saved) => {
+                            if let Some(row) =
+                                s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
+                            {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                            s.status = Some(
+                                match decision {
+                                    Decision::Accept => {
+                                        "Composition accepted. Still on Composition."
+                                    }
+                                    Decision::Reject => {
+                                        "Changes requested. The accepted catalog was not changed."
+                                    }
+                                }
+                                .into(),
+                            );
+                        }
+                        Err(error) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn composition_request(&mut self, copy: bool, cx: &mut Context<Self>) {
         if self.import_busy
             || self.chat.busy()

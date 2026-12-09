@@ -51,10 +51,20 @@ struct Item {
     dimensions: Option<[f64; 3]>,
     #[serde(default)]
     views: Vec<View>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    view_type: Option<ViewType>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_view"
+    )]
+    view_type: Option<Option<ViewType>>,
     #[serde(default)]
     depth_enabled: bool,
+}
+
+fn present_view<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<ViewType>>, D::Error> {
+    Option::<ViewType>::deserialize(d).map(Some)
 }
 
 impl Item {
@@ -77,7 +87,12 @@ impl Item {
         }
         Ok(match self.route {
             Route::Foliage => foliage.to_vec(),
-            Route::Module if matches!(self.view_type, Some(ViewType::Wall | ViewType::Window)) => {
+            Route::Module
+                if matches!(
+                    self.view_type.flatten(),
+                    Some(ViewType::Wall | ViewType::Window)
+                ) =>
+            {
                 standard.to_vec()
             }
             _ if self.views.is_empty() => vec![Front],
@@ -88,7 +103,7 @@ impl Item {
     fn validate_fields(&self) -> R<()> {
         if !valid_text(&self.name, 240, false)
             || self.dimensions.is_some_and(|s| !positive(&s))
-            || (self.view_type.is_some() && self.route != Route::Module)
+            || (self.view_type.flatten().is_some() && self.route != Route::Module)
             || (self.depth_enabled && self.route == Route::Foliage)
         {
             return Err(
@@ -141,7 +156,7 @@ impl Proposal {
             .chain(self.instances.iter().filter_map(|row| row.id))
     }
 
-    fn validate(&self) -> R<()> {
+    fn validate(&self, retained: &[Item]) -> R<()> {
         if self.items.len() > MAX_ITEMS || self.instances.len() > MAX_INSTANCES {
             return Err("The catalog proposal exceeds its item or instance limit.".into());
         }
@@ -155,9 +170,13 @@ impl Proposal {
                 return Err("Missing or duplicate catalog item ID.".into());
             }
         }
-        let masters = ids.clone();
+        let mut masters = ids.clone();
+        masters.extend(retained.iter().filter_map(|row| row.id));
         for row in &self.instances {
-            if !row.id.is_some_and(|id| ids.insert(id)) {
+            if !row
+                .id
+                .is_some_and(|id| !masters.contains(&id) && ids.insert(id))
+            {
                 return Err("Missing or duplicate catalog instance ID.".into());
             }
             if !masters.contains(&row.master_item_id) {
@@ -199,10 +218,10 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub(super) fn valid(&self) -> bool {
+    fn valid(&self, retained: &[Item]) -> bool {
         self.sequence > 0
             && crate::characters::valid_digest(&self.basis)
-            && self.proposal.validate().is_ok()
+            && self.proposal.validate(retained).is_ok()
     }
     pub(super) fn current(&self, draft: &Draft) -> bool {
         draft.stage == Stage::Composition && self.basis == basis(draft)
@@ -212,10 +231,248 @@ impl Pending {
 fn basis(draft: &Draft) -> String {
     let mut basis = draft.clone();
     basis.catalog = None;
+    basis.accepted_catalog = None;
+    basis.catalog_review_sequence = None;
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))
     )
+}
+
+fn accepted(draft: &Draft) -> Option<&Proposal> {
+    draft.accepted_catalog.as_ref().map(|p| &p.proposal)
+}
+fn retained_items(draft: &Draft) -> &[Item] {
+    accepted(draft)
+        .map(|p| p.items.as_slice())
+        .unwrap_or_default()
+}
+
+pub(super) fn accepted_items(draft: &Draft) -> Value {
+    json!(retained_items(draft))
+}
+pub(super) fn accepted_instances(draft: &Draft) -> Value {
+    json!(
+        accepted(draft)
+            .map(|p| p.instances.as_slice())
+            .unwrap_or_default()
+    )
+}
+pub(super) fn accepted_assumptions(draft: &Draft) -> Value {
+    json!(
+        accepted(draft)
+            .and_then(|p| p.assumptions.as_deref())
+            .unwrap_or_default()
+    )
+}
+pub(super) fn accepted_current(draft: &Draft) -> bool {
+    draft
+        .accepted_catalog
+        .as_ref()
+        .is_some_and(|p| p.current(draft))
+}
+
+pub(super) fn valid(draft: &Draft) -> bool {
+    draft.accepted_catalog.as_ref().is_none_or(|p| p.valid(&[]))
+        && draft
+            .catalog
+            .as_ref()
+            .is_none_or(|p| p.valid(retained_items(draft)))
+        && draft.catalog_review_sequence.is_none_or(|s| s > 0)
+}
+
+pub(crate) struct ReviewText {
+    pub pending: bool,
+    pub current: bool,
+    pub unplaced_composite: bool,
+    pub details: String,
+}
+
+pub(crate) fn review_text(draft: &Draft) -> Option<ReviewText> {
+    use std::{collections::HashMap, fmt::Write as _};
+    let (state, pending) = draft
+        .catalog
+        .as_ref()
+        .map(|p| (p, true))
+        .or_else(|| draft.accepted_catalog.as_ref().map(|p| (p, false)))?;
+    let proposal = &state.proposal;
+    let mut details = String::new();
+    let mut names: HashMap<_, _> = retained_items(draft)
+        .iter()
+        .filter_map(|row| row.id.map(|id| (id, row.name.as_str())))
+        .collect();
+    names.extend(
+        proposal
+            .items
+            .iter()
+            .filter_map(|row| row.id.map(|id| (id, row.name.as_str()))),
+    );
+    let _ = writeln!(details, "Masters ({})", proposal.items.len());
+    for row in &proposal.items {
+        let class = match row.route {
+            Route::Module => "module",
+            Route::SharedProp => "shared prop",
+            Route::Foliage => "foliage",
+        };
+        let class = match row.view_type.flatten() {
+            Some(ViewType::Wall) => "wall",
+            Some(ViewType::Window) => "window",
+            Some(ViewType::Roof) => "roof",
+            _ => class,
+        };
+        let views = row
+            .views
+            .iter()
+            .map(|v| match v {
+                View::Front => "front",
+                View::Back => "back",
+                View::Side => "side",
+                View::Top => "top",
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let dims = row
+            .dimensions
+            .map(|[w, h, d]| format!("{w} × {h} × {d}"))
+            .unwrap_or_else(|| "not specified".into());
+        let depth = if row.depth_enabled {
+            " · depth enabled"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            details,
+            "{} · {class} · {views} · W × H × D: {dims}{depth}",
+            row.name
+        );
+    }
+    if pending {
+        let touched: HashSet<_> = proposal.items.iter().filter_map(|row| row.id).collect();
+        let retained: Vec<_> = retained_items(draft)
+            .iter()
+            .filter(|row| row.id.is_some_and(|id| !touched.contains(&id)))
+            .map(|row| row.name.as_str())
+            .collect();
+        if !retained.is_empty() {
+            let _ = writeln!(
+                details,
+                "Accepted masters kept unchanged: {}",
+                retained.join(", ")
+            );
+        }
+    }
+    let _ = writeln!(details, "\nPlacements ({})", proposal.instances.len());
+    for (n, row) in proposal.instances.iter().enumerate() {
+        let label = names
+            .get(&row.master_item_id)
+            .copied()
+            .unwrap_or("Unknown master");
+        let Transform {
+            position,
+            rotation,
+            scale,
+        } = row.transform;
+        let confidence = match row.placement_confidence {
+            Some(Confidence::SourceSupported) => "source-supported",
+            Some(Confidence::Inferred) => "inferred",
+            Some(Confidence::Uncertain) => "uncertain",
+            None => "not specified",
+        };
+        let _ = writeln!(
+            details,
+            "{}. {label} · {confidence} · XYZ {position:?} · rotation {rotation:?} rad · scale {scale:?}",
+            n + 1
+        );
+        if let Some(evidence) = &row.placement_evidence {
+            let _ = writeln!(details, "   {evidence}");
+        }
+    }
+    if let Some(assumptions) = &proposal.assumptions {
+        if !assumptions.is_empty() {
+            let _ = writeln!(details, "\nAssumptions");
+            for assumption in assumptions {
+                let _ = writeln!(details, "• {assumption}");
+            }
+        }
+    }
+    Some(ReviewText {
+        pending,
+        current: state.current(draft),
+        unplaced_composite: draft.mode == Mode::Composite && proposal.instances.is_empty(),
+        details,
+    })
+}
+
+/// Human review is deliberately not exposed by the MCP registry.
+#[derive(Clone, Copy)]
+pub(crate) enum Decision {
+    Accept,
+    Reject,
+}
+
+pub(crate) fn review(root: &Path, project: &str, expected: &Draft, decision: Decision) -> R<Draft> {
+    check_project(root, project)?;
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let foreign = foreign_ids(&book, &expected.id);
+    let draft = book
+        .drafts
+        .iter_mut()
+        .find(|row| *row == expected)
+        .ok_or("The catalog changed after it was shown. Reopen this job before reviewing.")?;
+    if draft.stage != Stage::Composition {
+        return Err("Open the Composition stage.".into());
+    }
+    let pending = draft
+        .catalog
+        .as_ref()
+        .ok_or("There is no pending catalog proposal.")?;
+    if matches!(decision, Decision::Accept) {
+        if !pending.current(draft) {
+            return Err(
+                "The proposal no longer matches the saved inputs. Request changes first.".into(),
+            );
+        }
+        draft.verify_composition_inputs(root)?;
+        let mut proposal = pending.proposal.clone();
+        let touched: HashSet<_> = proposal.items.iter().filter_map(|i| i.id).collect();
+        // Electron updates proposed masters in order and keeps untouched masters afterwards.
+        proposal.items.extend(
+            retained_items(draft)
+                .iter()
+                .filter(|item| item.id.is_some_and(|id| !touched.contains(&id)))
+                .cloned(),
+        );
+        if proposal.assumptions.is_none() {
+            proposal.assumptions = accepted(draft).and_then(|p| p.assumptions.clone());
+        }
+        proposal.validate(&[])?;
+        if proposal.ids().any(|id| foreign.contains(&id)) {
+            return Err("A catalog ID belongs to another job in this project.".into());
+        }
+        draft.accepted_catalog = Some(Pending {
+            proposal,
+            basis: pending.basis.clone(),
+            sequence: pending.sequence,
+        });
+    }
+    draft.catalog_review_sequence = Some(pending.sequence);
+    draft.catalog = None;
+    let saved = draft.clone();
+    check_project(root, project)?;
+    book.save(root)?;
+    Ok(saved)
+}
+
+fn foreign_ids(book: &Book, id: &str) -> HashSet<Uuid> {
+    book.drafts
+        .iter()
+        .filter(|row| row.id != id)
+        .flat_map(|row| row.catalog.iter().chain(row.accepted_catalog.iter()))
+        .flat_map(|p| p.proposal.ids())
+        .collect()
 }
 
 /// JSON-safe compare tokens of the exact draft, scoped by project and entity.
@@ -256,14 +513,7 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let mut book = Book::load(root)?;
-    let mut other_ids = HashSet::new();
-    for row in &book.drafts {
-        if row.id != input.id
-            && let Some(p) = &row.catalog
-        {
-            other_ids.extend(p.proposal.ids());
-        }
-    }
+    let other_ids = foreign_ids(&book, &input.id);
     let draft = book
         .drafts
         .iter_mut()
@@ -282,13 +532,31 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
     draft.verify_composition_inputs(root)?;
     let mut items = input.items;
     for row in &mut items {
+        // Check the supplied roles before resolving inherited/default views.
+        row.resolved_views()?;
+        if let Some(previous) = retained_items(draft)
+            .iter()
+            .find(|other| row.id.is_some() && other.id == row.id && other.route == row.route)
+        {
+            if row.view_type.is_none() {
+                row.view_type = previous.view_type;
+            }
+            if row.views.is_empty() {
+                row.views = previous.views.clone();
+            }
+        }
+        if row.view_type == Some(None) {
+            row.view_type = None;
+        }
         row.name = row.name.trim().to_owned();
         row.views = row.resolved_views()?;
         row.id.get_or_insert_with(Uuid::new_v4);
     }
-    // No accepted instances exist in this slice. Omitting placements must not
-    // borrow a pending proposal's placements or synthesize origin transforms.
-    let mut instances = input.instances.unwrap_or_default();
+    let mut instances = input.instances.unwrap_or_else(|| {
+        accepted(draft)
+            .map(|p| p.instances.clone())
+            .unwrap_or_default()
+    });
     for row in &mut instances {
         row.id.get_or_insert_with(Uuid::new_v4);
         row.placement_evidence = row.placement_evidence.take().map(|s| s.trim().to_owned());
@@ -302,20 +570,23 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
                 .as_ref()
                 .filter(|p| p.current(draft))
                 .and_then(|p| p.proposal.assumptions.clone())
+                .or_else(|| accepted(draft).and_then(|p| p.assumptions.clone()))
         });
     let proposal = Proposal {
         items,
         instances,
         assumptions,
     };
-    proposal.validate()?;
+    proposal.validate(retained_items(draft))?;
     if proposal.ids().any(|id| other_ids.contains(&id)) {
         return Err("A catalog ID belongs to another job in this project.".into());
     }
     let sequence = draft
         .catalog
         .as_ref()
-        .map_or(0, |p| p.sequence)
+        .map_or(draft.catalog_review_sequence.unwrap_or_default(), |p| {
+            p.sequence
+        })
         .checked_add(1)
         .ok_or("The catalog proposal sequence is exhausted.")?;
     draft.catalog = Some(Pending {
@@ -387,5 +658,180 @@ mod tests {
                 .unwrap_err()
                 .contains("pending review")
         );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn exact_human_review_keeps_retained_masters_and_never_uses_stale_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Catalog Review").unwrap();
+        let (root, pid) = (&project.root, &project.info.id);
+        let source = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([6, 8, 25, 255]))
+            .save(&source)
+            .unwrap();
+        let draft = create_with_local_source(
+            root,
+            pid,
+            "Gate".into(),
+            "Wall and window".into(),
+            Mode::Composite,
+            ImageMode::Manual,
+            &source,
+        )
+        .unwrap();
+        let mut current = set_stage(root, pid, &draft, Stage::Composition).unwrap();
+        let read = || open_drafts(root, pid).unwrap().remove(0);
+        let put = |draft: &Draft, fields: Value| {
+            let mut fields = fields.as_object().unwrap().clone();
+            fields.insert("projectId".into(), json!(pid));
+            fields.insert("id".into(), json!(draft.id));
+            fields.insert(
+                "expectedRevision".into(),
+                json!(revision(draft, pid, b"workflow")),
+            );
+            submit(
+                root,
+                pid,
+                serde_json::from_value(Value::Object(fields)).unwrap(),
+            )
+            .unwrap();
+            read()
+        };
+        let wall = Uuid::new_v4();
+        let window = Uuid::new_v4();
+        let wall_row = json!({"id":wall,"name":"Wall","route":"module","viewType":"wall"});
+        let window_row = json!({"id":window,"name":"Window","route":"module","viewType":"window"});
+        current = put(
+            &current,
+            json!({"items":[wall_row,window_row],"instances":[
+            {"masterItemId":wall,"transform":{"position":[1,2,3],"rotation":[0,0,0],"scale":[1,1,1]}}
+        ],"assumptions":["Original assumption"]}),
+        );
+        let stale_display = current.clone();
+        current = put(
+            &current,
+            json!({"items":[wall_row,window_row],"instances":[
+                {"masterItemId":wall,"transform":{"position":[4,5,6],"rotation":[0,0,0],"scale":[1,1,1]}}
+            ]}),
+        );
+        assert!(
+            review(root, pid, &stale_display, Decision::Accept)
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert!(
+            review(root, pid, &stale_display, Decision::Reject)
+                .unwrap_err()
+                .contains("changed")
+        );
+        let original = root.join(&current.source.as_ref().unwrap().members(&current.id)[0].0);
+        let original_bytes = fs::read(&original).unwrap();
+        fs::write(&original, b"tampered").unwrap();
+        assert!(review(root, pid, &current, Decision::Accept).is_err());
+        assert_eq!(read(), current);
+        fs::write(&original, original_bytes).unwrap();
+        current = review(root, pid, &current, Decision::Accept).unwrap();
+        assert_eq!(current.stage, Stage::Composition);
+        let accepted = current.detail(pid);
+        assert!(accepted["workflow"]["catalogProposal"].is_null());
+        assert_eq!(
+            accepted["workflow"]["instances"][0]["transform"]["position"],
+            json!([4.0, 5.0, 6.0])
+        );
+        assert_eq!(accepted["job"]["catalogStatus"], "accepted");
+        assert!(!accepted["startsGeneration"].as_bool().unwrap());
+        assert_eq!(
+            accepted["workflow"]["catalogAssumptions"],
+            json!(["Original assumption"])
+        );
+        let next = put(
+            &current,
+            json!({"items":[{"id":window,"name":"Revised window","route":"module"}]}),
+        );
+        assert_eq!(
+            next.detail(pid)["workflow"]["items"],
+            accepted["workflow"]["items"]
+        );
+        assert_eq!(
+            next.detail(pid)["workflow"]["catalogProposal"]["items"][0]["viewType"],
+            "window"
+        );
+        assert_eq!(
+            next.detail(pid)["workflow"]["catalogProposal"]["instances"],
+            accepted["workflow"]["instances"]
+        );
+        assert!(
+            review_text(&next)
+                .unwrap()
+                .details
+                .contains("Accepted masters kept unchanged: Wall")
+        );
+        current = review(root, pid, &next, Decision::Reject).unwrap();
+        assert_eq!(
+            current.detail(pid)["workflow"]["items"],
+            accepted["workflow"]["items"]
+        );
+        assert_eq!(
+            current.detail(pid)["workflow"]["instances"],
+            accepted["workflow"]["instances"]
+        );
+        assert_ne!(
+            current.detail(pid)["workflow"]["revision"],
+            accepted["workflow"]["revision"]
+        );
+        let next = put(
+            &current,
+            json!({"items":[{"id":window,"name":"Revised window","route":"module","viewType":null}],"instances":[]}),
+        );
+        assert!(
+            next.detail(pid)["workflow"]["catalogProposal"]["items"][0]
+                .get("viewType")
+                .is_none()
+        );
+        assert!(review_text(&next).unwrap().unplaced_composite);
+        current = review(root, pid, &next, Decision::Accept).unwrap();
+        let data = current.detail(pid);
+        assert_eq!(data["workflow"]["items"][0]["id"], json!(window));
+        assert_eq!(data["workflow"]["items"][1]["id"], json!(wall));
+        assert_eq!(data["workflow"]["instances"], json!([]));
+        assert!(review_text(&current).unwrap().unplaced_composite);
+        assert!(
+            composition::prepare(root, pid, &current)
+                .unwrap()
+                .contains("Revised window")
+        );
+        let pending = put(&current, json!({"items":[wall_row]}));
+        let source_stage = set_stage(root, pid, &pending, Stage::Source).unwrap();
+        let edited = save_brief(
+            root,
+            pid,
+            &source_stage,
+            BriefEdit {
+                target: "Changed brief".into(),
+                include: String::new(),
+                exclude: String::new(),
+                dimensions: String::new(),
+            },
+        )
+        .unwrap();
+        let reopened = set_stage(root, pid, &edited, Stage::Composition).unwrap();
+        assert!(!review_text(&reopened).unwrap().current);
+        assert!(
+            review(root, pid, &reopened, Decision::Accept)
+                .unwrap_err()
+                .contains("no longer matches")
+        );
+        let rejected = review(root, pid, &reopened, Decision::Reject).unwrap();
+        assert_eq!(
+            rejected.detail(pid)["workflow"]["items"],
+            data["workflow"]["items"]
+        );
+        assert!(!accepted_current(&rejected));
     }
 }
