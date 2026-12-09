@@ -321,7 +321,7 @@ integrity from readiness (e.g. a valid Candidate still needs review), and
 suppresses suggested actions when files do not match. These calls do not
 accept file paths, change review, or run the manual workflow for the user.
 
-### Asset Studio job drafts over MCP
+### Asset Studio job drafts and local creation
 
 The first native slice of the old Composite and Prop Set job workflow is
 separate from manual Prop jobs, batches, Asset Sets and finished asset cards.
@@ -334,7 +334,11 @@ restart and project backup/restore. Open a saved draft in **Assets → Asset
 Studio** to attach or replace one local PNG, JPEG or WebP reference. The
 original and thumbnail are verified job-owned copies, included in backups;
 the picked file is never edited. Selection or attachment does not advance
-the job. Desktop creation, Gallery attachment, crop editing, explicit
+the job. **New Job** on this screen requires a name, target and local
+reference for either type. Its image mode is only persisted as a
+preference. A canceled or invalid reference creates no draft, and a
+successful save opens the exact new job in Source. MCP may still create a
+draft without a source. Gallery attachment, crop editing, explicit
 Continue, composition and generation are not ported in this slice. The
 saved image generation mode is only a preference.
 

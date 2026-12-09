@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Create Composite and Prop Set jobs in Asset Studio with a name, target, saved image-mode preference and verified local reference. Creating a job opens Source without advancing or starting generation.
+
 - Open saved Composite and Prop Set drafts from Assets and attach a local reference image without changing stage or editing the original.
 
 - Create, list and reopen saved Asset Studio Composite and Prop Set drafts over MCP. The Source-stage draft is separate from finished assets and does not start generation.

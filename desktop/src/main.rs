@@ -134,6 +134,8 @@ enum PathAction {
     AssetFbxExport,
     AssetJobReturn,
     AssetStudioSource,
+    AssetStudioNewSource,
+    AssetStudioNewText(bool),
     PropBatchName,
     PropBatchExport,
     PropBatchScan,
@@ -912,7 +914,11 @@ impl Studio {
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
             PathAction::AssetFbxExport => "Choose asset FBX package destination folder",
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
-            PathAction::AssetStudioSource => "Choose an Asset Studio reference image",
+            PathAction::AssetStudioSource | PathAction::AssetStudioNewSource => {
+                "Choose an Asset Studio reference image"
+            }
+            PathAction::AssetStudioNewText(false) => "New Asset Studio job · Name",
+            PathAction::AssetStudioNewText(true) => "New Asset Studio job · Target",
             PathAction::PropBatchName => "New manual prop batch",
             PathAction::PropBatchExport => "Choose prop batch destination folder",
             PathAction::PropBatchScan => "Choose the returned prop batch folder",
@@ -967,6 +973,7 @@ impl Studio {
                 | PathAction::NewProject
                 | PathAction::AssetBatchName(_)
                 | PathAction::AssetJobTitle
+                | PathAction::AssetStudioNewText(false)
                 | PathAction::PropBatchName
                 | PathAction::NewAssetSet
         );
@@ -1003,6 +1010,8 @@ impl Studio {
                 .child(title(label))
                 .child(small(if is_name {
                     "Enter a name. Enter confirms; Esc cancels."
+                } else if entry.action == PathAction::AssetStudioNewText(true) {
+                    "Enter the target brief or paste several lines. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetJobGoal {
                     "Describe the expected prop or change. Enter saves the pinned job; Esc cancels."
                 } else if entry.action == PathAction::AssetJobReturn {
@@ -1048,6 +1057,8 @@ impl Studio {
                         .child(if entry.value.is_empty() {
                             if is_name {
                                 "Name…".to_string()
+                            } else if entry.action == PathAction::AssetStudioNewText(true) {
+                                "Target brief…".to_string()
                             } else if entry.action == PathAction::AssetJobGoal {
                                 "What should the returned prop accomplish?".to_string()
                             } else if is_texture_issue {
@@ -1282,6 +1293,10 @@ impl Studio {
             }
             return;
         }
+        if let PathAction::AssetStudioNewText(target) = entry.action {
+            self.set_studio_new_text(target, entry.value, cx);
+            return;
+        }
         let path = PathBuf::from(entry.value.trim().trim_matches('"'));
         if !path.is_absolute() {
             self.entry = Some(entry);
@@ -1319,6 +1334,8 @@ impl Studio {
             PathAction::AssetFbxExport => self.export_asset_fbx(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
             PathAction::AssetStudioSource => self.submit_studio_source_path(path, cx),
+            PathAction::AssetStudioNewSource => self.set_studio_new_source(path, cx),
+            PathAction::AssetStudioNewText(_) => unreachable!("text handled before paths"),
             PathAction::PropBatchExport => self.export_prop_batch(path, cx),
             PathAction::PropBatchScan => self.scan_prop_batch(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),

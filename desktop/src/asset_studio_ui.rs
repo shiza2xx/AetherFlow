@@ -1,10 +1,32 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 use crate::{
     Page, Studio,
-    asset_studio_jobs::{self, Draft, Mode},
+    asset_studio_jobs::{self, Draft, ImageMode, Mode},
     button, panel, small, title,
 };
+use std::path::PathBuf;
+
 use gpui::{Context, Div, PathPromptOptions, SharedString, div, img, prelude::*, px};
+
+struct NewJob {
+    name: String,
+    target: String,
+    mode: Mode,
+    image_mode: ImageMode,
+    source: Option<PathBuf>,
+}
+
+impl Default for NewJob {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            target: String::new(),
+            mode: Mode::Composite,
+            image_mode: ImageMode::Codex,
+            source: None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Ui {
@@ -12,7 +34,8 @@ pub(crate) struct Ui {
     rows: Vec<Draft>,
     selected: Option<Draft>,
     error: Option<String>,
-    choosing: bool,
+    picker: Option<std::sync::Arc<()>>,
+    new_job: Option<NewJob>,
     pasted_for: Option<Draft>,
 }
 
@@ -42,10 +65,11 @@ impl Studio {
     }
 
     fn select_studio_draft(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.asset_studio_ui.choosing || self.import_busy {
+        if self.asset_studio_ui.picker.is_some() || self.import_busy {
             return;
         }
         self.entry = None;
+        self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.pasted_for = None;
         let Some(project) = &self.project else { return };
         let result =
@@ -75,14 +99,18 @@ impl Studio {
     }
 
     fn pick_studio_source(&mut self, cx: &mut Context<Self>) {
-        if self.asset_studio_ui.choosing || self.import_busy || self.chat.busy() {
+        if self.asset_studio_ui.picker.is_some() || self.import_busy || self.chat.busy() {
             return;
         }
-        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+        let Some(project) = &self.project else { return };
+        let expected = self.asset_studio_ui.selected.clone();
+        let creating = self.asset_studio_ui.new_job.is_some();
+        if !creating && expected.is_none() {
             return;
-        };
-        let (root, pid, expected) = (project.root.clone(), project.info.id.clone(), draft.clone());
-        self.asset_studio_ui.choosing = true;
+        }
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let ticket = std::sync::Arc::new(());
+        self.asset_studio_ui.picker = Some(ticket.clone());
         self.asset_studio_ui.error = None;
         let request = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -94,21 +122,34 @@ impl Studio {
         cx.spawn(async move |entity, cx| {
             let paths = request.await;
             let _ = entity.update(cx, |s, cx| {
-                s.asset_studio_ui.choosing = false;
+                if !s
+                    .asset_studio_ui
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| std::sync::Arc::ptr_eq(p, &ticket))
+                {
+                    return;
+                }
+                s.asset_studio_ui.picker = None;
                 if !s.asset_studio_ui.open
                     || s.page != Page::Assets
                     || !s
                         .project
                         .as_ref()
                         .is_some_and(|p| p.root == root && p.info.id == pid)
-                    || s.asset_studio_ui.selected.as_ref() != Some(&expected)
+                    || s.asset_studio_ui.selected != expected
+                    || s.asset_studio_ui.new_job.is_some() != creating
                 {
                     cx.notify();
                     return;
                 }
                 match paths {
                     Ok(Ok(Some(mut items))) if items.len() == 1 => {
-                        s.save_studio_source(items.remove(0), cx);
+                        if creating {
+                            s.set_studio_new_source(items.remove(0), cx);
+                        } else {
+                            s.save_studio_source(items.remove(0), cx);
+                        }
                     }
                     Ok(Ok(_)) => (),
                     _ => {
@@ -187,9 +228,271 @@ impl Studio {
         .detach();
     }
 
+    pub(crate) fn set_studio_new_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.page == Page::Assets
+            && self.asset_studio_ui.open
+            && !self.import_busy
+            && let Some(form) = &mut self.asset_studio_ui.new_job
+        {
+            form.source = Some(path);
+            self.asset_studio_ui.error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_studio_new_text(
+        &mut self,
+        target: bool,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page == Page::Assets
+            && self.asset_studio_ui.open
+            && !self.import_busy
+            && let Some(form) = &mut self.asset_studio_ui.new_job
+        {
+            if target {
+                form.target = value;
+            } else {
+                form.name = value;
+            }
+            self.asset_studio_ui.error = None;
+            cx.notify();
+        }
+    }
+
+    fn edit_studio_new_text(&mut self, target: bool, cx: &mut Context<Self>) {
+        if !self.studio_form_editable() {
+            return;
+        }
+        let Some(form) = &self.asset_studio_ui.new_job else {
+            return;
+        };
+        let value = if target { &form.target } else { &form.name }.clone();
+        self.show_path(crate::PathAction::AssetStudioNewText(target), cx);
+        if let Some(entry) = &mut self.entry {
+            entry.value = value;
+        }
+    }
+
+    fn studio_form_editable(&self) -> bool {
+        self.page == Page::Assets
+            && self.asset_studio_ui.open
+            && !self.import_busy
+            && !self.chat.busy()
+            && self.asset_studio_ui.picker.is_none()
+            && self.entry.is_none()
+    }
+
+    fn create_studio_job(&mut self, cx: &mut Context<Self>) {
+        if !self.studio_form_editable() {
+            return;
+        }
+        let (Some(project), Some(form)) = (&self.project, &self.asset_studio_ui.new_job) else {
+            return;
+        };
+        let Some(path) = form
+            .source
+            .clone()
+            .filter(|_| !form.name.trim().is_empty() && !form.target.trim().is_empty())
+        else {
+            self.asset_studio_ui.error =
+                Some("Enter a name and target, and choose a reference image.".into());
+            cx.notify();
+            return;
+        };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let origin = (root.clone(), pid.clone());
+        let (name, target, mode, image_mode) = (
+            form.name.clone(),
+            form.target.clone(),
+            form.mode,
+            form.image_mode,
+        );
+        self.import_busy = true;
+        self.asset_studio_ui.error = None;
+        self.status = Some("Checking the source and creating the job…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            asset_studio_jobs::create_with_local_source(
+                &root, &pid, name, target, mode, image_mode, &path,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.asset_studio_ui.open
+                    && s.asset_studio_ui.new_job.is_some()
+                    && s.project
+                        .as_ref()
+                        .is_some_and(|p| p.root == origin.0 && p.info.id == origin.1)
+                {
+                    s.status = None;
+                    match result {
+                        Ok(job) => {
+                            s.asset_studio_ui.new_job = None;
+                            s.asset_studio_ui.rows.push(job.clone());
+                            s.asset_studio_ui.selected = Some(job);
+                        }
+                        Err(error) => s.asset_studio_ui.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn new_studio_job_form(&self, form: &NewJob, cx: &mut Context<Self>) -> Div {
+        let type_choices = [(Mode::Composite, "Composite"), (Mode::PropSet, "Prop Set")];
+        let image_choices = [(ImageMode::Codex, "Codex"), (ImageMode::Manual, "Manual")];
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("New Job"))
+            .child(small("Name (required)"))
+            .child(div().child(if form.name.is_empty() {
+                "No name entered.".into()
+            } else {
+                form.name.clone()
+            }))
+            .child(button(
+                "studio-new-name",
+                "Edit name",
+                false,
+                cx,
+                |s, cx| s.edit_studio_new_text(false, cx),
+            ))
+            .child(small("Target (required)"))
+            .child(div().child(if form.target.is_empty() {
+                "No target brief entered.".into()
+            } else {
+                form.target.clone()
+            }))
+            .child(button(
+                "studio-new-target",
+                "Edit target",
+                false,
+                cx,
+                |s, cx| s.edit_studio_new_text(true, cx),
+            ))
+            .child(small("Asset type"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(type_choices.map(|(mode, label)| {
+                        button(
+                            SharedString::from(format!("studio-new-mode-{label}")),
+                            label,
+                            form.mode == mode,
+                            cx,
+                            move |s, cx| {
+                                if s.studio_form_editable()
+                                    && let Some(form) = &mut s.asset_studio_ui.new_job
+                                {
+                                    form.mode = mode;
+                                    cx.notify();
+                                }
+                            },
+                        )
+                        .into_any_element()
+                    })),
+            )
+            .child(small("Image generation mode · preference only"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(image_choices.map(|(mode, label)| {
+                        button(
+                            SharedString::from(format!("studio-new-image-{label}")),
+                            label,
+                            form.image_mode == mode,
+                            cx,
+                            move |s, cx| {
+                                if s.studio_form_editable()
+                                    && let Some(form) = &mut s.asset_studio_ui.new_job
+                                {
+                                    form.image_mode = mode;
+                                    cx.notify();
+                                }
+                            },
+                        )
+                        .into_any_element()
+                    })),
+            )
+            .child(small("Source image (required) · PNG, JPEG or WebP"))
+            .child(small(
+                form.source
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "No reference selected.".into()),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        "studio-new-pick",
+                        "Choose reference…",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if s.studio_form_editable() {
+                                s.pick_studio_source(cx);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "studio-new-path",
+                        "Paste path",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if s.studio_form_editable() {
+                                s.show_path(crate::PathAction::AssetStudioNewSource, cx);
+                            }
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        "studio-new-save",
+                        if self.import_busy {
+                            "Creating…"
+                        } else {
+                            "Create job"
+                        },
+                        true,
+                        cx,
+                        |s, cx| s.create_studio_job(cx),
+                    ))
+                    .child(button(
+                        "studio-new-cancel",
+                        "Cancel new job",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if s.studio_form_editable() {
+                                s.asset_studio_ui.new_job = None;
+                                s.asset_studio_ui.error = None;
+                                cx.notify();
+                            }
+                        },
+                    )),
+            )
+    }
+
     pub(crate) fn asset_studio_page(&self, cx: &mut Context<Self>) -> Div {
         let back = button("asset-studio-back", "Back to Assets", false, cx, |s, cx| {
-            if s.asset_studio_ui.choosing || s.import_busy {
+            if s.asset_studio_ui.picker.is_some() || s.import_busy {
                 return;
             }
             s.asset_studio_ui = Ui::default();
@@ -234,11 +537,17 @@ impl Studio {
             .max_h_full()
             .overflow_y_scroll()
             .gap_2();
-        if let Some(draft) = &self.asset_studio_ui.selected {
+        if let Some(form) = &self.asset_studio_ui.new_job {
+            detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some(draft) = &self.asset_studio_ui.selected {
             detail = detail
                 .child(title(draft.name.clone()))
                 .child(small("01  SOURCE"))
-                .child(div().child(draft.target.clone()));
+                .child(div().child(draft.target.clone()))
+                .child(small(match draft.image_generation_mode {
+                    ImageMode::Codex => "Image mode: Codex",
+                    ImageMode::Manual => "Image mode: Manual",
+                }));
             if let (Some(project), Some(source)) = (&self.project, &draft.source) {
                 detail = detail
                     .child(
@@ -252,7 +561,7 @@ impl Studio {
             } else {
                 detail = detail.child(small("No source attached."));
             }
-            let label = if self.asset_studio_ui.choosing {
+            let label = if self.asset_studio_ui.picker.is_some() {
                 "Choosing image…"
             } else if self.import_busy {
                 "Saving image…"
@@ -275,7 +584,7 @@ impl Studio {
                             false,
                             cx,
                             |s, cx| {
-                                if !s.asset_studio_ui.choosing && !s.import_busy {
+                                if !s.asset_studio_ui.picker.is_some() && !s.import_busy {
                                     s.asset_studio_ui.pasted_for =
                                         s.asset_studio_ui.selected.clone();
                                     s.show_path(crate::PathAction::AssetStudioSource, cx);
@@ -302,7 +611,14 @@ impl Studio {
                     .gap_3()
                     .items_center()
                     .child(back)
-                    .child(title("Asset Studio")),
+                    .child(title("Asset Studio"))
+                    .child(button("studio-new", "New Job", false, cx, |s, cx| {
+                        if s.studio_form_editable() && s.asset_studio_ui.new_job.is_none() {
+                            s.asset_studio_ui.new_job = Some(NewJob::default());
+                            s.asset_studio_ui.error = None;
+                            cx.notify();
+                        }
+                    })),
             )
             .child(
                 div()

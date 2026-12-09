@@ -30,7 +30,7 @@ pub(crate) enum Mode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum ImageMode {
+pub(crate) enum ImageMode {
     #[default]
     Codex,
     Manual,
@@ -54,7 +54,7 @@ pub(crate) struct Draft {
     workflow_id: String,
     pub name: String,
     pub mode: Mode,
-    image_generation_mode: ImageMode,
+    pub image_generation_mode: ImageMode,
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
@@ -240,14 +240,7 @@ pub(crate) fn attach_local_source(
     path: &Path,
 ) -> R<Draft> {
     check_project(root, project)?;
-    let (image, original, preview) = crate::gallery::snapshot_local_image(path)?;
-    let source = Source {
-        image,
-        preview_sha256: format!("{:x}", Sha256::digest(&preview)),
-    };
-    if !source.valid() {
-        return Err("Choose a PNG, JPEG or WebP source image.".into());
-    }
+    let source = LocalSource::read(path)?;
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
@@ -260,63 +253,127 @@ pub(crate) fn attach_local_source(
     if let Some(old) = &expected.source {
         old.verify(root, &expected.id)?;
     }
-    let relative = source.home(&expected.id);
-    let parent = relative.parent().ok_or("Missing source folder.")?;
-    for dir in [Path::new(SOURCES), parent] {
-        match projects::checked(root, dir)? {
-            Some(m) if m.is_dir() => (),
-            None => fs::create_dir(root.join(dir)).map_err(|_| "Cannot create source folder.")?,
-            _ => return Err("Invalid Asset Studio source folder.".into()),
-        }
-    }
-    let mut published = None;
-    if projects::checked(root, &relative)?.is_none() {
-        // Temporary folders never enter the backup manifest; publish uses a
-        // directory rename so a PNG thumbnail cannot precede its original.
-        let staged = tempfile::Builder::new()
-            .prefix(".source-")
-            .tempdir_in(root.join(parent))
-            .map_err(|_| "Cannot stage source bytes.")?;
-        for (name, bytes) in [
-            (format!("original.{}", source.image.extension), original),
-            ("preview.png".into(), preview),
-        ] {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(staged.path().join(name))
-                .map_err(|_| "Cannot stage source file.")?;
-            f.write_all(&bytes)
-                .and_then(|_| f.sync_all())
-                .map_err(|_| "Cannot write source file.")?;
-        }
-        projects::sync_dir(staged.path());
-        let target = root.join(&relative);
-        fs::rename(staged.path(), &target).map_err(|_| "Cannot publish the saved source.")?;
-        let _ = staged.keep();
-        projects::sync_dir(&root.join(parent));
-        projects::sync_dir(&root.join(SOURCES));
-        projects::sync_dir(root);
-        published = Some(target);
-    }
-    let commit = (|| {
+    source.save(root, &expected.id, |source| {
         check_project(root, project)?;
-        source.verify(root, &expected.id)?;
         book.drafts[index].source = Some(source);
         let saved = book.drafts[index].clone();
         projects::write_json(root, INDEX, &book, false)
             .map_err(|_| "Cannot save the Asset Studio source.")?;
         Ok(saved)
-    })();
-    if commit.is_err()
-        && let Some(path) = published
-    {
-        let _ = fs::remove_dir_all(path);
+    })
+}
+
+struct LocalSource {
+    source: Source,
+    original: Vec<u8>,
+    preview: Vec<u8>,
+}
+
+impl LocalSource {
+    fn read(path: &Path) -> R<Self> {
+        let (image, original, preview) = crate::gallery::snapshot_local_image(path)?;
+        let source = Source {
+            image,
+            preview_sha256: format!("{:x}", Sha256::digest(&preview)),
+        };
+        if !source.valid() {
+            return Err("Choose a PNG, JPEG or WebP source image.".into());
+        }
+        Ok(Self {
+            source,
+            original,
+            preview,
+        })
     }
-    commit
+
+    /// The caller holds the book lease. No job references staged bytes until
+    /// the package verifies and the caller atomically writes the new index.
+    fn save<T>(self, root: &Path, id: &str, commit: impl FnOnce(Source) -> R<T>) -> R<T> {
+        let Self {
+            source,
+            original,
+            preview,
+        } = self;
+        let relative = source.home(id);
+        let parent = relative.parent().ok_or("Missing source folder.")?;
+        for dir in [Path::new(SOURCES), parent] {
+            match projects::checked(root, dir)? {
+                Some(m) if m.is_dir() => (),
+                None => {
+                    fs::create_dir(root.join(dir)).map_err(|_| "Cannot create source folder.")?
+                }
+                _ => return Err("Invalid Asset Studio source folder.".into()),
+            }
+        }
+        let mut published = None;
+        if projects::checked(root, &relative)?.is_none() {
+            // Temporary folders never enter the backup manifest; publish uses a
+            // directory rename so a PNG thumbnail cannot precede its original.
+            let staged = tempfile::Builder::new()
+                .prefix(".source-")
+                .tempdir_in(root.join(parent))
+                .map_err(|_| "Cannot stage source bytes.")?;
+            for (name, bytes) in [
+                (format!("original.{}", source.image.extension), original),
+                ("preview.png".into(), preview),
+            ] {
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(staged.path().join(name))
+                    .map_err(|_| "Cannot stage source file.")?;
+                f.write_all(&bytes)
+                    .and_then(|_| f.sync_all())
+                    .map_err(|_| "Cannot write source file.")?;
+            }
+            projects::sync_dir(staged.path());
+            let target = root.join(&relative);
+            fs::rename(staged.path(), &target).map_err(|_| "Cannot publish the saved source.")?;
+            let _ = staged.keep();
+            projects::sync_dir(&root.join(parent));
+            projects::sync_dir(&root.join(SOURCES));
+            projects::sync_dir(root);
+            published = Some(target);
+        }
+        let result = source.verify(root, id).and_then(|_| commit(source));
+        if result.is_err()
+            && let Some(path) = published
+        {
+            let _ = fs::remove_dir_all(path);
+            let _ = fs::remove_dir(root.join(parent));
+        }
+        result
+    }
 }
 
 pub(crate) fn create(root: &Path, project: &str, req: Create) -> R<Value> {
+    create_draft(root, project, req, None).map(|draft| draft.detail(project))
+}
+
+pub(crate) fn create_with_local_source(
+    root: &Path,
+    project: &str,
+    name: String,
+    target: String,
+    mode: Mode,
+    image_generation_mode: ImageMode,
+    path: &Path,
+) -> R<Draft> {
+    create_draft(
+        root,
+        project,
+        Create {
+            project_id: project.into(),
+            name,
+            target,
+            mode,
+            image_generation_mode,
+        },
+        Some(path),
+    )
+}
+
+fn create_draft(root: &Path, project: &str, req: Create, path: Option<&Path>) -> R<Draft> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
@@ -328,6 +385,7 @@ pub(crate) fn create(root: &Path, project: &str, req: Create) -> R<Value> {
         );
     }
     check_project(root, project)?;
+    let source = path.map(LocalSource::read).transpose()?;
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
@@ -356,12 +414,19 @@ pub(crate) fn create(root: &Path, project: &str, req: Create) -> R<Value> {
         image_generation_mode: req.image_generation_mode,
         source: None,
     };
-    let out = draft.detail(project);
-    book.drafts.push(draft);
-    check_project(root, project)?;
-    projects::write_json(root, INDEX, &book, false)
-        .map_err(|_| "Cannot save the Asset Studio draft.")?;
-    Ok(out)
+    let id = draft.id.clone();
+    let save = |source| {
+        check_project(root, project)?;
+        let draft = Draft { source, ..draft };
+        book.drafts.push(draft.clone());
+        projects::write_json(root, INDEX, &book, false)
+            .map_err(|_| "Cannot save the Asset Studio draft.")?;
+        Ok(draft)
+    };
+    match source {
+        Some(source) => source.save(root, &id, |image| save(Some(image))),
+        None => save(None),
+    }
 }
 
 pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
@@ -420,6 +485,103 @@ pub(crate) fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_jobs_commit_only_with_verified_job_owned_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Studio").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let picked = temp.path().join("Reference.png");
+        let bad = temp.path().join("Broken.png");
+        let missing = temp.path().join("Missing.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([14, 44, 255]))
+            .save(&picked)
+            .unwrap();
+        fs::write(&bad, b"not an image").unwrap();
+        let make = |name: &str, target: &str, mode, image_mode, path: &Path| {
+            create_with_local_source(
+                root,
+                pid,
+                name.into(),
+                target.into(),
+                mode,
+                image_mode,
+                path,
+            )
+        };
+        for (name, target, path) in [
+            ("", "Target", picked.as_path()),
+            ("Name", "   ", picked.as_path()),
+            ("Name", "Target", bad.as_path()),
+            ("Name", "Target", missing.as_path()),
+        ] {
+            assert!(make(name, target, Mode::Composite, ImageMode::Codex, path).is_err());
+            assert!(!root.join(INDEX).exists());
+            assert!(!root.join(SOURCES).exists());
+        }
+
+        let composite = make(
+            "Gate",
+            "Match the silhouette.\nKeep the gate separate.",
+            Mode::Composite,
+            ImageMode::Manual,
+            &picked,
+        )
+        .unwrap();
+        let prop = make(
+            "Gate",
+            "Create separate props.",
+            Mode::PropSet,
+            ImageMode::Codex,
+            &picked,
+        )
+        .unwrap();
+        assert_ne!(composite.id, prop.id);
+        for (job, image_mode) in [(&composite, "manual"), (&prop, "codex")] {
+            let opened = get(root, pid, &job.id).unwrap();
+            assert_eq!(opened["sourceReady"], true);
+            assert_eq!(opened["startsGeneration"], false);
+            assert_eq!(opened["job"]["imageGenerationMode"], image_mode);
+            assert_eq!(opened["job"]["stage"], "source");
+            assert_eq!(opened["job"]["catalogStatus"], "idle");
+            assert_eq!(opened["workflow"]["items"], json!([]));
+            let source = job.source.as_ref().unwrap();
+            source.verify(root, &job.id).unwrap();
+            let original = source.members(&job.id)[0].0.clone();
+            assert_eq!(
+                fs::read(root.join(original)).unwrap(),
+                fs::read(&picked).unwrap()
+            );
+        }
+        let before = open_drafts(root, pid).unwrap();
+        assert!(make("Broken", "Target", Mode::Composite, ImageMode::Manual, &bad).is_err());
+        assert_eq!(open_drafts(root, pid).unwrap(), before);
+        let orphan = format!("{JOB}aabbcc112233");
+        let lease = projects::lease(root, LOCK).unwrap();
+        let rejected = LocalSource::read(&picked)
+            .unwrap()
+            .save(root, &orphan, |_| {
+                Err::<(), String>("simulated index write failure".into())
+            });
+        assert!(rejected.is_err());
+        assert!(!root.join(SOURCES).join(orphan).exists());
+        drop(lease);
+        assert_eq!(open_drafts(root, pid).unwrap(), before);
+
+        let backup = library.backup(&project, None).unwrap();
+        fs::remove_file(picked).unwrap();
+        let restored = library.restore(&backup).unwrap();
+        let mut after = open_drafts(&restored.root, &restored.info.id).unwrap();
+        after.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut before = before;
+        before.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(after, before);
+        for job in after {
+            job.source.unwrap().verify(&restored.root, &job.id).unwrap();
+        }
+    }
 
     #[test]
     fn backup_preserves_the_draft_in_an_independent_project() {
