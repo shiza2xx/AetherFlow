@@ -1012,7 +1012,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_session_binding_repair` | Not yet |
 | `guided_asset_preview_status` | Not yet |
 | `guided_asset_preview_retry` | Not yet |
-| `guided_material_audit` | Not yet |
+| `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Not yet |
 | `blender_assembly_transform` | Not yet |
 | `model_workbench_asset_preview_status` | Not yet |

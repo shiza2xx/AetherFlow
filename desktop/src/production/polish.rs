@@ -3,6 +3,8 @@ use super::{groups::*, *};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod material_evidence;
+pub(crate) use material_evidence::{MaterialEvidenceRequest, read_material_evidence};
 mod workbench;
 use workbench::Corrections;
 pub(crate) use workbench::{

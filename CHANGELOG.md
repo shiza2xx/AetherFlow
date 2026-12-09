@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Read saved Texture repair evidence over MCP for the exact current BLEND. This does not claim the broader legacy derived-preview material audit or run Blender.
+
 - Inspect the registered head and body input files for the two early manual Tripo handoffs. Read-only verification never treats segmented returns as original input or checks an external export.
 
 - Check the matching prepared texture group copy as well as its current inputs. An obsolete or damaged copy does not count as a verified package; nothing is exported or sent.

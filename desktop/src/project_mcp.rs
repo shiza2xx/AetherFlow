@@ -283,6 +283,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_material_audit",
+            "Read saved native Texture repair evidence for the exact active BLEND. Reports the recorded Base Color/Normal slot scan and any independently saved texture-repair audit. Does not cover the legacy derived-preview report, diagnose visual quality, or run Blender.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId", "id", "expectedRevision", "artifactId"],
+            ),
+        ),
+        tool(
             "model_workbench_get_context",
             "Verify the active native character rigged-model BLEND and any pending texture correction. Get the exact artifactId and expectedRevision from guided_workflow_get. Texture repair only. Read only; no Blender run or review decision.",
             true,
@@ -869,6 +880,12 @@ impl Scope {
                     .map_err(|_| "Invalid component inventory arguments.")?;
             return crate::production::list_components(&self.root, &self.id, request);
         }
+        if name == "guided_material_audit" {
+            let request: crate::production::MaterialEvidenceRequest =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid saved material evidence arguments.")?;
+            return crate::production::read_material_evidence(&self.root, &self.id, request);
+        }
         if name == "model_workbench_get_context" {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -1127,6 +1144,15 @@ impl Scope {
                         "byteVerification":"notChecked",
                         "arguments":{"projectId":self.id,"id":ch.id,
                                      "expectedRevision":route.revision,"artifactId":id},
+                    });
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some(model) = route.material_evidence_source()
+                {
+                    out["materialAuditEvidence"] = json!({
+                        "tool":"guided_material_audit","byteVerification":"notChecked",
+                        "arguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"artifactId":model.sha256},
                     });
                 }
                 if route.check_source(&references).is_ok() {
@@ -1999,7 +2025,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2178,6 +2204,7 @@ mod tests {
         assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_components_list"));
         assert!(names.contains(&"guided_handoff_inspect"));
+        assert!(names.contains(&"guided_material_audit"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));
         assert!(names.contains(&"guided_manual_image_prompts_save"));
