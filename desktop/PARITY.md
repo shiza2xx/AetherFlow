@@ -399,6 +399,12 @@ for solid masters. Modules use their approved views; shared props need only
 front depth; foliage never needs depth. These are requirements, not
 candidate records. Changing depth does not create files, change placements,
 invalidate catalog acceptance or launch a provider.
+In manual image mode, each color-role button previews a local preparation request for precisely that
+accepted master and view. It uses the checked original, crop coordinates,
+brief, catalog and optional enabled accepted plan. **Copy preparation request**
+revalidates the inputs and copies exactly the displayed request; stale or
+damaged inputs leave the clipboard alone. This is not a saved external-generator
+prompt. No images are generated or imported and nothing is sent.
 
 
 ## Native character production, stages 1–16

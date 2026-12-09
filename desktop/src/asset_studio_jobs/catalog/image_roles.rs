@@ -1,5 +1,6 @@
 //! Required Images views, independent of candidate storage or provider state.
 use super::*;
+pub(crate) mod request;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DepthSetting {
@@ -39,21 +40,10 @@ pub(crate) fn requirements(draft: &Draft) -> Vec<Requirement> {
     retained_items(draft)
         .iter()
         .filter_map(|item| {
-            let view_name = |view: &View| match view {
-                View::Front => "front",
-                View::Back => "back",
-                View::Side => "side",
-                View::Top => "top",
-            };
-            let prefix = if item.route == Route::Foliage {
-                "foliage"
-            } else {
-                "image"
-            };
             let color_roles = item
                 .views
                 .iter()
-                .map(|view| format!("{prefix}:{}", view_name(view)))
+                .map(|view| color_role(item, *view))
                 .collect();
             let required_depth_roles = if !item_depth(draft, item) {
                 Vec::new()
@@ -62,7 +52,7 @@ pub(crate) fn requirements(draft: &Draft) -> Vec<Requirement> {
             } else {
                 item.views
                     .iter()
-                    .map(|view| format!("depth:{}", view_name(view)))
+                    .map(|view| format!("depth:{}", view_name(*view)))
                     .collect()
             };
             Some(Requirement {
@@ -73,6 +63,24 @@ pub(crate) fn requirements(draft: &Draft) -> Vec<Requirement> {
             })
         })
         .collect()
+}
+
+fn view_name(view: View) -> &'static str {
+    match view {
+        View::Front => "front",
+        View::Back => "back",
+        View::Side => "side",
+        View::Top => "top",
+    }
+}
+
+fn color_role(item: &Item, view: View) -> String {
+    let prefix = if item.route == Route::Foliage {
+        "foliage"
+    } else {
+        "image"
+    };
+    format!("{prefix}:{}", view_name(view))
 }
 
 /// This is the existing Images UI preference, not an MCP mutation.

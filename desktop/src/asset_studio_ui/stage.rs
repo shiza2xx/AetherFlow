@@ -11,6 +11,7 @@ impl Studio {
             || self.asset_studio_ui.brief.is_some()
             || self.asset_studio_ui.reference_preview.is_some()
             || self.asset_studio_ui.composition_preview.is_some()
+            || self.asset_studio_ui.image_request_preview.is_some()
         {
             return;
         }
@@ -178,7 +179,11 @@ impl Studio {
                 |s, cx| s.switch_studio_stage(Stage::Composition, cx),
             ))
             .child(small(
-                "Required views only. Image import and generation are not available here yet.",
+                if draft.image_generation_mode == ImageMode::Manual {
+                    "Choose a color view to preview a local preparation request. No images are generated or imported."
+                } else {
+                    "Required views only. Image generation is not available here yet."
+                },
             ));
         if let Err(reason) = catalog::require_images_catalog(draft) {
             return page.child(small(reason));
@@ -212,21 +217,61 @@ impl Studio {
         } else {
             page = page.child(small("Foliage uses color views only."));
         }
-        let entries = image_roles::requirements(draft)
-            .into_iter()
-            .map(|row| {
-                let color = row.color_roles.join(", ");
-                let depth = row.required_depth_roles.join(", ");
-                if depth.is_empty() {
-                    format!("{}\n  Color: {color}", row.name)
-                } else {
-                    format!("{}\n  Color: {color}\n  Depth: {depth}", row.name)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        page.child(title("Required views"))
-            .child(div().min_w_0().child(entries))
+        page = page.child(title("Required views"));
+        let shown = Arc::new(draft.clone());
+        for row in image_roles::requirements(draft) {
+            if draft.image_generation_mode != ImageMode::Manual {
+                page = page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(small(row.name))
+                        .child(small(format!("Color: {}", row.color_roles.join(", "))))
+                        .when(!row.required_depth_roles.is_empty(), |line| {
+                            line.child(small(format!(
+                                "Depth: {}",
+                                row.required_depth_roles.join(", ")
+                            )))
+                        }),
+                );
+                continue;
+            }
+            let mut tools = div().flex().flex_wrap().gap_2();
+            for role in row.color_roles {
+                let key = SharedString::from(format!("studio-request-{}-{role}", row.item_id));
+                let label = match role.split_once(':').map(|(_, view)| view) {
+                    Some("front") => "Front request",
+                    Some("side") => "Side request",
+                    Some("back") => "Back request",
+                    Some("top") => "Top request",
+                    _ => continue,
+                };
+                let target = image_request::Target {
+                    item_id: row.item_id,
+                    role,
+                };
+                let shown = shown.clone();
+                tools = tools.child(button(key, label, false, cx, move |s, cx| {
+                    s.studio_image_request((*shown).clone(), target.clone(), false, cx);
+                }));
+            }
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(small(row.name))
+                    .child(tools)
+                    .when(!row.required_depth_roles.is_empty(), |line| {
+                        line.child(small(format!(
+                            "Depth: {}",
+                            row.required_depth_roles.join(", ")
+                        )))
+                    }),
+            );
+        }
+        page
     }
 
     fn set_studio_images_depth(&mut self, shown: Draft, enabled: bool, cx: &mut Context<Self>) {
