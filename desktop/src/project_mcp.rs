@@ -259,20 +259,14 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_inspect",
-            "Check the current managed model and both paint references for one exact texture group. Get the group, partition SHA-256 and revision from guided_workflow_get. Also verifies an existing project-local copy for that exact input version. Read only: does not inspect external exports, create a package, or launch Blender.",
+            "Check the exact current early mesh handoff inputs, or an exact texture group and its current project-local package. Get the revision and, for textures only, the group and partition SHA-256 from guided_workflow_get. Read only: does not check external delivery, create a package, or launch Blender.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "group":{"type":"string","maxLength":48},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "group",
-                    "expectedPartitionSha256",
-                ],
+                &["projectId", "id", "expectedRevision"],
             ),
         ),
         tool(
@@ -1081,6 +1075,15 @@ impl Scope {
                         "emptySlots": route.stage_slots(1).into_iter()
                             .filter(|s| matches!(s, crate::production::Slot::View(_, _, false)) && route.get(*s).is_none())
                             .map(|s| s.key()).collect::<Vec<_>>(),
+                    });
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some(inputs) = crate::production::early_handoff_slots(route.completed)
+                {
+                    out["earlyHandoffInspection"] = json!({
+                        "tool":"guided_handoff_inspect","byteVerification":"notChecked",
+                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision},
+                        "requiredSlots":inputs.into_iter().map(crate::production::Slot::key).collect::<Vec<_>>(),
                     });
                 }
                 if route.completed == 8

@@ -1,4 +1,4 @@
-//! Read-only inspection of one exact group's current handoff inputs.
+//! Read-only inspection of current handoff inputs and managed texture packages.
 use super::*;
 use crate::production::{manual_view_prompts::ViewPromptScope, rig::RigMcpScope};
 
@@ -8,35 +8,101 @@ pub(crate) struct HandoffInspection {
     project_id: String,
     id: String,
     expected_revision: u64,
-    group: String,
-    expected_partition_sha256: String,
+    group: Option<String>,
+    expected_partition_sha256: Option<String>,
 }
 
 pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection) -> R<Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
-    if !group_id(&req.group) || !valid_digest(&req.expected_partition_sha256) {
+    let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
+    let (references, route) = scope.load()?;
+    if let Some(inputs) = early_handoff_slots(route.completed) {
+        if req.group.is_some() || req.expected_partition_sha256.is_some() {
+            return Err("Do not supply a texture group or partition for an early handoff.".into());
+        }
+        let relative = Path::new("characters").join(&req.id);
+        let mut blockers = Vec::new();
+        let mut files = Vec::new();
+        let mut stamps = Vec::new();
+        for slot in inputs {
+            let key = slot.key();
+            let (verification, artifact) = match route.get(slot) {
+                Some(a) => match scope.verify(a, io::sink(), &key) {
+                    Ok(stamp) => {
+                        stamps.push((a, stamp));
+                        (
+                            "sha256Matched",
+                            json!({"sha256":a.sha256,"bytes":a.bytes,"format":a.extension}),
+                        )
+                    }
+                    Err(_) => {
+                        let missing =
+                            matches!(crate::projects::checked(root, &a.path(&relative)), Ok(None));
+                        let (code, message) = if missing {
+                            ("missing", "The registered input file is missing.")
+                        } else {
+                            (
+                                "unverified",
+                                "The registered input is unsafe or does not match its saved bytes.",
+                            )
+                        };
+                        blockers.push(json!({"slot":key,"code":code,"message":message}));
+                        (
+                            if missing {
+                                "notAvailable"
+                            } else {
+                                "unverified"
+                            },
+                            Value::Null,
+                        )
+                    }
+                },
+                None => {
+                    blockers.push(json!({"slot":key,"code":"missing","message":"No current input is registered in this slot."}));
+                    ("notAvailable", Value::Null)
+                }
+            };
+            files.push(
+                json!({"role":key,"slot":key,"byteVerification":verification,"artifact":artifact}),
+            );
+        }
+        scope.recheck(&references, &route, &stamps)?;
+        return Ok(json!({
+            "projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+            "currentStepKey":STEPS[route.completed].0,"inputsReady":blockers.is_empty(),
+            "localPackage":{"status":"notChecked"},"deliveryVerification":"notChecked",
+            "files":files,"blockers":blockers,
+        }));
+    }
+    if route.completed != 8 {
+        return Err(
+            "This handoff inspection requires the active Prepare texture references stage or an early mesh handoff.".into(),
+        );
+    }
+    let (Some(group_key), Some(partition_sha)) = (
+        req.group.as_deref(),
+        req.expected_partition_sha256.as_deref(),
+    ) else {
+        return Err(
+            "Use an exact group key and partition SHA-256 from guided_workflow_get.".into(),
+        );
+    };
+    if !group_id(group_key) || !valid_digest(partition_sha) {
         return Err(
             "Use an exact group key and partition SHA-256 from guided_workflow_get.".into(),
         );
     }
-    let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
-    let (references, route) = scope.load()?;
-    if route.completed != 8 {
-        return Err(
-            "This handoff inspection requires the active Prepare texture references stage.".into(),
-        );
-    }
     let run = route
         .group_run()
-        .filter(|run| run.manifest.sha256 == req.expected_partition_sha256)
+        .filter(|run| run.manifest.sha256 == partition_sha)
         .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
     let (i, group) = run
         .groups
         .iter()
         .enumerate()
-        .find(|(_, g)| g.id == req.group)
+        .find(|(_, g)| g.id == group_key)
         .ok_or("Choose an exact group in the active texture partition.")?;
     let mut stamps = list::verify_partition_receipts(&scope, &route, run)?.to_vec();
     for a in route.group_sources()? {

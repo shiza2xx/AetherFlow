@@ -251,6 +251,13 @@ pub fn slots(phase: usize) -> Vec<Slot> {
         Vec::new()
     }
 }
+pub(crate) fn early_handoff_slots(phase: usize) -> Option<Vec<Slot>> {
+    match phase {
+        3 => Some(slots(1)),
+        5 => Some(slots(4)),
+        _ => None,
+    }
+}
 fn slot_for(key: &str) -> Option<Slot> {
     if let Some(raw) = key.strip_prefix("texture-return-") {
         let i = raw.parse::<u8>().ok()?;
@@ -913,11 +920,7 @@ impl Route {
         if phase == 11 {
             return self.rig_handoff(dir, destination);
         }
-        let inputs = match phase {
-            3 => slots(1),
-            5 => slots(4),
-            _ => return Err("There is no handoff at this stage.".into()),
-        };
+        let inputs = early_handoff_slots(phase).ok_or("There is no handoff at this stage.")?;
         let target = destination.canonicalize().map_err(err)?;
         if !destination.is_absolute()
             || !target.is_dir()
@@ -1061,12 +1064,40 @@ mod tests {
         r = r.advance(&dir, &src).unwrap();
         assert!(r.advance(&dir, &["f".repeat(64)]).is_err());
         r = r.advance(&dir, &src).unwrap();
+        let inspect = |r: &Route| {
+            let req = serde_json::from_value(serde_json::json!({
+                "projectId":project.info.id,"id":card.id,"expectedRevision":r.revision
+            }))
+            .unwrap();
+            let state = fs::read(dir.join(INDEX)).unwrap();
+            let evidence = inspect_handoff(&project.root, &project.info.id, req).unwrap();
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(), state);
+            assert_eq!(evidence["inputsReady"], true);
+            assert_eq!(evidence["deliveryVerification"], "notChecked");
+            evidence
+        };
+        let compare = |evidence: serde_json::Value, folder: &Path| {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(folder.join("handoff.json")).unwrap()).unwrap();
+            assert_eq!(evidence["currentStepKey"], manifest["step"]);
+            let checked = evidence["files"].as_array().unwrap();
+            let written = manifest["files"].as_array().unwrap();
+            assert_eq!(checked.len(), written.len());
+            for (file, exported) in checked.iter().zip(written) {
+                assert_eq!(file["slot"], exported["slot"]);
+                assert_eq!(file["artifact"]["sha256"], exported["sha256"]);
+                assert_eq!(file["artifact"]["bytes"], exported["bytes"]);
+                assert_eq!(file["byteVerification"], "sha256Matched");
+            }
+        };
+        let evidence = inspect(&r);
         let (next, mesh) = r.handoff(&dir, &export).unwrap();
         assert_eq!(
             fs::read(mesh.join("depth-head-front.png")).unwrap(),
             fs::read(&depth).unwrap()
         );
         assert_eq!(fs::read_dir(&mesh).unwrap().count(), 17);
+        compare(evidence, &mesh);
         r = next;
         let model = t.path().join("tripo.glb");
         fs::write(&model, triangles(1)).unwrap();
@@ -1074,7 +1105,9 @@ mod tests {
             r = r.ingest(&dir, slot, &model).unwrap();
         }
         r = r.advance(&dir, &src).unwrap();
+        let evidence = inspect(&r);
         let (next, seg) = r.handoff(&dir, &export).unwrap();
+        compare(evidence, &seg);
         assert_eq!(
             fs::read(seg.join("mesh-head.glb")).unwrap(),
             fs::read(&model).unwrap()
