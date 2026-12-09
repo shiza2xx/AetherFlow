@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Verify the existing GLB preview for the exact active character BLEND during returned-rig review and Texture repair via MCP. Does not launch Blender or verify the legacy conversion job or deformation.
+
 - Read saved Texture repair evidence over MCP for the exact current BLEND. This does not claim the broader legacy derived-preview material audit or run Blender.
 
 - Inspect the registered head and body input files for the two early manual Tripo handoffs. Read-only verification never treats segmented returns as original input or checks an external export.

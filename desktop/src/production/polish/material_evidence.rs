@@ -5,10 +5,10 @@ use crate::production::rig::RigMcpScope;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MaterialEvidenceRequest {
-    project_id: String,
-    id: String,
-    expected_revision: u64,
-    artifact_id: String,
+    pub(super) project_id: String,
+    pub(super) id: String,
+    pub(super) expected_revision: u64,
+    pub(super) artifact_id: String,
 }
 
 impl Route {

@@ -283,6 +283,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_asset_preview_status",
+            "Verify the exact active native character BLEND and its existing GLB preview in Receive rig or Texture repair. Use savedPreviewStatus from guided_workflow_get. Read only; does not launch Blender, verify the legacy conversion job, or check deformation.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId", "id", "expectedRevision", "artifactId"],
+            ),
+        ),
+        tool(
             "guided_material_audit",
             "Read saved native Texture repair evidence for the exact active BLEND. Reports the recorded Base Color/Normal slot scan and any independently saved texture-repair audit. Does not cover the legacy derived-preview report, diagnose visual quality, or run Blender.",
             true,
@@ -880,6 +891,12 @@ impl Scope {
                     .map_err(|_| "Invalid component inventory arguments.")?;
             return crate::production::list_components(&self.root, &self.id, request);
         }
+        if name == "guided_asset_preview_status" {
+            let request: crate::production::PreviewStatusRequest =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid saved preview status arguments.")?;
+            return crate::production::read_preview_status(&self.root, &self.id, request);
+        }
         if name == "guided_material_audit" {
             let request: crate::production::MaterialEvidenceRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -1144,6 +1161,15 @@ impl Scope {
                         "byteVerification":"notChecked",
                         "arguments":{"projectId":self.id,"id":ch.id,
                                      "expectedRevision":route.revision,"artifactId":id},
+                    });
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some(model) = route.saved_preview_source()
+                {
+                    out["savedPreviewStatus"] = json!({
+                        "tool":"guided_asset_preview_status","byteVerification":"notChecked",
+                        "arguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"artifactId":model.sha256},
                     });
                 }
                 if route.check_source(&references).is_ok()
@@ -2025,7 +2051,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

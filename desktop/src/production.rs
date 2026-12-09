@@ -73,8 +73,9 @@ mod final_fbx;
 mod final_obj;
 mod polish;
 pub(crate) use polish::{
-    BeginCharacterCorrection, MaterialEvidenceRequest, begin_character_correction,
-    character_workbench_context, read_material_evidence,
+    BeginCharacterCorrection, MaterialEvidenceRequest, PreviewStatusRequest,
+    begin_character_correction, character_workbench_context, read_material_evidence,
+    read_preview_status,
 };
 mod rig;
 pub(crate) use rig::{

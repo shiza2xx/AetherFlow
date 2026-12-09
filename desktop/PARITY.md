@@ -226,6 +226,13 @@ which stays usable until its replacement has passed the acceptance scenarios.
   separately from unverified deformation quality. Neither provider nor
   Blender/Unity is contacted. This does not replace the legacy independent
   validation runner or cover other workflow stages.
+- **Verify an existing character preview:** use `guided_workflow_get(id)` for
+  `savedPreviewStatus.arguments`. In Receive rig and Texture repair, the
+  read-only status checks the exact active BLEND, saved GLB and matching
+  returned-rig/accepted Workbench/texture-repair proof. A pending
+  Workbench correction never replaces the active source; missing or
+  tampered files fail instead of substituting an older GLB. This checks
+  saved bytes, not a live preview, deformation, or legacy job identity.
 - **Unity MCP evidence:** place inputs in that project's
   `unity-evidence-inbox` folder. This is staging, not backed up; uploaded
   report evidence is copied to managed media and backed up. For an external
@@ -1010,7 +1017,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_export_prepare` | Not yet |
 | `guided_session_binding_get` | Not yet |
 | `guided_session_binding_repair` | Not yet |
-| `guided_asset_preview_status` | Not yet |
+| `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig or Texture repair BLEND. No live conversion, legacy processing identity or general artifact job status. |
 | `guided_asset_preview_retry` | Not yet |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Not yet |

@@ -19,7 +19,7 @@ pub(super) struct Corrections {
 pub(crate) struct Correction {
     pub model: Artifact,
     pub preview: Artifact,
-    proof: Artifact,
+    pub(super) proof: Artifact,
     rig: String,
     rig_proof: String,
     parent: String,
@@ -431,6 +431,24 @@ pub(crate) fn character_workbench_context(
     revision: u64,
     artifact_id: &str,
 ) -> R<Value> {
+    verified_character_workbench_context(
+        root,
+        project_id,
+        character_id,
+        revision,
+        artifact_id,
+        true,
+    )
+}
+
+pub(super) fn verified_character_workbench_context(
+    root: &Path,
+    project_id: &str,
+    character_id: &str,
+    revision: u64,
+    artifact_id: &str,
+    include_pending: bool,
+) -> R<Value> {
     const MAX_PROOF: u64 = 2 * 1024 * 1024;
     use crate::production::rig::RigMcpScope;
 
@@ -451,7 +469,9 @@ pub(crate) fn character_workbench_context(
     let (model, preview) = route.texture_base().ok_or("Missing Workbench model.")?;
     // The native default is the approved returned rig; an accepted correction
     // replaces that input. A pending model is never used as the source.
-    let pending = route.pending_character_correction();
+    let pending = route
+        .pending_character_correction()
+        .filter(|_| include_pending);
     let mut stamps = Vec::new();
     for (a, label) in [
         (&rig.model, "restored rig BLEND"),
