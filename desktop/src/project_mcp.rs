@@ -258,6 +258,19 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_components_list",
+            "Read the saved native component inventory and current texture groups. Use guided_workflow_get for the exact project, character and revision. Filter by text, group or head/body and page compact metadata. Does not run Blender or change the workflow.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},"source":{"enum":["head","body"]},
+                    "group":{"type":"string","maxLength":48},"query":{"type":"string","maxLength":160},
+                    "offset":{"type":"integer","minimum":0,"maximum":10000},
+                    "limit":{"type":"integer","minimum":1,"maximum":100}}),
+                &["projectId", "id", "expectedRevision"],
+            ),
+        ),
+        tool(
             "model_workbench_get_context",
             "Verify the active native character rigged-model BLEND and any pending texture correction. Get the exact artifactId and expectedRevision from guided_workflow_get. Texture repair only. Read only; no Blender run or review decision.",
             true,
@@ -832,6 +845,12 @@ impl Scope {
                 required(args, "expectedAuditSha256")?,
             );
         }
+        if name == "guided_components_list" {
+            let request: crate::production::ComponentList =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid component inventory arguments.")?;
+            return crate::production::list_components(&self.root, &self.id, request);
+        }
         if name == "model_workbench_get_context" {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -1081,6 +1100,13 @@ impl Scope {
                         "byteVerification":"notChecked",
                         "arguments":{"projectId":self.id,"id":ch.id,
                                      "expectedRevision":route.revision,"artifactId":id},
+                    });
+                }
+                if route.check_source(&references).is_ok() {
+                    out["componentInventory"] = json!({
+                        "tool":"guided_components_list",
+                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision},
+                        "recordedCount":route.component_count(),"byteVerification":"notChecked",
                     });
                 }
                 // Available even after the last stage, where 'next' is null.
@@ -1935,7 +1961,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2113,6 +2139,7 @@ mod tests {
         assert!(names.contains(&"guided_view_batch_stage"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(names.contains(&"guided_mesh_slot_stage"));
+        assert!(names.contains(&"guided_components_list"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));
         assert!(names.contains(&"guided_manual_image_prompts_save"));

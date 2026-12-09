@@ -987,7 +987,7 @@ copies never overwrite an existing folder. No provider is started.
 | `plan_get_context` | Native endpoint (see scope below) |
 | `plan_start` | Partial user workflow via the task inspector and the separate native `task_prepare_character` for existing cards; the legacy tool is not registered. |
 | `task_prepare_character` | Scoped native reference handoff to an existing linked character, with saved stage receipt and no UI selection or route transition. |
-| `guided_components_list` | Not yet |
+| `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
 | `guided_workflow_get` | Native endpoint: first fifteen guided stages |

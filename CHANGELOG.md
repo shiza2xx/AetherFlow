@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Port the read-only character component list over project MCP. Filter verified saved components by name, current texture group or head/body without running Blender.
+
 - Connect the exact saved Workbench texture operation to internal candidate review. The scoped audit runs on a private snapshot; stale or changed operations cannot publish a candidate. Submission is not exposed over MCP pending a real Blender 5.3 check.
 
 - Add the internal scoped texture audit for a later Workbench MCP submission. It protects unselected objects and shared materials and rejects linked or unpacked dependencies; the submission command is not yet exposed.
