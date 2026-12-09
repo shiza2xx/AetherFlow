@@ -199,6 +199,25 @@ fn receipt<T: serde::de::DeserializeOwned>(
     Ok((parsed, stamp))
 }
 
+/// Validate the same inventory and partition receipts for other read-only tools.
+pub(super) fn verify_partition_receipts<'a>(
+    scope: &RigMcpScope<'_>,
+    route: &'a Route,
+    run: &'a GroupRun,
+) -> R<[(&'a Artifact, fs::Metadata); 2]> {
+    let inventory = &route.groups.inventory[run.inventory];
+    let (raw, inv_stamp) =
+        receipt::<InventoryReceipt>(scope, &inventory.report, MAX_REPORT, "component inventory")?;
+    let ids = check_components(&raw, inventory)?;
+    let (manifest, manifest_stamp) =
+        receipt::<PartitionReceipt>(scope, &run.manifest, MAX_REPORT, "component partition")?;
+    check_membership(&manifest, run, inventory, &ids)?;
+    Ok([
+        (&inventory.report, inv_stamp),
+        (&run.manifest, manifest_stamp),
+    ])
+}
+
 pub(crate) fn list_components(root: &Path, project: &str, request: ComponentList) -> R<Value> {
     if request.project_id != project {
         return Err("The requested project does not match this session.".into());

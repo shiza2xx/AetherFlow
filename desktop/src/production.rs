@@ -112,7 +112,7 @@ pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_vie
 mod weights;
 pub use assembly::FitTransform;
 mod groups;
-pub(crate) use groups::{ComponentList, list_components};
+pub(crate) use groups::{ComponentList, HandoffInspection, inspect_handoff, list_components};
 
 pub const STEPS: [(&str, &str, &str); 16] = [
     ("source", "Source artwork", "You"),

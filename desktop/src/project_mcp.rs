@@ -258,6 +258,24 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_handoff_inspect",
+            "Check the current managed model and both paint references for one exact texture group. Get the group, partition SHA-256 and revision from guided_workflow_get. Read only, Prepare texture references stage only; does not inspect an exported folder, create a package, or launch Blender.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "group":{"type":"string","maxLength":48},
+                    "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "group",
+                    "expectedPartitionSha256",
+                ],
+            ),
+        ),
+        tool(
             "guided_components_list",
             "Read the saved native component inventory and current texture groups. Use guided_workflow_get for the exact project, character and revision. Filter by text, group or head/body and page compact metadata. Does not run Blender or change the workflow.",
             true,
@@ -845,6 +863,12 @@ impl Scope {
                 required(args, "expectedAuditSha256")?,
             );
         }
+        if name == "guided_handoff_inspect" {
+            let request: crate::production::HandoffInspection =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid texture handoff inspection arguments.")?;
+            return crate::production::inspect_handoff(&self.root, &self.id, request);
+        }
         if name == "guided_components_list" {
             let request: crate::production::ComponentList =
                 serde_json::from_value(J::Object(args.clone()))
@@ -1107,6 +1131,17 @@ impl Scope {
                         "tool":"guided_components_list",
                         "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision},
                         "recordedCount":route.component_count(),"byteVerification":"notChecked",
+                    });
+                }
+                if route.completed == 8
+                    && route.check_source(&references).is_ok()
+                    && let Some(run) = route.group_run()
+                {
+                    out["textureHandoffInspection"] = json!({
+                        "tool":"guided_handoff_inspect","byteVerification":"notChecked",
+                        "groupKeys":run.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                        "commonArguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256},
                     });
                 }
                 // Available even after the last stage, where 'next' is null.
@@ -1961,7 +1996,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2133,13 +2168,13 @@ mod tests {
         assert!(!names.contains(&"artifact_list_versions"));
         assert!(!names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"guided_rig_handoff_verify"));
-        assert!(!names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_rig_return_verify"));
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_components_list"));
+        assert!(names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));
         assert!(names.contains(&"guided_manual_image_prompts_save"));

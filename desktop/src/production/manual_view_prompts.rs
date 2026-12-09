@@ -1087,6 +1087,20 @@ impl ViewPromptScope {
         })
     }
 
+    /// Read exactly the supporting files required by the native package producer.
+    /// This does not read or create a package directory or acquire a write lease.
+    pub(super) fn verify_texture_handoff_context(&self, route: &Route, group: &str) -> R<()> {
+        let scope = self.scope()?;
+        if &scope.load()? != route {
+            return Err("The production revision changed before checking the group inputs.".into());
+        }
+        texture_inputs(&scope, &self.card, route, &self.source, group)?;
+        if &scope.load()? != route {
+            return Err("The production revision changed during group input verification.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn texture_package_status(&self) -> R<Vec<R<LocalReferenceFiles>>> {
         let scope = self.scope()?;
         let route = scope.load()?;

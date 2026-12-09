@@ -2,6 +2,8 @@
 //! copies and bounded JSON assignments enter the subprocess. No external
 //! scripts, package installs, or approval are provided by the runner.
 use super::*;
+mod handoff_inspect;
+pub(crate) use handoff_inspect::{HandoffInspection, inspect_handoff};
 mod list;
 pub(crate) use list::{ComponentList, list_components};
 use serde_json::{Value, json};

@@ -18,18 +18,8 @@ from smoke_unity_draft_mcp import Client
 TOOL = "guided_components_list"
 
 
-def run(binary, character, index_path, temp):
-    start = json.loads(index_path.read_bytes())
-    aid, bid = "project-WbAlpha12345", "project-WbBeta123456"
-    a, b = temp / "alpha", temp / "beta"
-    state = {key: copy.deepcopy(start[key]) for key in ("format", "revision", "items", "source", "groups")}
-    state["completed"] = 7
-    state["floors"] = {}
-    state["items"] = {k: v for k, v in state["items"].items() if not k.startswith("texture-")}
-    index = fixture(a, aid, character / "production-files", state)
-    fixture(b, bid, character / "production-files", state)
-    files = index.parent / "production-files"
-    blank = state | {"groups": dict(inventory=[], runs=[], inventory_current=None, run_current=None)}
+def synthetic_receipts(state, files):
+    """Construct synthetic records matching the native managed receipt format."""
     groups = state["groups"]
     inv = groups["inventory"][groups["inventory_current"]]
     partition = groups["runs"][groups["run_current"]]
@@ -66,6 +56,23 @@ def run(binary, character, index_path, temp):
               baselineHash=partition["baseline"]["sha256"],
               overviewHashes=[x["sha256"] for x in partition["overview"]])
     partition["manifest"], part_file = write_receipt(partition["manifest"], part_raw)
+    return inv, inv_file, inv_raw, partition, part_file, part_raw, components, members, write_receipt
+
+
+def run(binary, character, index_path, temp):
+    start = json.loads(index_path.read_bytes())
+    aid, bid = "project-WbAlpha12345", "project-WbBeta123456"
+    a, b = temp / "alpha", temp / "beta"
+    state = {key: copy.deepcopy(start[key]) for key in ("format", "revision", "items", "source", "groups")}
+    state["completed"] = 7
+    state["floors"] = {}
+    state["items"] = {k: v for k, v in state["items"].items() if not k.startswith("texture-")}
+    index = fixture(a, aid, character / "production-files", state)
+    fixture(b, bid, character / "production-files", state)
+    files = index.parent / "production-files"
+    blank = state | {"groups": dict(inventory=[], runs=[], inventory_current=None, run_current=None)}
+    groups = state["groups"]
+    inv, inv_file, _, partition, part_file, part_raw, components, members, write_receipt = synthetic_receipts(state, files)
     just_inventory = copy.deepcopy(state)
     just_inventory["groups"].update(runs=[], run_current=None)
     partitioned = copy.deepcopy(state)
