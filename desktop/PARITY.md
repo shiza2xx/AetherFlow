@@ -310,8 +310,8 @@ legacy MCP `asset_job_return_map`, bulk submission or automatic approval.
 
 ### Native manual Prop jobs over MCP
 
-The three asset-job reads return contract `native_manual_prop_v1`, not the
-Electron job/item graph. Use `asset_job_list(projectId, assetId?, query?,
+The manual Prop paths of the asset-job reads return contract
+`native_manual_prop_v1`, not the Electron job/item graph. Use `asset_job_list(projectId, assetId?, query?,
 offset?, limit?)` to discover exact card and job IDs. Then
 `asset_job_get(projectId, assetId, id)` returns saved review metadata and
 possible UI actions; it does not read media or GLB bytes.
@@ -320,6 +320,19 @@ original, preview, and all populated Review slots by SHA-256. It separates
 integrity from readiness (e.g. a valid Candidate still needs review), and
 suppresses suggested actions when files do not match. These calls do not
 accept file paths, change review, or run the manual workflow for the user.
+
+### Asset Studio job drafts over MCP
+
+The first native slice of the old Composite and Prop Set job workflow is
+separate from manual Prop jobs, batches, Asset Sets and finished asset cards.
+`asset_job_create(projectId, name, mode, target, imageGenerationMode?)` saves
+a Source-stage job and its workflow identity in one project. Specify
+`mode: "composite"` or `mode: "prop-set"` on `asset_job_list` to discover
+drafts; omit the mode to keep the manual Prop job list. Use the exact draft
+ID and project ID with `asset_job_get` (omit `assetId`). Drafts survive
+restart and project backup/restore. This does not open the desktop job
+editor, attach source images, create or accept a catalog, or launch Codex.
+The saved image generation mode is only a preference.
 
 ## Native character production, stages 1–16
 
@@ -980,9 +993,9 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_sheets` | Not yet |
 | `asset_job_shared_import` | Not yet |
 | `asset_job_shared_submit` | Not yet |
-| `asset_job_create` | Not yet |
-| `asset_job_list` | Native read-only search of saved manual Prop jobs (not composite/prop-set) |
-| `asset_job_get` | Native exact job and Review slot metadata, no file verification |
+| `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
+| `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
+| `asset_job_get` | Native exact manual job and Review slots or exact Asset Studio draft, no file verification. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Not yet |
 | `asset_job_submit_outputs` | Not yet |

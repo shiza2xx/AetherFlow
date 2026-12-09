@@ -190,23 +190,34 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_create",
+            "Save an Asset Studio Composite or Prop Set draft at Source in this project. Stores the brief and image workflow preference, but does not import a source, create an asset card, or start generation.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"name":{"type":"string","maxLength":240},
+                    "mode":{"enum":["composite","prop-set"]},"imageGenerationMode":{"enum":["codex","manual"]},
+                    "target":{"type":"string","maxLength":4000}}),
+                &["projectId", "name", "mode", "target"],
+            ),
+        ),
+        tool(
             "asset_job_list",
-            "Find saved native manual Prop jobs in the explicit project. Results are paginated metadata, not legacy composite/prop-set workflows.",
+            "List saved native manual Prop jobs by default, or Asset Studio drafts if mode is composite or prop-set. assetId is only for manual Prop jobs.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
-                "query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":100},
-                "offset":{"type":"integer","minimum":0}}),
+                "mode":{"enum":["composite","prop-set"]},"query":{"type":"string","maxLength":500},
+                "limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
                 &["projectId"],
             ),
         ),
         tool(
             "asset_job_get",
-            "Read a native manual Prop job by exact project, card and job IDs; returns stored slots and possible UI actions. Does not read model or reference bytes.",
+            "Read an exact Asset Studio job draft within its project (omit assetId), or a native manual Prop job by project, assetId and id. Read only; does not run generation.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
-                &["projectId", "assetId", "id"],
+                &["projectId", "id"],
             ),
         ),
         tool(
@@ -1015,32 +1026,55 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "asset_job_create" => {
+                let request = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid Asset Studio draft arguments.")?;
+                return crate::asset_studio_jobs::create(&self.root, &self.id, request);
+            }
             "asset_job_list" | "asset_job_get" | "asset_job_validate" => {
                 if required(args, "projectId")? != self.id {
                     return Err("The requested project does not match this session.".into());
                 }
-                return if name == "asset_job_list" {
+                let asset_id = str_arg(args, "assetId")?;
+                if name == "asset_job_list" {
                     let (query, offset, limit) = page(args)?;
                     if limit > 100 {
-                        return Err("limit must be 1–100 for manual jobs.".into());
+                        return Err("limit must be 1–100 for asset jobs.".into());
                     }
-                    crate::asset_job_queries::list(
-                        &self.root,
-                        &self.id,
-                        str_arg(args, "assetId")?,
-                        &query,
-                        offset,
-                        limit,
-                    )
-                } else {
-                    crate::asset_job_queries::get(
-                        &self.root,
-                        &self.id,
-                        required(args, "assetId")?,
-                        required(args, "id")?,
-                        name == "asset_job_validate",
-                    )
-                };
+                    if let Some(mode) = str_arg(args, "mode")? {
+                        if asset_id.is_some() {
+                            return Err(
+                                "Asset Studio draft mode does not take a manual Prop assetId."
+                                    .into(),
+                            );
+                        }
+                        let mode = serde_json::from_value(J::String(mode.to_owned()))
+                            .map_err(|_| "Choose composite or prop-set.")?;
+                        return crate::asset_studio_jobs::list(
+                            &self.root, &self.id, mode, &query, offset, limit,
+                        );
+                    }
+                    return crate::asset_job_queries::list(
+                        &self.root, &self.id, asset_id, &query, offset, limit,
+                    );
+                }
+                let id = required(args, "id")?;
+                if name == "asset_job_get" && crate::asset_studio_jobs::valid_id(id) {
+                    if asset_id.is_some() {
+                        return Err(
+                            "Do not use a manual Prop assetId to open an Asset Studio draft."
+                                .into(),
+                        );
+                    }
+                    return crate::asset_studio_jobs::get(&self.root, &self.id, id);
+                }
+                return crate::asset_job_queries::get(
+                    &self.root,
+                    &self.id,
+                    required(args, "assetId")?,
+                    id,
+                    name == "asset_job_validate",
+                );
             }
             "texture_annotation_list" => {
                 if required(args, "projectId")? != self.id {

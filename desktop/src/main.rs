@@ -9,6 +9,7 @@ mod asset_layout;
 mod asset_layout_ui;
 mod asset_set_ui;
 mod asset_sets;
+mod asset_studio_jobs;
 mod asset_ui;
 mod assets_catalog;
 mod character_ui;

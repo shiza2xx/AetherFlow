@@ -676,6 +676,7 @@ fn allowed_payload(path: &Path) -> bool {
             | "assets.json"
             | crate::asset_sets::INDEX
             | crate::asset_layout::INDEX
+            | crate::asset_studio_jobs::INDEX
             | "plan.json"
             | "unity-reports.json"
             | "private-notebook.json"
@@ -820,6 +821,7 @@ fn plan(root: &Path) -> Result<Plan> {
         "assets.json",
         crate::asset_sets::INDEX,
         crate::asset_layout::INDEX,
+        crate::asset_studio_jobs::INDEX,
     ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
@@ -833,6 +835,7 @@ fn plan(root: &Path) -> Result<Plan> {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     crate::plan::Board::load(root)?;
+    crate::asset_studio_jobs::validate(root)?;
     crate::notebook::validate(root).map_err(err)?;
     crate::workbench_marks::Book::load(root)?;
     crate::workbench_map_notes::Book::load(root)?;

@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Create, list and reopen saved Asset Studio Composite and Prop Set drafts over MCP. The Source-stage draft is separate from finished assets and does not start generation.
+
 - Read saved pixel notes on the exact Current or Candidate asset GLB via MCP. Notes follow the unchanged GLB when it is accepted; another model sharing its image does not inherit them.
 
 - Verify the existing GLB preview for the exact active character BLEND during returned-rig review and Texture repair via MCP. Does not launch Blender or verify the legacy conversion job or deformation.
