@@ -77,9 +77,53 @@ def run(binary, character, index_path, temp):
         assert not call({"group": part["groups"][1]["id"]})["inputsReady"], "sibling group was approved"
         assert not (index.parent / "texture-handoffs").exists(), "read-only MCP prepared a package"
 
+        empty = good["localPackage"]
+        assert empty["status"] == "missing" and len(empty["lineage"]) == 64
+        package_parent = index.parent / "texture-handoffs"
+        package = package_parent / f"head-{empty['lineage']}"
+        package.mkdir(parents=True)
+        for name, artifact in zip(["head.fbx", "front-paint-reference." + state["items"][front][0]["extension"],
+                            "back-paint-reference." + state["items"][back][0]["extension"]],
+                           [head["model"], state["items"][front][0], state["items"][back][0]]):
+            shutil.copyfile(files / f"{artifact['sha256']}.{artifact['extension']}", package / name)
+        verified = call()
+        assert verified["inputsReady"] and verified["localPackage"] == empty | {"status":"verified"}
+        assert verified["deliveryVerification"] == "notChecked"
+        model_copy = package / "head.fbx"
+        untouched = model_copy.read_bytes()
+        model_copy.write_bytes(bytes([untouched[0] ^ 1]) + untouched[1:])
+        assert call()["localPackage"]["status"] == "unverified"
+        model_copy.unlink()
+        model_copy.symlink_to(files / f"{head['model']['sha256']}.fbx")
+        assert call()["localPackage"]["status"] == "unverified"
+        model_copy.unlink()
+        model_copy.write_bytes(untouched)
+        saved_package = temp / "detached-package"
+        package.rename(saved_package)
+        package.symlink_to(saved_package, target_is_directory=True)
+        assert call()["localPackage"]["status"] == "unverified"
+        package.unlink()
+        saved_package.rename(package)
+        extra = package / "extra"
+        extra.write_text("extra file")
+        assert call()["localPackage"]["status"] == "unverified"
+        extra.unlink()
+        revised = copy.deepcopy(state)
+        revised["revision"] += 1
+        alternate = state["items"]["texture-reference-1-back"][0]
+        revised["items"][back].append(alternate)
+        revised["texture_approvals"][back].update(version=1, sha256=alternate["sha256"])
+        emit(index, revised)
+        call(fail="revision changed")
+        fresh = call({"expectedRevision": revised["revision"]})
+        assert fresh["inputsReady"] and fresh["localPackage"]["status"] == "missing"
+        assert fresh["localPackage"]["lineage"] != empty["lineage"] and model_copy.read_bytes() == untouched
+        emit(index, state)
+
         def check_not_ready(code, role, artifact=None):
             got = call()
             assert not got["inputsReady"] and got["deliveryVerification"] == "notChecked"
+            assert got["localPackage"] == {"status":"notChecked"}
             assert any(x["role"] == role and x["code"] == code for x in got["blockers"]), got
             entry = next((row for row in got["files"] if row["role"] == role), None)
             if entry:
@@ -135,10 +179,10 @@ def run(binary, character, index_path, temp):
         emit(index, state)
 
     with Client(binary, a) as restarted:
-        assert restarted.call(TOOL, args) == good
-    assert not launched.exists() and not (index.parent / "texture-handoffs").exists()
-    print("PASS: native texture input readiness, exact accepted roles, distinct blockers, restored state, "
-          "foreign and tampered evidence rejected; no filesystem writes or Blender from MCP.")
+        assert restarted.call(TOOL, args) == verified
+    assert not launched.exists() and list(package_parent.iterdir()) == [package]
+    print("PASS: native texture input readiness plus current local package verification, stale lineage, "
+          "foreign and tampered evidence, symlinks, extra files and restart; no writes or Blender from MCP.")
 
 
 if __name__ == "__main__":

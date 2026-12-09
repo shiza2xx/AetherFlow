@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Check the matching prepared texture group copy as well as its current inputs. An obsolete or damaged copy does not count as a verified package; nothing is exported or sent.
+
 - Inspect one current texture group over MCP before manual handoff. Verifies the FBX and Front/Back input files and reports missing, rejected, pending, or unverified inputs without preparing a package.
 
 - Port the read-only character component list over project MCP. Filter verified saved components by name, current texture group or head/body without running Blender.

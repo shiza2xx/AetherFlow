@@ -455,6 +455,85 @@ pub(crate) struct LocalReferenceFiles {
     pub lineage: String,
 }
 
+struct TexturePackageSpec<'a> {
+    directory: PathBuf,
+    inputs: TexturePromptInputs,
+    lineage: String,
+    members: [(String, &'a Artifact); 3],
+}
+
+#[derive(Serialize)]
+pub(super) struct LocalPackageInspection {
+    status: &'static str,
+    lineage: String,
+}
+
+fn open_texture_member(root: &Path, path: &Path, a: &Artifact) -> R<File> {
+    let relative = path.strip_prefix(root).map_err(err)?;
+    let file = projects::open_regular_member(root, relative)
+        .map_err(|_| "A group package file is missing or unsafe.")?;
+    if file.metadata().map_err(err)?.len() != a.bytes {
+        return Err("A group package file changed size.".into());
+    }
+    Ok(file)
+}
+
+fn check_texture_member(root: &Path, path: &Path, a: &Artifact) -> R<fs::Metadata> {
+    let file = open_texture_member(root, path, a)?;
+    let stamp = file.metadata().map_err(err)?;
+    if projects::stream(file, io::sink(), a.bytes)?.1 != a.sha256 {
+        return Err("A group package file checksum changed.".into());
+    }
+    Ok(stamp)
+}
+
+fn verify_texture_directory(
+    root: &Path,
+    directory: &Path,
+    members: &[(String, &Artifact); 3],
+) -> R<()> {
+    checked_attachment_folder(root, directory, false)?;
+    let before = fs::symlink_metadata(directory).map_err(err)?;
+    let list_matches = || -> R<bool> {
+        let mut count = 0;
+        for entry in fs::read_dir(directory).map_err(err)? {
+            let name = entry.map_err(err)?.file_name();
+            if !members
+                .iter()
+                .any(|(expected, _)| name == std::ffi::OsStr::new(expected))
+            {
+                return Ok(false);
+            }
+            count += 1;
+            if count > members.len() {
+                return Ok(false);
+            }
+        }
+        Ok(count == members.len())
+    };
+    if !list_matches()? {
+        return Err("The group package folder does not have the exact expected files.".into());
+    }
+    let stamps = members
+        .iter()
+        .map(|(name, a)| check_texture_member(root, &directory.join(name), a))
+        .collect::<R<Vec<_>>>()?;
+    for ((name, a), before) in members.iter().zip(stamps) {
+        let after = open_texture_member(root, &directory.join(name), a)?
+            .metadata()
+            .map_err(err)?;
+        if !same_object(&before, &after) {
+            return Err("A group package file changed during verification.".into());
+        }
+    }
+    checked_attachment_folder(root, directory, false)?;
+    let after = fs::symlink_metadata(directory).map_err(err)?;
+    if !same_object(&before, &after) || !list_matches()? {
+        return Err("The group package folder changed during verification.".into());
+    }
+    Ok(())
+}
+
 struct ReferenceAttachment<'a> {
     name: String,
     reference: &'a PromptReference,
@@ -937,16 +1016,14 @@ impl ViewPromptScope {
         Ok((files, guards))
     }
 
-    fn texture_group_files(
+    fn texture_package_spec<'a>(
         &self,
         scope: &Scope,
-        route: &Route,
+        route: &'a Route,
         index: u8,
         group_id: &str,
         partition: &str,
-        expected_lineage: Option<&str>,
-        verify_only: bool,
-    ) -> R<LocalReferenceFiles> {
+    ) -> R<TexturePackageSpec<'a>> {
         let run = route
             .group_run()
             .filter(|r| r.manifest.sha256 == partition)
@@ -985,33 +1062,44 @@ impl ViewPromptScope {
             }))
             .map_err(err)?,
         );
-        if expected_lineage.is_some_and(|l| l != lineage) {
-            return Err("The accepted pair changed. Prepare this group again.".into());
-        }
         let members = [
             (format!("{group_id}.fbx"), &group.model),
             (format!("front-paint-reference.{}", front.extension), front),
             (format!("back-paint-reference.{}", back.extension), back),
         ];
-        let open_member = |path: &Path, a: &Artifact| -> R<File> {
-            let rel = path.strip_prefix(scope.root).map_err(err)?;
-            let file = projects::open_regular_member(scope.root, rel)
-                .map_err(|_| "A group package file is missing or unsafe.")?;
-            if file.metadata().map_err(err)?.len() != a.bytes {
-                return Err("A group package file changed size.".into());
-            }
-            Ok(file)
-        };
-        let check = |path: &Path, a: &Artifact| -> R<()> {
-            let mut hash = Sha256::new();
-            if io::copy(&mut open_member(path, a)?.take(a.bytes + 1), &mut hash).map_err(err)?
-                != a.bytes
-                || format!("{:x}", hash.finalize()) != a.sha256
-            {
-                return Err("A group package file checksum changed.".into());
-            }
-            Ok(())
-        };
+        let directory = scope
+            .folder
+            .join("texture-handoffs")
+            .join(format!("{group_id}-{lineage}"));
+        Ok(TexturePackageSpec {
+            directory,
+            inputs,
+            lineage,
+            members,
+        })
+    }
+
+    fn texture_group_files(
+        &self,
+        scope: &Scope,
+        route: &Route,
+        index: u8,
+        group_id: &str,
+        partition: &str,
+        expected_lineage: Option<&str>,
+        verify_only: bool,
+    ) -> R<LocalReferenceFiles> {
+        let TexturePackageSpec {
+            directory,
+            inputs,
+            lineage,
+            members,
+        } = self.texture_package_spec(scope, route, index, group_id, partition)?;
+        if expected_lineage.is_some_and(|l| l != lineage) {
+            return Err("The accepted pair changed. Prepare this group again.".into());
+        }
+        let check =
+            |path: &Path, a: &Artifact| check_texture_member(scope.root, path, a).map(|_| ());
         let verify_sources = || -> R<()> {
             if &scope.load()? != route
                 || texture_inputs(scope, &self.card, route, &self.source, group_id)? != inputs
@@ -1023,22 +1111,13 @@ impl ViewPromptScope {
             }
             Ok(())
         };
-        let verify_directory = |directory: &Path| -> R<()> {
-            checked_attachment_folder(scope.root, directory, false)?;
-            if directory.read_dir().map_err(err)?.count() != members.len() {
-                return Err("The group package folder was changed; no files were replaced.".into());
-            }
-            for (name, a) in &members {
-                check(&directory.join(name), a)?;
-            }
-            Ok(())
-        };
+        let verify_directory =
+            |directory: &Path| verify_texture_directory(scope.root, directory, &members);
         // Verify all inputs before creating any directory, including on reuse.
         for (_, a) in &members {
             check(&a.path(&scope.folder), a)?;
         }
-        let parent = scope.folder.join("texture-handoffs");
-        let directory = parent.join(format!("{group_id}-{lineage}"));
+        let parent = directory.parent().ok_or("Missing group package parent.")?;
         let rel = directory.strip_prefix(scope.root).map_err(err)?;
         if projects::checked(scope.root, rel)?.is_some() {
             verify_directory(&directory)?;
@@ -1059,7 +1138,8 @@ impl ViewPromptScope {
                     .open(temp.path().join(name))
                     .map_err(err)?;
                 if io::copy(
-                    &mut open_member(&a.path(&scope.folder), a)?.take(a.bytes + 1),
+                    &mut open_texture_member(scope.root, &a.path(&scope.folder), a)?
+                        .take(a.bytes + 1),
                     &mut out,
                 )
                 .map_err(err)?
@@ -1087,18 +1167,39 @@ impl ViewPromptScope {
         })
     }
 
-    /// Read exactly the supporting files required by the native package producer.
-    /// This does not read or create a package directory or acquire a write lease.
-    pub(super) fn verify_texture_handoff_context(&self, route: &Route, group: &str) -> R<()> {
+    /// Reconstruct and verify the one current local package without entering
+    /// the package-creation path or opening any prior lineage's directory.
+    pub(super) fn inspect_texture_package(
+        &self,
+        route: &Route,
+        index: u8,
+        group: &str,
+        partition: &str,
+    ) -> R<LocalPackageInspection> {
         let scope = self.scope()?;
         if &scope.load()? != route {
             return Err("The production revision changed before checking the group inputs.".into());
         }
-        texture_inputs(&scope, &self.card, route, &self.source, group)?;
-        if &scope.load()? != route {
-            return Err("The production revision changed during group input verification.".into());
+        let spec = self.texture_package_spec(&scope, route, index, group, partition)?;
+        let relative = spec.directory.strip_prefix(scope.root).map_err(err)?;
+        if &scope.load()? != route
+            || texture_inputs(&scope, &self.card, route, &self.source, group)? != spec.inputs
+        {
+            return Err("The production inputs changed during local package verification.".into());
         }
-        Ok(())
+        let status = match projects::checked(scope.root, relative) {
+            Ok(None) => "missing",
+            Ok(Some(_))
+                if verify_texture_directory(scope.root, &spec.directory, &spec.members).is_ok() =>
+            {
+                "verified"
+            }
+            _ => "unverified",
+        };
+        Ok(LocalPackageInspection {
+            status,
+            lineage: spec.lineage,
+        })
     }
 
     pub(crate) fn texture_package_status(&self) -> R<Vec<R<LocalReferenceFiles>>> {
@@ -2260,6 +2361,12 @@ mod tests {
             .unwrap();
         drop(guard);
         assert_ne!(replacement_package.directory, one.directory);
+        let probe = view
+            .inspect_texture_package(&ready, 0, "head", &manifest.sha256)
+            .unwrap();
+        assert_eq!(probe.status, "verified");
+        assert_eq!(probe.lineage, replacement_package.lineage);
+
         assert_eq!(
             digest(&fs::read(&replacement_package.files[2].1).unwrap()),
             previous

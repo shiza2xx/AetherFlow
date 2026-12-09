@@ -90,6 +90,7 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
             "byteVerification":integrity,"artifact":artifact}),
         );
     }
+    let mut local_package = json!({"status":"notChecked"});
     if blockers.is_empty() {
         let prompts = ViewPromptScope {
             root: root.to_owned(),
@@ -99,12 +100,10 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
             source: references.clone(),
             texture_group: Some(group.id.clone()),
         };
-        if prompts
-            .verify_texture_handoff_context(&route, &group.id)
-            .is_err()
-        {
-            blockers.push(json!({"role":"context","code":"unverified",
-                "message":"The source artwork, accepted same-part views or group projection guides could not be verified."}));
+        match prompts.inspect_texture_package(&route, i as u8, &group.id, &run.manifest.sha256) {
+            Ok(package) => local_package = serde_json::to_value(package).map_err(err)?,
+            Err(_) => blockers.push(json!({"role":"context","code":"unverified",
+                "message":"The source artwork, accepted same-part views or group projection guides could not be verified."})),
         }
     }
     scope.recheck(&references, &route, &stamps)?;
@@ -112,7 +111,7 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
         json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
         "currentStepKey":STEPS[8].0,"group":group.id,"groupName":group.name,
         "source":group.source,"partitionSha256":run.manifest.sha256,
-        "inputsReady":blockers.is_empty(),"deliveryVerification":"notChecked",
+        "inputsReady":blockers.is_empty(),"localPackage":local_package,"deliveryVerification":"notChecked",
         "files":files,"blockers":blockers}),
     )
 }

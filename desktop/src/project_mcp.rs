@@ -259,7 +259,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_inspect",
-            "Check the current managed model and both paint references for one exact texture group. Get the group, partition SHA-256 and revision from guided_workflow_get. Read only, Prepare texture references stage only; does not inspect an exported folder, create a package, or launch Blender.",
+            "Check the current managed model and both paint references for one exact texture group. Get the group, partition SHA-256 and revision from guided_workflow_get. Also verifies an existing project-local copy for that exact input version. Read only: does not inspect external exports, create a package, or launch Blender.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
