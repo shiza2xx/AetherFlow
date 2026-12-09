@@ -748,6 +748,29 @@ pub(crate) fn snapshot_local_image(path: &Path) -> Result<(Image, Vec<u8>, Vec<u
     Ok(snapshot)
 }
 
+/// Decode the managed original, not the cached preview. The caller holds
+/// the Gallery lease and has pinned current membership.
+pub(crate) fn snapshot_managed_image(
+    root: &Path,
+    expected: &AssetReference,
+) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
+    let path = expected.image.path(root);
+    let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+    let file = crate::projects::open_regular_member(root, rel)?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len == 0 || len > MAX_IMAGE {
+        return Err("The original Gallery image exceeds its size limit.".into());
+    }
+    let (actual, original, preview) = read_image(&path, file, len)?;
+    if actual.sha256 != expected.image.sha256 || actual.extension != expected.image.extension {
+        return Err("The original Gallery image no longer matches the selected frame.".into());
+    }
+    if format!("{:x}", Sha256::digest(&preview)) != expected.preview_sha256 {
+        return Err("The Gallery preview does not match the selected original.".into());
+    }
+    Ok((expected.image.clone(), original, preview))
+}
+
 fn read_image(path: &Path, file: File, length: u64) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
     let mut bytes = Vec::new();
     file.take(length + 1)

@@ -65,6 +65,42 @@ pub(crate) struct Draft {
 pub(crate) struct Source {
     pub image: crate::gallery::Image,
     preview_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery: Option<GalleryOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GalleryOrigin {
+    pub concept_id: String,
+    pub concept_name: String,
+    pub concept_revision: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct GallerySelection {
+    project: String,
+    pub reference: crate::gallery::AssetReference,
+}
+
+pub(crate) fn select_gallery_source(
+    root: &Path,
+    project: &str,
+    concept: &str,
+    revision: u64,
+    sha: &str,
+) -> R<(GallerySelection, Vec<u8>)> {
+    check_project(root, project)?;
+    let (_lease, reference) = crate::gallery::Gallery::locked_source(root, concept, revision, sha)?;
+    let source = LocalSource::from_gallery(root, &reference)?;
+    check_project(root, project)?;
+    Ok((
+        GallerySelection {
+            project: project.into(),
+            reference,
+        },
+        source.preview,
+    ))
 }
 
 impl Source {
@@ -74,6 +110,11 @@ impl Source {
             && matches!(self.image.extension.as_str(), "png" | "jpg" | "webp")
             && crate::characters::valid_digest(&self.image.sha256)
             && crate::characters::valid_digest(&self.preview_sha256)
+            && self.gallery.as_ref().is_none_or(|g| {
+                crate::gallery::valid_concept_id(&g.concept_id)
+                    && valid_text(&g.concept_name, 240, false)
+                    && g.concept_revision > 0
+            })
     }
 
     fn home(&self, id: &str) -> PathBuf {
@@ -272,9 +313,33 @@ struct LocalSource {
 impl LocalSource {
     fn read(path: &Path) -> R<Self> {
         let (image, original, preview) = crate::gallery::snapshot_local_image(path)?;
+        Self::new(image, original, preview, None)
+    }
+
+    fn from_gallery(root: &Path, reference: &crate::gallery::AssetReference) -> R<Self> {
+        let (image, original, preview) = crate::gallery::snapshot_managed_image(root, reference)?;
+        Self::new(
+            image,
+            original,
+            preview,
+            Some(GalleryOrigin {
+                concept_id: reference.concept_id.clone(),
+                concept_name: reference.concept_name.clone(),
+                concept_revision: reference.concept_revision,
+            }),
+        )
+    }
+
+    fn new(
+        image: crate::gallery::Image,
+        original: Vec<u8>,
+        preview: Vec<u8>,
+        gallery: Option<GalleryOrigin>,
+    ) -> R<Self> {
         let source = Source {
             image,
             preview_sha256: format!("{:x}", Sha256::digest(&preview)),
+            gallery,
         };
         if !source.valid() {
             return Err("Choose a PNG, JPEG or WebP source image.".into());
@@ -369,11 +434,39 @@ pub(crate) fn create_with_local_source(
             mode,
             image_generation_mode,
         },
-        Some(path),
+        Some(JobSource::Local(path)),
     )
 }
 
-fn create_draft(root: &Path, project: &str, req: Create, path: Option<&Path>) -> R<Draft> {
+pub(crate) fn create_with_gallery_source(
+    root: &Path,
+    project: &str,
+    name: String,
+    target: String,
+    mode: Mode,
+    image_generation_mode: ImageMode,
+    selection: &GallerySelection,
+) -> R<Draft> {
+    create_draft(
+        root,
+        project,
+        Create {
+            project_id: project.into(),
+            name,
+            target,
+            mode,
+            image_generation_mode,
+        },
+        Some(JobSource::Gallery(selection)),
+    )
+}
+
+enum JobSource<'a> {
+    Local(&'a Path),
+    Gallery(&'a GallerySelection),
+}
+
+fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource<'_>>) -> R<Draft> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
@@ -385,7 +478,28 @@ fn create_draft(root: &Path, project: &str, req: Create, path: Option<&Path>) ->
         );
     }
     check_project(root, project)?;
-    let source = path.map(LocalSource::read).transpose()?;
+    let (source, _gallery_lease) = match input {
+        None => (None, None),
+        Some(JobSource::Local(path)) => (Some(LocalSource::read(path)?), None),
+        Some(JobSource::Gallery(selection)) => {
+            if selection.project != project {
+                return Err("The Gallery selection belongs to a different project.".into());
+            }
+            let expected = &selection.reference;
+            let (lease, fresh) = crate::gallery::Gallery::locked_source(
+                root,
+                &expected.concept_id,
+                expected.concept_revision,
+                &expected.image.sha256,
+            )?;
+            if &fresh != expected {
+                return Err(
+                    "The selected Gallery frame changed. Open it again from Gallery.".into(),
+                );
+            }
+            (Some(LocalSource::from_gallery(root, &fresh)?), Some(lease))
+        }
+    };
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
@@ -485,6 +599,111 @@ pub(crate) fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_selection_rejects_swapped_thumbnail_and_survives_detachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Gallery").unwrap();
+        let foreign = library.create("Other").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let a = temp.path().join("First frame.png");
+        let b = temp.path().join("Selected frame.png");
+        image::RgbImage::from_pixel(20, 12, image::Rgb([240, 33, 13]))
+            .save(&a)
+            .unwrap();
+        image::RgbImage::from_pixel(20, 12, image::Rgb([14, 85, 180]))
+            .save(&b)
+            .unwrap();
+        let (book, concept) = crate::gallery::Gallery::open(root)
+            .unwrap()
+            .import(
+                root,
+                None,
+                &[a, b.clone()],
+                Some("Gateway"),
+                Some("Keep each column intact."),
+            )
+            .unwrap();
+        let card = book.get(&concept).unwrap();
+        let selected = &card.images[1];
+        let pin = || select_gallery_source(root, pid, &concept, card.revision, &selected.sha256);
+        let create = |selection: &GallerySelection| {
+            create_with_gallery_source(
+                root,
+                pid,
+                "Gate".into(),
+                "Match the design.".into(),
+                Mode::PropSet,
+                ImageMode::Manual,
+                selection,
+            )
+        };
+        let thumb = selected.thumb(root);
+        let cached = fs::read(&thumb).unwrap();
+        let original = selected.path(root);
+        let original_bytes = fs::read(&original).unwrap();
+        let wrong_thumb = fs::read(card.images[0].thumb(root)).unwrap();
+        fs::write(&thumb, &wrong_thumb).unwrap();
+        assert!(pin().err().unwrap().contains("preview does not match"));
+        assert!(!root.join(INDEX).exists());
+        assert!(!root.join(SOURCES).exists());
+        fs::write(&thumb, &cached).unwrap();
+        let (selection, preview) = pin().unwrap();
+        assert_eq!(preview, cached);
+        assert!(
+            create_with_gallery_source(
+                &foreign.root,
+                &foreign.info.id,
+                "Foreign".into(),
+                "Mismatch.".into(),
+                Mode::Composite,
+                ImageMode::Codex,
+                &selection
+            )
+            .is_err()
+        );
+        assert!(!foreign.root.join(INDEX).exists());
+        fs::write(&thumb, &wrong_thumb).unwrap();
+        assert!(create(&selection).err().unwrap().contains("changed"));
+        fs::write(&thumb, &cached).unwrap();
+        fs::write(&original, &wrong_thumb).unwrap();
+        assert!(create(&selection).err().unwrap().contains("SHA-256"));
+        fs::write(&original, &original_bytes).unwrap();
+        assert!(!root.join(INDEX).exists());
+        let job = create(&selection).unwrap();
+        let source = job.source.as_ref().unwrap();
+        assert_eq!(&source.image, selected);
+        assert_eq!(source.gallery.as_ref().unwrap().concept_id, concept);
+        assert_eq!(
+            source.gallery.as_ref().unwrap().concept_revision,
+            card.revision
+        );
+        assert_eq!(fs::read(source.preview(root, &job.id)).unwrap(), cached);
+        assert_eq!(
+            fs::read(root.join(&source.members(&job.id)[0].0)).unwrap(),
+            original_bytes
+        );
+        let result = get(root, pid, &job.id).unwrap();
+        assert_eq!(result["job"]["stage"], "source");
+        assert_eq!(result["job"]["catalogStatus"], "idle");
+        assert_eq!(result["startsGeneration"], false);
+        book.remove_image(root, &concept, &selected.sha256).unwrap();
+        fs::remove_file(original).unwrap();
+        fs::remove_file(thumb).unwrap();
+        assert!(pin().is_err());
+        assert!(create(&selection).is_err());
+        assert_eq!(open_drafts(root, pid).unwrap(), vec![job.clone()]);
+        source.verify(root, &job.id).unwrap();
+        let backup = library.backup(&project, None).unwrap();
+        let restored = library.restore(&backup).unwrap();
+        assert_eq!(
+            open_drafts(&restored.root, &restored.info.id).unwrap(),
+            vec![job.clone()]
+        );
+        source.verify(&restored.root, &job.id).unwrap();
+    }
 
     #[test]
     fn new_jobs_commit_only_with_verified_job_owned_source() {

@@ -338,7 +338,12 @@ the job. **New Job** on this screen requires a name, target and local
 reference for either type. Its image mode is only persisted as a
 preference. A canceled or invalid reference creates no draft, and a
 successful save opens the exact new job in Source. MCP may still create a
-draft without a source. Gallery attachment, crop editing, explicit
+draft without a source. In Gallery, **Composite** or **Prop Set** opens
+New Job with the selected frame, the concept name and its description.
+The new job keeps its own verified original and preview and records the
+exact concept and revision. Detaching a frame from Gallery does not affect
+existing jobs. A stale selection or mismatched cached thumbnail is refused.
+Crop editing and explicit
 Continue, composition and generation are not ported in this slice. The
 saved image generation mode is only a preference.
 

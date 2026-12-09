@@ -1,12 +1,12 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 use crate::{
     Page, Studio,
-    asset_studio_jobs::{self, Draft, ImageMode, Mode},
+    asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode},
     button, panel, small, title,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use gpui::{Context, Div, PathPromptOptions, SharedString, div, img, prelude::*, px};
+use gpui::{Context, Div, PathPromptOptions, RenderImage, SharedString, div, img, prelude::*, px};
 
 struct NewJob {
     name: String,
@@ -14,6 +14,7 @@ struct NewJob {
     mode: Mode,
     image_mode: ImageMode,
     source: Option<PathBuf>,
+    gallery: Option<(GallerySelection, Arc<RenderImage>)>,
 }
 
 impl Default for NewJob {
@@ -24,6 +25,7 @@ impl Default for NewJob {
             mode: Mode::Composite,
             image_mode: ImageMode::Codex,
             source: None,
+            gallery: None,
         }
     }
 }
@@ -62,6 +64,82 @@ impl Studio {
             Err(error) => self.status = Some(error),
         }
         cx.notify();
+    }
+
+    pub(crate) fn new_studio_job_from_gallery(
+        &mut self,
+        concept: crate::gallery::Concept,
+        frame_sha: String,
+        mode: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_busy || self.chat.busy() || self.page != Page::References {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let origin = (root.clone(), pid.clone());
+        self.import_busy = true;
+        self.status = Some("Verifying the selected Gallery frame…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let rows = asset_studio_jobs::open_drafts(&root, &pid)?;
+            let (source, preview) = asset_studio_jobs::select_gallery_source(
+                &root,
+                &pid,
+                &concept.id,
+                concept.revision,
+                &frame_sha,
+            )?;
+            let mut pixels = image::load_from_memory_with_format(&preview, image::ImageFormat::Png)
+                .map_err(|_| "Cannot display the verified Gallery frame.")?
+                .to_rgba8();
+            for pixel in pixels.pixels_mut() {
+                pixel.0.swap(0, 2);
+            } // GPUI takes BGRA.
+            let name = source.reference.concept_name.clone();
+            Ok::<_, String>((
+                rows,
+                NewJob {
+                    name,
+                    target: concept.description,
+                    mode,
+                    gallery: Some((
+                        source,
+                        Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                    )),
+                    ..Default::default()
+                },
+            ))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.page == Page::References
+                    && s.project
+                        .as_ref()
+                        .is_some_and(|p| p.root == origin.0 && p.info.id == origin.1)
+                {
+                    match result {
+                        Ok((rows, form)) => {
+                            s.page = Page::Assets;
+                            s.entry = None;
+                            s.status = None;
+                            s.asset_studio_ui = Ui {
+                                open: true,
+                                rows,
+                                new_job: Some(form),
+                                ..Default::default()
+                            };
+                        }
+                        Err(error) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn select_studio_draft(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -235,6 +313,7 @@ impl Studio {
             && let Some(form) = &mut self.asset_studio_ui.new_job
         {
             form.source = Some(path);
+            form.gallery = None;
             self.asset_studio_ui.error = None;
             cx.notify();
         }
@@ -291,16 +370,17 @@ impl Studio {
         let (Some(project), Some(form)) = (&self.project, &self.asset_studio_ui.new_job) else {
             return;
         };
-        let Some(path) = form
-            .source
-            .clone()
-            .filter(|_| !form.name.trim().is_empty() && !form.target.trim().is_empty())
-        else {
+        let path = form.source.clone();
+        let gallery = form.gallery.as_ref().map(|(source, _)| source.clone());
+        if (path.is_none() && gallery.is_none())
+            || form.name.trim().is_empty()
+            || form.target.trim().is_empty()
+        {
             self.asset_studio_ui.error =
                 Some("Enter a name and target, and choose a reference image.".into());
             cx.notify();
             return;
-        };
+        }
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let origin = (root.clone(), pid.clone());
         let (name, target, mode, image_mode) = (
@@ -314,9 +394,15 @@ impl Studio {
         self.status = Some("Checking the source and creating the job…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            asset_studio_jobs::create_with_local_source(
-                &root, &pid, name, target, mode, image_mode, &path,
-            )
+            match (path, gallery) {
+                (Some(path), _) => asset_studio_jobs::create_with_local_source(
+                    &root, &pid, name, target, mode, image_mode, &path,
+                ),
+                (None, Some(source)) => asset_studio_jobs::create_with_gallery_source(
+                    &root, &pid, name, target, mode, image_mode, &source,
+                ),
+                _ => Err("Choose a reference image.".into()),
+            }
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -430,8 +516,23 @@ impl Studio {
                     .as_ref()
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
+                    .or_else(|| {
+                        form.gallery.as_ref().map(|(selection, _)| {
+                            format!(
+                                "Gallery · {} · {}",
+                                selection.reference.concept_name, selection.reference.image.name
+                            )
+                        })
+                    })
                     .unwrap_or_else(|| "No reference selected.".into()),
             ))
+            .children(form.gallery.as_ref().map(|(_, photo)| {
+                img(photo.clone())
+                    .w(px(340.))
+                    .h(px(174.))
+                    .max_w_full()
+                    .object_fit(gpui::ObjectFit::Contain)
+            }))
             .child(
                 div()
                     .flex()
@@ -557,7 +658,13 @@ impl Studio {
                             .max_w_full()
                             .object_fit(gpui::ObjectFit::Contain),
                     )
-                    .child(small(format!("Saved reference: {}", source.image.name)));
+                    .child(small(format!("Saved reference: {}", source.image.name)))
+                    .children(
+                        source
+                            .gallery
+                            .as_ref()
+                            .map(|origin| small(format!("From Gallery: {}", origin.concept_name))),
+                    );
             } else {
                 detail = detail.child(small("No source attached."));
             }

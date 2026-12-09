@@ -1029,6 +1029,44 @@ impl Studio {
                 details = details.child(content.child(self.gallery_asset_targets(choice, cx)));
                 return div().flex().flex_col().h_full().min_h_0().child(details);
             }
+            let source_concept = c.clone();
+            let frame = image.sha256.clone();
+            content = content.child(
+                div().flex().gap_1().children(
+                    [
+                        (crate::asset_studio_jobs::Mode::Composite, "Composite"),
+                        (crate::asset_studio_jobs::Mode::PropSet, "Prop Set"),
+                    ]
+                    .map(|(mode, label)| {
+                        let concept = source_concept.clone();
+                        let sha = frame.clone();
+                        button(
+                            SharedString::from(format!("gallery-new-studio-{label}")),
+                            label,
+                            false,
+                            cx,
+                            move |s, cx| {
+                                if s.gallery_can_edit()
+                                    && s.gallery.selected.as_deref() == Some(&concept.id)
+                                    && s.gallery
+                                        .book
+                                        .get(&concept.id)
+                                        .and_then(|c| c.images.get(s.gallery.image))
+                                        .is_some_and(|image| image.sha256 == sha)
+                                {
+                                    s.new_studio_job_from_gallery(
+                                        concept.clone(),
+                                        sha.clone(),
+                                        mode,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )
+                        .into_any_element()
+                    }),
+                ),
+            );
             content = content.child(button(
                 "gallery-attach-to-asset",
                 "Attach to asset…",
