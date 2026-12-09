@@ -386,6 +386,12 @@ the working catalog. Existing masters omitted from a revision are retained;
 omitting placements retains active placements, while an explicit empty list
 stays empty. An accepted empty composite is not ready to assemble. Review
 does not advance to Images, generate assets, or expose an MCP approval tool.
+**Continue to Images** is separate from review. It checks the current,
+accepted, nonempty catalog again, and requires at least one approved placement
+for Composite but not Prop Set. The stage opens a read-only list of accepted
+masters and views; it neither makes candidates nor runs a provider. Navigation
+survives restart and restore. **Back to Composition** works even if a saved
+input later becomes unreadable.
 
 ## Native character production, stages 1–16
 

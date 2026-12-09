@@ -102,6 +102,18 @@ impl Studio {
             cx,
             |s, cx| s.switch_studio_stage(Stage::Source, cx),
         ));
+        match catalog::require_images_catalog(draft) {
+            Ok(()) => {
+                page = page.child(button(
+                    "studio-continue-images",
+                    "Continue to Images",
+                    true,
+                    cx,
+                    |s, cx| s.switch_studio_stage(Stage::Images, cx),
+                ));
+            }
+            Err(reason) => page = page.child(small(reason)),
+        }
         if let Some(review) = review {
             page = page.child(title(if review.pending {
                 "Pending catalog proposal"
@@ -147,6 +159,22 @@ impl Studio {
 }
 
 impl Studio {
+    pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        use asset_studio_jobs::catalog;
+        let mut page = div().flex().flex_col().gap_2()
+            .child(title(draft.name.clone()))
+            .child(small("03  IMAGES"))
+            .child(button("studio-back-composition", "Back to Composition", false, cx,
+                |s, cx| s.switch_studio_stage(Stage::Composition, cx)))
+            .child(small("Accepted masters and requested views. Image import and generation are not available here yet."));
+        if let Err(reason) = catalog::require_images_catalog(draft) {
+            page = page.child(small(reason));
+        } else if let Some(review) = catalog::review_text(draft) {
+            page = page.child(div().min_w_0().child(review.details));
+        }
+        page
+    }
+
     fn review_studio_catalog(
         &mut self,
         shown: Draft,

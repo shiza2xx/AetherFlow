@@ -230,6 +230,9 @@ impl Pending {
 
 fn basis(draft: &Draft) -> String {
     let mut basis = draft.clone();
+    // Pre-Images catalogs were bound to Stage::Composition. Keep the same
+    // canonical basis when navigating between the two read/production stages.
+    basis.stage = Stage::Composition;
     basis.catalog = None;
     basis.accepted_catalog = None;
     basis.catalog_review_sequence = None;
@@ -266,10 +269,30 @@ pub(super) fn accepted_assumptions(draft: &Draft) -> Value {
     )
 }
 pub(super) fn accepted_current(draft: &Draft) -> bool {
-    draft
-        .accepted_catalog
-        .as_ref()
-        .is_some_and(|p| p.current(draft))
+    draft.stage != Stage::Source
+        && draft
+            .accepted_catalog
+            .as_ref()
+            .is_some_and(|p| p.basis == basis(draft))
+}
+
+pub(crate) fn require_images_catalog(draft: &Draft) -> R<()> {
+    if draft.catalog.is_some() {
+        return Err("Review the pending proposal before continuing to Images.".into());
+    }
+    let proposal = accepted(draft).ok_or("Accept the catalog before continuing to Images.")?;
+    if !accepted_current(draft) {
+        return Err(
+            "The accepted catalog is out of date. Review a proposal for the current inputs.".into(),
+        );
+    }
+    if proposal.items.is_empty() {
+        return Err("The accepted catalog has no masters.".into());
+    }
+    if draft.mode == Mode::Composite && proposal.instances.is_empty() {
+        return Err("Accept a non-empty placement plan before continuing to Images.".into());
+    }
+    Ok(())
 }
 
 pub(super) fn valid(draft: &Draft) -> bool {
@@ -397,7 +420,11 @@ pub(crate) fn review_text(draft: &Draft) -> Option<ReviewText> {
     }
     Some(ReviewText {
         pending,
-        current: state.current(draft),
+        current: if pending {
+            state.current(draft)
+        } else {
+            accepted_current(draft)
+        },
         unplaced_composite: draft.mode == Mode::Composite && proposal.instances.is_empty(),
         details,
     })
@@ -833,5 +860,130 @@ mod review_tests {
             data["workflow"]["items"]
         );
         assert!(!accepted_current(&rejected));
+    }
+}
+
+#[cfg(test)]
+mod images_tests {
+    use super::*;
+
+    #[test]
+    fn images_requires_exact_current_approval_and_remains_read_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Images Gate").unwrap();
+        let (root, pid) = (&project.root, &project.info.id);
+        let source = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([6, 8, 25, 255]))
+            .save(&source)
+            .unwrap();
+        let create = |mode| {
+            create_with_local_source(
+                root,
+                pid,
+                "Gate".into(),
+                "Wall and window".into(),
+                mode,
+                ImageMode::Manual,
+                &source,
+            )
+            .unwrap()
+        };
+        let read = |id: &str| {
+            open_drafts(root, pid)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+        };
+        let wall = Uuid::new_v4();
+        let wall_row = json!({"id":wall,"name":"Wall","route":"module","viewType":"wall"});
+        let placement = json!({"masterItemId":wall,"transform":{"position":[1,2,3],"rotation":[0,0,0],"scale":[1,1,1]}});
+        let put = |draft: &Draft, items: Value, instances: Value| {
+            let args = json!({"projectId":pid,"id":draft.id,"expectedRevision":revision(draft, pid, b"workflow"),
+                            "items":items, "instances":instances});
+            submit(root, pid, serde_json::from_value(args).unwrap()).unwrap();
+            read(&draft.id)
+        };
+        let open_images = |draft: &Draft| set_stage(root, pid, draft, Stage::Images);
+        let source_draft = create(Mode::Composite);
+        assert!(open_images(&source_draft).is_err());
+        let draft = set_stage(root, pid, &source_draft, Stage::Composition).unwrap();
+        assert!(
+            open_images(&draft)
+                .unwrap_err()
+                .contains("Accept the catalog")
+        );
+        let empty_pending = put(&draft, json!([wall_row]), json!([]));
+        let empty = review(root, pid, &empty_pending, Decision::Accept).unwrap();
+        let index = || fs::read(root.join(INDEX)).unwrap();
+        let before = index();
+        assert!(open_images(&empty).unwrap_err().contains("placement"));
+        assert_eq!(index(), before);
+        let proposed = put(&empty, json!([wall_row]), json!([placement]));
+        let approved = review(root, pid, &proposed, Decision::Accept).unwrap();
+        let next = put(&approved, json!([wall_row]), json!([placement]));
+        let before = index();
+        assert!(open_images(&approved).unwrap_err().contains("changed"));
+        assert!(open_images(&next).unwrap_err().contains("pending"));
+        assert_eq!(index(), before);
+        let approved = review(root, pid, &next, Decision::Reject).unwrap();
+        let member = root.join(&approved.source.as_ref().unwrap().members(&approved.id)[0].0);
+        let bytes = fs::read(&member).unwrap();
+        let before = index();
+        fs::write(&member, b"tampered").unwrap();
+        assert!(open_images(&approved).unwrap_err().contains("SHA-256"));
+        assert_eq!(index(), before);
+        fs::write(&member, &bytes).unwrap();
+        let images = open_images(&approved).unwrap();
+        let mut expected = approved.clone();
+        expected.stage = Stage::Images;
+        assert_eq!(images, expected);
+        let restored = library
+            .restore(&library.backup(&project, None).unwrap())
+            .unwrap();
+        let backed = get(&restored.root, &restored.info.id, &images.id).unwrap();
+        assert_eq!(backed["job"]["stage"], "images");
+        assert_eq!(backed["workflow"]["items"], accepted_items(&approved));
+        assert_eq!(
+            backed["workflow"]["instances"],
+            accepted_instances(&approved)
+        );
+        assert_eq!(backed["workflow"]["acceptedCatalogCurrent"], true);
+        assert_eq!(backed["startsGeneration"], false);
+        assert!(set_stage(root, pid, &images, Stage::Source).is_err());
+        fs::write(&member, b"tampered").unwrap();
+        assert!(get(root, pid, &images.id).is_err());
+        assert_eq!(
+            set_stage(root, pid, &images, Stage::Composition).unwrap(),
+            approved
+        );
+        fs::write(member, bytes).unwrap();
+        let source_stage = set_stage(root, pid, &approved, Stage::Source).unwrap();
+        let edited = save_brief(
+            root,
+            pid,
+            &source_stage,
+            BriefEdit {
+                target: "Changed brief".into(),
+                include: String::new(),
+                exclude: String::new(),
+                dimensions: String::new(),
+            },
+        )
+        .unwrap();
+        let stale = set_stage(root, pid, &edited, Stage::Composition).unwrap();
+        assert!(open_images(&stale).unwrap_err().contains("out of date"));
+        let prop = set_stage(root, pid, &create(Mode::PropSet), Stage::Composition).unwrap();
+        let none = put(&prop, json!([]), json!([]));
+        let prop = review(root, pid, &none, Decision::Accept).unwrap();
+        assert!(open_images(&prop).unwrap_err().contains("no masters"));
+        let valid = put(
+            &prop,
+            json!([{"name":"Barrel","route":"shared-prop"}]),
+            json!([]),
+        );
+        let prop = review(root, pid, &valid, Decision::Accept).unwrap();
+        assert_eq!(open_images(&prop).unwrap().stage, Stage::Images);
     }
 }

@@ -45,6 +45,7 @@ pub(crate) enum Stage {
     #[default]
     Source,
     Composition,
+    Images,
 }
 
 impl Stage {
@@ -344,7 +345,7 @@ impl Draft {
             "job":{"id":self.id,"revision":catalog::revision(self,project,b"job"),"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
                    "referencePlan":self.reference_plan.summary(self),
-                   "compositionPlanInput":if self.stage == Stage::Composition { reference_plan::active_summary(self) } else { Value::Null },
+                   "compositionPlanInput":if self.stage != Stage::Source { reference_plan::active_summary(self) } else { Value::Null },
                    "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
                    "stage":self.stage,"sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
                    "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),
@@ -456,8 +457,21 @@ pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Sta
         .iter_mut()
         .find(|row| *row == expected)
         .ok_or("The selected draft changed while switching stages. Reopen it.")?;
-    if stage == Stage::Composition {
-        draft.verify_composition_inputs(root)?;
+    match (draft.stage, stage) {
+        (Stage::Source, Stage::Images) | (Stage::Images, Stage::Source) => {
+            return Err(
+                "Use the Composition stage before switching between Source and Images.".into(),
+            );
+        }
+        (Stage::Composition | Stage::Images, Stage::Images) => {
+            catalog::require_images_catalog(draft)?;
+            draft.verify_composition_inputs(root)?;
+        }
+        (Stage::Source | Stage::Composition, Stage::Composition) => {
+            draft.verify_composition_inputs(root)?;
+        }
+        // Back is navigation only, including recovery when a saved file is damaged.
+        (_, Stage::Source) | (Stage::Images, Stage::Composition) => {}
     }
     if draft.stage == stage {
         return Ok(draft.clone());
@@ -864,7 +878,10 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
         .iter()
         .find(|row| row.id == id)
         .ok_or("Asset Studio draft not found in this project.")?;
-    if draft.stage == Stage::Composition {
+    if draft.stage != Stage::Source {
+        if draft.stage == Stage::Images {
+            catalog::require_images_catalog(draft)?;
+        }
         draft.verify_composition_inputs(root)?;
     } else {
         if let Some(source) = &draft.source {
