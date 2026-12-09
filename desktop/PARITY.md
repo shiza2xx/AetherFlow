@@ -405,6 +405,11 @@ brief, catalog and optional enabled accepted plan. **Copy preparation request**
 revalidates the inputs and copies exactly the displayed request; stale or
 damaged inputs leave the clipboard alone. This is not a saved external-generator
 prompt. No images are generated or imported and nothing is sent.
+**Edit image prompt** opens a separate plain-text editor for that card. Save
+explicitly before **Copy image prompt**. Saved text and prior edits survive
+reopen; changing depth alone does not affect a color prompt. A changed card
+or damaged reference blocks the clipboard. Editing prompt text does not
+change approvals, generate images, or create candidates.
 
 
 ## Native character production, stages 1–16

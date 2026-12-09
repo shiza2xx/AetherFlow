@@ -1,6 +1,7 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 mod brief;
 mod crop;
+mod image_prompt;
 mod image_request;
 mod reference_plan;
 mod stage;
@@ -50,6 +51,7 @@ pub(crate) struct Ui {
     reference_preview: Option<(String, bool)>,
     composition_preview: Option<String>,
     image_request_preview: Option<image_request::Preview>,
+    image_prompt_editor: Option<image_prompt::Form>,
 }
 
 impl Ui {
@@ -59,6 +61,7 @@ impl Ui {
         self.reference_preview = None;
         self.composition_preview = None;
         self.image_request_preview = None;
+        self.image_prompt_editor = None;
     }
 }
 
@@ -173,6 +176,7 @@ impl Studio {
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
         self.asset_studio_ui.image_request_preview = None;
+        self.asset_studio_ui.image_prompt_editor = None;
         self.asset_studio_ui.pasted_for = None;
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.crop_view = None;
@@ -694,6 +698,8 @@ impl Studio {
             .gap_2();
         if let Some(form) = &self.asset_studio_ui.new_job {
             detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some(form) = &self.asset_studio_ui.image_prompt_editor {
+            detail = detail.child(self.studio_image_prompt_form(form, cx));
         } else if let Some(preview) = &self.asset_studio_ui.image_request_preview {
             detail = detail.child(self.studio_image_request_preview(preview, cx));
         } else if let Some(text) = &self.asset_studio_ui.composition_preview {
@@ -843,6 +849,7 @@ impl Studio {
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;
                             s.asset_studio_ui.image_request_preview = None;
+                            s.asset_studio_ui.image_prompt_editor = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;
                             cx.notify();

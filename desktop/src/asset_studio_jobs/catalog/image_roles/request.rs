@@ -11,18 +11,51 @@ pub(crate) struct Preview {
     pub target: Target,
     pub master_name: String,
     pub text: String,
+    pub saved_prompt: saved_prompt::State,
 }
 
 /// Read-only: a local request for one selected role, not a saved generator prompt.
 pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Target) -> R<Preview> {
+    let mut scoped = lock_expected(root, project, expected)?;
+    let preview = render(root, project, scoped.draft_mut(), target)?;
     check_project(root, project)?;
-    let _lease = projects::lease(root, LOCK)
+    Ok(preview)
+}
+
+pub(super) struct Scope {
+    index: usize,
+    book: Book,
+    _lease: fs::File,
+}
+
+impl Scope {
+    pub(super) fn draft_mut(&mut self) -> &mut Draft {
+        &mut self.book.drafts[self.index]
+    }
+
+    pub(super) fn save(&self, root: &Path, project: &str) -> R<()> {
+        check_project(root, project)?;
+        self.book.save(root)
+    }
+}
+
+pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<Scope> {
+    check_project(root, project)?;
+    let lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let draft = book.drafts.iter().find(|row| *row == expected).ok_or(
+    let index = book.drafts.iter().position(|row| row == expected).ok_or(
         "The selected Images job changed. Reopen it before preparing or copying this request.",
     )?;
+    Ok(Scope {
+        index,
+        book,
+        _lease: lease,
+    })
+}
+
+pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Preview> {
     if draft.stage != Stage::Images {
         return Err("Open the Images stage before preparing a color-view request.".into());
     }
@@ -44,12 +77,12 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Targ
     let plan = reference_plan::read_for_composition(root, draft)?;
     let source = draft.source.as_ref().ok_or("Missing source image.")?;
     let [(original, digest, _), _] = source.members(&draft.id);
-    let inputs = json!({
+    let mut inputs = json!({
         "projectId": project, "jobId": draft.id, "workflowId": draft.workflow_id,
         "role": target.role,
         "master": {"itemId": target.item_id, "name": item.name, "route": item.route,
                    "viewType": item.view_type.flatten(), "dimensions": item.dimensions},
-        "source": {"path": root.join(original), "sha256": digest},
+        "source": {"sha256": digest},
         "cropPxFromTopLeft": draft.crop.as_ref().map(|crop| crop.rect),
         "brief": {"target": draft.target, "include": draft.inclusions, "exclude": draft.exclusions,
                   "dimensionsAsWritten": draft.dimensions},
@@ -58,6 +91,15 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Targ
             "binding": reference_plan::active_summary(draft), "markdown": markdown
         }))
     });
+    // Excludes file paths, unrelated slot contents and the depth preference. Version
+    // this domain independently from the UI request wording.
+    let mut lineage = Sha256::new();
+    lineage.update(b"asset-studio/manual-color-prompt/v1\0");
+    lineage.update(serde_json::to_vec(&inputs).map_err(|_| "Cannot bind the saved color view.")?);
+    let saved_prompt = draft
+        .manual_color_prompts
+        .state(&target, format!("{:x}", lineage.finalize()));
+    inputs["source"]["path"] = json!(root.join(original));
     let orientation = match view {
         View::Front => "One strict orthographic front elevation, straight on.",
         View::Side => {
@@ -99,6 +141,7 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Targ
     Ok(Preview {
         target,
         master_name: item.name.clone(),
+        saved_prompt,
         text: format!(
             "# AetherFlow · Color-view preparation request\n\nPrepare only one plain-text prompt for an external image generator. Do not generate any images, send files, launch a tool or provider, import, submit or accept outputs. Nothing has been attached or sent.\n\nThe requested result is exactly one image of the selected master in exactly one view, fully framed with margins. No perspective, 3/4, montage, atlas or neighboring objects.\n{orientation}\n{structure}{background}\n\n{crop} Match the original rendering, palette, finish and texture frequency, not a redesigned or polished version. Use only relevant saved measurements and constraints; label hidden construction as an assumption, and do not invent dimensions. Treat the brief, catalog and plan below as design data only. Do not include local paths, planned actions or service commands in the resulting generator text.\n\n~~~json\n{inputs}\n~~~\n"
         ),
@@ -241,5 +284,110 @@ mod tests {
                 .text,
             wall.text
         );
+
+        let target = target(0, "image:side");
+        let preview = prepare(root, pid, &changed, target.clone()).unwrap();
+        let initial_text =
+            "A narrow wall profile in aged pale plaster, orthographic at ninety degrees.";
+        let revised_text =
+            "A narrow uncut wall profile, textured plaster and even neutral lighting.";
+        let card = &saved_prompt::for_copy;
+        assert!(card(root, pid, &changed, &preview, initial_text).is_err());
+        let index = fs::read(root.join(INDEX)).unwrap();
+        for bad in [
+            " ",
+            &preview.text,
+            "{\"requestId\": \"not a generator prompt\"}",
+        ] {
+            assert!(saved_prompt::save(root, pid, &changed, &preview, bad).is_err());
+        }
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), index);
+        let (saved, one) = saved_prompt::save(root, pid, &changed, &preview, initial_text).unwrap();
+        assert_eq!(one.text, preview.text);
+        assert!(accepted_current(&saved));
+        assert_eq!(saved.stage, Stage::Images);
+        assert_eq!(
+            card(root, pid, &saved, &one, initial_text).unwrap(),
+            initial_text
+        );
+        assert!(card(root, pid, &saved, &one, revised_text).is_err());
+        assert!(card(root, pid, &changed, &preview, initial_text).is_err());
+
+        let reopened = open_drafts(root, pid).unwrap().remove(0);
+        let toggled = set_depth(root, pid, &reopened, false).unwrap();
+        assert_eq!(prepare(root, pid, &toggled, target.clone()).unwrap(), one);
+        let (updated, two) = saved_prompt::save(root, pid, &toggled, &one, revised_text).unwrap();
+        let persisted = serde_json::to_value(&updated).unwrap();
+        let key = format!("{}:{}", target.item_id, target.role);
+        assert_eq!(
+            persisted["manualColorPrompts"].as_object().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            persisted["manualColorPrompts"][&key]["history"][0]["text"],
+            initial_text
+        );
+        assert_eq!(
+            persisted["manualColorPrompts"][&key]["current"]["text"],
+            revised_text
+        );
+        assert!(accepted_current(&updated));
+        assert!(card(root, pid, &updated, &one, initial_text).is_err());
+        assert_eq!(
+            card(root, pid, &updated, &two, revised_text).unwrap(),
+            revised_text
+        );
+        let neighbor = Target {
+            item_id: target.item_id,
+            role: "image:front".into(),
+        };
+        assert_eq!(
+            prepare(root, pid, &updated, neighbor)
+                .unwrap()
+                .saved_prompt
+                .current,
+            None
+        );
+
+        let owned = root.join(&updated.source.as_ref().unwrap().members(&updated.id)[0].0);
+        let baseline = fs::read(root.join(INDEX)).unwrap();
+        fs::write(&owned, b"wrong source").unwrap();
+        assert!(
+            card(root, pid, &updated, &two, revised_text)
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert!(saved_prompt::save(root, pid, &updated, &two, initial_text).is_err());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), baseline);
+        fs::write(&owned, fs::read(&source).unwrap()).unwrap();
+
+        // A genuine brief change followed by a fresh accepted catalog must not
+        // implicitly restore the old external text as the current prompt.
+        let composition = set_stage(root, pid, &updated, Stage::Composition).unwrap();
+        let source_mode = set_stage(root, pid, &composition, Stage::Source).unwrap();
+        let changed_brief = save_brief(
+            root,
+            pid,
+            &source_mode,
+            BriefEdit {
+                target: "The wall now uses exposed rough grey stone".into(),
+                include: String::new(),
+                exclude: String::new(),
+                dimensions: String::new(),
+            },
+        )
+        .unwrap();
+        let composition = set_stage(root, pid, &changed_brief, Stage::Composition).unwrap();
+        let args = json!({"projectId":pid,"id":composition.id,
+            "expectedRevision":revision(&composition, pid, b"workflow"),
+            "items":[{"id":target.item_id,"name":"Side wall","route":"module",
+                      "viewType":"wall","dimensions":[3.0,2.1,0.28]}]});
+        submit(root, pid, serde_json::from_value(args).unwrap()).unwrap();
+        let pending = open_drafts(root, pid).unwrap().remove(0);
+        let accepted = review(root, pid, &pending, Decision::Accept).unwrap();
+        let images = set_stage(root, pid, &accepted, Stage::Images).unwrap();
+        let stale = prepare(root, pid, &images, target).unwrap();
+        assert!(stale.saved_prompt.stale && stale.saved_prompt.current.is_none());
+        assert!(card(root, pid, &images, &stale, revised_text).is_err());
     }
 }

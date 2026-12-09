@@ -2325,6 +2325,7 @@ impl Render for Studio {
         }
         if self.page == Page::Assets {
             self.sync_studio_brief(window, cx);
+            self.sync_studio_image_prompt(window, cx);
         }
         let entry = self.path_entry(cx);
         let content = match self.page {

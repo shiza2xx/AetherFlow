@@ -238,6 +238,7 @@ fn basis(draft: &Draft) -> String {
     basis.accepted_catalog = None;
     basis.catalog_review_sequence = None;
     basis.depth_enabled = None;
+    basis.manual_color_prompts = Default::default();
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))

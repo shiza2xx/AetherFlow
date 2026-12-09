@@ -116,6 +116,26 @@ impl Studio {
             .child(small(
                 "Local request for preparing text, not a saved generator prompt. Nothing sent.",
             ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        "studio-edit-color-prompt",
+                        "Edit image prompt",
+                        false,
+                        cx,
+                        |s, cx| s.open_studio_image_prompt(cx),
+                    ))
+                    .child(small(if preview.saved_prompt.current.is_some() {
+                        "Image prompt saved"
+                    } else if preview.saved_prompt.stale {
+                        "Saved image prompt is out of date"
+                    } else {
+                        "No saved image prompt"
+                    })),
+            )
             .child(div().min_w_0().child(preview.text.clone()))
     }
 }

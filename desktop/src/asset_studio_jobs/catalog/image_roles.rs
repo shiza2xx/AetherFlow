@@ -1,6 +1,7 @@
 //! Required Images views, independent of candidate storage or provider state.
 use super::*;
 pub(crate) mod request;
+pub(crate) mod saved_prompt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DepthSetting {
