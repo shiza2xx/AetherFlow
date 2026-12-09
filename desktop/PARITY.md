@@ -358,8 +358,13 @@ writes the unchanged source, exact original-pixel PNG crop (if selected)
 and an analysis prompt to a job-owned folder. Enabling alone creates no
 files. **Copy analysis prompt** verifies the saved package before copying
 the prompt and local file paths without sending them. A different source,
-crop or saved brief requires fresh inputs. Explicit Continue, Markdown
-import, composition and generation are not ported in this slice.
+crop or saved brief requires fresh inputs. **Import plan.md** checks the
+returned UTF-8 plan against the original required sections and current
+input checksums. **View accepted plan** reads the saved version, not the
+writable return file. Replacing or removing that file cannot change an
+accepted plan. Versions are included in project backups; if the brief
+changes, the previous plan is still readable but no longer current.
+Explicit Continue, composition and generation are not ported here.
 
 ## Native character production, stages 1–16
 

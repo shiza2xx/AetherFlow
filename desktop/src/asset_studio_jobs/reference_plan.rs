@@ -1,6 +1,8 @@
 //! Prepare the local, read-only inputs for the legacy Asset Studio reference analysis.
+mod markdown;
 use super::{Book, Draft, LOCK, R, Source, check_project, fs, json, projects};
 use crate::characters::valid_digest;
+pub(crate) use markdown::STORE;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,6 +36,8 @@ pub(crate) struct State {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inputs: Option<Inputs>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<markdown::Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -71,7 +75,7 @@ fn binding(draft: &Draft) -> Option<(serde_json::Value, String)> {
 
 impl State {
     pub(super) fn is_empty(&self) -> bool {
-        !self.enabled && self.inputs.is_none()
+        !self.enabled && self.inputs.is_none() && self.versions.is_empty()
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -81,7 +85,12 @@ impl State {
                 && valid_digest(&p.source_sha256)
                 && valid_digest(&p.prompt_sha256)
                 && p.crop_sha256.as_deref().is_none_or(valid_digest)
-        })
+        }) && self.versions.len() <= markdown::MAX_VERSIONS
+            && self
+                .versions
+                .iter()
+                .enumerate()
+                .all(|(i, v)| v.valid() && !self.versions[..i].contains(v))
     }
 
     pub(crate) fn status(&self, draft: &Draft) -> &'static str {
@@ -98,10 +107,23 @@ impl State {
         }
     }
 
+    pub(crate) fn has_plan(&self) -> bool {
+        !self.versions.is_empty()
+    }
+
+    pub(crate) fn plan_current(&self, draft: &Draft) -> bool {
+        self.enabled
+            && self.versions.last().is_some_and(|version| {
+                binding(draft).is_some_and(|(_, digest)| digest == version.lineage)
+            })
+    }
+
     pub(super) fn summary(&self, draft: &Draft) -> serde_json::Value {
         let status = self.status(draft);
         json!({"enabled":self.enabled,"status":status,
-            "inputLineage":self.inputs.as_ref().filter(|_| status == "prepared").map(|p| &p.lineage)})
+            "inputLineage":self.inputs.as_ref().filter(|_| status == "prepared").map(|p| &p.lineage),
+            "accepted":self.versions.last().map(|plan| json!({"sha256":plan.digest,"lineage":plan.lineage,
+                "current":self.plan_current(draft),"versions":self.versions.len()}))})
     }
 }
 
@@ -153,25 +175,36 @@ pub(super) fn verify_current(root: &Path, draft: &Draft) -> R<()> {
     {
         input.verify(root, &draft.id)?;
     }
+    if let Some(version) = draft.reference_plan.versions.last() {
+        version.read(root, &draft.id)?;
+    }
     Ok(())
 }
 
 pub(super) fn backup_files(root: &Path, draft: &Draft) -> R<Vec<(PathBuf, String)>> {
-    let Some(inputs) = &draft.reference_plan.inputs else {
-        return Ok(vec![]);
-    };
-    inputs.verify(root, &draft.id)?;
-    Ok(inputs
-        .members(&draft.id)
-        .into_iter()
-        .map(|(p, hash, _)| (p, hash.into()))
-        .collect())
+    let mut files = vec![];
+    if let Some(inputs) = &draft.reference_plan.inputs {
+        inputs.verify(root, &draft.id)?;
+        files.extend(
+            inputs
+                .members(&draft.id)
+                .into_iter()
+                .map(|(p, hash, _)| (p, hash.into())),
+        );
+    }
+    for version in &draft.reference_plan.versions {
+        files.push(version.backup(root, &draft.id)?);
+    }
+    Ok(files)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Action {
     Toggle(bool),
     Prepare,
     CopyPrompt,
+    Import,
+    Preview,
 }
 
 pub(crate) fn apply(
@@ -203,6 +236,17 @@ pub(crate) fn apply(
         return Ok((saved, None));
     }
 
+    if matches!(action, Action::Preview) {
+        let version = draft
+            .reference_plan
+            .versions
+            .last()
+            .ok_or("No accepted reference plan to view.")?;
+        let text = version.read(root, &draft.id)?;
+        check_project(root, project)?;
+        return Ok((draft.clone(), Some(text)));
+    }
+
     if !draft.reference_plan.enabled {
         return Err("Enable the reference plan first.".into());
     }
@@ -225,12 +269,33 @@ pub(crate) fn apply(
             return Err("The reference plan package does not match the saved source.".into());
         }
         let prompt = input.verify(root, &draft.id)?;
+        if matches!(action, Action::Import) {
+            let (version, bytes) = markdown::read_return(root, &draft.id, input)?;
+            let versions = &mut draft.reference_plan.versions;
+            if versions.last() == Some(&version) {
+                version.read(root, &draft.id)?;
+                check_project(root, project)?;
+                return Ok((draft.clone(), None));
+            }
+            if let Some(index) = versions.iter().position(|v| v == &version) {
+                versions.remove(index);
+            } else if versions.len() >= markdown::MAX_VERSIONS {
+                return Err("The saved reference plan history has reached its limit.".into());
+            }
+            versions.push(version.clone());
+            let saved = draft.clone();
+            markdown::put(root, &saved.id, &version, &bytes, || {
+                check_project(root, project)?;
+                book.save(root)
+            })?;
+            return Ok((saved, None));
+        }
         let copied = matches!(action, Action::CopyPrompt)
             .then(|| clipboard_prompt(root, &draft.id, input, &prompt));
         check_project(root, project)?;
         return Ok((draft.clone(), copied));
     }
-    if matches!(action, Action::CopyPrompt) {
+    if matches!(action, Action::CopyPrompt | Action::Import) {
         return Err("Prepare new reference inputs for the current source, crop and brief.".into());
     }
 
@@ -552,5 +617,174 @@ mod tests {
         assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), before);
         let off = apply(root, pid, &enabled, Action::Toggle(false)).unwrap().0;
         assert_eq!(off, created);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::asset_studio_jobs::{self as jobs, BriefEdit, ImageMode, Mode};
+
+    fn plan(prop: &str) -> String {
+        let sections = SECTIONS
+            .iter()
+            .map(|name| {
+                let body = match *name {
+                    "Assumptions for hidden parts" => {
+                        "- Допущение: скрытый скат симметричен видимому; подтвердить по виду сзади."
+                    }
+                    "Props" => prop,
+                    _ => "Уточнить пропорции по подтверждённому исходнику, не угадывая детали.",
+                };
+                format!("## {name}\r\n{body}\r\n\r\n")
+            })
+            .collect::<String>();
+        format!("# Asset reference plan\r\n\r\n{sections}")
+    }
+
+    #[test]
+    fn import_pins_a_version_and_never_uses_writable_scratch_for_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Plan return").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let path = temp.path().join("Original.png");
+        image::RgbaImage::from_pixel(24, 16, image::Rgba([6, 8, 25, 255]))
+            .save(&path)
+            .unwrap();
+        let initial = jobs::create_with_local_source(
+            root,
+            pid,
+            "Study".into(),
+            "Before".into(),
+            Mode::PropSet,
+            ImageMode::Manual,
+            &path,
+        )
+        .unwrap();
+        let sibling = jobs::create_with_local_source(
+            root,
+            pid,
+            "Study".into(),
+            "Sibling".into(),
+            Mode::Composite,
+            ImageMode::Manual,
+            &path,
+        )
+        .unwrap();
+        let enabled = apply(root, pid, &initial, Action::Toggle(true)).unwrap().0;
+        let prepared = apply(root, pid, &enabled, Action::Prepare).unwrap().0;
+        let input = prepared.reference_plan.inputs.as_ref().unwrap();
+        let scratch = root.join(input.folder(&prepared.id)).join(OUTPUT);
+        let a = plan("A: сохранить жёлоб отдельной деталью.");
+        let b = plan("B: проверить слуховое окно отдельно.");
+        let before = fs::read(root.join(jobs::INDEX)).unwrap();
+        let refused = |file: Option<&[u8]>| {
+            if let Some(file) = file {
+                fs::write(&scratch, file).unwrap();
+            }
+            assert!(apply(root, pid, &prepared, Action::Import).is_err());
+            assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), before);
+            assert!(!root.join(STORE).exists());
+        };
+        refused(None);
+        refused(Some(b"\xff\xfe"));
+        refused(Some(&vec![b'a'; 240_001]));
+        refused(Some(format!("~~~markdown\n{a}~~~\n").as_bytes()));
+        refused(Some(a.replace("Допущение:", "Заметка:").as_bytes()));
+        refused(Some(a.replace("## Props", "## Optional").as_bytes()));
+        refused(Some(
+            a.replace(
+                "- Допущение: скрытый скат симметричен видимому; подтвердить по виду сзади.",
+                "- Assumption: todo",
+            )
+            .as_bytes(),
+        ));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&scratch).unwrap();
+            let outside = temp.path().join("external.md");
+            fs::write(&outside, &a).unwrap();
+            std::os::unix::fs::symlink(&outside, &scratch).unwrap();
+            refused(None);
+            fs::remove_file(&scratch).unwrap();
+        }
+        fs::write(&scratch, &a).unwrap();
+        let (accepted, output) = apply(root, pid, &prepared, Action::Import).unwrap();
+        assert!(output.is_none());
+        assert_eq!(accepted.reference_plan.versions.len(), 1);
+        assert!(accepted.reference_plan.plan_current(&accepted));
+        assert_eq!(accepted.source, initial.source);
+        let a_version = accepted.reference_plan.versions.last().unwrap().clone();
+        assert_eq!(a_version.digest, sha(a.as_bytes()));
+        let index = fs::read(root.join(jobs::INDEX)).unwrap();
+        assert_eq!(
+            apply(root, pid, &accepted, Action::Import).unwrap().0,
+            accepted
+        );
+        assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), index);
+        assert!(apply(root, pid, &prepared, Action::Import).is_err());
+
+        let check_preview = |project: &projects::Project, expected: &Draft, text: &str| {
+            let snapshot = Book::load(&project.root).unwrap();
+            assert!(snapshot.drafts.contains(expected));
+            assert!(snapshot.drafts.contains(&sibling));
+            let (same, preview) =
+                apply(&project.root, &project.info.id, expected, Action::Preview).unwrap();
+            assert_eq!(&same, expected);
+            assert_eq!(preview.as_deref(), Some(text));
+            let detail = jobs::get(&project.root, &project.info.id, &same.id).unwrap();
+            assert_eq!(detail["job"]["stage"], "source");
+            assert_eq!(detail["startsGeneration"], false);
+        };
+        fs::write(&scratch, &b).unwrap();
+        check_preview(&project, &accepted, &a);
+        let backup = library.backup(&project, None).unwrap();
+        let restored = library.restore(&backup).unwrap();
+        assert!(
+            !restored
+                .root
+                .join(input.folder(&accepted.id))
+                .join(OUTPUT)
+                .exists()
+        );
+        check_preview(&restored, &accepted, &a);
+        fs::remove_file(&scratch).unwrap();
+        check_preview(&project, &accepted, &a);
+        fs::write(&scratch, &b).unwrap();
+        let second = apply(root, pid, &accepted, Action::Import).unwrap().0;
+        assert_eq!(second.reference_plan.versions.len(), 2);
+        check_preview(&project, &second, &b);
+        fs::write(&scratch, &a).unwrap();
+        let a_again = apply(root, pid, &second, Action::Import).unwrap().0;
+        assert_eq!(a_again.reference_plan.versions.len(), 2);
+        check_preview(&project, &a_again, &a);
+        let changed = jobs::save_brief(
+            root,
+            pid,
+            &a_again,
+            BriefEdit {
+                target: "Другой бриф".into(),
+                include: "Окно".into(),
+                exclude: String::new(),
+                dimensions: String::new(),
+            },
+        )
+        .unwrap();
+        assert!(!changed.reference_plan.plan_current(&changed));
+        assert!(apply(root, pid, &changed, Action::Import).is_err());
+        assert!(apply(root, pid, &a_again, Action::Import).is_err());
+        check_preview(&project, &changed, &a);
+        let owned_a = jobs::backup_files(root)
+            .unwrap()
+            .into_iter()
+            .find(|(path, hash)| path.starts_with(STORE) && *hash == a_version.digest)
+            .unwrap()
+            .0;
+        fs::write(root.join(owned_a), b"tampered").unwrap();
+        assert!(apply(root, pid, &changed, Action::Preview).is_err());
+        assert!(jobs::get(root, pid, &changed.id).is_err());
+        assert!(library.backup(&project, None).is_err());
     }
 }

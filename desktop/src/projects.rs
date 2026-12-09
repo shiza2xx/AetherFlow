@@ -716,6 +716,18 @@ fn allowed_payload(path: &Path) -> bool {
                         | "request.md"
                 )
         }
+        [
+            crate::asset_studio_jobs::reference_plan::STORE,
+            id,
+            lineage,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && characters::valid_digest(lineage)
+                && file
+                    .strip_suffix(".md")
+                    .is_some_and(characters::valid_digest)
+        }
         ["objects" | crate::asset_sets::FILES, file] => object(file),
         [base @ ("characters" | "assets"), id, file] => {
             named(
@@ -864,6 +876,10 @@ fn plan(root: &Path) -> Result<Plan> {
     safe_storage_dir(
         root,
         &root.join(crate::asset_studio_jobs::reference_plan::INPUTS),
+    )?;
+    safe_storage_dir(
+        root,
+        &root.join(crate::asset_studio_jobs::reference_plan::STORE),
     )?;
     for (path, hash) in crate::asset_studio_jobs::backup_files(root)? {
         add(&mut out, root, &root.join(path), false, Some(&hash))?;

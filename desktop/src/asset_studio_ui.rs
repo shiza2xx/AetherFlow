@@ -45,12 +45,14 @@ pub(crate) struct Ui {
     crop_view: Option<crop::View>,
     crop_drag: Option<crop::Drag>,
     brief: Option<brief::Form>,
+    reference_preview: Option<(String, bool)>,
 }
 
 impl Ui {
     pub(crate) fn leave_assets(&mut self) {
         self.crop_drag = None;
         self.brief = None;
+        self.reference_preview = None;
     }
 }
 
@@ -162,6 +164,7 @@ impl Studio {
         self.entry = None;
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.brief = None;
+        self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.pasted_for = None;
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.crop_view = None;
@@ -676,6 +679,8 @@ impl Studio {
             .gap_2();
         if let Some(form) = &self.asset_studio_ui.new_job {
             detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some((text, current)) = &self.asset_studio_ui.reference_preview {
+            detail = detail.child(self.studio_reference_preview(text, *current, cx));
         } else if let Some(form) = &self.asset_studio_ui.brief {
             detail = detail.child(self.studio_brief_form(form, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected {
@@ -799,6 +804,7 @@ impl Studio {
                     .child(button("studio-new", "New Job", false, cx, |s, cx| {
                         if s.studio_form_editable() && s.asset_studio_ui.new_job.is_none() {
                             s.asset_studio_ui.brief = None;
+                            s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;
                             cx.notify();

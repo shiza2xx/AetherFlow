@@ -40,16 +40,27 @@ impl Studio {
                         .is_some_and(|d| d.id == scope.2)
                 {
                     match result {
-                        Ok((saved, prompt)) => {
+                        Ok((saved, content)) => {
                             if let Some(row) =
                                 s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
                             {
                                 *row = saved.clone();
                             }
+                            let current = saved.reference_plan.plan_current(&saved);
                             s.asset_studio_ui.selected = Some(saved);
-                            if let Some(prompt) = prompt {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
-                                s.status = Some("Analysis prompt copied. Nothing sent.".into());
+                            match (action, content) {
+                                (Action::CopyPrompt, Some(prompt)) => {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+                                    s.status = Some("Analysis prompt copied. Nothing sent.".into());
+                                }
+                                (Action::Preview, Some(text)) => {
+                                    s.asset_studio_ui.reference_preview = Some((text, current));
+                                }
+                                (Action::Import, _) => {
+                                    s.status =
+                                        Some("Reference plan saved. Still on Source.".into());
+                                }
+                                _ => {}
                             }
                         }
                         Err(error) => s.status = Some(error),
@@ -64,17 +75,22 @@ impl Studio {
     pub(super) fn studio_reference_plan(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let enabled = draft.reference_plan.enabled;
         let status = draft.reference_plan.status(draft);
-        let mut controls = div().flex().gap_1().items_center().child(button(
-            "studio-reference-toggle",
-            if enabled {
-                "Disable reference plan"
-            } else {
-                "Enable reference plan"
-            },
-            false,
-            cx,
-            move |s, cx| s.reference_plan_action(Action::Toggle(!enabled), cx),
-        ));
+        let mut controls = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(button(
+                "studio-reference-toggle",
+                if enabled {
+                    "Disable reference plan"
+                } else {
+                    "Enable reference plan"
+                },
+                false,
+                cx,
+                move |s, cx| s.reference_plan_action(Action::Toggle(!enabled), cx),
+            ));
         if enabled && draft.source.is_some() {
             controls = if status == "prepared" {
                 controls.child(button(
@@ -94,13 +110,39 @@ impl Studio {
                 ))
             };
         }
+        if enabled && status == "prepared" {
+            controls = controls.child(button(
+                "studio-reference-import",
+                "Import plan.md",
+                false,
+                cx,
+                |s, cx| s.reference_plan_action(Action::Import, cx),
+            ));
+        }
+        let current = draft.reference_plan.plan_current(draft);
+        if draft.reference_plan.has_plan() {
+            controls = controls.child(button(
+                "studio-reference-preview",
+                if current {
+                    "View accepted plan"
+                } else {
+                    "View previous plan"
+                },
+                false,
+                cx,
+                |s, cx| s.reference_plan_action(Action::Preview, cx),
+            ));
+        }
         let label = if !enabled {
             "Reference plan is off."
         } else if draft.source.is_none() {
             "Attach a source image before preparing inputs."
         } else {
             match status {
-                "prepared" => "Inputs prepared locally. No analysis started.",
+                "prepared" if current => {
+                    "Accepted plan matches the current source, crop and brief."
+                }
+                "prepared" => "Inputs prepared locally. Import a completed plan.md to accept it.",
                 "stale" => "The saved inputs no longer match the source, crop or brief.",
                 _ => "Prepare the source files and prompt locally.",
             }
@@ -111,5 +153,40 @@ impl Studio {
             .gap_1()
             .child(controls)
             .child(small(label))
+    }
+
+    pub(super) fn studio_reference_preview(
+        &self,
+        text: &str,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(title("Reference plan"))
+                    .child(button(
+                        "studio-reference-close-preview",
+                        "Back to Source",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.asset_studio_ui.reference_preview = None;
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(small(if current {
+                "Accepted version · current source"
+            } else {
+                "Previous accepted version · not active for the current source"
+            }))
+            .child(div().min_w_0().child(text.to_owned()))
     }
 }
