@@ -1,4 +1,5 @@
 //! Saved Asset Studio job drafts, separate from manual Prop jobs and finished Assets.
+pub(crate) mod composition;
 pub(crate) mod reference_plan;
 use crate::projects;
 use serde::{Deserialize, Serialize};

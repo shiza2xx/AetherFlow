@@ -368,8 +368,12 @@ changes, the previous plan is still readable but no longer current.
 its crop, and the accepted plan and package if reference planning is on.
 If planning is off, any saved plan remains in history, not an active input.
 The saved stage survives restart or backup restore. **Back to Source**
-does not overwrite the brief or its history. The Composition catalog
-editor, proposals and generation are not ported here.
+does not overwrite the brief or its history. **Prepare composition request**
+previews a local text request from the checked original, crop coordinates,
+literal brief, and the optional verified accepted plan. **Copy request**
+rechecks those saved inputs and copies exactly what was previewed, or refuses
+if the inputs changed. Nothing is sent to Codex or a provider. The catalog
+editor, saved proposals, and generation are not part of this action.
 
 ## Native character production, stages 1–16
 

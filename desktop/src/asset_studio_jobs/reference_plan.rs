@@ -180,8 +180,12 @@ pub(super) fn active_summary(draft: &Draft) -> serde_json::Value {
 }
 
 pub(super) fn verify_for_composition(root: &Path, draft: &Draft) -> R<()> {
+    read_for_composition(root, draft).map(|_| ())
+}
+
+pub(super) fn read_for_composition(root: &Path, draft: &Draft) -> R<Option<String>> {
     if !draft.reference_plan.enabled {
-        return Ok(());
+        return Ok(None);
     }
     let version = draft
         .reference_plan
@@ -211,8 +215,7 @@ pub(super) fn verify_for_composition(root: &Path, draft: &Draft) -> R<()> {
         })
         .ok_or("The accepted reference plan does not have matching prepared inputs.")?;
     input.verify(root, &draft.id)?;
-    version.read(root, &draft.id)?;
-    Ok(())
+    version.read(root, &draft.id).map(Some)
 }
 
 pub(super) fn verify_current(root: &Path, draft: &Draft) -> R<()> {
@@ -767,13 +770,32 @@ mod import_tests {
         assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), snapshot);
         fs::write(&crop_path, original_crop).unwrap();
         let detached_scratch = folder.join(OUTPUT);
-        fs::remove_file(detached_scratch).unwrap();
+        fs::remove_file(&detached_scratch).unwrap();
         let composed = go(&approved).unwrap();
         let mut only_stage = approved.clone();
         only_stage.stage = Stage::Composition;
         assert_eq!(composed, only_stage);
         assert!(go(&approved).is_err());
         let index = fs::read(root.join(jobs::INDEX)).unwrap();
+        let request = |draft: &Draft| jobs::composition::prepare(root, pid, draft);
+        let text = request(&composed).unwrap();
+        assert!(text.contains("сохранить жёлоб отдельной деталью"));
+        assert!(text.contains("cropPxFromTopLeft"));
+        assert!(text.contains(&sha(a.as_bytes())));
+        assert!(text.contains("separate master"));
+        assert!(!text.contains("asset_job_catalog_submit"));
+        assert!(request(&approved).is_err());
+        assert_eq!(request(&composed).unwrap(), text);
+        fs::write(&detached_scratch, plan("B: непроверенный файл возврата.")).unwrap();
+        assert_eq!(request(&composed).unwrap(), text);
+        fs::write(root.join(&owned), plan("B: подмена сохранённого плана.")).unwrap();
+        assert!(request(&composed).unwrap_err().contains("SHA-256"));
+        fs::write(root.join(&owned), &a).unwrap();
+        let crop_bytes = fs::read(&crop_path).unwrap();
+        fs::write(&crop_path, b"tampered").unwrap();
+        assert!(request(&composed).is_err());
+        fs::write(&crop_path, crop_bytes).unwrap();
+        assert_eq!(request(&composed).unwrap(), text);
         assert_eq!(go(&composed).unwrap(), composed);
         assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), index);
         assert!(apply(root, pid, &composed, Action::Toggle(false)).is_err());
@@ -803,6 +825,12 @@ mod import_tests {
             .unwrap()
             .0;
         let no_plan = go(&off).unwrap();
+        fs::remove_file(root.join(&owned)).unwrap();
+        let without_plan = request(&no_plan).unwrap();
+        assert!(without_plan.contains("\"acceptedReferencePlan\": null"));
+        assert!(!without_plan.contains("сохранить жёлоб"));
+        fs::write(root.join(&owned), &a).unwrap();
+        assert!(request(&composed).is_err());
         let record = jobs::get(root, pid, &no_plan.id).unwrap();
         assert!(record["job"]["compositionPlanInput"].is_null());
         assert_eq!(record["job"]["referencePlan"]["accepted"]["current"], false);

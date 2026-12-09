@@ -10,6 +10,7 @@ impl Studio {
             || self.entry.is_some()
             || self.asset_studio_ui.brief.is_some()
             || self.asset_studio_ui.reference_preview.is_some()
+            || self.asset_studio_ui.composition_preview.is_some()
         {
             return;
         }
@@ -83,6 +84,13 @@ impl Studio {
                 "The catalog editor is not available in this build. No catalog has been generated.",
             ))
             .child(button(
+                "studio-prepare-composition",
+                "Prepare composition request",
+                true,
+                cx,
+                |s, cx| s.composition_request(false, cx),
+            ))
+            .child(button(
                 "studio-return-source",
                 "Back to Source",
                 false,
@@ -91,5 +99,100 @@ impl Studio {
                     s.switch_studio_stage(Stage::Source, cx);
                 },
             ))
+    }
+}
+
+impl Studio {
+    fn composition_request(&mut self, copy: bool, cx: &mut Context<Self>) {
+        if self.import_busy
+            || self.chat.busy()
+            || self.page != Page::Assets
+            || !self.asset_studio_ui.open
+        {
+            return;
+        }
+        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+            return;
+        };
+        let shown = self.asset_studio_ui.composition_preview.clone();
+        if draft.stage != Stage::Composition || copy != shown.is_some() {
+            return;
+        }
+        let expected = draft.clone();
+        let same_draft = expected.clone();
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let scope = (root.clone(), pid.clone());
+        self.status = Some("Checking saved composition inputs…".into());
+        self.import_busy = true;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { asset_studio_jobs::composition::prepare(&root, &pid, &expected) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.page == Page::Assets && s.asset_studio_ui.open
+                    && s.project.as_ref().is_some_and(|p| p.root == scope.0 && p.info.id == scope.1)
+                    && s.asset_studio_ui.selected.as_ref() == Some(&same_draft)
+                    && s.asset_studio_ui.composition_preview == shown
+                {
+                    match (result, shown) {
+                        (Ok(text), None) => s.asset_studio_ui.composition_preview = Some(text),
+                        (Ok(text), Some(shown)) if text == shown => {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            s.status = Some("Composition request copied. Nothing sent.".into());
+                        }
+                        (Ok(_), Some(_)) => {
+                            s.status = Some("Composition inputs changed. Nothing copied; prepare the request again.".into());
+                        }
+                        (Err(error), _) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(super) fn studio_composition_preview(&self, text: &str, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .items_center()
+                    .child(title("Composition request"))
+                    .child(button(
+                        "studio-copy-composition",
+                        "Copy request",
+                        true,
+                        cx,
+                        |s, cx| {
+                            s.composition_request(true, cx);
+                        },
+                    ))
+                    .child(button(
+                        "studio-close-composition",
+                        "Back to Composition",
+                        false,
+                        cx,
+                        |s, cx| {
+                            if !s.import_busy {
+                                s.asset_studio_ui.composition_preview = None;
+                                s.status = None;
+                                cx.notify();
+                            }
+                        },
+                    )),
+            )
+            .child(small(
+                "Local preview only. Nothing has been submitted or generated.",
+            ))
+            .child(div().min_w_0().child(text.to_owned()))
     }
 }
