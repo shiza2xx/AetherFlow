@@ -414,8 +414,11 @@ change approvals, generate images, or create candidates.
 color role as pending. The app preserves original bytes and displays the
 latest pending candidate; byte-identical replay under another name is a
 no-op within the same card context. File decoding does not verify the view
-or imply approval. A saved prompt is not required. Approval and drag-and-drop
-are not part of this slice.
+or imply approval. A saved prompt is not required. **Accept image** and **Request changes** apply only to the shown pending
+image after rechecking its bytes and input context. Active acceptance is separate
+from pending candidates; rejection and new imports preserve it. Accepting a
+replacement preserves earlier decisions and their files. No decision advances
+the stage. Drag-and-drop and the history browser are not in this slice.
 
 
 ## Native character production, stages 1–16

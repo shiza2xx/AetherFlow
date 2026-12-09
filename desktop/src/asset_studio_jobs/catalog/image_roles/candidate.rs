@@ -1,4 +1,4 @@
-//! Manual color outputs are pending files, not reviews or generation receipts.
+//! Manual color outputs and explicit human decisions, not generation receipts.
 use super::{
     request::{self, Preview, Target},
     *,
@@ -28,12 +28,41 @@ struct Record {
     height: u32,
     bytes: u64,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
+}
+
+fn inactive(active: &bool) -> bool {
+    !active
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanReview {
+    reviewed_at_unix_ms: u64,
+    reviewed_by: Reviewer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reviewer {
+    Human,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    id: Uuid,
+    sha256: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Pending,
+    Accepted,
+    Rejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +108,13 @@ pub(crate) struct Card {
     pub stale: usize,
     pub latest: Option<Present>,
     pub issue: Option<String>,
+    pub accepted: Option<Present>,
+    pub accepted_issue: Option<String>,
+    pub rejected: usize,
 }
 
 pub(crate) struct Present {
+    pub key: Key,
     pub name: String,
     pub dimensions: (u32, u32),
     pub pixels: image::RgbaImage,
@@ -91,6 +124,12 @@ pub(crate) struct Import {
     pub draft: Draft,
     pub card: Card,
     pub added: bool,
+}
+
+impl Key {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
 }
 
 fn within_dimensions(width: u32, height: u32) -> bool {
@@ -128,6 +167,36 @@ impl Record {
             && self.bytes > 0
             && self.bytes <= MAX_BYTES
             && within_dimensions(self.width, self.height)
+            && match self.status {
+                Status::Pending => self.review.is_none() && !self.active,
+                Status::Accepted => self
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.reviewed_at_unix_ms > 0),
+                Status::Rejected => {
+                    !self.active
+                        && self
+                            .review
+                            .as_ref()
+                            .is_some_and(|r| r.reviewed_at_unix_ms > 0)
+                }
+            }
+    }
+
+    fn key(&self) -> Key {
+        Key {
+            id: self.id,
+            sha256: self.sha256.clone(),
+        }
+    }
+
+    fn present(&self, pixels: image::RgbaImage) -> Present {
+        Present {
+            key: self.key(),
+            name: self.name.clone(),
+            dimensions: (self.width, self.height),
+            pixels,
+        }
     }
 
     fn checked_file(&self, root: &Path, job: &str) -> R<fs::File> {
@@ -163,8 +232,10 @@ impl Records {
     pub(crate) fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         let mut images = HashSet::new();
+        let mut active = HashSet::new();
         self.0.iter().all(|r| {
             r.valid()
+                && (!r.active || active.insert(&r.target))
                 && ids.insert(r.id)
                 && images.insert((&r.target, &r.context_sha256, &r.sha256))
         })
@@ -187,32 +258,41 @@ impl Records {
     }
 
     fn card(&self, root: &Path, job: &str, preview: &Preview) -> Card {
-        let mut count = 0;
-        let mut stale = 0;
-        let mut latest = None;
-        for r in self.0.iter().filter(|r| r.target == preview.target) {
-            if r.context_sha256 == preview.color_context_sha256 {
-                count += 1;
-                latest = Some(r);
-            } else {
-                stale += 1;
-            }
-        }
         let mut card = Card {
-            count,
-            stale,
+            count: 0,
+            stale: 0,
             latest: None,
             issue: None,
+            accepted: None,
+            accepted_issue: None,
+            rejected: 0,
         };
-        if let Some(r) = latest {
-            match r.read_preview(root, job) {
-                Ok(pixels) => {
-                    card.latest = Some(Present {
-                        name: r.name.clone(),
-                        dimensions: (r.width, r.height),
-                        pixels,
-                    })
+        let mut pending = None;
+        for r in self.0.iter().filter(|r| r.target == preview.target) {
+            if r.context_sha256 != preview.color_context_sha256 {
+                card.stale += 1;
+                if r.active {
+                    card.accepted_issue =
+                        Some("The previously accepted image uses earlier inputs.".into());
                 }
+            } else {
+                match r.status {
+                    Status::Pending => {
+                        card.count += 1;
+                        pending = Some(r);
+                    }
+                    Status::Accepted if r.active => match r.read_preview(root, job) {
+                        Ok(pixels) => card.accepted = Some(r.present(pixels)),
+                        Err(error) => card.accepted_issue = Some(error),
+                    },
+                    Status::Rejected => card.rejected += 1,
+                    _ => (),
+                }
+            }
+        }
+        if let Some(r) = pending {
+            match r.read_preview(root, job) {
+                Ok(pixels) => card.latest = Some(r.present(pixels)),
                 Err(error) => card.issue = Some(error),
             }
         }
@@ -311,6 +391,8 @@ fn snapshot(
         height,
         bytes: opened.len(),
         status: Status::Pending,
+        review: None,
+        active: false,
     };
     if !record.valid() {
         return Err("Invalid candidate details.".into());
@@ -345,7 +427,7 @@ pub(crate) fn import(
     if current != *shown {
         return Err("The selected color card changed. Reopen it before importing.".into());
     }
-    let (record, original, pixels) = snapshot(
+    let (record, original, _) = snapshot(
         path,
         shown.target.clone(),
         shown.color_context_sha256.clone(),
@@ -416,30 +498,8 @@ pub(crate) fn import(
         if actual != record.sha256 {
             return Err("Stored candidate failed its SHA-256 check.".into());
         }
-        let count = draft
-            .color_candidates
-            .0
-            .iter()
-            .filter(|r| r.target == record.target && r.context_sha256 == record.context_sha256)
-            .count()
-            + 1;
-        let stale = draft
-            .color_candidates
-            .0
-            .iter()
-            .filter(|r| r.target == record.target && r.context_sha256 != record.context_sha256)
-            .count();
-        let card = Card {
-            count,
-            stale,
-            latest: Some(Present {
-                name: record.name.clone(),
-                dimensions: (record.width, record.height),
-                pixels,
-            }),
-            issue: None,
-        };
         draft.color_candidates.0.push(record);
+        let card = draft.color_candidates.card(root, &draft.id, shown);
         Ok((draft.clone(), card))
     };
     let result = stage_record().and_then(|(saved, card)| {
@@ -455,6 +515,66 @@ pub(crate) fn import(
         projects::sync_dir(&root.join(parent));
     }
     result
+}
+
+/// The renderer passes the actual previewed pending record, not a row number.
+pub(crate) fn review_pending(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    key: &Key,
+    decision: Decision,
+) -> R<(Draft, Card)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let reopen = "The pending image or its inputs changed. Reopen this view before reviewing.";
+    if request::render(root, project, draft, shown.target.clone())? != *shown {
+        return Err(reopen.into());
+    }
+    let records = &mut draft.color_candidates.0;
+    let index = records
+        .iter()
+        .rposition(|r| {
+            r.target == shown.target
+                && r.context_sha256 == shown.color_context_sha256
+                && r.status == Status::Pending
+        })
+        .ok_or(reopen)?;
+    if records[index].key() != *key {
+        return Err(reopen.into());
+    }
+    records[index].read_preview(root, &draft.id)?;
+    if request::render(root, project, draft, shown.target.clone())? != *shown {
+        return Err(reopen.into());
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Cannot timestamp this review.")?
+        .as_millis();
+    let reviewed_at_unix_ms = u64::try_from(at).map_err(|_| "Cannot timestamp this review.")?;
+    let records = &mut draft.color_candidates.0;
+    match decision {
+        Decision::Accept => {
+            for r in records.iter_mut().filter(|r| r.target == shown.target) {
+                r.active = false;
+            }
+            records[index].active = true;
+            records[index].status = Status::Accepted;
+        }
+        Decision::Reject => records[index].status = Status::Rejected,
+    }
+    records[index].review = Some(HumanReview {
+        reviewed_at_unix_ms,
+        reviewed_by: Reviewer::Human,
+    });
+    let card = draft.color_candidates.card(root, &draft.id, shown);
+    if matches!(decision, Decision::Accept) && card.accepted.as_ref().map(|p| &p.key) != Some(key) {
+        return Err("The accepted image became unavailable before saving the review.".into());
+    }
+    let saved = draft.clone();
+    scope.save(root, project)?;
+    Ok((saved, card))
 }
 
 #[cfg(test)]
@@ -595,6 +715,118 @@ mod tests {
             fs::read(restored.root.join(prior.path(&one.id))).unwrap(),
             fs::read(&first).unwrap()
         );
+        let rr = &restored.root;
+        let rp = &restored.info.id;
+        let last = restored_card.latest.unwrap().key;
+        let records = &restored_draft.color_candidates.0;
+        let old_key = records[0].key();
+        let mismatched = Key {
+            sha256: old_key.sha256.clone(),
+            ..last.clone()
+        };
+        let persisted = fs::read(rr.join(INDEX)).unwrap();
+        for wrong in [&old_key, &mismatched] {
+            assert!(
+                review_pending(
+                    rr,
+                    rp,
+                    &restored_draft,
+                    &restored_preview,
+                    wrong,
+                    Decision::Accept
+                )
+                .is_err()
+            );
+        }
+        let last_path = rr.join(records[2].path(&restored_draft.id));
+        let original_last = fs::read(&last_path).unwrap();
+        fs::write(&last_path, vec![0; original_last.len()]).unwrap();
+        assert!(
+            review_pending(
+                rr,
+                rp,
+                &restored_draft,
+                &restored_preview,
+                &last,
+                Decision::Accept
+            )
+            .is_err()
+        );
+        assert_eq!(persisted, fs::read(rr.join(INDEX)).unwrap());
+        fs::write(&last_path, &original_last).unwrap();
+        let (yes, state) = review_pending(
+            rr,
+            rp,
+            &restored_draft,
+            &restored_preview,
+            &last,
+            Decision::Accept,
+        )
+        .unwrap();
+        assert_eq!(state.accepted.unwrap().key, last);
+        assert_eq!(state.count, 2);
+        let reject = state.latest.unwrap().key;
+        assert!(
+            review_pending(
+                rr,
+                rp,
+                &restored_draft,
+                &restored_preview,
+                &reject,
+                Decision::Reject
+            )
+            .is_err()
+        );
+        let (no, state) =
+            review_pending(rr, rp, &yes, &restored_preview, &reject, Decision::Reject).unwrap();
+        assert_eq!(state.accepted.unwrap().key, last);
+        assert_eq!(state.rejected, 1);
+        assert_eq!(state.latest.unwrap().key, old_key);
+        assert!(!import(rr, rp, &no, &restored_preview, &next).unwrap().added);
+        let (swap, state) =
+            review_pending(rr, rp, &no, &restored_preview, &old_key, Decision::Accept).unwrap();
+        assert_eq!(state.accepted.unwrap().key, old_key);
+        assert_eq!(state.count, 0);
+        let records = &swap.color_candidates.0;
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| (r.status, r.active))
+                .collect::<Vec<_>>(),
+            [
+                (Status::Accepted, true),
+                (Status::Rejected, false),
+                (Status::Accepted, false)
+            ]
+        );
+        assert!(records.iter().all(|r| r.review.as_ref().is_some_and(
+            |receipt| receipt.reviewed_by == Reviewer::Human && receipt.reviewed_at_unix_ms > 0
+        )));
+        assert_eq!(fs::read(last_path).unwrap(), original_last);
+        assert!(swap.color_candidates.valid());
+        let mut bad = swap.color_candidates.clone();
+        bad.0[2].active = true;
+        assert!(!bad.valid());
+        assert_eq!(swap.stage, Stage::Images);
+        assert!(accepted_current(&swap));
+        assert_eq!(read(rr, rp), swap);
+        let roundtrip = library
+            .restore(&library.backup(&restored, None).unwrap())
+            .unwrap();
+        let confirmed = read(&roundtrip.root, &roundtrip.info.id);
+        let (_, state) = open(
+            &roundtrip.root,
+            &roundtrip.info.id,
+            &confirmed,
+            target.clone(),
+        )
+        .unwrap();
+        assert_eq!(state.accepted.unwrap().key, old_key);
+        assert_eq!(confirmed.color_candidates, swap.color_candidates);
+        let accepted_bytes = rr.join(records[0].path(&swap.id));
+        fs::write(&accepted_bytes, b"wrong bytes").unwrap();
+        let (_, state) = open(rr, rp, &swap, target.clone()).unwrap();
+        assert!(state.accepted.is_none() && state.accepted_issue.is_some());
         assert!(open_drafts(root, pid).unwrap().contains(&sibling));
 
         let changed = {
