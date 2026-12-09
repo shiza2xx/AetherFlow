@@ -1,4 +1,5 @@
 //! Saved Asset Studio job drafts, separate from manual Prop jobs and finished Assets.
+pub(crate) mod reference_plan;
 use crate::projects;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,6 +67,8 @@ pub(crate) struct Draft {
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<SourceCrop>,
+    #[serde(default, skip_serializing_if = "reference_plan::State::is_empty")]
+    pub reference_plan: reference_plan::State,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,24 +178,23 @@ impl Source {
         ]
     }
 
+    fn read_verified_member(root: &Path, (path, hash, limit): (PathBuf, &str, u64)) -> R<Vec<u8>> {
+        let file = projects::open_regular_member(root, &path)?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        if len == 0 || len > limit {
+            return Err("Saved Asset Studio source exceeds its size limit.".into());
+        }
+        let mut bytes = Vec::new();
+        let (_, actual) = projects::stream(file, &mut bytes, len)?;
+        if actual != hash {
+            return Err("Saved Asset Studio source or thumbnail failed its SHA-256 check.".into());
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn inspect_crop_input(&self, root: &Path, id: &str) -> R<((u32, u32), Vec<u8>)> {
-        let read = |(path, hash, limit): (PathBuf, &str, u64)| -> R<Vec<u8>> {
-            let file = projects::open_regular_member(root, &path)?;
-            let len = file.metadata().map_err(|e| e.to_string())?.len();
-            if len == 0 || len > limit {
-                return Err("Saved Asset Studio source exceeds its size limit.".into());
-            }
-            let mut bytes = Vec::new();
-            let (_, actual) = projects::stream(file, &mut bytes, len)?;
-            if actual != hash {
-                return Err(
-                    "Saved Asset Studio source or thumbnail failed its SHA-256 check.".into(),
-                );
-            }
-            Ok(bytes)
-        };
         let [original, preview] = self.members(id);
-        let bytes = read(original)?;
+        let bytes = Self::read_verified_member(root, original)?;
         let size = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| "Cannot read original image format.")?
@@ -201,7 +203,7 @@ impl Source {
         if size.0 == 0 || size.1 == 0 || size.0 > 8192 || size.1 > 8192 {
             return Err("Original image dimensions are outside the supported range.".into());
         }
-        Ok((size, read(preview)?))
+        Ok((size, Self::read_verified_member(root, preview)?))
     }
 
     pub(crate) fn verify(&self, root: &Path, id: &str) -> R<()> {
@@ -273,6 +275,7 @@ impl Draft {
             && valid_brief_lines(&self.inclusions)
             && valid_brief_lines(&self.exclusions)
             && valid_dimensions(&self.dimensions)
+            && self.reference_plan.valid()
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
                 self.source.as_ref().is_some_and(|source| {
@@ -286,6 +289,7 @@ impl Draft {
             "contract":CONTRACT,"projectId":project,
             "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
+                   "referencePlan":self.reference_plan.summary(self),
                    "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
                    "stage":"source","sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
                    "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),"catalogStatus":"idle"},
@@ -352,6 +356,7 @@ fn check_project(root: &Path, project: &str) -> R<()> {
 pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let mut files = Vec::new();
     for draft in Book::load(root)?.drafts {
+        files.extend(reference_plan::backup_files(root, &draft)?);
         if let Some(source) = draft.source {
             if let Some(crop) = &draft.crop {
                 let (size, _) = source.inspect_crop_input(root, &draft.id)?;
@@ -742,6 +747,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         image_generation_mode: req.image_generation_mode,
         source: None,
         crop: None,
+        reference_plan: Default::default(),
     };
     let id = draft.id.clone();
     let save = |source| {
@@ -768,6 +774,7 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
     if let Some(source) = &draft.source {
         source.verify(root, &draft.id)?;
     }
+    reference_plan::verify_current(root, draft)?;
     check_project(root, project)?;
     Ok(draft.detail(project))
 }

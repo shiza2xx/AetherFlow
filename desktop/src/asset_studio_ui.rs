@@ -1,6 +1,7 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 mod brief;
 mod crop;
+mod reference_plan;
 use crate::{
     Page, Studio,
     asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode},
@@ -700,7 +701,8 @@ impl Studio {
                 .child(small(match draft.image_generation_mode {
                     ImageMode::Codex => "Image mode: Codex",
                     ImageMode::Manual => "Image mode: Manual",
-                }));
+                }))
+                .child(self.studio_reference_plan(draft, cx));
             if let Some(source) = &draft.source {
                 if let Some(view) = &self.asset_studio_ui.crop_view {
                     detail = detail

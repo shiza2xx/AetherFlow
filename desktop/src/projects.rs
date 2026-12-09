@@ -699,6 +699,23 @@ fn allowed_payload(path: &Path) -> bool {
                     "original.png" | "original.jpg" | "original.webp" | "preview.png"
                 )
         }
+        [
+            crate::asset_studio_jobs::reference_plan::INPUTS,
+            id,
+            digest,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && characters::valid_digest(digest)
+                && matches!(
+                    *file,
+                    "source-1.png"
+                        | "source-1.jpg"
+                        | "source-1.webp"
+                        | "source-2-crop.png"
+                        | "request.md"
+                )
+        }
         ["objects" | crate::asset_sets::FILES, file] => object(file),
         [base @ ("characters" | "assets"), id, file] => {
             named(
@@ -844,6 +861,10 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     crate::plan::Board::load(root)?;
     safe_storage_dir(root, &root.join(crate::asset_studio_jobs::SOURCES))?;
+    safe_storage_dir(
+        root,
+        &root.join(crate::asset_studio_jobs::reference_plan::INPUTS),
+    )?;
     for (path, hash) in crate::asset_studio_jobs::backup_files(root)? {
         add(&mut out, root, &root.join(path), false, Some(&hash))?;
     }

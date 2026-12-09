@@ -69,6 +69,7 @@ def run(binary, temp):
         assert c["job"]["target"] == "Каменный вход\nСохранить две колонны"
         assert c["job"]["inclusions"] == c["job"]["exclusions"] == []
         assert c["job"]["dimensions"] == ""
+        assert c["job"]["referencePlan"] == dict(enabled=False, status="off", inputLineage=None)
         assert c["job"]["imageGenerationMode"] == "manual"
         assert c["job"]["mode"] == "composite"
         assert c["job"]["stage"] == "source" and c["job"]["catalogStatus"] == "idle"

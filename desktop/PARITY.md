@@ -352,8 +352,14 @@ opens the target, Include, Exclude and optional free-text Dimensions.
 Include and Exclude use one entry per line; empty lines are skipped.
 Only **Save brief** changes the stored brief, and it rejects a stale form
 instead of replacing a newer edit. A save does not alter the source, crop
-or other jobs; `asset_job_get` reads the saved fields. Explicit Continue,
-composition and generation are not ported in this slice.
+or other jobs; `asset_job_get` reads the saved fields. The optional
+**Reference plan** preference is off by default. **Prepare reference inputs**
+writes the unchanged source, exact original-pixel PNG crop (if selected)
+and an analysis prompt to a job-owned folder. Enabling alone creates no
+files. **Copy analysis prompt** verifies the saved package before copying
+the prompt and local file paths without sending them. A different source,
+crop or saved brief requires fresh inputs. Explicit Continue, Markdown
+import, composition and generation are not ported in this slice.
 
 ## Native character production, stages 1–16
 
