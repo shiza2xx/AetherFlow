@@ -1405,6 +1405,9 @@ impl Studio {
             self.production_ui.mesh_history = None;
             self.production_ui.clear_view_prompts();
         }
+        if self.page == Page::Assets && page != Page::Assets {
+            self.asset_studio_ui.cancel_crop_drag();
+        }
         if self.page == Page::Review && page != Page::Review {
             self.archive_ui = Default::default();
         }

@@ -58,6 +58,8 @@ pub(crate) struct Draft {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<SourceCrop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +105,31 @@ pub(crate) fn select_gallery_source(
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub(crate) fn fits(self, (w, h): (u32, u32)) -> bool {
+        self.width >= 2
+            && self.height >= 2
+            && self.x.checked_add(self.width).is_some_and(|x| x <= w)
+            && self.y.checked_add(self.height).is_some_and(|y| y <= h)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceCrop {
+    pub source_sha256: String,
+    pub rect: Rect,
+}
+
 impl Source {
     fn valid(&self) -> bool {
         valid_text(&self.image.name, 160, false)
@@ -121,6 +148,7 @@ impl Source {
         Path::new(SOURCES).join(id).join(&self.image.sha256)
     }
 
+    #[cfg(test)]
     pub(crate) fn preview(&self, root: &Path, id: &str) -> PathBuf {
         root.join(self.home(id)).join("preview.png")
     }
@@ -139,6 +167,35 @@ impl Source {
                 8 * 1024 * 1024,
             ),
         ]
+    }
+
+    pub(crate) fn inspect_crop_input(&self, root: &Path, id: &str) -> R<((u32, u32), Vec<u8>)> {
+        let read = |(path, hash, limit): (PathBuf, &str, u64)| -> R<Vec<u8>> {
+            let file = projects::open_regular_member(root, &path)?;
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            if len == 0 || len > limit {
+                return Err("Saved Asset Studio source exceeds its size limit.".into());
+            }
+            let mut bytes = Vec::new();
+            let (_, actual) = projects::stream(file, &mut bytes, len)?;
+            if actual != hash {
+                return Err(
+                    "Saved Asset Studio source or thumbnail failed its SHA-256 check.".into(),
+                );
+            }
+            Ok(bytes)
+        };
+        let [original, preview] = self.members(id);
+        let bytes = read(original)?;
+        let size = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| "Cannot read original image format.")?
+            .into_dimensions()
+            .map_err(|_| "Cannot read original image dimensions.")?;
+        if size.0 == 0 || size.1 == 0 || size.0 > 8192 || size.1 > 8192 {
+            return Err("Original image dimensions are outside the supported range.".into());
+        }
+        Ok((size, read(preview)?))
     }
 
     pub(crate) fn verify(&self, root: &Path, id: &str) -> R<()> {
@@ -194,6 +251,11 @@ impl Draft {
             && valid_text(&self.name, 240, false)
             && valid_text(&self.target, 4000, true)
             && self.source.as_ref().is_none_or(Source::valid)
+            && self.crop.as_ref().is_none_or(|crop| {
+                self.source.as_ref().is_some_and(|source| {
+                    crop.source_sha256 == source.image.sha256 && crop.rect.fits((8192, 8192))
+                })
+            })
     }
 
     fn detail(&self, project: &str) -> Value {
@@ -202,7 +264,7 @@ impl Draft {
             "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
                    "stage":"source","sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
-                   "source":self.source,"catalogStatus":"idle"},
+                   "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),"catalogStatus":"idle"},
             "workflow":{"id":self.workflow_id,"assetJobId":self.id,"stages":STAGES,
                         "items":[],"instances":[],"catalogProposal":null},
             "sourceReady":self.source.is_some(),"startsGeneration":false
@@ -256,7 +318,14 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let mut files = Vec::new();
     for draft in Book::load(root)?.drafts {
         if let Some(source) = draft.source {
-            source.verify(root, &draft.id)?;
+            if let Some(crop) = &draft.crop {
+                let (size, _) = source.inspect_crop_input(root, &draft.id)?;
+                if !crop.rect.fits(size) {
+                    return Err("Saved crop is outside its original image.".into());
+                }
+            } else {
+                source.verify(root, &draft.id)?;
+            }
             files.extend(
                 source
                     .members(&draft.id)
@@ -296,12 +365,58 @@ pub(crate) fn attach_local_source(
     }
     source.save(root, &expected.id, |source| {
         check_project(root, project)?;
+        if expected
+            .source
+            .as_ref()
+            .is_none_or(|old| old.image.sha256 != source.image.sha256)
+        {
+            book.drafts[index].crop = None;
+        }
         book.drafts[index].source = Some(source);
         let saved = book.drafts[index].clone();
         projects::write_json(root, INDEX, &book, false)
             .map_err(|_| "Cannot save the Asset Studio source.")?;
         Ok(saved)
     })
+}
+
+pub(crate) fn save_crop(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    rect: Option<Rect>,
+) -> R<Draft> {
+    check_project(root, project)?;
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let draft = book
+        .drafts
+        .iter_mut()
+        .find(|row| *row == expected)
+        .ok_or("The selected draft changed while editing the crop. Reopen it.")?;
+    let source = draft
+        .source
+        .as_ref()
+        .ok_or("Attach an image before selecting its crop.")?;
+    let (size, _) = source.inspect_crop_input(root, &draft.id)?;
+    if rect.is_some_and(|r| !r.fits(size)) {
+        return Err("The crop must cover at least 2 × 2 pixels within the original image.".into());
+    }
+    let next = rect.map(|rect| SourceCrop {
+        source_sha256: source.image.sha256.clone(),
+        rect,
+    });
+    if draft.crop == next {
+        return Ok(draft.clone());
+    }
+    draft.crop = next;
+    let saved = draft.clone();
+    check_project(root, project)?;
+    projects::write_json(root, INDEX, &book, false)
+        .map_err(|_| "Cannot save the Asset Studio crop.")?;
+    Ok(saved)
 }
 
 struct LocalSource {
@@ -527,6 +642,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         target: target.into(),
         image_generation_mode: req.image_generation_mode,
         source: None,
+        crop: None,
     };
     let id = draft.id.clone();
     let save = |source| {
@@ -599,6 +715,100 @@ pub(crate) fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_writes_are_exact_original_scoped_and_compare_prior_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Crop project").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let old = temp.path().join("Old.png");
+        let replacement = temp.path().join("New.png");
+        image::RgbImage::from_pixel(1200, 600, image::Rgb([123, 32, 90]))
+            .save(&old)
+            .unwrap();
+        image::RgbImage::from_pixel(1200, 600, image::Rgb([12, 118, 190]))
+            .save(&replacement)
+            .unwrap();
+        let make = |name| {
+            create_with_local_source(
+                root,
+                pid,
+                name,
+                "Crop test".into(),
+                Mode::Composite,
+                ImageMode::Manual,
+                &old,
+            )
+            .unwrap()
+        };
+        let initial = make("First".into());
+        let neighbor = make("Second".into());
+        let a = Rect {
+            x: 200,
+            y: 100,
+            width: 400,
+            height: 200,
+        };
+        let b = Rect {
+            x: 130,
+            y: 270,
+            width: 210,
+            height: 180,
+        };
+        let first = save_crop(root, pid, &initial, Some(a)).unwrap();
+        let newest = save_crop(root, pid, &first, Some(b)).unwrap();
+        for stale in [None, Some(a)] {
+            assert!(
+                save_crop(root, pid, &first, stale)
+                    .err()
+                    .unwrap()
+                    .contains("changed")
+            );
+        }
+        let invalid = Rect { x: u32::MAX, ..a };
+        assert!(save_crop(root, pid, &newest, Some(invalid)).is_err());
+        assert!(save_crop(root, pid, &newest, Some(Rect { x: 801, ..a })).is_err());
+        assert_eq!(
+            get(root, pid, &initial.id).unwrap()["job"]["sourceCrop"],
+            json!(b)
+        );
+        assert_eq!(
+            get(root, pid, &neighbor.id).unwrap()["job"]["sourceCrop"],
+            Value::Null
+        );
+        let source = newest.source.as_ref().unwrap();
+        let [original, preview] = source.members(&newest.id).map(|(p, _, _)| root.join(p));
+        let original_bytes = fs::read(&original).unwrap();
+        let preview_bytes = fs::read(&preview).unwrap();
+        fs::write(&preview, b"changed").unwrap();
+        assert!(save_crop(root, pid, &newest, None).is_err());
+        fs::write(&preview, &preview_bytes).unwrap();
+        fs::write(&original, b"changed").unwrap();
+        assert!(save_crop(root, pid, &newest, Some(a)).is_err());
+        fs::write(&original, &original_bytes).unwrap();
+        let snapshot = library.backup(&project, None).unwrap();
+        let restored = library.restore(&snapshot).unwrap();
+        let drawer = open_drafts(&restored.root, &restored.info.id).unwrap();
+        assert!(drawer.contains(&newest) && drawer.contains(&neighbor));
+        assert_eq!(
+            get(&restored.root, &restored.info.id, &initial.id).unwrap()["job"]["sourceCrop"],
+            json!(b)
+        );
+        assert_eq!(fs::read(&original).unwrap(), fs::read(&old).unwrap());
+        assert_eq!(fs::read(&preview).unwrap(), preview_bytes);
+        let same = attach_local_source(root, pid, &newest, &old).unwrap();
+        assert_eq!(same.crop, newest.crop);
+        let new = attach_local_source(root, pid, &same, &replacement).unwrap();
+        assert_ne!(new.source, same.source);
+        assert!(new.crop.is_none());
+        let selected = save_crop(root, pid, &new, Some(a)).unwrap();
+        let cleared = save_crop(root, pid, &selected, None).unwrap();
+        assert!(cleared.crop.is_none());
+        assert_eq!(cleared.source, new.source);
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+    }
 
     #[test]
     fn gallery_selection_rejects_swapped_thumbnail_and_survives_detachment() {

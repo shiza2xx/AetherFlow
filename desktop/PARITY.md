@@ -343,9 +343,12 @@ New Job with the selected frame, the concept name and its description.
 The new job keeps its own verified original and preview and records the
 exact concept and revision. Detaching a frame from Gallery does not affect
 existing jobs. A stale selection or mismatched cached thumbnail is refused.
-Crop editing and explicit
-Continue, composition and generation are not ported in this slice. The
-saved image generation mode is only a preference.
+Drag over the saved reference to set the Source crop in original
+image pixels. Escape or release outside the canvas cancels the gesture;
+**Clear selection** removes the saved rectangle. The crop is saved with the
+exact verified source and does not change any image bytes. Replacing the
+reference with a different image clears the crop. Explicit Continue,
+composition and generation are not ported in this slice.
 
 ## Native character production, stages 1–16
 

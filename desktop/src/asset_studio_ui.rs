@@ -1,4 +1,5 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
+mod crop;
 use crate::{
     Page, Studio,
     asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode},
@@ -39,6 +40,14 @@ pub(crate) struct Ui {
     picker: Option<std::sync::Arc<()>>,
     new_job: Option<NewJob>,
     pasted_for: Option<Draft>,
+    crop_view: Option<crop::View>,
+    crop_drag: Option<crop::Drag>,
+}
+
+impl Ui {
+    pub(crate) fn cancel_crop_drag(&mut self) {
+        self.crop_drag = None;
+    }
 }
 
 impl Studio {
@@ -149,6 +158,8 @@ impl Studio {
         self.entry = None;
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.pasted_for = None;
+        self.asset_studio_ui.crop_drag = None;
+        self.asset_studio_ui.crop_view = None;
         let Some(project) = &self.project else { return };
         let result =
             asset_studio_jobs::open_drafts(&project.root, &project.info.id).and_then(|rows| {
@@ -157,13 +168,12 @@ impl Studio {
                     .find(|r| r.id == id)
                     .cloned()
                     .ok_or("The saved Asset Studio draft is no longer available.")?;
-                if let Some(source) = &draft.source {
-                    source.verify(&project.root, id)?;
-                }
-                Ok((rows, draft))
+                let prepared = crop::Prepared::load(&project.root, &draft)?;
+                Ok((rows, draft, prepared))
             });
         self.asset_studio_ui.error = match result {
-            Ok((rows, draft)) => {
+            Ok((rows, draft, prepared)) => {
+                self.asset_studio_ui.crop_view = prepared.map(|v| crop::View::new(v, cx));
                 self.asset_studio_ui.rows = rows;
                 self.asset_studio_ui.selected = Some(draft);
                 None
@@ -268,7 +278,9 @@ impl Studio {
         self.status = Some("Checking and saving the reference image…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            asset_studio_jobs::attach_local_source(&root, &pid, &expected, &path)
+            let saved = asset_studio_jobs::attach_local_source(&root, &pid, &expected, &path)?;
+            let prepared = crop::Prepared::load(&root, &saved);
+            Ok::<_, String>((saved, prepared))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -284,7 +296,7 @@ impl Studio {
                 }
                 s.status = None;
                 match result {
-                    Ok(saved) => {
+                    Ok((saved, prepared)) => {
                         for row in &mut s.asset_studio_ui.rows {
                             if row.id == saved.id {
                                 *row = saved.clone();
@@ -295,6 +307,7 @@ impl Studio {
                             .as_ref()
                             .is_some_and(|d| d.id == saved.id)
                         {
+                            s.install_studio_source_view(prepared, cx);
                             s.asset_studio_ui.selected = Some(saved);
                         }
                     }
@@ -394,7 +407,7 @@ impl Studio {
         self.status = Some("Checking the source and creating the job…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            match (path, gallery) {
+            let job = match (path, gallery) {
                 (Some(path), _) => asset_studio_jobs::create_with_local_source(
                     &root, &pid, name, target, mode, image_mode, &path,
                 ),
@@ -402,7 +415,9 @@ impl Studio {
                     &root, &pid, name, target, mode, image_mode, &source,
                 ),
                 _ => Err("Choose a reference image.".into()),
-            }
+            }?;
+            let prepared = crop::Prepared::load(&root, &job);
+            Ok::<_, String>((job, prepared))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -416,7 +431,8 @@ impl Studio {
                 {
                     s.status = None;
                     match result {
-                        Ok(job) => {
+                        Ok((job, prepared)) => {
+                            s.install_studio_source_view(prepared, cx);
                             s.asset_studio_ui.new_job = None;
                             s.asset_studio_ui.rows.push(job.clone());
                             s.asset_studio_ui.selected = Some(job);
@@ -428,6 +444,21 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn install_studio_source_view(
+        &mut self,
+        prepared: Result<Option<crop::Prepared>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.asset_studio_ui.crop_drag = None;
+        self.asset_studio_ui.crop_view = match prepared {
+            Ok(view) => view.map(|v| crop::View::new(v, cx)),
+            Err(error) => {
+                self.asset_studio_ui.error = Some(error);
+                None
+            }
+        };
     }
 
     fn new_studio_job_form(&self, form: &NewJob, cx: &mut Context<Self>) -> Div {
@@ -649,15 +680,37 @@ impl Studio {
                     ImageMode::Codex => "Image mode: Codex",
                     ImageMode::Manual => "Image mode: Manual",
                 }));
-            if let (Some(project), Some(source)) = (&self.project, &draft.source) {
+            if let Some(source) = &draft.source {
+                if let Some(view) = &self.asset_studio_ui.crop_view {
+                    detail = detail
+                        .child(small(
+                            "Drag on the image to select an area. Esc cancels an active drag.",
+                        ))
+                        .child(self.crop_canvas(view, draft, cx));
+                    if let Some(crop) = &draft.crop {
+                        let expected = draft.clone();
+                        detail = detail.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(small(format!(
+                                    "Selected pixels: x {} · y {} · {} × {}",
+                                    crop.rect.x, crop.rect.y, crop.rect.width, crop.rect.height
+                                )))
+                                .child(button(
+                                    "studio-clear-crop",
+                                    "Clear selection",
+                                    false,
+                                    cx,
+                                    move |s, cx| {
+                                        s.write_studio_crop(expected.clone(), None, cx);
+                                    },
+                                )),
+                        );
+                    }
+                }
                 detail = detail
-                    .child(
-                        img(source.preview(&project.root, &draft.id))
-                            .w(px(420.))
-                            .h(px(230.))
-                            .max_w_full()
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
                     .child(small(format!("Saved reference: {}", source.image.name)))
                     .children(
                         source
