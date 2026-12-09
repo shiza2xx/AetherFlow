@@ -12,6 +12,7 @@ impl Studio {
     ) {
         let shown = self.asset_studio_ui.image_request_preview.clone();
         if self.import_busy
+            || self.asset_studio_ui.picker.is_some()
             || self.chat.busy()
             || self.page != Page::Assets
             || !self.asset_studio_ui.open
@@ -29,9 +30,16 @@ impl Studio {
         self.import_busy = true;
         self.status = Some("Checking the saved color-view request inputs…".into());
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { request::prepare(&root, &pid, &expected, target) });
+        let task = cx.background_executor().spawn(async move {
+            if copy {
+                request::prepare(&root, &pid, &expected, target).map(|p| (p, None))
+            } else {
+                asset_studio_jobs::catalog::image_roles::candidate::open(
+                    &root, &pid, &expected, target,
+                )
+                .map(|(p, card)| (p, Some(image_candidate::Card::from(card))))
+            }
+        });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
@@ -46,10 +54,11 @@ impl Studio {
                     && s.asset_studio_ui.image_request_preview == shown
                 {
                     match (result, shown) {
-                        (Ok(preview), None) => {
-                            s.asset_studio_ui.image_request_preview = Some(preview)
+                        (Ok((preview, card)), None) => {
+                            s.asset_studio_ui.image_request_preview = Some(preview);
+                            s.asset_studio_ui.image_candidate_card = card;
                         }
-                        (Ok(checked), Some(preview)) if checked == preview => {
+                        (Ok((checked, _)), Some(preview)) if checked == preview => {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(preview.text));
                             s.status = Some("Preparation request copied. Nothing sent.".into());
                         }
@@ -101,8 +110,9 @@ impl Studio {
                         false,
                         cx,
                         |s, cx| {
-                            if !s.import_busy {
+                            if !s.import_busy && s.asset_studio_ui.picker.is_none() {
                                 s.asset_studio_ui.image_request_preview = None;
+                                s.asset_studio_ui.image_candidate_card = None;
                                 s.status = None;
                                 cx.notify();
                             }
@@ -136,6 +146,7 @@ impl Studio {
                         "No saved image prompt"
                     })),
             )
+            .child(self.studio_color_candidate(cx))
             .child(div().min_w_0().child(preview.text.clone()))
     }
 }

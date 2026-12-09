@@ -1,6 +1,7 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 mod brief;
 mod crop;
+mod image_candidate;
 mod image_prompt;
 mod image_request;
 mod reference_plan;
@@ -52,6 +53,7 @@ pub(crate) struct Ui {
     composition_preview: Option<String>,
     image_request_preview: Option<image_request::Preview>,
     image_prompt_editor: Option<image_prompt::Form>,
+    image_candidate_card: Option<image_candidate::Card>,
 }
 
 impl Ui {
@@ -61,6 +63,7 @@ impl Ui {
         self.reference_preview = None;
         self.composition_preview = None;
         self.image_request_preview = None;
+        self.image_candidate_card = None;
         self.image_prompt_editor = None;
     }
 }
@@ -176,6 +179,7 @@ impl Studio {
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
         self.asset_studio_ui.image_request_preview = None;
+        self.asset_studio_ui.image_candidate_card = None;
         self.asset_studio_ui.image_prompt_editor = None;
         self.asset_studio_ui.pasted_for = None;
         self.asset_studio_ui.crop_drag = None;
@@ -849,6 +853,7 @@ impl Studio {
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;
                             s.asset_studio_ui.image_request_preview = None;
+                            s.asset_studio_ui.image_candidate_card = None;
                             s.asset_studio_ui.image_prompt_editor = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;

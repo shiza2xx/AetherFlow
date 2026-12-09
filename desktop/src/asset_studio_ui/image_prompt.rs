@@ -37,7 +37,11 @@ impl Studio {
     }
 
     pub(super) fn open_studio_image_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+        if self.import_busy
+            || self.asset_studio_ui.picker.is_some()
+            || self.chat.busy()
+            || self.page != Page::Assets
+        {
             return;
         }
         let Some(preview) = &self.asset_studio_ui.image_request_preview else {

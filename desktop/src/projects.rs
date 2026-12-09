@@ -691,6 +691,28 @@ fn allowed_payload(path: &Path) -> bool {
         ["gallery-media", file] => [".png", ".jpg", ".jpeg", ".webp", ".gif", ".preview.png"]
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
+        [
+            crate::asset_studio_jobs::catalog::image_roles::candidate::STORE,
+            id,
+            item,
+            role,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(item).is_ok_and(|v| !v.is_nil() && v.to_string() == *item)
+                && matches!(
+                    *role,
+                    "image-front"
+                        | "image-side"
+                        | "foliage-front"
+                        | "foliage-back"
+                        | "foliage-side"
+                        | "foliage-top"
+                )
+                && [".png", ".jpg", ".webp"]
+                    .iter()
+                    .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
+        }
         [crate::asset_studio_jobs::SOURCES, id, digest, file] => {
             crate::asset_studio_jobs::valid_id(id)
                 && characters::valid_digest(digest)
@@ -873,6 +895,10 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     crate::plan::Board::load(root)?;
     safe_storage_dir(root, &root.join(crate::asset_studio_jobs::SOURCES))?;
+    safe_storage_dir(
+        root,
+        &root.join(crate::asset_studio_jobs::catalog::image_roles::candidate::STORE),
+    )?;
     safe_storage_dir(
         root,
         &root.join(crate::asset_studio_jobs::reference_plan::INPUTS),

@@ -1,0 +1,638 @@
+//! Manual color outputs are pending files, not reviews or generation receipts.
+use super::{
+    request::{self, Preview, Target},
+    *,
+};
+use image::ImageDecoder;
+use std::{collections::BTreeMap, io::Cursor};
+
+pub(crate) const STORE: &str = "asset-studio-color-candidates";
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_AXIS: u32 = 8192;
+const MAX_AREA: u64 = 16_000_000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Records(Vec<Record>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    id: Uuid,
+    target: Target,
+    sha256: String,
+    context_sha256: String,
+    name: String,
+    format: Format,
+    width: u32,
+    height: u32,
+    bytes: u64,
+    status: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl Format {
+    fn from_path(path: &Path) -> R<Self> {
+        match path
+            .extension()
+            .and_then(|v| v.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("png") => Ok(Self::Png),
+            Some("jpg" | "jpeg") => Ok(Self::Jpeg),
+            Some("webp") => Ok(Self::Webp),
+            _ => Err("Choose exactly one PNG, JPEG or WebP image.".into()),
+        }
+    }
+    fn image(self) -> image::ImageFormat {
+        match self {
+            Self::Png => image::ImageFormat::Png,
+            Self::Jpeg => image::ImageFormat::Jpeg,
+            Self::Webp => image::ImageFormat::WebP,
+        }
+    }
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+        }
+    }
+}
+
+pub(crate) struct Card {
+    pub count: usize,
+    pub stale: usize,
+    pub latest: Option<Present>,
+    pub issue: Option<String>,
+}
+
+pub(crate) struct Present {
+    pub name: String,
+    pub dimensions: (u32, u32),
+    pub pixels: image::RgbaImage,
+}
+
+pub(crate) struct Import {
+    pub draft: Draft,
+    pub card: Card,
+    pub added: bool,
+}
+
+fn within_dimensions(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_AXIS
+        && height <= MAX_AXIS
+        && u64::from(width) * u64::from(height) <= MAX_AREA
+}
+
+impl Record {
+    fn path(&self, job: &str) -> PathBuf {
+        Path::new(STORE)
+            .join(job)
+            .join(self.target.item_id.to_string())
+            .join(self.target.role.replace(':', "-"))
+            .join(format!("{}.{}", self.sha256, self.format.suffix()))
+    }
+
+    fn valid(&self) -> bool {
+        !self.id.is_nil()
+            && !self.target.item_id.is_nil()
+            && matches!(
+                self.target.role.as_str(),
+                "image:front"
+                    | "image:side"
+                    | "foliage:front"
+                    | "foliage:back"
+                    | "foliage:side"
+                    | "foliage:top"
+            )
+            && crate::characters::valid_digest(&self.sha256)
+            && crate::characters::valid_digest(&self.context_sha256)
+            && valid_text(&self.name, 160, false)
+            && self.bytes > 0
+            && self.bytes <= MAX_BYTES
+            && within_dimensions(self.width, self.height)
+    }
+
+    fn checked_file(&self, root: &Path, job: &str) -> R<fs::File> {
+        let file = projects::open_regular_member(root, &self.path(job))?;
+        let size = file
+            .metadata()
+            .map_err(|_| "Cannot inspect the candidate file.")?
+            .len();
+        if size != self.bytes {
+            return Err("Saved candidate size does not match the imported file.".into());
+        }
+        Ok(file)
+    }
+
+    fn read_preview(&self, root: &Path, job: &str) -> R<image::RgbaImage> {
+        let mut bytes = Vec::new();
+        let (_, actual) = projects::stream(self.checked_file(root, job)?, &mut bytes, self.bytes)?;
+        if actual != self.sha256 {
+            return Err("Saved candidate failed its SHA-256 check.".into());
+        }
+        let (dimensions, pixels) = decode(&bytes, self.format)?;
+        if dimensions != (self.width, self.height) {
+            return Err("Saved candidate dimensions do not match the imported file.".into());
+        }
+        Ok(pixels)
+    }
+}
+
+impl Records {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(crate) fn valid(&self) -> bool {
+        let mut ids = HashSet::new();
+        let mut images = HashSet::new();
+        self.0.iter().all(|r| {
+            r.valid()
+                && ids.insert(r.id)
+                && images.insert((&r.target, &r.context_sha256, &r.sha256))
+        })
+    }
+
+    pub(crate) fn backup_files(&self, root: &Path, job: &str) -> R<Vec<(PathBuf, String)>> {
+        let mut files = BTreeMap::new();
+        for r in &self.0 {
+            let path = r.path(job);
+            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(path) {
+                let (_, actual) =
+                    projects::stream(r.checked_file(root, job)?, std::io::sink(), r.bytes)?;
+                if actual != r.sha256 {
+                    return Err("Saved candidate failed its SHA-256 check.".into());
+                }
+                slot.insert(r.sha256.clone());
+            }
+        }
+        Ok(files.into_iter().collect())
+    }
+
+    fn card(&self, root: &Path, job: &str, preview: &Preview) -> Card {
+        let mut count = 0;
+        let mut stale = 0;
+        let mut latest = None;
+        for r in self.0.iter().filter(|r| r.target == preview.target) {
+            if r.context_sha256 == preview.color_context_sha256 {
+                count += 1;
+                latest = Some(r);
+            } else {
+                stale += 1;
+            }
+        }
+        let mut card = Card {
+            count,
+            stale,
+            latest: None,
+            issue: None,
+        };
+        if let Some(r) = latest {
+            match r.read_preview(root, job) {
+                Ok(pixels) => {
+                    card.latest = Some(Present {
+                        name: r.name.clone(),
+                        dimensions: (r.width, r.height),
+                        pixels,
+                    })
+                }
+                Err(error) => card.issue = Some(error),
+            }
+        }
+        card
+    }
+}
+
+fn decode(bytes: &[u8], format: Format) -> R<((u32, u32), image::RgbaImage)> {
+    if image::guess_format(bytes).ok() != Some(format.image()) {
+        return Err("Image contents do not match the selected file extension.".into());
+    }
+    let complete = match format {
+        Format::Png => bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82"),
+        Format::Jpeg => bytes.ends_with(&[0xff, 0xd9]),
+        Format::Webp => bytes.get(4..8).is_some_and(|size| {
+            u64::from(u32::from_le_bytes(
+                size.try_into().expect("four length bytes"),
+            )) + 8
+                == bytes.len() as u64
+        }),
+    };
+    if !complete {
+        return Err("The candidate image is incomplete or has unexpected trailing data.".into());
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format.image());
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_AXIS);
+    limits.max_image_height = Some(MAX_AXIS);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader
+        .into_decoder()
+        .map_err(|_| "Cannot read this candidate image.")?;
+    let (width, height) = decoder.dimensions();
+    if !within_dimensions(width, height) {
+        return Err(
+            "The candidate image exceeds 8192 pixels per side or 16 million pixels.".into(),
+        );
+    }
+    let decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|_| "Cannot decode this candidate image.")?;
+    Ok(((width, height), decoded.thumbnail(768, 768).to_rgba8()))
+}
+
+fn metadata(path: &Path) -> R<fs::Metadata> {
+    let m = fs::symlink_metadata(path).map_err(|_| "Cannot inspect the selected image.")?;
+    if !m.is_file() || m.file_type().is_symlink() || m.len() == 0 || m.len() > MAX_BYTES {
+        return Err("Choose a regular nonempty image up to 128 MiB.".into());
+    }
+    Ok(m)
+}
+
+fn snapshot(
+    path: &Path,
+    target: Target,
+    context_sha256: String,
+) -> R<(Record, Vec<u8>, image::RgbaImage)> {
+    if !path.is_absolute() {
+        return Err("Choose an absolute local file.".into());
+    }
+    #[cfg(windows)]
+    if path.to_string_lossy().starts_with(r"\\") {
+        return Err("Choose a file on a local drive.".into());
+    }
+    let format = Format::from_path(path)?;
+    let name: String = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let before = metadata(path)?;
+    let file = fs::File::open(path).map_err(|_| "Cannot open the selected image.")?;
+    let opened = file
+        .metadata()
+        .map_err(|_| "Cannot inspect the opened image.")?;
+    if !crate::viewer_inspect::same_object(&before, &opened) {
+        return Err("The selected candidate changed before import.".into());
+    }
+    let mut original = Vec::new();
+    let (_, sha256) = projects::stream(file, &mut original, opened.len())?;
+    let ((width, height), pixels) = decode(&original, format)?;
+    if !crate::viewer_inspect::same_object(&before, &metadata(path)?) {
+        return Err("The selected candidate changed during import.".into());
+    }
+    let record = Record {
+        id: Uuid::new_v4(),
+        target,
+        sha256,
+        context_sha256,
+        name: name.trim().to_owned(),
+        format,
+        width,
+        height,
+        bytes: opened.len(),
+        status: Status::Pending,
+    };
+    if !record.valid() {
+        return Err("Invalid candidate details.".into());
+    }
+    Ok((record, original, pixels))
+}
+
+pub(crate) fn open(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    target: Target,
+) -> R<(Preview, Card)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let preview = request::render(root, project, draft, target)?;
+    let state = draft.color_candidates.card(root, &draft.id, &preview);
+    check_project(root, project)?;
+    Ok((preview, state))
+}
+
+pub(crate) fn import(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    path: &Path,
+) -> R<Import> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let current = request::render(root, project, draft, shown.target.clone())?;
+    if current != *shown {
+        return Err("The selected color card changed. Reopen it before importing.".into());
+    }
+    let (record, original, pixels) = snapshot(
+        path,
+        shown.target.clone(),
+        shown.color_context_sha256.clone(),
+    )?;
+    if request::render(root, project, draft, shown.target.clone())? != *shown {
+        return Err("The color inputs changed while reading the image. Nothing imported.".into());
+    }
+    let duplicate = draft.color_candidates.0.iter().find(|r| {
+        r.target == record.target
+            && r.context_sha256 == record.context_sha256
+            && r.sha256 == record.sha256
+    });
+    if let Some(prior) = duplicate {
+        let (_, actual) = projects::stream(
+            prior.checked_file(root, &draft.id)?,
+            std::io::sink(),
+            prior.bytes,
+        )?;
+        if actual != prior.sha256 {
+            return Err("Saved candidate failed its SHA-256 check.".into());
+        }
+        let card = draft.color_candidates.card(root, &draft.id, shown);
+        check_project(root, project)?;
+        return Ok(Import {
+            draft: draft.clone(),
+            card,
+            added: false,
+        });
+    }
+
+    let path = record.path(&draft.id);
+    let mut dir = PathBuf::new();
+    let parent = path.parent().ok_or("Missing candidate directory.")?;
+    for part in parent.components() {
+        dir.push(part);
+        match projects::checked(root, &dir)? {
+            Some(meta) if meta.is_dir() => (),
+            None => {
+                fs::create_dir(root.join(&dir))
+                    .map_err(|_| "Cannot create candidate directory.")?;
+                projects::sync_dir(&root.join(dir.parent().unwrap_or(Path::new(""))));
+            }
+            _ => return Err("Unsafe candidate directory.".into()),
+        }
+    }
+    let created = if projects::checked(root, &path)?.is_none() {
+        let mut temporary = tempfile::NamedTempFile::new_in(root.join(parent))
+            .map_err(|_| "Cannot stage candidate bytes.")?;
+        temporary
+            .write_all(&original)
+            .and_then(|_| temporary.as_file().sync_all())
+            .map_err(|_| "Cannot save candidate bytes.")?;
+        temporary
+            .persist_noclobber(root.join(&path))
+            .map_err(|_| "Cannot publish candidate bytes.")?;
+        projects::sync_dir(&root.join(parent));
+        true
+    } else {
+        false
+    };
+
+    let stage_record = || -> R<(Draft, Card)> {
+        let (_, actual) = projects::stream(
+            record.checked_file(root, &draft.id)?,
+            std::io::sink(),
+            record.bytes,
+        )?;
+        if actual != record.sha256 {
+            return Err("Stored candidate failed its SHA-256 check.".into());
+        }
+        let count = draft
+            .color_candidates
+            .0
+            .iter()
+            .filter(|r| r.target == record.target && r.context_sha256 == record.context_sha256)
+            .count()
+            + 1;
+        let stale = draft
+            .color_candidates
+            .0
+            .iter()
+            .filter(|r| r.target == record.target && r.context_sha256 != record.context_sha256)
+            .count();
+        let card = Card {
+            count,
+            stale,
+            latest: Some(Present {
+                name: record.name.clone(),
+                dimensions: (record.width, record.height),
+                pixels,
+            }),
+            issue: None,
+        };
+        draft.color_candidates.0.push(record);
+        Ok((draft.clone(), card))
+    };
+    let result = stage_record().and_then(|(saved, card)| {
+        scope.save(root, project)?;
+        Ok(Import {
+            draft: saved,
+            card,
+            added: true,
+        })
+    });
+    if result.is_err() && created {
+        let _ = fs::remove_file(root.join(&path));
+        projects::sync_dir(&root.join(parent));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_manual_candidate_snapshots_restore_and_remain_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Manual candidate").unwrap();
+        let (root, pid) = (&project.root, &project.info.id);
+        let source = temp.path().join("source.png");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([7, 45, 98]))
+            .save(&source)
+            .unwrap();
+        let draft = create_with_local_source(
+            root,
+            pid,
+            "Building".into(),
+            "Keep the wall".into(),
+            Mode::PropSet,
+            ImageMode::Manual,
+            &source,
+        )
+        .unwrap();
+        let sibling = create_with_local_source(
+            root,
+            pid,
+            "Prop".into(),
+            "Unrelated".into(),
+            Mode::PropSet,
+            ImageMode::Manual,
+            &source,
+        )
+        .unwrap();
+        let draft = set_stage(root, pid, &draft, Stage::Composition).unwrap();
+        let args = json!({"projectId":pid,"id":draft.id,
+            "expectedRevision":revision(&draft, pid, b"workflow"),
+            "items":[{"name":"Wall","route":"module","viewType":"wall"}]});
+        submit(root, pid, serde_json::from_value(args).unwrap()).unwrap();
+        let read = |root: &Path, pid: &str| {
+            open_drafts(root, pid)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == draft.id)
+                .unwrap()
+        };
+        let accepted = review(root, pid, &read(root, pid), Decision::Accept).unwrap();
+        let draft = set_stage(root, pid, &accepted, Stage::Images).unwrap();
+        let target = Target {
+            item_id: requirements(&draft)[0].item_id,
+            role: "image:side".into(),
+        };
+        let front = Target {
+            role: "image:front".into(),
+            ..target.clone()
+        };
+        let (shown, empty) = open(root, pid, &draft, target.clone()).unwrap();
+        assert_eq!(empty.count, 0);
+        assert!(shown.saved_prompt.current.is_none());
+
+        // The file is deliberately front-like RGB; the slot operation verifies
+        // bytes, not camera angle, generation provenance or visual quality.
+        let rgb = image::RgbImage::from_pixel(128, 72, image::Rgb([226, 124, 45]));
+        let first = temp.path().join("front-appearance.png");
+        rgb.save(&first).unwrap();
+        let alias = temp.path().join("same-bytes.png");
+        fs::copy(&first, &alias).unwrap();
+        let broken = temp.path().join("broken.png");
+        fs::write(&broken, b"not pixels").unwrap();
+        let incomplete = temp.path().join("truncated.png");
+        let body = fs::read(&first).unwrap();
+        fs::write(&incomplete, &body[..body.len() - 12]).unwrap();
+        let wrong_ext = temp.path().join("extension.jpg");
+        fs::copy(&first, &wrong_ext).unwrap();
+        let oversized = temp.path().join("over-area.png");
+        image::GrayImage::new(4100, 4000).save(&oversized).unwrap();
+        let before = fs::read(root.join(INDEX)).unwrap();
+        for bad in [&broken, &incomplete, &wrong_ext, &oversized] {
+            assert!(import(root, pid, &draft, &shown, bad).is_err());
+        }
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), before);
+        assert!(!root.join(STORE).exists());
+
+        let result = import(root, pid, &draft, &shown, &first).unwrap();
+        assert!(result.added && result.card.count == 1);
+        assert_eq!(result.card.latest.unwrap().dimensions, (128, 72));
+        let one = result.draft;
+        assert!(accepted_current(&one));
+        assert_eq!(one.stage, Stage::Images);
+        assert_eq!(open(root, pid, &one, front.clone()).unwrap().1.count, 0);
+        let prior = &one.color_candidates.0[0];
+        let saved = root.join(prior.path(&one.id));
+        assert_eq!(prior.status, Status::Pending);
+        assert_eq!(fs::read(&saved).unwrap(), fs::read(&first).unwrap());
+        assert_eq!(prior.context_sha256, shown.color_context_sha256);
+        let bytes = fs::read(root.join(INDEX)).unwrap();
+        assert!(import(root, pid, &draft, &shown, &first).is_err());
+        assert!(!import(root, pid, &one, &shown, &alias).unwrap().added);
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), bytes);
+
+        let next = temp.path().join("b.jpg");
+        rgb.save(&next).unwrap();
+        let two = import(root, pid, &one, &shown, &next).unwrap().draft;
+        let webp = temp.path().join("next.webp");
+        rgb.save(&webp).unwrap();
+        let three = import(root, pid, &two, &shown, &webp).unwrap().draft;
+        assert_eq!(three.color_candidates.0.len(), 3);
+        assert!(accepted_current(&three));
+        assert_eq!(open(root, pid, &three, front).unwrap().1.count, 0);
+        let depth = set_depth(root, pid, &three, true).unwrap();
+        assert_eq!(open(root, pid, &depth, target.clone()).unwrap().1.count, 3);
+
+        let artifact_copy = fs::read(&saved).unwrap();
+        fs::write(&saved, vec![0; artifact_copy.len()]).unwrap();
+        assert!(library.backup(&project, None).is_err());
+        assert!(import(root, pid, &depth, &shown, &alias).is_err());
+        fs::write(&saved, artifact_copy).unwrap();
+        let restored = library
+            .restore(&library.backup(&project, None).unwrap())
+            .unwrap();
+        let restored_draft = read(&restored.root, &restored.info.id);
+        let (restored_preview, restored_card) = open(
+            &restored.root,
+            &restored.info.id,
+            &restored_draft,
+            target.clone(),
+        )
+        .unwrap();
+        assert_eq!(restored_card.count, 3);
+        assert!(restored_card.issue.is_none());
+        assert_eq!(
+            restored_preview.color_context_sha256,
+            shown.color_context_sha256
+        );
+        assert_eq!(
+            fs::read(restored.root.join(prior.path(&one.id))).unwrap(),
+            fs::read(&first).unwrap()
+        );
+        assert!(open_drafts(root, pid).unwrap().contains(&sibling));
+
+        let changed = {
+            let composition = set_stage(root, pid, &depth, Stage::Composition).unwrap();
+            let source_mode = set_stage(root, pid, &composition, Stage::Source).unwrap();
+            let edited = save_brief(
+                root,
+                pid,
+                &source_mode,
+                BriefEdit {
+                    target: "Use a different stone finish".into(),
+                    include: String::new(),
+                    exclude: String::new(),
+                    dimensions: String::new(),
+                },
+            )
+            .unwrap();
+            let composition = set_stage(root, pid, &edited, Stage::Composition).unwrap();
+            let args = json!({"projectId":pid,"id":composition.id,
+                "expectedRevision":revision(&composition, pid, b"workflow"),"items":[
+                {"id":target.item_id,"name":"Wall","route":"module","viewType":"wall"}]});
+            submit(root, pid, serde_json::from_value(args).unwrap()).unwrap();
+            let accepted = review(root, pid, &read(root, pid), Decision::Accept).unwrap();
+            set_stage(root, pid, &accepted, Stage::Images).unwrap()
+        };
+        let (fresh, stale) = open(root, pid, &changed, target).unwrap();
+        assert_eq!((stale.count, stale.stale), (0, 3));
+        assert!(import(root, pid, &changed, &shown, &next).is_err());
+        let again = import(root, pid, &changed, &fresh, &first).unwrap();
+        assert_eq!((again.card.count, again.card.stale), (1, 3));
+        assert_eq!(
+            again
+                .draft
+                .color_candidates
+                .backup_files(root, &again.draft.id)
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+}

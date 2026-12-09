@@ -1,5 +1,6 @@
 //! Required Images views, independent of candidate storage or provider state.
 use super::*;
+pub(crate) mod candidate;
 pub(crate) mod request;
 pub(crate) mod saved_prompt;
 

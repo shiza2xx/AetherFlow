@@ -178,13 +178,11 @@ impl Studio {
                 cx,
                 |s, cx| s.switch_studio_stage(Stage::Composition, cx),
             ))
-            .child(small(
-                if draft.image_generation_mode == ImageMode::Manual {
-                    "Choose a color view to preview a local preparation request. No images are generated or imported."
-                } else {
-                    "Required views only. Image generation is not available here yet."
-                },
-            ));
+            .child(small(if draft.image_generation_mode == ImageMode::Manual {
+                "Choose a color view to prepare a request or import a pending image."
+            } else {
+                "Required views only. Image generation is not available here yet."
+            }));
         if let Err(reason) = catalog::require_images_catalog(draft) {
             return page.child(small(reason));
         }

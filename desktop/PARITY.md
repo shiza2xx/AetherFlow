@@ -404,12 +404,18 @@ accepted master and view. It uses the checked original, crop coordinates,
 brief, catalog and optional enabled accepted plan. **Copy preparation request**
 revalidates the inputs and copies exactly the displayed request; stale or
 damaged inputs leave the clipboard alone. This is not a saved external-generator
-prompt. No images are generated or imported and nothing is sent.
+prompt. It generates no images and sends nothing.
 **Edit image prompt** opens a separate plain-text editor for that card. Save
 explicitly before **Copy image prompt**. Saved text and prior edits survive
 reopen; changing depth alone does not affect a color prompt. A changed card
 or damaged reference blocks the clipboard. Editing prompt text does not
 change approvals, generate images, or create candidates.
+**Choose image** saves exactly one local PNG, JPEG or WebP to the selected
+color role as pending. The app preserves original bytes and displays the
+latest pending candidate; byte-identical replay under another name is a
+no-op within the same card context. File decoding does not verify the view
+or imply approval. A saved prompt is not required. Approval and drag-and-drop
+are not part of this slice.
 
 
 ## Native character production, stages 1–16
