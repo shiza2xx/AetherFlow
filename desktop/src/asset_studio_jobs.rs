@@ -1,4 +1,5 @@
 //! Saved Asset Studio job drafts, separate from manual Prop jobs and finished Assets.
+pub(crate) mod catalog;
 pub(crate) mod composition;
 pub(crate) mod reference_plan;
 use crate::projects;
@@ -63,7 +64,7 @@ pub(crate) struct Create {
     target: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Draft {
     pub id: String,
@@ -86,6 +87,8 @@ pub(crate) struct Draft {
     pub crop: Option<SourceCrop>,
     #[serde(default, skip_serializing_if = "reference_plan::State::is_empty")]
     pub reference_plan: reference_plan::State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog: Option<catalog::Pending>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +324,7 @@ impl Draft {
             && valid_brief_lines(&self.exclusions)
             && valid_dimensions(&self.dimensions)
             && self.reference_plan.valid()
+            && self.catalog.as_ref().is_none_or(catalog::Pending::valid)
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -333,15 +337,18 @@ impl Draft {
     fn detail(&self, project: &str) -> Value {
         json!({
             "contract":CONTRACT,"projectId":project,
-            "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
+            "job":{"id":self.id,"revision":catalog::revision(self,project,b"job"),"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
                    "referencePlan":self.reference_plan.summary(self),
                    "compositionPlanInput":if self.stage == Stage::Composition { reference_plan::active_summary(self) } else { Value::Null },
                    "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
                    "stage":self.stage,"sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
-                   "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),"catalogStatus":"idle"},
-            "workflow":{"id":self.workflow_id,"assetJobId":self.id,"stages":STAGES,
-                        "items":[],"instances":[],"catalogProposal":null},
+                   "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),
+                   "catalogStatus":if self.catalog.is_some() {"pending"} else {"idle"}},
+            "workflow":{"id":self.workflow_id,"revision":catalog::revision(self,project,b"workflow"),
+                        "assetJobId":self.id,"stages":STAGES,"items":[],"instances":[],
+                        "catalogProposal":self.catalog.as_ref().map(|c| &c.proposal),
+                        "catalogProposalCurrent":self.catalog.as_ref().is_some_and(|c| c.current(self))},
             "sourceReady":self.source.is_some(),"startsGeneration":false
         })
     }
@@ -823,6 +830,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         source: None,
         crop: None,
         reference_plan: Default::default(),
+        catalog: None,
     };
     let id = draft.id.clone();
     let save = |source| {
@@ -1375,8 +1383,12 @@ mod tests {
         let restored = library.restore(&snapshot).unwrap();
         assert_ne!(original.info.id, restored.info.id);
         let reopened = get(&restored.root, &restored.info.id, id).unwrap();
-        assert_eq!(reopened["job"], made["job"]);
-        assert_eq!(reopened["workflow"], made["workflow"]);
+        let mut copied = reopened.clone();
+        for key in ["job", "workflow"] {
+            assert_ne!(copied[key]["revision"], made[key]["revision"]);
+            copied[key]["revision"] = made[key]["revision"].clone();
+            assert_eq!(copied[key], made[key]);
+        }
         assert_eq!(reopened["projectId"], restored.info.id);
         assert!(get(&restored.root, &original.info.id, id).is_err());
         assert_eq!(get(&original.root, &original.info.id, id).unwrap(), made);
@@ -1445,7 +1457,10 @@ mod tests {
         let backup = lib.backup(&project, None).unwrap();
         let restored = lib.restore(&backup).unwrap();
         let rewritten = get(&restored.root, &restored.info.id, &d.id).unwrap();
-        assert_eq!(rewritten["job"], details["job"]);
+        assert_ne!(rewritten["job"]["revision"], details["job"]["revision"]);
+        let mut same_job = rewritten["job"].clone();
+        same_job["revision"] = details["job"]["revision"].clone();
+        assert_eq!(same_job, details["job"]);
         assert_eq!(
             fs::read(restored.root.join(&source.members(&d.id)[0].0)).unwrap(),
             source_bytes

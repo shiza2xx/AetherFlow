@@ -35,6 +35,51 @@ fn tool(name: &'static str, description: &'static str, read_only: bool, schema: 
         schema,
     }
 }
+fn catalog_submit_schema() -> J {
+    let uuid = json!({"type":"string","format":"uuid"});
+    let vec3 = |positive: bool| {
+        let item = if positive {
+            json!({"type":"number","exclusiveMinimum":0})
+        } else {
+            json!({"type":"number"})
+        };
+        json!({"type":"array","minItems":3,"maxItems":3,"items":item})
+    };
+    let item = schema(
+        json!({
+            "id":uuid,"name":{"type":"string","minLength":1,"maxLength":240},
+            "route":{"enum":["module","shared-prop","foliage"]},
+            "dimensions":vec3(true),"views":{"type":"array","uniqueItems":true,"maxItems":4,"items":{"enum":["front","back","side","top"]}},
+            "viewType":{"enum":["wall","window","roof","other",null]},"depthEnabled":{"type":"boolean"}
+        }),
+        &["name", "route"],
+    );
+    let transform = schema(
+        json!({
+            "position":vec3(false),"rotation":vec3(false),"scale":vec3(true)
+        }),
+        &["position", "rotation", "scale"],
+    );
+    let instance = schema(
+        json!({
+            "id":uuid,"masterItemId":uuid,"transform":transform,
+            "placementConfidence":{"enum":["source-supported","inferred","uncertain"]},
+            "placementEvidence":{"type":"string","minLength":1,"maxLength":1000}
+        }),
+        &["masterItemId", "transform"],
+    );
+    let revision = json!({"type":"integer","minimum":0,"maximum":9007199254740991u64});
+    schema(
+        json!({
+            "projectId":{"type":"string"},"id":{"type":"string"},
+            "expectedRevision":revision,"expectedJobRevision":revision,
+            "items":{"type":"array","maxItems":1000,"items":item},
+            "instances":{"type":"array","maxItems":10000,"items":instance},
+            "assumptions":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1000}}
+        }),
+        &["projectId", "id", "expectedRevision", "items"],
+    )
+}
 fn mesh_zip_schema(stage: bool) -> J {
     let archive = schema(
         json!({"fileName":{"type":"string","maxLength":160},
@@ -219,6 +264,12 @@ fn catalog() -> Vec<Tool> {
                 json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
                 &["projectId", "id"],
             ),
+        ),
+        tool(
+            "asset_job_catalog_submit",
+            "Save a pending Composition catalog proposal in this project. Use expectedRevision from workflow.revision in asset_job_get and optionally expectedJobRevision from job.revision. Placement confidence requires evidence. Empty or omitted placements never make a composite ready to build. Does not accept the proposal, add live items, advance stages or start generation.",
+            false,
+            catalog_submit_schema(),
         ),
         tool(
             "asset_job_validate",
@@ -1030,6 +1081,11 @@ impl Scope {
                 let request = serde_json::from_value(J::Object(args.clone()))
                     .map_err(|_| "Invalid Asset Studio draft arguments.")?;
                 return crate::asset_studio_jobs::create(&self.root, &self.id, request);
+            }
+            "asset_job_catalog_submit" => {
+                let request = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|error| format!("Invalid catalog proposal arguments: {error}"))?;
+                return crate::asset_studio_jobs::catalog::submit(&self.root, &self.id, request);
             }
             "asset_job_list" | "asset_job_get" | "asset_job_validate" => {
                 if required(args, "projectId")? != self.id {

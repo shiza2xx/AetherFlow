@@ -372,8 +372,14 @@ does not overwrite the brief or its history. **Prepare composition request**
 previews a local text request from the checked original, crop coordinates,
 literal brief, and the optional verified accepted plan. **Copy request**
 rechecks those saved inputs and copies exactly what was previewed, or refuses
-if the inputs changed. Nothing is sent to Codex or a provider. The catalog
-editor, saved proposals, and generation are not part of this action.
+if the inputs changed. Nothing is sent to Codex or a provider. The catalog MCP
+submission stores a separate pending proposal without accepting items or
+placements, creating output slots, starting generation or advancing the
+stage. Use the exact numeric workflow revision from job readback (and job
+revision if supplied). These are project-scoped snapshot tokens, not counters
+to increment yourself. Wall and window modules resolve to front and side;
+missing placements are not manufactured. Human catalog review is still
+separate and not yet available in this slice.
 
 ## Native character production, stages 1–16
 
@@ -1038,7 +1044,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
 | `asset_job_get` | Native exact manual job and Review slots or exact Asset Studio draft, no file verification. |
 | `asset_job_update` | Not yet |
-| `asset_job_catalog_submit` | Not yet |
+| `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; no human review or promotion yet. |
 | `asset_job_submit_outputs` | Not yet |
 | `asset_job_manual_image_prompts_save` | Not yet |
 | `asset_job_list_deleted` | Not yet |

@@ -13,6 +13,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
+uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 unicode-segmentation = "=1.13.3"
 gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names"] }
 glam = "=0.30.10"

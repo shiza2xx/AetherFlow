@@ -45,7 +45,8 @@ def run(binary, temp):
         tools = {t["name"]: t["annotations"] for t in a.rpc("tools/list")["tools"]}
         assert tools["asset_job_get"]["readOnlyHint"] and tools["asset_job_list"]["readOnlyHint"]
         assert not tools["asset_job_create"]["readOnlyHint"]
-        for name in ("asset_job_catalog_submit", "asset_job_model_import", "asset_job_export"):
+        assert not tools["asset_job_catalog_submit"]["readOnlyHint"]
+        for name in ("asset_job_model_import", "asset_job_export"):
             assert name not in tools
         assert a.call("asset_job_list", options(pa, "composite"))["jobs"] == []
         assert not (alpha / INDEX).exists()

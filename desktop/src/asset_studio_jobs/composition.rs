@@ -14,6 +14,9 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft) -> R<String>
     if draft.stage != Stage::Composition {
         return Err("Continue to Composition before preparing its request.".into());
     }
+    if draft.catalog.is_some() {
+        return Err("A catalog proposal is already pending review.".into());
+    }
     draft.verify_stage_source(root)?;
     let plan = reference_plan::read_for_composition(root, draft)?;
     let source = draft.source.as_ref().ok_or("Missing source image.")?;
