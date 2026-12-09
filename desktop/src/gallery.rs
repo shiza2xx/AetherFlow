@@ -732,6 +732,22 @@ fn input_metadata(path: &Path) -> Result<fs::Metadata, String> {
     Ok(m)
 }
 
+pub(crate) fn snapshot_local_image(path: &Path) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
+    let before = input_metadata(path)?;
+    let file = File::open(path).map_err(|_| "Cannot open the selected image.")?;
+    let opened = file
+        .metadata()
+        .map_err(|_| "Cannot inspect the selected image.")?;
+    if !crate::viewer_inspect::same_object(&before, &opened) {
+        return Err("The selected image changed before it could be read.".into());
+    }
+    let snapshot = read_image(path, file, opened.len())?;
+    if !crate::viewer_inspect::same_object(&before, &input_metadata(path)?) {
+        return Err("The selected image changed during import.".into());
+    }
+    Ok(snapshot)
+}
+
 fn read_image(path: &Path, file: File, length: u64) -> Result<(Image, Vec<u8>, Vec<u8>), String> {
     let mut bytes = Vec::new();
     file.take(length + 1)

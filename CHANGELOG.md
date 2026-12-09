@@ -2,6 +2,8 @@
 
 ## Rust desktop (development branch)
 
+- Open saved Composite and Prop Set drafts from Assets and attach a local reference image without changing stage or editing the original.
+
 - Create, list and reopen saved Asset Studio Composite and Prop Set drafts over MCP. The Source-stage draft is separate from finished assets and does not start generation.
 
 - Read saved pixel notes on the exact Current or Candidate asset GLB via MCP. Notes follow the unchanged GLB when it is accepted; another model sharing its image does not inherit them.

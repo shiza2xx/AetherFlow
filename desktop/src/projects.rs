@@ -252,7 +252,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&raw).map_err(err)
 }
 
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|d| d.sync_all());
     #[cfg(not(unix))]
@@ -691,6 +691,14 @@ fn allowed_payload(path: &Path) -> bool {
         ["gallery-media", file] => [".png", ".jpg", ".jpeg", ".webp", ".gif", ".preview.png"]
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
+        [crate::asset_studio_jobs::SOURCES, id, digest, file] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && characters::valid_digest(digest)
+                && matches!(
+                    *file,
+                    "original.png" | "original.jpg" | "original.webp" | "preview.png"
+                )
+        }
         ["objects" | crate::asset_sets::FILES, file] => object(file),
         [base @ ("characters" | "assets"), id, file] => {
             named(
@@ -835,7 +843,10 @@ fn plan(root: &Path) -> Result<Plan> {
         add(&mut out, root, &root.join(file), true, None)?;
     }
     crate::plan::Board::load(root)?;
-    crate::asset_studio_jobs::validate(root)?;
+    safe_storage_dir(root, &root.join(crate::asset_studio_jobs::SOURCES))?;
+    for (path, hash) in crate::asset_studio_jobs::backup_files(root)? {
+        add(&mut out, root, &root.join(path), false, Some(&hash))?;
+    }
     crate::notebook::validate(root).map_err(err)?;
     crate::workbench_marks::Book::load(root)?;
     crate::workbench_map_notes::Book::load(root)?;

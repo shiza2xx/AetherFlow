@@ -2,9 +2,16 @@
 use crate::projects;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, io::Read, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
 
 pub(crate) const INDEX: &str = "asset-studio-jobs.json";
+pub(crate) const SOURCES: &str = "asset-studio-sources";
 const LOCK: &str = ".asset-studio-jobs.lock";
 const MAX_JOBS: usize = 128;
 const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
@@ -14,14 +21,14 @@ const STAGES: [&str; 5] = ["source", "composition", "images", "geometry", "assem
 const CONTRACT: &str = "native_asset_studio_draft_v1";
 type R<T> = Result<T, String>;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Mode {
     Composite,
     PropSet,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ImageMode {
     #[default]
@@ -40,15 +47,80 @@ pub(crate) struct Create {
     target: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Draft {
-    id: String,
+pub(crate) struct Draft {
+    pub id: String,
     workflow_id: String,
-    name: String,
-    mode: Mode,
+    pub name: String,
+    pub mode: Mode,
     image_generation_mode: ImageMode,
-    target: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Source {
+    pub image: crate::gallery::Image,
+    preview_sha256: String,
+}
+
+impl Source {
+    fn valid(&self) -> bool {
+        valid_text(&self.image.name, 160, false)
+            && !self.image.name.contains(['/', '\\'])
+            && matches!(self.image.extension.as_str(), "png" | "jpg" | "webp")
+            && crate::characters::valid_digest(&self.image.sha256)
+            && crate::characters::valid_digest(&self.preview_sha256)
+    }
+
+    fn home(&self, id: &str) -> PathBuf {
+        Path::new(SOURCES).join(id).join(&self.image.sha256)
+    }
+
+    pub(crate) fn preview(&self, root: &Path, id: &str) -> PathBuf {
+        root.join(self.home(id)).join("preview.png")
+    }
+
+    fn members(&self, id: &str) -> [(PathBuf, &str, u64); 2] {
+        let home = self.home(id);
+        [
+            (
+                home.join(format!("original.{}", self.image.extension)),
+                &self.image.sha256,
+                128 * 1024 * 1024,
+            ),
+            (
+                home.join("preview.png"),
+                &self.preview_sha256,
+                8 * 1024 * 1024,
+            ),
+        ]
+    }
+
+    pub(crate) fn verify(&self, root: &Path, id: &str) -> R<()> {
+        for (path, hash, limit) in self.members(id) {
+            let file = projects::open_regular_member(root, &path)
+                .map_err(|_| "Cannot open the saved Asset Studio source.")?;
+            let len = file
+                .metadata()
+                .map_err(|_| "Cannot inspect the saved source.")?
+                .len();
+            if len == 0 || len > limit {
+                return Err("Saved Asset Studio source exceeds its size limit.".into());
+            }
+            let (_, actual) = projects::stream(file, std::io::sink(), len)
+                .map_err(|_| "Cannot read the saved Asset Studio source.")?;
+            if actual != hash {
+                return Err(
+                    "Saved Asset Studio source or thumbnail failed its SHA-256 check.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +152,7 @@ impl Draft {
             && self.workflow_id.strip_prefix(WORKFLOW) == self.id.strip_prefix(JOB)
             && valid_text(&self.name, 240, false)
             && valid_text(&self.target, 4000, true)
+            && self.source.as_ref().is_none_or(Source::valid)
     }
 
     fn detail(&self, project: &str) -> Value {
@@ -87,10 +160,11 @@ impl Draft {
             "contract":CONTRACT,"projectId":project,
             "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
-                   "stage":"source","sourceArtifactId":null,"catalogStatus":"idle"},
+                   "stage":"source","sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
+                   "source":self.source,"catalogStatus":"idle"},
             "workflow":{"id":self.workflow_id,"assetJobId":self.id,"stages":STAGES,
                         "items":[],"instances":[],"catalogProposal":null},
-            "sourceReady":false,"startsGeneration":false
+            "sourceReady":self.source.is_some(),"startsGeneration":false
         })
     }
 }
@@ -137,8 +211,109 @@ fn check_project(root: &Path, project: &str) -> R<()> {
     Ok(())
 }
 
-pub(crate) fn validate(root: &Path) -> R<()> {
-    Book::load(root).map(|_| ())
+pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
+    let mut files = Vec::new();
+    for draft in Book::load(root)?.drafts {
+        if let Some(source) = draft.source {
+            source.verify(root, &draft.id)?;
+            files.extend(
+                source
+                    .members(&draft.id)
+                    .map(|(p, digest, _)| (p, digest.to_owned())),
+            );
+        }
+    }
+    Ok(files)
+}
+
+pub(crate) fn open_drafts(root: &Path, project: &str) -> R<Vec<Draft>> {
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    check_project(root, project)?;
+    Ok(book.drafts)
+}
+
+pub(crate) fn attach_local_source(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    path: &Path,
+) -> R<Draft> {
+    check_project(root, project)?;
+    let (image, original, preview) = crate::gallery::snapshot_local_image(path)?;
+    let source = Source {
+        image,
+        preview_sha256: format!("{:x}", Sha256::digest(&preview)),
+    };
+    if !source.valid() {
+        return Err("Choose a PNG, JPEG or WebP source image.".into());
+    }
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let index = book
+        .drafts
+        .iter()
+        .position(|row| row == expected)
+        .ok_or("The selected draft changed while choosing the source. Reopen it.")?;
+    if let Some(old) = &expected.source {
+        old.verify(root, &expected.id)?;
+    }
+    let relative = source.home(&expected.id);
+    let parent = relative.parent().ok_or("Missing source folder.")?;
+    for dir in [Path::new(SOURCES), parent] {
+        match projects::checked(root, dir)? {
+            Some(m) if m.is_dir() => (),
+            None => fs::create_dir(root.join(dir)).map_err(|_| "Cannot create source folder.")?,
+            _ => return Err("Invalid Asset Studio source folder.".into()),
+        }
+    }
+    let mut published = None;
+    if projects::checked(root, &relative)?.is_none() {
+        // Temporary folders never enter the backup manifest; publish uses a
+        // directory rename so a PNG thumbnail cannot precede its original.
+        let staged = tempfile::Builder::new()
+            .prefix(".source-")
+            .tempdir_in(root.join(parent))
+            .map_err(|_| "Cannot stage source bytes.")?;
+        for (name, bytes) in [
+            (format!("original.{}", source.image.extension), original),
+            ("preview.png".into(), preview),
+        ] {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(staged.path().join(name))
+                .map_err(|_| "Cannot stage source file.")?;
+            f.write_all(&bytes)
+                .and_then(|_| f.sync_all())
+                .map_err(|_| "Cannot write source file.")?;
+        }
+        projects::sync_dir(staged.path());
+        let target = root.join(&relative);
+        fs::rename(staged.path(), &target).map_err(|_| "Cannot publish the saved source.")?;
+        let _ = staged.keep();
+        projects::sync_dir(&root.join(parent));
+        projects::sync_dir(&root.join(SOURCES));
+        projects::sync_dir(root);
+        published = Some(target);
+    }
+    let commit = (|| {
+        check_project(root, project)?;
+        source.verify(root, &expected.id)?;
+        book.drafts[index].source = Some(source);
+        let saved = book.drafts[index].clone();
+        projects::write_json(root, INDEX, &book, false)
+            .map_err(|_| "Cannot save the Asset Studio source.")?;
+        Ok(saved)
+    })();
+    if commit.is_err()
+        && let Some(path) = published
+    {
+        let _ = fs::remove_dir_all(path);
+    }
+    commit
 }
 
 pub(crate) fn create(root: &Path, project: &str, req: Create) -> R<Value> {
@@ -179,6 +354,7 @@ pub(crate) fn create(root: &Path, project: &str, req: Create) -> R<Value> {
         mode: req.mode,
         target: target.into(),
         image_generation_mode: req.image_generation_mode,
+        source: None,
     };
     let out = draft.detail(project);
     book.drafts.push(draft);
@@ -196,6 +372,9 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
         .iter()
         .find(|row| row.id == id)
         .ok_or("Asset Studio draft not found in this project.")?;
+    if let Some(source) = &draft.source {
+        source.verify(root, &draft.id)?;
+    }
     check_project(root, project)?;
     Ok(draft.detail(project))
 }
@@ -270,5 +449,91 @@ mod tests {
         assert!(get(&restored.root, &original.info.id, id).is_err());
         assert_eq!(get(&original.root, &original.info.id, id).unwrap(), made);
         assert!(!original.root.join("assets.json").exists());
+    }
+    #[test]
+    fn local_source_is_private_to_the_exact_draft_and_survives_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("app"));
+        let project = lib.create("Source job").unwrap();
+        let another = lib.create("Foreign").unwrap();
+        let (root, pid) = (&project.root, &project.info.id);
+        let create_draft = || {
+            create(
+                root,
+                pid,
+                Create {
+                    project_id: pid.clone(),
+                    mode: Mode::PropSet,
+                    image_generation_mode: ImageMode::Manual,
+                    name: "Prop references".into(),
+                    target: "Independent parts".into(),
+                },
+            )
+            .unwrap()
+        };
+        create_draft();
+        create_draft();
+        let drafts = open_drafts(root, pid).unwrap();
+        let (d, other) = (&drafts[0], &drafts[1]);
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let path = a.join("Same.png");
+        let another_path = b.join("Same.png");
+        for (f, color) in [(&path, [88u8, 24, 32]), (&another_path, [26u8, 114, 51])] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb(color))
+                .save(f)
+                .unwrap();
+        }
+        let corrupt = b.join("bad.png");
+        fs::write(&corrupt, b"not an image").unwrap();
+        let source_bytes = fs::read(&path).unwrap();
+        assert!(attach_local_source(&another.root, &another.info.id, d, &path).is_err());
+        assert!(attach_local_source(root, pid, d, &corrupt).is_err());
+        assert_eq!(open_drafts(root, pid).unwrap(), drafts);
+        let saved = attach_local_source(root, pid, d, &path).unwrap();
+        let source = saved.source.as_ref().unwrap();
+        assert_eq!(
+            source.image.sha256,
+            format!("{:x}", Sha256::digest(&source_bytes))
+        );
+        assert_eq!(fs::read(&path).unwrap(), source_bytes);
+        assert!(source.preview(root, &d.id).is_file());
+        assert!(attach_local_source(root, pid, d, &another_path).is_err());
+        assert!(attach_local_source(root, pid, &saved, &corrupt).is_err());
+        assert_eq!(open_drafts(root, pid).unwrap()[1], *other);
+        let details = get(root, pid, &d.id).unwrap();
+        assert_eq!(details["job"]["stage"], "source");
+        assert_eq!(details["workflow"]["catalogProposal"], Value::Null);
+        assert_eq!(details["sourceReady"], true);
+
+        // A later rename/deletion of the picked source cannot affect the draft.
+        fs::remove_file(&path).unwrap();
+        let backup = lib.backup(&project, None).unwrap();
+        let restored = lib.restore(&backup).unwrap();
+        let rewritten = get(&restored.root, &restored.info.id, &d.id).unwrap();
+        assert_eq!(rewritten["job"], details["job"]);
+        assert_eq!(
+            fs::read(restored.root.join(&source.members(&d.id)[0].0)).unwrap(),
+            source_bytes
+        );
+        let replaced = attach_local_source(root, pid, &saved, &another_path).unwrap();
+        assert_eq!(
+            replaced.source.as_ref().unwrap().image.name,
+            source.image.name
+        );
+        assert_ne!(
+            replaced.source.as_ref().unwrap().image.sha256,
+            source.image.sha256
+        );
+        let file = replaced.source.as_ref().unwrap().preview(root, &d.id);
+        fs::write(file, b"tampered PNG").unwrap();
+        assert!(get(root, pid, &d.id).is_err());
+        assert!(lib.backup(&project, None).is_err());
+        assert_eq!(
+            get(&restored.root, &restored.info.id, &d.id).unwrap(),
+            rewritten
+        );
     }
 }

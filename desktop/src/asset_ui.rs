@@ -440,6 +440,9 @@ impl Studio {
     }
 
     pub fn assets_page(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        if self.asset_studio_ui.open {
+            return self.asset_studio_page(cx);
+        }
         if self.prop_batch_ui.open {
             return self.prop_batch_page(cx);
         }
@@ -561,6 +564,13 @@ impl Studio {
         let import = div()
             .flex()
             .gap_1()
+            .child(button(
+                "open-asset-studio",
+                "Asset Studio",
+                false,
+                cx,
+                |s, cx| s.open_asset_studio(cx),
+            ))
             .child(button("open-asset-sets", "Sets", false, cx, |s, cx| {
                 s.open_asset_sets(cx)
             }))

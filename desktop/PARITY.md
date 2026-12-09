@@ -330,9 +330,13 @@ a Source-stage job and its workflow identity in one project. Specify
 `mode: "composite"` or `mode: "prop-set"` on `asset_job_list` to discover
 drafts; omit the mode to keep the manual Prop job list. Use the exact draft
 ID and project ID with `asset_job_get` (omit `assetId`). Drafts survive
-restart and project backup/restore. This does not open the desktop job
-editor, attach source images, create or accept a catalog, or launch Codex.
-The saved image generation mode is only a preference.
+restart and project backup/restore. Open a saved draft in **Assets → Asset
+Studio** to attach or replace one local PNG, JPEG or WebP reference. The
+original and thumbnail are verified job-owned copies, included in backups;
+the picked file is never edited. Selection or attachment does not advance
+the job. Desktop creation, Gallery attachment, crop editing, explicit
+Continue, composition and generation are not ported in this slice. The
+saved image generation mode is only a preference.
 
 ## Native character production, stages 1–16
 

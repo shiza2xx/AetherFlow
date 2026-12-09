@@ -10,6 +10,7 @@ mod asset_layout_ui;
 mod asset_set_ui;
 mod asset_sets;
 mod asset_studio_jobs;
+mod asset_studio_ui;
 mod asset_ui;
 mod assets_catalog;
 mod character_ui;
@@ -132,6 +133,7 @@ enum PathAction {
     AssetJobExport,
     AssetFbxExport,
     AssetJobReturn,
+    AssetStudioSource,
     PropBatchName,
     PropBatchExport,
     PropBatchScan,
@@ -236,6 +238,7 @@ struct Studio {
     asset_workflow_open: bool,
     asset_details_open: bool,
     asset_reference_index: usize,
+    asset_studio_ui: asset_studio_ui::Ui,
     asset_job_open: bool,
     asset_job_index: usize,
     asset_job_draft: Option<asset_ui::PropDraft>,
@@ -363,6 +366,7 @@ impl Studio {
             asset_workflow_open: false,
             asset_details_open: true,
             asset_reference_index: 0,
+            asset_studio_ui: Default::default(),
             asset_job_open: false,
             asset_job_index: usize::MAX,
             asset_job_draft: None,
@@ -908,6 +912,7 @@ impl Studio {
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
             PathAction::AssetFbxExport => "Choose asset FBX package destination folder",
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
+            PathAction::AssetStudioSource => "Choose an Asset Studio reference image",
             PathAction::PropBatchName => "New manual prop batch",
             PathAction::PropBatchExport => "Choose prop batch destination folder",
             PathAction::PropBatchScan => "Choose the returned prop batch folder",
@@ -1313,6 +1318,7 @@ impl Studio {
             PathAction::AssetJobExport => self.export_asset_job(path, cx),
             PathAction::AssetFbxExport => self.export_asset_fbx(path, cx),
             PathAction::AssetJobReturn => self.return_asset_job(path, cx),
+            PathAction::AssetStudioSource => self.submit_studio_source_path(path, cx),
             PathAction::PropBatchExport => self.export_prop_batch(path, cx),
             PathAction::PropBatchScan => self.scan_prop_batch(path, cx),
             PathAction::AssetSetExport => self.export_asset_set(path, cx),
@@ -2320,7 +2326,11 @@ impl Render for Studio {
                     s.gallery_import_paths(paths.paths().to_vec(), cx);
                     return;
                 }
-                if s.page == Page::Assets && !s.sets_ui.open && !paths.paths().is_empty() {
+                if s.page == Page::Assets
+                    && !s.sets_ui.open
+                    && !s.asset_studio_ui.open
+                    && !paths.paths().is_empty()
+                {
                     s.queue_asset_paths(paths.paths().to_vec(), cx);
                     return;
                 }
