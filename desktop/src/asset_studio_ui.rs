@@ -2,9 +2,10 @@
 mod brief;
 mod crop;
 mod reference_plan;
+mod stage;
 use crate::{
     Page, Studio,
-    asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode},
+    asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode, Stage},
     button, panel, small, title,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -176,15 +177,22 @@ impl Studio {
                     .find(|r| r.id == id)
                     .cloned()
                     .ok_or("The saved Asset Studio draft is no longer available.")?;
-                let prepared = crop::Prepared::load(&project.root, &draft)?;
+                let prepared = if draft.stage == Stage::Source {
+                    crop::Prepared::load(&project.root, &draft)
+                } else {
+                    Ok(None)
+                };
                 Ok((rows, draft, prepared))
             });
         self.asset_studio_ui.error = match result {
             Ok((rows, draft, prepared)) => {
-                self.asset_studio_ui.crop_view = prepared.map(|v| crop::View::new(v, cx));
                 self.asset_studio_ui.rows = rows;
                 self.asset_studio_ui.selected = Some(draft);
-                None
+                prepared
+                    .map(|view| {
+                        self.asset_studio_ui.crop_view = view.map(|v| crop::View::new(v, cx));
+                    })
+                    .err()
             }
             Err(error) => {
                 self.asset_studio_ui.selected = None;
@@ -683,6 +691,10 @@ impl Studio {
             detail = detail.child(self.studio_reference_preview(text, *current, cx));
         } else if let Some(form) = &self.asset_studio_ui.brief {
             detail = detail.child(self.studio_brief_form(form, cx));
+        } else if let Some(draft) = &self.asset_studio_ui.selected
+            && draft.stage == Stage::Composition
+        {
+            detail = detail.child(self.studio_composition(draft, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected {
             detail = detail
                 .child(
@@ -698,6 +710,15 @@ impl Studio {
                             cx,
                             |s, cx| {
                                 s.open_studio_brief(cx);
+                            },
+                        ))
+                        .child(button(
+                            "studio-continue-composition",
+                            "Continue",
+                            true,
+                            cx,
+                            |s, cx| {
+                                s.switch_studio_stage(Stage::Composition, cx);
                             },
                         )),
                 )

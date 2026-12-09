@@ -140,7 +140,7 @@ impl Studio {
         } else {
             match status {
                 "prepared" if current => {
-                    "Accepted plan matches the current source, crop and brief."
+                    "Accepted plan recorded. Continue verifies the saved files."
                 }
                 "prepared" => "Inputs prepared locally. Import a completed plan.md to accept it.",
                 "stale" => "The saved inputs no longer match the source, crop or brief.",

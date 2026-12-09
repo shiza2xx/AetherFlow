@@ -37,6 +37,20 @@ pub(crate) enum ImageMode {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Stage {
+    #[default]
+    Source,
+    Composition,
+}
+
+impl Stage {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Create {
@@ -57,6 +71,8 @@ pub(crate) struct Draft {
     pub mode: Mode,
     pub image_generation_mode: ImageMode,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Stage::is_source")]
+    pub stage: Stage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inclusions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -267,6 +283,34 @@ fn valid_dimensions(value: &str) -> bool {
 }
 
 impl Draft {
+    fn require_source_stage(&self) -> R<()> {
+        if self.stage != Stage::Source {
+            return Err("Return to Source before changing its inputs.".into());
+        }
+        Ok(())
+    }
+
+    fn verify_stage_source(&self, root: &Path) -> R<()> {
+        let source = self
+            .source
+            .as_ref()
+            .ok_or("Attach a managed source image to continue.")?;
+        if let Some(crop) = &self.crop {
+            let (size, _) = source.inspect_crop_input(root, &self.id)?;
+            if !crop.rect.fits(size) {
+                return Err("The saved crop is outside its original image.".into());
+            }
+        } else {
+            source.verify(root, &self.id)?;
+        }
+        Ok(())
+    }
+
+    fn verify_composition_inputs(&self, root: &Path) -> R<()> {
+        self.verify_stage_source(root)?;
+        reference_plan::verify_for_composition(root, self)
+    }
+
     fn valid(&self) -> bool {
         valid_id(&self.id)
             && self.workflow_id.strip_prefix(WORKFLOW) == self.id.strip_prefix(JOB)
@@ -276,6 +320,7 @@ impl Draft {
             && valid_brief_lines(&self.exclusions)
             && valid_dimensions(&self.dimensions)
             && self.reference_plan.valid()
+            && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
                 self.source.as_ref().is_some_and(|source| {
@@ -290,8 +335,9 @@ impl Draft {
             "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
                    "referencePlan":self.reference_plan.summary(self),
+                   "compositionPlanInput":if self.stage == Stage::Composition { reference_plan::active_summary(self) } else { Value::Null },
                    "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
-                   "stage":"source","sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
+                   "stage":self.stage,"sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
                    "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),"catalogStatus":"idle"},
             "workflow":{"id":self.workflow_id,"assetJobId":self.id,"stages":STAGES,
                         "items":[],"instances":[],"catalogProposal":null},
@@ -383,12 +429,37 @@ pub(crate) fn open_drafts(root: &Path, project: &str) -> R<Vec<Draft>> {
     Ok(book.drafts)
 }
 
+pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Stage) -> R<Draft> {
+    check_project(root, project)?;
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let draft = book
+        .drafts
+        .iter_mut()
+        .find(|row| *row == expected)
+        .ok_or("The selected draft changed while switching stages. Reopen it.")?;
+    if stage == Stage::Composition {
+        draft.verify_composition_inputs(root)?;
+    }
+    if draft.stage == stage {
+        return Ok(draft.clone());
+    }
+    draft.stage = stage;
+    let saved = draft.clone();
+    check_project(root, project)?;
+    book.save(root)?;
+    Ok(saved)
+}
+
 pub(crate) fn attach_local_source(
     root: &Path,
     project: &str,
     expected: &Draft,
     path: &Path,
 ) -> R<Draft> {
+    expected.require_source_stage()?;
     check_project(root, project)?;
     let source = LocalSource::read(path)?;
     let _lease = projects::lease(root, LOCK)
@@ -425,6 +496,7 @@ pub(crate) fn save_crop(
     expected: &Draft,
     rect: Option<Rect>,
 ) -> R<Draft> {
+    expected.require_source_stage()?;
     check_project(root, project)?;
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
@@ -470,6 +542,7 @@ pub(crate) fn save_brief(
     expected: &Draft,
     edit: BriefEdit,
 ) -> R<Draft> {
+    expected.require_source_stage()?;
     let target = edit.target.trim();
     if !valid_text(target, 4000, true) {
         return Err(
@@ -741,6 +814,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         name: name.into(),
         mode: req.mode,
         target: target.into(),
+        stage: Stage::Source,
         inclusions: vec![],
         exclusions: vec![],
         dimensions: String::new(),
@@ -771,10 +845,14 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
         .iter()
         .find(|row| row.id == id)
         .ok_or("Asset Studio draft not found in this project.")?;
-    if let Some(source) = &draft.source {
-        source.verify(root, &draft.id)?;
+    if draft.stage == Stage::Composition {
+        draft.verify_composition_inputs(root)?;
+    } else {
+        if let Some(source) = &draft.source {
+            source.verify(root, &draft.id)?;
+        }
+        reference_plan::verify_current(root, draft)?;
     }
-    reference_plan::verify_current(root, draft)?;
     check_project(root, project)?;
     Ok(draft.detail(project))
 }
@@ -805,7 +883,7 @@ pub(crate) fn list(
         .map(|d| {
             json!({
                 "id":d.id,"workflowId":d.workflow_id,"name":d.name,"mode":d.mode,
-                "imageGenerationMode":d.image_generation_mode,"stage":"source"
+                "imageGenerationMode":d.image_generation_mode,"stage":d.stage
             })
         })
         .collect();

@@ -169,6 +169,52 @@ impl Inputs {
     }
 }
 
+pub(super) fn active_summary(draft: &Draft) -> serde_json::Value {
+    if !draft.reference_plan.plan_current(draft) {
+        return serde_json::Value::Null;
+    }
+    draft.reference_plan.versions.last().map_or(
+        serde_json::Value::Null,
+        |v| json!({"sha256":v.digest,"lineage":v.lineage}),
+    )
+}
+
+pub(super) fn verify_for_composition(root: &Path, draft: &Draft) -> R<()> {
+    if !draft.reference_plan.enabled {
+        return Ok(());
+    }
+    let version = draft
+        .reference_plan
+        .versions
+        .last()
+        .ok_or("Import and accept the reference plan before continuing.")?;
+    let (_, lineage) = binding(draft).ok_or("Attach a managed source image to continue.")?;
+    if version.lineage != lineage {
+        return Err(
+            "The accepted reference plan is stale. Prepare and import one for the current inputs."
+                .into(),
+        );
+    }
+    let source = draft
+        .source
+        .as_ref()
+        .ok_or("Attach a managed source image to continue.")?;
+    let input = draft
+        .reference_plan
+        .inputs
+        .as_ref()
+        .filter(|input| {
+            input.lineage == lineage
+                && input.source_sha256 == source.image.sha256
+                && input.extension == source.image.extension
+                && input.crop_sha256.is_some() == draft.crop.is_some()
+        })
+        .ok_or("The accepted reference plan does not have matching prepared inputs.")?;
+    input.verify(root, &draft.id)?;
+    version.read(root, &draft.id)?;
+    Ok(())
+}
+
 pub(super) fn verify_current(root: &Path, draft: &Draft) -> R<()> {
     if draft.reference_plan.status(draft) == "prepared"
         && let Some(input) = &draft.reference_plan.inputs
@@ -213,6 +259,9 @@ pub(crate) fn apply(
     expected: &Draft,
     action: Action,
 ) -> R<(Draft, Option<String>)> {
+    if !matches!(action, Action::Preview) {
+        expected.require_source_stage()?;
+    }
     check_project(root, project)?;
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
@@ -640,6 +689,166 @@ mod import_tests {
             })
             .collect::<String>();
         format!("# Asset reference plan\r\n\r\n{sections}")
+    }
+
+    #[test]
+    fn continue_checks_exact_plan_and_source_then_only_persists_stage() {
+        use jobs::{Rect, Stage};
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Composition").unwrap();
+        let (root, pid) = (&project.root, &project.info.id);
+        let path = temp.path().join("Original.png");
+        image::RgbaImage::from_pixel(24, 16, image::Rgba([6, 8, 25, 255]))
+            .save(&path)
+            .unwrap();
+        let make = |mode| {
+            jobs::create_with_local_source(
+                root,
+                pid,
+                "Study".into(),
+                "Before".into(),
+                mode,
+                ImageMode::Manual,
+                &path,
+            )
+            .unwrap()
+        };
+        let initial = make(Mode::PropSet);
+        let sibling = make(Mode::Composite);
+        let empty = jobs::create_draft(
+            root,
+            pid,
+            jobs::Create {
+                project_id: pid.clone(),
+                name: "Missing source".into(),
+                mode: Mode::Composite,
+                target: "Before".into(),
+                image_generation_mode: ImageMode::Manual,
+            },
+            None,
+        )
+        .unwrap();
+        let go = |draft: &Draft| jobs::set_stage(root, pid, draft, Stage::Composition);
+        let back = |draft: &Draft| jobs::set_stage(root, pid, draft, Stage::Source);
+        assert!(go(&empty).unwrap_err().contains("Attach"));
+        let rect = Rect {
+            x: 2,
+            y: 3,
+            width: 10,
+            height: 7,
+        };
+        let cropped = jobs::save_crop(root, pid, &initial, Some(rect)).unwrap();
+        let on = apply(root, pid, &cropped, Action::Toggle(true)).unwrap().0;
+        assert!(go(&on).unwrap_err().contains("Import"));
+        let prepared = apply(root, pid, &on, Action::Prepare).unwrap().0;
+        let input = prepared.reference_plan.inputs.as_ref().unwrap();
+        let folder = root.join(input.folder(&prepared.id));
+        let a = plan("A: сохранить жёлоб отдельной деталью.");
+        fs::write(folder.join(OUTPUT), &a).unwrap();
+        assert!(go(&prepared).unwrap_err().contains("Import"));
+        let approved = apply(root, pid, &prepared, Action::Import).unwrap().0;
+        assert_eq!(approved.stage, Stage::Source);
+        let owned = jobs::backup_files(root)
+            .unwrap()
+            .into_iter()
+            .find(|(path, _)| path.starts_with(STORE))
+            .unwrap()
+            .0;
+        let snapshot = fs::read(root.join(jobs::INDEX)).unwrap();
+        fs::write(root.join(&owned), plan("B: другое принятое описание.")).unwrap();
+        assert!(go(&approved).unwrap_err().contains("SHA-256"));
+        assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), snapshot);
+        fs::write(root.join(&owned), &a).unwrap();
+        let crop_path = folder.join(CROP);
+        let original_crop = fs::read(&crop_path).unwrap();
+        fs::write(&crop_path, b"tampered").unwrap();
+        assert!(go(&approved).is_err());
+        assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), snapshot);
+        fs::write(&crop_path, original_crop).unwrap();
+        let detached_scratch = folder.join(OUTPUT);
+        fs::remove_file(detached_scratch).unwrap();
+        let composed = go(&approved).unwrap();
+        let mut only_stage = approved.clone();
+        only_stage.stage = Stage::Composition;
+        assert_eq!(composed, only_stage);
+        assert!(go(&approved).is_err());
+        let index = fs::read(root.join(jobs::INDEX)).unwrap();
+        assert_eq!(go(&composed).unwrap(), composed);
+        assert_eq!(fs::read(root.join(jobs::INDEX)).unwrap(), index);
+        assert!(apply(root, pid, &composed, Action::Toggle(false)).is_err());
+        assert!(jobs::save_crop(root, pid, &composed, None).is_err());
+        assert_eq!(
+            jobs::get(root, pid, &composed.id).unwrap()["job"]["compositionPlanInput"]["sha256"],
+            sha(a.as_bytes())
+        );
+        assert_eq!(
+            jobs::list(root, pid, Mode::PropSet, "", 0, 10).unwrap()["jobs"][0]["stage"],
+            "composition"
+        );
+        let restored = library
+            .restore(&library.backup(&project, None).unwrap())
+            .unwrap();
+        let restored_data = jobs::get(&restored.root, &restored.info.id, &composed.id).unwrap();
+        assert_eq!(restored_data["job"]["stage"], "composition");
+        assert_eq!(
+            restored_data["job"]["compositionPlanInput"]["sha256"],
+            sha(a.as_bytes())
+        );
+        assert_eq!(restored_data["workflow"]["items"], json!([]));
+        assert_eq!(restored_data["startsGeneration"], false);
+        assert_eq!(back(&composed).unwrap(), approved);
+
+        let off = apply(root, pid, &approved, Action::Toggle(false))
+            .unwrap()
+            .0;
+        let no_plan = go(&off).unwrap();
+        let record = jobs::get(root, pid, &no_plan.id).unwrap();
+        assert!(record["job"]["compositionPlanInput"].is_null());
+        assert_eq!(record["job"]["referencePlan"]["accepted"]["current"], false);
+        assert_eq!(
+            record["job"]["referencePlan"]["accepted"]["sha256"],
+            sha(a.as_bytes())
+        );
+        let off = back(&no_plan).unwrap();
+        assert_eq!(
+            apply(root, pid, &off, Action::Preview)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some(a.as_str())
+        );
+        let on = apply(root, pid, &off, Action::Toggle(true)).unwrap().0;
+        let changed = jobs::save_brief(
+            root,
+            pid,
+            &on,
+            BriefEdit {
+                target: "new brief".into(),
+                include: String::new(),
+                exclude: String::new(),
+                dimensions: String::new(),
+            },
+        )
+        .unwrap();
+        assert!(go(&changed).unwrap_err().contains("stale"));
+        let source_member = changed.source.as_ref().unwrap().members(&changed.id)[0]
+            .0
+            .clone();
+        let original_path = root.join(source_member);
+        let original_bytes = fs::read(&original_path).unwrap();
+        let disabled = apply(root, pid, &changed, Action::Toggle(false)).unwrap().0;
+        fs::write(&original_path, b"tampered").unwrap();
+        assert!(go(&disabled).is_err());
+        fs::write(&original_path, original_bytes).unwrap();
+        assert_eq!(
+            Book::load(root)
+                .unwrap()
+                .drafts
+                .iter()
+                .find(|row| row.id == sibling.id),
+            Some(&sibling)
+        );
     }
 
     #[test]

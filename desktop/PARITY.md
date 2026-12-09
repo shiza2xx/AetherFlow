@@ -364,7 +364,12 @@ input checksums. **View accepted plan** reads the saved version, not the
 writable return file. Replacing or removing that file cannot change an
 accepted plan. Versions are included in project backups; if the brief
 changes, the previous plan is still readable but no longer current.
-Explicit Continue, composition and generation are not ported here.
+**Continue** advances to Composition only after checking the managed source,
+its crop, and the accepted plan and package if reference planning is on.
+If planning is off, any saved plan remains in history, not an active input.
+The saved stage survives restart or backup restore. **Back to Source**
+does not overwrite the brief or its history. The Composition catalog
+editor, proposals and generation are not ported here.
 
 ## Native character production, stages 1–16
 
