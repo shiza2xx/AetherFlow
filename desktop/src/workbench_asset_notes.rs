@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub const INDEX: &str = "workbench-asset-texture-notes.json";
 const LOCK: &str = ".workbench-asset-texture-notes.lock";
 const MAX_NOTES: usize = 512;
+const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PER_MAP: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -90,7 +91,17 @@ impl Index {
         if projects::checked(root, Path::new(INDEX))?.is_none() {
             return Ok(Self::default());
         }
-        let index: Self = projects::read_json(&root.join(INDEX))?;
+        let file = projects::open_regular_member(root, Path::new(INDEX))
+            .map_err(|_| "Cannot open the saved asset texture notes.")?;
+        let mut bytes = Vec::new();
+        file.take(MAX_INDEX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read the saved asset texture notes.")?;
+        if bytes.len() as u64 > MAX_INDEX_BYTES {
+            return Err("Saved asset texture notes exceed the manifest limit.".into());
+        }
+        let index: Self =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid saved asset texture notes.")?;
         let mut counts = HashMap::new();
         if index.notes.len() > MAX_NOTES
             || index.notes.windows(2).any(|p| p[0].id >= p[1].id)
@@ -141,6 +152,71 @@ pub struct Book {
     root: PathBuf,
     project: String,
     index: Index,
+}
+
+/// Partial native equivalent of the legacy annotation list: persisted pixel
+/// notes, not legacy operation IDs, brush drafts or their export attachments.
+pub(crate) fn list_saved_pixel_notes(
+    request: crate::workbench_asset::Request,
+    project: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+
+    if offset > MAX_NOTES || !(1..=64).contains(&limit) {
+        return Err("Use an offset from 0 to 512 and a limit from 1 to 64.".into());
+    }
+    let (open, scene) = request
+        .open()
+        .map_err(|_| "Cannot verify the asset card, selected slot or GLB bytes.")?;
+    drop(scene);
+    if open.project_id() != project {
+        return Err("The requested project does not match the asset scope.".into());
+    }
+    let root = &open.request.root;
+    let index = Index::load(root).map_err(|_| "Cannot verify the saved texture notes index.")?;
+    let eligible = index
+        .notes
+        .iter()
+        .filter(|n| n.key.asset == open.request.asset && n.key.glb == open.request.digest);
+    let count = eligible.clone().count();
+    let mut notes = Vec::new();
+    if count > 0 {
+        // Derive exact material/channel/image/UV bindings from the verified
+        // GLB, including the original image payload hash and dimensions.
+        let maps: HashSet<_> = crate::workbench::managed_maps(&open)
+            .map_err(|_| "Cannot inspect the exact asset texture bindings.")?
+            .into_iter()
+            .collect();
+        for (i, note) in eligible.enumerate() {
+            if !maps.contains(&note.key.map) {
+                return Err("A saved texture note does not match the active GLB binding.".into());
+            }
+            if i < offset || notes.len() == limit {
+                continue;
+            }
+            notes.push(json!({
+                "noteId":note.id,"x":note.x,"y":note.y,"text":note.text,
+                "binding":note.key.map
+            }));
+        }
+    }
+    if Index::load(root).map_err(|_| "Cannot recheck the saved texture notes index.")? != index {
+        return Err("Saved texture notes changed during reading; retry.".into());
+    }
+    open.recheck()
+        .map_err(|_| "The asset slot or GLB changed during reading.")?;
+    let next = offset + notes.len();
+    Ok(json!({
+        "scope":"savedNativeAssetPixelNotes","projectId":project,
+        "assetId":open.request.asset,"slot":open.request.slot.label(),
+        "sourceSha256":open.request.digest,"byteVerification":"sha256Matched",
+        "coordinateConvention":"zero-based pixel, origin top-left of original image",
+        "notes":notes,"pagination":{"offset":offset,"limit":limit,"total":count,
+                                   "nextOffset":(next < count).then_some(next)},
+        "brushDraftsIncluded":false,"legacyOperationsIncluded":false
+    }))
 }
 
 impl Book {

@@ -177,6 +177,19 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"id":{"type":"string"}}), &["id"]),
         ),
         tool(
+            "texture_annotation_list",
+            "List saved native pixel notes on an exact Assets Current or Candidate GLB. Get the card, slot and SHA-256 from asset_get or review_list_versions. Read only; does not include brush drafts, legacy operation IDs, exported masks, or repair packages.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
+                    "slot":{"enum":["current","candidate"]},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "offset":{"type":"integer","minimum":0,"maximum":512},
+                    "limit":{"type":"integer","minimum":1,"maximum":64}}),
+                &["projectId", "assetId", "slot", "expectedSha256"],
+            ),
+        ),
+        tool(
             "asset_job_list",
             "Find saved native manual Prop jobs in the explicit project. Results are paginated metadata, not legacy composite/prop-set workflows.",
             true,
@@ -1028,6 +1041,30 @@ impl Scope {
                         name == "asset_job_validate",
                     )
                 };
+            }
+            "texture_annotation_list" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                let slot = crate::workspace::Slot::parse(required(args, "slot")?)
+                    .filter(|s| {
+                        matches!(
+                            s,
+                            crate::workspace::Slot::Current | crate::workspace::Slot::Candidate
+                        )
+                    })
+                    .ok_or("Choose current or candidate.")?;
+                return crate::workbench_asset_notes::list_saved_pixel_notes(
+                    crate::workbench_asset::Request {
+                        root: self.root.clone(),
+                        asset: required(args, "assetId")?.to_owned(),
+                        slot,
+                        digest: required(args, "expectedSha256")?.to_owned(),
+                    },
+                    &self.id,
+                    int_arg(args, "offset")?.unwrap_or(0) as usize,
+                    int_arg(args, "limit")?.unwrap_or(32) as usize,
+                );
             }
             "viewer_inspect" => {
                 if required(args, "projectId")? != self.id {
@@ -2051,7 +2088,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

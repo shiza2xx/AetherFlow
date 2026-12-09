@@ -1036,7 +1036,7 @@ copies never overwrite an existing folder. No provider is started.
 | `character_delete` | Not yet |
 | `character_restore` | Not yet |
 | `character_list_deleted` | Not yet |
-| `texture_annotation_list` | Not yet |
+| `texture_annotation_list` | Partial: read saved native pixel notes on an exact active Assets Current/Candidate GLB. Verifies the slot, full GLB bytes, and exact material/channel/image/UV binding. Does not expose brushes, completed legacy markup operations, or exported masks. |
 | `texture_annotation_get` | Not yet |
 | `texture_annotation_prepare_repair` | Not yet |
 | `storage_layout_status` | Not yet |
