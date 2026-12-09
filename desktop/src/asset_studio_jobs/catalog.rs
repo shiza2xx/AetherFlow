@@ -1,4 +1,5 @@
 //! The Electron catalog submission boundary: save a proposal, never accept.
+pub(crate) mod image_roles;
 use super::*;
 use uuid::Uuid;
 
@@ -236,6 +237,7 @@ fn basis(draft: &Draft) -> String {
     basis.catalog = None;
     basis.accepted_catalog = None;
     basis.catalog_review_sequence = None;
+    basis.depth_enabled = None;
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))
@@ -251,8 +253,20 @@ fn retained_items(draft: &Draft) -> &[Item] {
         .unwrap_or_default()
 }
 
+fn item_depth(draft: &Draft, item: &Item) -> bool {
+    item.route != Route::Foliage && draft.depth_enabled.unwrap_or(item.depth_enabled)
+}
+
 pub(super) fn accepted_items(draft: &Draft) -> Value {
-    json!(retained_items(draft))
+    let rows = retained_items(draft)
+        .iter()
+        .cloned()
+        .map(|mut row| {
+            row.depth_enabled = item_depth(draft, &row);
+            row
+        })
+        .collect::<Vec<_>>();
+    json!(rows)
 }
 pub(super) fn accepted_instances(draft: &Draft) -> Value {
     json!(
@@ -358,7 +372,7 @@ pub(crate) fn review_text(draft: &Draft) -> Option<ReviewText> {
             .dimensions
             .map(|[w, h, d]| format!("{w} × {h} × {d}"))
             .unwrap_or_else(|| "not specified".into());
-        let depth = if row.depth_enabled {
+        let depth = if item_depth(draft, row) {
             " · depth enabled"
         } else {
             ""

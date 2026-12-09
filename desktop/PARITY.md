@@ -392,6 +392,14 @@ for Composite but not Prop Set. The stage opens a read-only list of accepted
 masters and views; it neither makes candidates nor runs a provider. Navigation
 survives restart and restore. **Back to Composition** works even if a saved
 input later becomes unreadable.
+Images lists required color roles separately for each master: normal catalog
+views for modules and shared props, and four separate foliage views.
+**Enable depth maps** / **Disable depth maps** saves a job-wide preference
+for solid masters. Modules use their approved views; shared props need only
+front depth; foliage never needs depth. These are requirements, not
+candidate records. Changing depth does not create files, change placements,
+invalidate catalog acceptance or launch a provider.
+
 
 ## Native character production, stages 1–16
 

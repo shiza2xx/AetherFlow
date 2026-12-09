@@ -94,6 +94,8 @@ pub(crate) struct Draft {
     accepted_catalog: Option<catalog::Pending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog_review_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,6 +358,8 @@ impl Draft {
                         "items":catalog::accepted_items(self),"instances":catalog::accepted_instances(self),
                         "catalogAssumptions":catalog::accepted_assumptions(self),
                         "acceptedCatalogCurrent":catalog::accepted_current(self),
+                        "depthEnabled":self.depth_enabled,
+                        "imageRequirements":if self.stage == Stage::Images { catalog::image_roles::requirements(self) } else { Vec::new() },
                         "catalogProposal":self.catalog.as_ref().map(|c| &c.proposal),
                         "catalogProposalCurrent":self.catalog.as_ref().is_some_and(|c| c.current(self))},
             "sourceReady":self.source.is_some(),"startsGeneration":false
@@ -855,6 +859,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         catalog: None,
         accepted_catalog: None,
         catalog_review_sequence: None,
+        depth_enabled: None,
     };
     let id = draft.id.clone();
     let save = |source| {

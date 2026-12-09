@@ -160,19 +160,125 @@ impl Studio {
 
 impl Studio {
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
-        use asset_studio_jobs::catalog;
-        let mut page = div().flex().flex_col().gap_2()
+        use asset_studio_jobs::catalog::{
+            self,
+            image_roles::{self, DepthSetting},
+        };
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(title(draft.name.clone()))
             .child(small("03  IMAGES"))
-            .child(button("studio-back-composition", "Back to Composition", false, cx,
-                |s, cx| s.switch_studio_stage(Stage::Composition, cx)))
-            .child(small("Accepted masters and requested views. Image import and generation are not available here yet."));
+            .child(button(
+                "studio-back-composition",
+                "Back to Composition",
+                false,
+                cx,
+                |s, cx| s.switch_studio_stage(Stage::Composition, cx),
+            ))
+            .child(small(
+                "Required views only. Image import and generation are not available here yet.",
+            ));
         if let Err(reason) = catalog::require_images_catalog(draft) {
-            page = page.child(small(reason));
-        } else if let Some(review) = catalog::review_text(draft) {
-            page = page.child(div().min_w_0().child(review.details));
+            return page.child(small(reason));
         }
-        page
+        let status = image_roles::depth_setting(draft);
+        if let Some(setting) = status {
+            let enabled = setting == DepthSetting::On;
+            let shown = draft.clone();
+            page = page.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        "studio-images-depth",
+                        if enabled {
+                            "Disable depth maps"
+                        } else {
+                            "Enable depth maps"
+                        },
+                        enabled,
+                        cx,
+                        move |s, cx| s.set_studio_images_depth(shown.clone(), !enabled, cx),
+                    ))
+                    .child(small(match setting {
+                        DepthSetting::On => "Depth on for all solid masters",
+                        DepthSetting::Off => "Depth off",
+                        DepthSetting::Mixed => "Mixed depth settings",
+                    })),
+            );
+        } else {
+            page = page.child(small("Foliage uses color views only."));
+        }
+        let entries = image_roles::requirements(draft)
+            .into_iter()
+            .map(|row| {
+                let color = row.color_roles.join(", ");
+                let depth = row.required_depth_roles.join(", ");
+                if depth.is_empty() {
+                    format!("{}\n  Color: {color}", row.name)
+                } else {
+                    format!("{}\n  Color: {color}\n  Depth: {depth}", row.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        page.child(title("Required views"))
+            .child(div().min_w_0().child(entries))
+    }
+
+    fn set_studio_images_depth(&mut self, shown: Draft, enabled: bool, cx: &mut Context<Self>) {
+        use asset_studio_jobs::catalog::image_roles;
+        if self.import_busy
+            || self.chat.busy()
+            || self.page != Page::Assets
+            || !self.asset_studio_ui.open
+            || self.asset_studio_ui.selected.as_ref() != Some(&shown)
+        {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let scope = (root.clone(), pid.clone(), shown.id.clone());
+        self.import_busy = true;
+        self.status = Some("Checking the saved Images job…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { image_roles::set_depth(&root, &pid, &shown, enabled) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.page == Page::Assets
+                    && s.asset_studio_ui.open
+                    && s.project
+                        .as_ref()
+                        .is_some_and(|p| p.root == scope.0 && p.info.id == scope.1)
+                    && s.asset_studio_ui
+                        .selected
+                        .as_ref()
+                        .is_some_and(|d| d.id == scope.2)
+                {
+                    match result {
+                        Ok(saved) => {
+                            if let Some(row) =
+                                s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
+                            {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                        }
+                        Err(error) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn review_studio_catalog(
