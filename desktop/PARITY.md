@@ -347,7 +347,12 @@ Drag over the saved reference to set the Source crop in original
 image pixels. Escape or release outside the canvas cancels the gesture;
 **Clear selection** removes the saved rectangle. The crop is saved with the
 exact verified source and does not change any image bytes. Replacing the
-reference with a different image clears the crop. Explicit Continue,
+reference with a different image clears the crop. **Edit brief** in Source
+opens the target, Include, Exclude and optional free-text Dimensions.
+Include and Exclude use one entry per line; empty lines are skipped.
+Only **Save brief** changes the stored brief, and it rejects a stale form
+instead of replacing a newer edit. A save does not alter the source, crop
+or other jobs; `asset_job_get` reads the saved fields. Explicit Continue,
 composition and generation are not ported in this slice.
 
 ## Native character production, stages 1–16

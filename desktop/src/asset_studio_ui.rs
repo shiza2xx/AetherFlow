@@ -1,4 +1,5 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
+mod brief;
 mod crop;
 use crate::{
     Page, Studio,
@@ -42,11 +43,13 @@ pub(crate) struct Ui {
     pasted_for: Option<Draft>,
     crop_view: Option<crop::View>,
     crop_drag: Option<crop::Drag>,
+    brief: Option<brief::Form>,
 }
 
 impl Ui {
-    pub(crate) fn cancel_crop_drag(&mut self) {
+    pub(crate) fn leave_assets(&mut self) {
         self.crop_drag = None;
+        self.brief = None;
     }
 }
 
@@ -157,6 +160,7 @@ impl Studio {
         }
         self.entry = None;
         self.asset_studio_ui.new_job = None;
+        self.asset_studio_ui.brief = None;
         self.asset_studio_ui.pasted_for = None;
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.crop_view = None;
@@ -671,9 +675,26 @@ impl Studio {
             .gap_2();
         if let Some(form) = &self.asset_studio_ui.new_job {
             detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some(form) = &self.asset_studio_ui.brief {
+            detail = detail.child(self.studio_brief_form(form, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected {
             detail = detail
-                .child(title(draft.name.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .child(title(draft.name.clone()))
+                        .child(button(
+                            "studio-edit-brief",
+                            "Edit brief",
+                            false,
+                            cx,
+                            |s, cx| {
+                                s.open_studio_brief(cx);
+                            },
+                        )),
+                )
                 .child(small("01  SOURCE"))
                 .child(div().child(draft.target.clone()))
                 .child(small(match draft.image_generation_mode {
@@ -754,7 +775,8 @@ impl Studio {
                 )
                 .child(small(
                     "Saving a reference does not advance this draft to Composition.",
-                ));
+                ))
+                .child(Self::saved_studio_brief(draft));
         } else {
             detail = detail.child(small("Choose a saved draft to open its source."));
         }
@@ -774,6 +796,7 @@ impl Studio {
                     .child(title("Asset Studio"))
                     .child(button("studio-new", "New Job", false, cx, |s, cx| {
                         if s.studio_form_editable() && s.asset_studio_ui.new_job.is_none() {
+                            s.asset_studio_ui.brief = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;
                             cx.notify();

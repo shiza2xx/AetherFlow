@@ -56,6 +56,12 @@ pub(crate) struct Draft {
     pub mode: Mode,
     pub image_generation_mode: ImageMode,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inclusions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dimensions: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,12 +250,29 @@ fn valid_text(s: &str, max: usize, multiline: bool) -> bool {
             .all(|c| !c.is_control() || (multiline && matches!(c, '\t' | '\r' | '\n')))
 }
 
+const MAX_BRIEF_LINES: usize = 256;
+const MAX_BRIEF_LINE: usize = 500;
+
+fn valid_brief_lines(lines: &[String]) -> bool {
+    lines.len() <= MAX_BRIEF_LINES
+        && lines
+            .iter()
+            .all(|row| valid_text(row, MAX_BRIEF_LINE, false))
+}
+
+fn valid_dimensions(value: &str) -> bool {
+    value.chars().count() <= MAX_BRIEF_LINE && !value.chars().any(char::is_control)
+}
+
 impl Draft {
     fn valid(&self) -> bool {
         valid_id(&self.id)
             && self.workflow_id.strip_prefix(WORKFLOW) == self.id.strip_prefix(JOB)
             && valid_text(&self.name, 240, false)
             && valid_text(&self.target, 4000, true)
+            && valid_brief_lines(&self.inclusions)
+            && valid_brief_lines(&self.exclusions)
+            && valid_dimensions(&self.dimensions)
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
                 self.source.as_ref().is_some_and(|source| {
@@ -263,6 +286,7 @@ impl Draft {
             "contract":CONTRACT,"projectId":project,
             "job":{"id":self.id,"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
+                   "inclusions":self.inclusions,"exclusions":self.exclusions,"dimensions":self.dimensions,
                    "stage":"source","sourceArtifactId":self.source.as_ref().map(|s| &s.image.sha256),
                    "source":self.source,"sourceCrop":self.crop.as_ref().map(|c| c.rect),"catalogStatus":"idle"},
             "workflow":{"id":self.workflow_id,"assetJobId":self.id,"stages":STAGES,
@@ -273,6 +297,17 @@ impl Draft {
 }
 
 impl Book {
+    fn save(&self, root: &Path) -> R<()> {
+        // Use the reader's actual on-disk limit, including pretty-print overhead.
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|_| "Cannot encode the Asset Studio draft index.")?;
+        if bytes.len() as u64 > MAX_MANIFEST {
+            return Err("The Asset Studio draft index exceeds its byte limit.".into());
+        }
+        projects::write_json(root, INDEX, self, false)
+            .map_err(|_| "Cannot save the Asset Studio draft index.".into())
+    }
+
     fn load(root: &Path) -> R<Self> {
         if projects::checked(root, Path::new(INDEX))
             .map_err(|_| "Cannot inspect the Asset Studio draft index.")?
@@ -374,8 +409,7 @@ pub(crate) fn attach_local_source(
         }
         book.drafts[index].source = Some(source);
         let saved = book.drafts[index].clone();
-        projects::write_json(root, INDEX, &book, false)
-            .map_err(|_| "Cannot save the Asset Studio source.")?;
+        book.save(root)?;
         Ok(saved)
     })
 }
@@ -414,8 +448,70 @@ pub(crate) fn save_crop(
     draft.crop = next;
     let saved = draft.clone();
     check_project(root, project)?;
-    projects::write_json(root, INDEX, &book, false)
-        .map_err(|_| "Cannot save the Asset Studio crop.")?;
+    book.save(root)?;
+    Ok(saved)
+}
+
+pub(crate) struct BriefEdit {
+    pub target: String,
+    pub include: String,
+    pub exclude: String,
+    pub dimensions: String,
+}
+
+pub(crate) fn save_brief(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    edit: BriefEdit,
+) -> R<Draft> {
+    let target = edit.target.trim();
+    if !valid_text(target, 4000, true) {
+        return Err(
+            "Enter a target brief (1–4000 characters, no unsupported control characters).".into(),
+        );
+    }
+    let split = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(MAX_BRIEF_LINES + 1)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let inclusions = split(&edit.include);
+    let exclusions = split(&edit.exclude);
+    if !valid_brief_lines(&inclusions) || !valid_brief_lines(&exclusions) {
+        return Err(
+            "Include and Exclude each allow up to 256 lines, 500 characters per line.".into(),
+        );
+    }
+    if !valid_dimensions(&edit.dimensions) {
+        return Err("Dimensions must be a single line of up to 500 characters.".into());
+    }
+
+    check_project(root, project)?;
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let draft = book
+        .drafts
+        .iter_mut()
+        .find(|row| *row == expected)
+        .ok_or("The selected draft changed while editing the brief. Reopen it.")?;
+    if let Some(source) = &draft.source {
+        source.verify(root, &draft.id)?;
+    }
+    draft.target = target.into();
+    draft.inclusions = inclusions;
+    draft.exclusions = exclusions;
+    draft.dimensions = edit.dimensions;
+    let saved = draft.clone();
+    if &saved != expected {
+        check_project(root, project)?;
+        book.save(root)?;
+    }
     Ok(saved)
 }
 
@@ -640,6 +736,9 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         name: name.into(),
         mode: req.mode,
         target: target.into(),
+        inclusions: vec![],
+        exclusions: vec![],
+        dimensions: String::new(),
         image_generation_mode: req.image_generation_mode,
         source: None,
         crop: None,
@@ -649,8 +748,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         check_project(root, project)?;
         let draft = Draft { source, ..draft };
         book.drafts.push(draft.clone());
-        projects::write_json(root, INDEX, &book, false)
-            .map_err(|_| "Cannot save the Asset Studio draft.")?;
+        book.save(root)?;
         Ok(draft)
     };
     match source {
@@ -808,6 +906,163 @@ mod tests {
         assert!(cleared.crop.is_none());
         assert_eq!(cleared.source, new.source);
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn brief_save_checks_old_record_and_keeps_reference_crop_and_sibling() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Brief").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let input = temp.path().join("Original.png");
+        image::RgbImage::from_pixel(20, 12, image::Rgb([14, 85, 180]))
+            .save(&input)
+            .unwrap();
+        let draft = create_with_local_source(
+            root,
+            pid,
+            "Study".into(),
+            "Before".into(),
+            Mode::PropSet,
+            ImageMode::Manual,
+            &input,
+        )
+        .unwrap();
+        let other = create_with_local_source(
+            root,
+            pid,
+            "Study".into(),
+            "Unrelated".into(),
+            Mode::Composite,
+            ImageMode::Manual,
+            &input,
+        )
+        .unwrap();
+        let crop = Rect {
+            x: 2,
+            y: 3,
+            width: 7,
+            height: 8,
+        };
+        let older = save_crop(root, pid, &draft, Some(crop)).unwrap();
+        let [original, preview] = older
+            .source
+            .as_ref()
+            .unwrap()
+            .members(&older.id)
+            .map(|(p, _, _)| root.join(p));
+        let original_bytes = fs::read(&original).unwrap();
+        let preview_bytes = fs::read(&preview).unwrap();
+        let edit = || BriefEdit {
+            target: "  Крыша дома; сохранить наклон и свес.\nДва ската.  ".into(),
+            include: "Конёк\r\n\r\n  Два ската  ".into(),
+            exclude: "Забор\nДерево".into(),
+            dimensions: "свес примерно 0,35 м".into(),
+        };
+        let saved = save_brief(root, pid, &older, edit()).unwrap();
+        let saved_index = fs::read(root.join(INDEX)).unwrap();
+        assert_eq!(saved.crop, older.crop);
+        assert_eq!(saved.source, older.source);
+        assert_eq!(saved.inclusions, ["Конёк", "Два ската"]);
+        assert_eq!(saved.exclusions, ["Забор", "Дерево"]);
+        assert_eq!(saved.dimensions, "свес примерно 0,35 м");
+        assert_eq!(save_brief(root, pid, &saved, edit()).unwrap(), saved);
+        let stale_edit = BriefEdit {
+            target: "Never written".into(),
+            include: "Old rule".into(),
+            exclude: "Old exclusion".into(),
+            dimensions: "Old measure".into(),
+        };
+        assert!(
+            save_brief(root, pid, &older, stale_edit)
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert!(save_crop(root, pid, &older, None).is_err());
+        for malformed in [
+            BriefEdit {
+                target: " \r\n ".into(),
+                ..edit()
+            },
+            BriefEdit {
+                target: "x".repeat(4001),
+                ..edit()
+            },
+            BriefEdit {
+                include: "x\n".repeat(257),
+                ..edit()
+            },
+            BriefEdit {
+                exclude: "я".repeat(501),
+                ..edit()
+            },
+            BriefEdit {
+                include: "x\0y".into(),
+                ..edit()
+            },
+            BriefEdit {
+                dimensions: "0.35\nm".into(),
+                ..edit()
+            },
+            BriefEdit {
+                dimensions: "x".repeat(501),
+                ..edit()
+            },
+        ] {
+            assert!(save_brief(root, pid, &saved, malformed).is_err());
+        }
+        fs::write(&preview, b"tampered").unwrap();
+        assert!(save_brief(root, pid, &saved, edit()).is_err());
+        fs::write(&preview, &preview_bytes).unwrap();
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), saved_index);
+        assert_eq!(fs::read(original).unwrap(), original_bytes);
+        let rows = open_drafts(root, pid).unwrap();
+        assert!(rows.contains(&saved) && rows.contains(&other));
+        let snapshot = library.backup(&project, None).unwrap();
+        let restored = library.restore(&snapshot).unwrap();
+        let detail = get(&restored.root, &restored.info.id, &older.id).unwrap();
+        assert_eq!(detail["job"]["inclusions"], json!(["Конёк", "Два ската"]));
+        assert_eq!(detail["job"]["sourceCrop"], json!(crop));
+        assert_eq!(detail["job"]["dimensions"], "свес примерно 0,35 м");
+        assert!(!detail["startsGeneration"].as_bool().unwrap());
+        assert_eq!(detail["job"]["stage"], "source");
+    }
+
+    #[test]
+    fn legacy_draft_without_brief_fields_can_be_edited_and_reopened() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = projects::Library::at(temp.path().join("app"));
+        let project = library.create("Legacy").unwrap();
+        let root = &project.root;
+        let pid = &project.info.id;
+        let id = "asset-studio-job-Legacy123456";
+        let document = json!({"format":1,"drafts":[{"id":id,
+            "workflowId":"asset-studio-workflow-Legacy123456","name":"Old draft",
+            "mode":"composite","imageGenerationMode":"manual","target":"Old target"}]});
+        fs::write(root.join(INDEX), serde_json::to_vec(&document).unwrap()).unwrap();
+        let old = open_drafts(root, pid).unwrap().pop().unwrap();
+        assert!(
+            old.inclusions.is_empty() && old.exclusions.is_empty() && old.dimensions.is_empty()
+        );
+        save_brief(
+            root,
+            pid,
+            &old,
+            BriefEdit {
+                target: "  New target  ".into(),
+                include: "One\r\n\r\n  Two ".into(),
+                exclude: String::new(),
+                dimensions: " approximately 0.35 m ".into(),
+            },
+        )
+        .unwrap();
+        let detail = get(root, pid, id).unwrap();
+        assert_eq!(detail["job"]["target"], "New target");
+        assert_eq!(detail["job"]["inclusions"], json!(["One", "Two"]));
+        assert_eq!(detail["job"]["exclusions"], json!([]));
+        assert_eq!(detail["job"]["dimensions"], " approximately 0.35 m ");
+        assert_eq!(detail["job"]["source"], Value::Null);
     }
 
     #[test]

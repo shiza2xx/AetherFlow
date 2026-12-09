@@ -1406,7 +1406,7 @@ impl Studio {
             self.production_ui.clear_view_prompts();
         }
         if self.page == Page::Assets && page != Page::Assets {
-            self.asset_studio_ui.cancel_crop_drag();
+            self.asset_studio_ui.leave_assets();
         }
         if self.page == Page::Review && page != Page::Review {
             self.archive_ui = Default::default();
@@ -2322,6 +2322,9 @@ impl Render for Studio {
         }
         if self.page == Page::Production {
             self.focus_view_prompt_editor(window, cx);
+        }
+        if self.page == Page::Assets {
+            self.sync_studio_brief(window, cx);
         }
         let entry = self.path_entry(cx);
         let content = match self.page {

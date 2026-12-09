@@ -105,7 +105,16 @@ impl Editor {
         }
     }
     pub(crate) fn plain(text: String, max_bytes: usize, cx: &mut Context<Self>) -> Self {
-        let mut editor = Self::new(true, cx);
+        Self::plain_field(text, max_bytes, true, cx)
+    }
+
+    pub(crate) fn plain_field(
+        text: String,
+        max_bytes: usize,
+        multiline: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut editor = Self::new(multiline, cx);
         editor.plain_limit = Some(max_bytes);
         editor.width = px(620.);
         editor.bottom_pad = px(8.);
@@ -239,6 +248,7 @@ impl Editor {
                 .plain_limit
                 .is_some_and(|max| self.text.len() - range.len() + s.len() > max)
             || (!self.multiline
+                && self.plain_limit.is_none()
                 && self.text.chars().count() - self.text[range.clone()].chars().count()
                     + s.chars().count()
                     > notebook::MAX_TITLE_CHARS)
