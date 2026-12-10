@@ -441,7 +441,12 @@ PNG for the opened depth role and exact accepted color version. It keeps the
 original bytes in project backups, does not require a saved generator prompt or
 an exported reference folder, and leaves the result pending human review.
 Repeated imports for that exact pair do not duplicate records. The technical
-check does not verify visual depth, angle or silhouette.
+check does not verify visual depth, angle or silhouette. **Review depth map** shows
+the exact accepted color and the latest pending depth map side by side. Only
+an explicit **Accept depth map** changes the active result. **Return for
+changes** retains the current accepted map. Replaced and declined files remain
+in history. Accepting a replacement color retires just the corresponding
+earlier depth pair, and never deletes its files.
 
 
 ## Native character production, stages 1–16

@@ -144,6 +144,25 @@ pub(super) struct AcceptedColor {
     pub height: u32,
 }
 
+impl AcceptedColor {
+    pub(super) fn verified_thumbnail(&self, root: &Path) -> R<image::RgbaImage> {
+        let path = self
+            .path
+            .strip_prefix(root)
+            .map_err(|_| "Invalid accepted color path.")?;
+        let mut bytes = Vec::new();
+        let file = projects::open_regular_member(root, path)?;
+        if projects::stream(file, &mut bytes, self.bytes)?.1 != self.sha256 {
+            return Err("The paired accepted color failed its SHA-256 check.".into());
+        }
+        let (dimensions, pixels) = decode(&bytes, Format::from_path(path)?)?;
+        if dimensions != (self.width, self.height) {
+            return Err("The paired accepted color changed dimensions.".into());
+        }
+        Ok(pixels)
+    }
+}
+
 fn within_dimensions(width: u32, height: u32) -> bool {
     width > 0
         && height > 0
@@ -615,6 +634,9 @@ pub(crate) fn review_pending(
     let records = &mut draft.color_candidates.0;
     match decision {
         Decision::Accept => {
+            draft
+                .depth_candidates
+                .invalidate_color_view(shown.target.item_id, &shown.target.role);
             for r in records.iter_mut().filter(|r| r.target == shown.target) {
                 r.active = false;
             }
@@ -1078,6 +1100,171 @@ mod tests {
         );
         fs::write(returned.root.join(&members[0].0), b"corrupt").unwrap();
         assert!(library.backup(&returned, None).is_err());
+        let (tr, tp) = (&roundtrip.root, roundtrip.info.id.as_str());
+        let open_depth = |d: &Draft, shown: &depth_request::Preview| {
+            depth_candidate::open_review(tr, tp, d, shown).unwrap()
+        };
+        let review_depth =
+            |d: &Draft, shown: &depth_request::Preview, key: &depth_candidate::Key, decision| {
+                depth_candidate::review_pending(tr, tp, d, shown, key, decision)
+            };
+        let shown_pending = open_depth(&with_map, &card).pending.unwrap().unwrap();
+        assert_eq!(shown_pending.dimensions, (32, 32));
+        assert_eq!(
+            shown_pending.thumbnail.get_pixel(10, 10).0,
+            [50, 51, 50, 255]
+        );
+        let depth_bytes = tr.join(
+            with_map
+                .depth_candidates
+                .backup_files(tr, &with_map.id)
+                .unwrap()[0]
+                .0
+                .clone(),
+        );
+        fs::write(&depth_bytes, b"tampered").unwrap();
+        assert!(open_depth(&with_map, &card).pending.unwrap().is_err());
+        assert!(review_depth(&with_map, &card, &shown_pending.key, Decision::Accept).is_err());
+        assert_eq!(read(tr, tp), with_map);
+        fs::copy(&png, &depth_bytes).unwrap();
+        let (with_map, card, state) =
+            review_depth(&with_map, &card, &shown_pending.key, Decision::Accept).unwrap();
+        assert_eq!(state.accepted.unwrap().unwrap().key, shown_pending.key);
+        assert!(state.pending.is_none());
+        assert!(review_depth(&with_map, &card, &shown_pending.key, Decision::Accept).is_err());
+        pixels.put_pixel(1, 0, image::Rgba([1, 1, 1, 255]));
+        let later = temp.path().join("later-depth.png");
+        pixels.save(&later).unwrap();
+        let (with_later, later_card, _) = depth_import(&with_map, &card, &later).unwrap();
+        assert!(review_depth(&with_map, &card, &shown_pending.key, Decision::Reject).is_err());
+        let present = open_depth(&with_later, &later_card);
+        assert_eq!(present.accepted.unwrap().unwrap().key, shown_pending.key);
+        let later_key = present.pending.unwrap().unwrap().key;
+        let (with_map, card, state) =
+            review_depth(&with_later, &later_card, &later_key, Decision::Reject).unwrap();
+        assert_eq!(state.accepted.unwrap().unwrap().key, shown_pending.key);
+        assert_eq!(state.rejected, 1);
+        assert!(state.pending.is_none());
+        pixels.put_pixel(10, 10, image::Rgba([120, 120, 120, 255]));
+        let newest = temp.path().join("newest-depth.png");
+        pixels.save(&newest).unwrap();
+        let (with_new, new_card, _) = depth_import(&with_map, &card, &newest).unwrap();
+        let new_key = open_depth(&with_new, &new_card)
+            .pending
+            .unwrap()
+            .unwrap()
+            .key;
+        assert!(review_depth(&with_new, &new_card, &later_key, Decision::Accept).is_err());
+        let (reviewed, reviewed_card, state) =
+            review_depth(&with_new, &new_card, &new_key, Decision::Accept).unwrap();
+        assert_eq!(state.accepted.unwrap().unwrap().key, new_key);
+        assert_eq!(state.superseded, 1);
+        assert_eq!(state.rejected, 1);
+        let mut unchanged = reviewed.clone();
+        unchanged.depth_candidates = Default::default();
+        assert_eq!(unchanged, confirmed);
+        assert_eq!(fs::read(&depth_bytes).unwrap(), fs::read(&png).unwrap());
+        let backup_copy = library
+            .restore(&library.backup(&roundtrip, None).unwrap())
+            .unwrap();
+        let restored_draft = read(&backup_copy.root, &backup_copy.info.id);
+        let restored_card = depth_request::prepare(
+            &backup_copy.root,
+            &backup_copy.info.id,
+            &restored_draft,
+            side_depth.clone(),
+        )
+        .unwrap();
+        let restored_review = depth_candidate::open_review(
+            &backup_copy.root,
+            &backup_copy.info.id,
+            &restored_draft,
+            &restored_card,
+        )
+        .unwrap();
+        assert_eq!(restored_review.accepted.unwrap().unwrap().key, new_key);
+        assert_eq!(
+            (restored_review.rejected, restored_review.superseded),
+            (1, 1)
+        );
+
+        let front_color = Target {
+            item_id: side_depth.item_id,
+            role: "image:front".into(),
+        };
+        let (front_record, _) = open(tr, tp, &reviewed, front_color).unwrap();
+        let front_pending = import(tr, tp, &reviewed, &front_record, &first).unwrap();
+        let front_key = front_pending.card.latest.unwrap().key;
+        let (front_current, _) = review_pending(
+            tr,
+            tp,
+            &front_pending.draft,
+            &front_record,
+            &front_key,
+            Decision::Accept,
+        )
+        .unwrap();
+        let front_card =
+            depth_request::prepare(tr, tp, &front_current, front_depth.clone()).unwrap();
+        let (front_current, front_card, _) =
+            depth_import(&front_current, &front_card, &png).unwrap();
+        let front_map = open_depth(&front_current, &front_card)
+            .pending
+            .unwrap()
+            .unwrap()
+            .key;
+        let (both_current, _, _) =
+            review_depth(&front_current, &front_card, &front_map, Decision::Accept).unwrap();
+
+        let next_side = temp.path().join("different-color.png");
+        image::RgbImage::from_pixel(120, 66, image::Rgb([41, 100, 58]))
+            .save(&next_side)
+            .unwrap();
+        let (side_color, _) = open(tr, tp, &both_current, target.clone()).unwrap();
+        let side_pending = import(tr, tp, &both_current, &side_color, &next_side).unwrap();
+        let side_color_key = side_pending.card.latest.unwrap().key;
+        let side_ready =
+            depth_request::prepare(tr, tp, &side_pending.draft, side_depth.clone()).unwrap();
+        assert_eq!(side_ready, reviewed_card);
+        assert_eq!(
+            open_depth(&side_pending.draft, &side_ready)
+                .accepted
+                .unwrap()
+                .unwrap()
+                .key,
+            new_key
+        );
+        let (new_side, _) = review_pending(
+            tr,
+            tp,
+            &side_pending.draft,
+            &side_color,
+            &side_color_key,
+            Decision::Accept,
+        )
+        .unwrap();
+        let side_fresh = depth_request::prepare(tr, tp, &new_side, side_depth.clone()).unwrap();
+        let stale = open_depth(&new_side, &side_fresh);
+        assert!(stale.accepted.is_none());
+        assert_eq!(stale.stale, 3);
+        assert_eq!(
+            new_side
+                .depth_candidates
+                .backup_files(tr, &new_side.id)
+                .unwrap()
+                .len(),
+            4
+        );
+        let front_unchanged =
+            depth_request::prepare(tr, tp, &new_side, front_depth.clone()).unwrap();
+        assert_eq!(
+            open_depth(&new_side, &front_unchanged)
+                .accepted
+                .unwrap()
+                .unwrap()
+                .key,
+            front_map
+        );
         let accepted_bytes = rr.join(records[0].path(&swap.id));
         fs::write(&accepted_bytes, b"wrong bytes").unwrap();
         assert!(deliver(&swap, &replacement).is_err());

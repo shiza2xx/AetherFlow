@@ -1,4 +1,4 @@
-//! One manually imported depth result; the technical check is not human review.
+//! Manual depth candidates and explicit, scoped visual review.
 use super::{
     candidate::with_candidate_file,
     depth_request::{self, Preview, Target},
@@ -27,12 +27,57 @@ struct Record {
     width: u32,
     height: u32,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
+    #[serde(default, skip_serializing_if = "is_inactive")]
+    active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Pending,
+    Accepted,
+    Rejected,
+}
+
+fn is_inactive(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanReview {
+    reviewed_at_unix_ms: u64,
+    reviewed_by: Reviewer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reviewer {
+    Human,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    id: Uuid,
+    sha256: String,
+}
+
+pub(crate) struct Image {
+    pub key: Key,
+    pub name: String,
+    pub dimensions: (u32, u32),
+    pub thumbnail: image::RgbaImage,
+}
+
+pub(crate) struct Card {
+    pub color: image::RgbaImage,
+    pub pending: Option<Result<Image, String>>,
+    pub accepted: Option<Result<Image, String>>,
+    pub rejected: usize,
+    pub superseded: usize,
+    pub stale: usize,
 }
 
 impl Record {
@@ -54,6 +99,53 @@ impl Record {
             && (45..=MAX_AI_DEPTH_BYTES).contains(&self.bytes)
             && (1..=MAX_AI_DEPTH_AXIS).contains(&self.width)
             && (1..=MAX_AI_DEPTH_AXIS).contains(&self.height)
+            && match self.status {
+                Status::Pending => self.review.is_none() && !self.active,
+                Status::Accepted => self
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.reviewed_at_unix_ms > 0),
+                Status::Rejected => {
+                    !self.active
+                        && self
+                            .review
+                            .as_ref()
+                            .is_some_and(|r| r.reviewed_at_unix_ms > 0)
+                }
+            }
+    }
+
+    fn key(&self) -> Key {
+        Key {
+            id: self.id,
+            sha256: self.sha256.clone(),
+        }
+    }
+
+    fn image(&self, root: &Path, job: &str) -> R<Image> {
+        let mut bytes = Vec::new();
+        let file = projects::open_regular_member(root, &self.path(job))?;
+        if projects::stream(file, &mut bytes, self.bytes)?.1 != self.sha256 {
+            return Err("The stored depth candidate failed its SHA-256 check.".into());
+        }
+        let pixels = decode_ai_depth_png(&bytes)?;
+        if pixels.dimensions() != (self.width, self.height) {
+            return Err("The stored depth candidate dimensions changed.".into());
+        }
+        let dimensions = pixels.dimensions();
+        let thumbnail = if dimensions.0 > 512 || dimensions.1 > 512 {
+            image::DynamicImage::ImageRgba8(pixels)
+                .thumbnail(512, 512)
+                .into_rgba8()
+        } else {
+            pixels
+        };
+        Ok(Image {
+            key: self.key(),
+            name: self.name.clone(),
+            dimensions,
+            thumbnail,
+        })
     }
 
     fn verify(&self, root: &Path, path: &Path) -> R<()> {
@@ -73,8 +165,12 @@ impl Records {
     pub(crate) fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         let mut keys = HashSet::new();
+        let mut active = HashSet::new();
         self.0.iter().all(|r| {
-            r.valid() && ids.insert(r.id) && keys.insert((&r.target, &r.lineage_sha256, &r.sha256))
+            r.valid()
+                && ids.insert(r.id)
+                && keys.insert((&r.target, &r.lineage_sha256, &r.sha256))
+                && (!r.active || active.insert(&r.target))
         })
     }
 
@@ -92,7 +188,11 @@ impl Records {
 
     pub(super) fn summary(&self, target: &Target, lineage: &str) -> (usize, Option<String>, usize) {
         let (mut current, mut last, mut earlier) = (0, None, 0);
-        for r in self.0.iter().filter(|r| &r.target == target) {
+        for r in self
+            .0
+            .iter()
+            .filter(|r| &r.target == target && r.status == Status::Pending)
+        {
             if r.lineage_sha256 == lineage {
                 current += 1;
                 last = Some(r.name.clone());
@@ -101,6 +201,57 @@ impl Records {
             }
         }
         (current, last, earlier)
+    }
+
+    /// A new accepted color retires just its paired depth, not the history.
+    /// Importing a pending color or requesting changes does not call this.
+    pub(super) fn invalidate_color_view(&mut self, item_id: Uuid, color_role: &str) {
+        let depth = match color_role {
+            "image:front" => "depth:front",
+            "image:side" => "depth:side",
+            _ => return,
+        };
+        for r in self
+            .0
+            .iter_mut()
+            .filter(|r| r.target.item_id == item_id && r.target.role == depth)
+        {
+            r.active = false;
+        }
+    }
+
+    fn pending_index(&self, preview: &Preview) -> Option<usize> {
+        self.0.iter().rposition(|r| {
+            r.target == preview.target
+                && r.lineage_sha256 == preview.candidate_lineage
+                && r.status == Status::Pending
+        })
+    }
+
+    fn card(&self, root: &Path, job: &str, preview: &Preview) -> R<Card> {
+        let mut out = Card {
+            color: preview.color.verified_thumbnail(root)?,
+            pending: self
+                .pending_index(preview)
+                .map(|i| self.0[i].image(root, job)),
+            accepted: None,
+            rejected: 0,
+            superseded: 0,
+            stale: 0,
+        };
+        for r in self.0.iter().filter(|r| r.target == preview.target) {
+            if r.lineage_sha256 != preview.candidate_lineage {
+                out.stale += 1;
+            } else {
+                match r.status {
+                    Status::Accepted if r.active => out.accepted = Some(r.image(root, job)),
+                    Status::Accepted => out.superseded += 1,
+                    Status::Rejected => out.rejected += 1,
+                    Status::Pending => (),
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -159,6 +310,8 @@ fn snapshot(path: &Path, shown: &Preview) -> R<(Record, Vec<u8>)> {
         width: dimensions.0,
         height: dimensions.1,
         status: Status::Pending,
+        review: None,
+        active: false,
     };
     if !record.valid() {
         return Err("Invalid depth candidate details.".into());
@@ -213,6 +366,99 @@ pub(crate) fn import(
         scope.save(root, project)?;
         Ok((saved, preview, true))
     })
+}
+
+pub(crate) fn open_review(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+) -> R<Card> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let checked = depth_request::render(root, project, draft, shown.target.clone())?;
+    if &checked != shown {
+        return Err("This depth card changed. Reopen it before reviewing.".into());
+    }
+    let card = draft.depth_candidates.card(root, &draft.id, &checked)?;
+    check_project(root, project)?;
+    Ok(card)
+}
+
+pub(crate) fn review_pending(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    key: &Key,
+    decision: Decision,
+) -> R<(Draft, Preview, Card)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let reopen = "The shown pending depth map or its inputs changed. Reopen the review.";
+    let mut checked = depth_request::render(root, project, draft, shown.target.clone())?;
+    if &checked != shown {
+        return Err(reopen.into());
+    }
+    let i = draft
+        .depth_candidates
+        .pending_index(&checked)
+        .ok_or(reopen)?;
+    let record = &draft.depth_candidates.0[i];
+    if &record.key() != key {
+        return Err(reopen.into());
+    }
+    record.image(root, &draft.id)?;
+    let reviewed_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .filter(|t| *t > 0)
+        .ok_or("Cannot timestamp this review.")?;
+    if !Book::load(root)?.drafts.contains(expected)
+        || depth_request::render(root, project, draft, shown.target.clone())? != checked
+    {
+        return Err(reopen.into());
+    }
+    record.verify(root, &record.path(&draft.id))?;
+    let records = &mut draft.depth_candidates.0;
+    match decision {
+        Decision::Accept => {
+            for r in records.iter_mut().filter(|r| r.target == shown.target) {
+                r.active = false;
+            }
+            records[i].status = Status::Accepted;
+            records[i].active = true;
+        }
+        Decision::Reject => records[i].status = Status::Rejected,
+    }
+    records[i].review = Some(HumanReview {
+        reviewed_at_unix_ms,
+        reviewed_by: Reviewer::Human,
+    });
+    (
+        checked.pending_count,
+        checked.pending_name,
+        checked.earlier_pending_count,
+    ) = draft
+        .depth_candidates
+        .summary(&checked.target, &checked.candidate_lineage);
+    let card = draft.depth_candidates.card(root, &draft.id, &checked)?;
+    if matches!(decision, Decision::Accept)
+        && card
+            .accepted
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|r| &r.key)
+            != Some(key)
+    {
+        return Err(
+            "The accepted depth file became unavailable before saving the decision.".into(),
+        );
+    }
+    let saved = draft.clone();
+    scope.save(root, project)?;
+    Ok((saved, checked, card))
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ impl Studio {
                 if s.depth_card_matches(&root, &pid, &draft, shown.as_ref()) {
                     match (result, shown) {
                         (Ok(checked), None) => {
+                            s.asset_studio_ui.depth_review = None;
                             s.asset_studio_ui.depth_request_preview = Some(checked)
                         }
                         (Ok(checked), Some(original)) if original == checked => {
@@ -52,6 +53,7 @@ impl Studio {
                         (Err(error), _) => {
                             if copy {
                                 s.asset_studio_ui.depth_request_preview = None;
+                                s.asset_studio_ui.depth_review = None;
                             }
                             s.status = Some(error);
                         }
@@ -203,6 +205,7 @@ impl Studio {
                             }
                             s.asset_studio_ui.selected = Some(saved);
                             s.asset_studio_ui.depth_request_preview = Some(preview);
+                            s.asset_studio_ui.depth_review = None;
                             s.status = Some(if added {
                                 "Depth map imported. Pending human review."
                             } else {
@@ -218,7 +221,7 @@ impl Studio {
         .detach();
     }
 
-    fn depth_card_matches(
+    pub(super) fn depth_card_matches(
         &self,
         root: &std::path::Path,
         pid: &str,
@@ -278,6 +281,7 @@ impl Studio {
                         |s, cx| {
                             if !s.import_busy {
                                 s.asset_studio_ui.depth_request_preview = None;
+                                s.asset_studio_ui.depth_review = None;
                                 s.status = None;
                                 cx.notify();
                             }
@@ -357,6 +361,7 @@ impl Studio {
                     preview.earlier_pending_count
                 )))
             })
+            .child(self.studio_depth_review_panel(preview, cx))
             .child(div().min_w_0().child(preview.text.clone()))
     }
 }

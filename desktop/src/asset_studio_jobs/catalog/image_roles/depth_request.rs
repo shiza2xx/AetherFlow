@@ -23,7 +23,7 @@ pub(crate) struct Preview {
     pub color_name: String,
     pub text: String,
     pub saved_prompt: saved_prompt::State,
-    color: AcceptedColor,
+    pub(super) color: AcceptedColor,
     pub(super) candidate_lineage: String,
     pub pending_count: usize,
     pub pending_name: Option<String>,

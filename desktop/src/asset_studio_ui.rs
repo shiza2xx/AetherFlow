@@ -2,6 +2,7 @@
 mod brief;
 mod crop;
 mod depth_request;
+mod depth_review;
 mod image_candidate;
 mod image_prompt;
 mod image_request;
@@ -54,6 +55,7 @@ pub(crate) struct Ui {
     composition_preview: Option<String>,
     image_request_preview: Option<image_request::Preview>,
     depth_request_preview: Option<depth_request::Preview>,
+    depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
 }
@@ -66,6 +68,7 @@ impl Ui {
         self.composition_preview = None;
         self.image_request_preview = None;
         self.depth_request_preview = None;
+        self.depth_review = None;
         self.image_candidate_card = None;
         self.image_prompt_editor = None;
     }
@@ -183,6 +186,7 @@ impl Studio {
         self.asset_studio_ui.composition_preview = None;
         self.asset_studio_ui.image_request_preview = None;
         self.asset_studio_ui.depth_request_preview = None;
+        self.asset_studio_ui.depth_review = None;
         self.asset_studio_ui.image_candidate_card = None;
         self.asset_studio_ui.image_prompt_editor = None;
         self.asset_studio_ui.pasted_for = None;
@@ -860,6 +864,7 @@ impl Studio {
                             s.asset_studio_ui.composition_preview = None;
                             s.asset_studio_ui.image_request_preview = None;
                             s.asset_studio_ui.depth_request_preview = None;
+                            s.asset_studio_ui.depth_review = None;
                             s.asset_studio_ui.image_candidate_card = None;
                             s.asset_studio_ui.image_prompt_editor = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
