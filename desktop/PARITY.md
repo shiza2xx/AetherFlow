@@ -485,10 +485,15 @@ as geometry input without a second copy. Shared props reference one physical
 accepted sheet and its verified `sheet-map.json`; original companion Front
 depths are included only for members of that accepted sheet that use depth.
 Partial runs report waiting item/role rows, and empty runs create no export.
-Exports never advance the job or send files. These are derived local copies;
-checked project backups still preserve the source assets and decisions, not
-export folders. Reopening past receipts and opening their folder from GPUI
-are separate from this first export action.
+Exports never advance the job or send files. The latest registered export
+reappears on reopening Geometry. The project keeps a receipt outside the
+export folder and verifies the manifest, exact files, and hashes before
+showing it. **Open folder** rechecks that exact export; an intact outdated
+export is labeled and openable, while a damaged one is not. A failed or empty
+export does not replace the previous registered one. Older unregistered
+folders are left on disk. These are derived local copies; checked project
+backups preserve the source assets and decisions, not export folders or
+their local registry.
 
 
 ## Native character production, stages 1–16

@@ -65,6 +65,7 @@ impl Studio {
                             s.asset_studio_ui.shared_sheet = None;
                             s.asset_studio_ui.photo_export = None;
                             s.install_studio_source_view(prepared, cx);
+                            s.reload_studio_photo_export(cx);
                         }
                         Err(error) => s.status = Some(error),
                     }
@@ -166,8 +167,19 @@ impl Studio {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PhotoAction {
+    Load,
+    Export,
+    Open(uuid::Uuid),
+}
+
 impl Studio {
-    fn export_studio_photos(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_studio_photo_export(&mut self, cx: &mut Context<Self>) {
+        self.studio_photo_action(PhotoAction::Load, cx);
+    }
+
+    fn studio_photo_action(&mut self, action: PhotoAction, cx: &mut Context<Self>) {
         use asset_studio_jobs::catalog::image_roles::photo_export;
         if self.import_busy || self.chat.busy() || self.page != Page::Assets {
             return;
@@ -182,11 +194,21 @@ impl Studio {
         let target = (root.clone(), pid.clone(), shown.clone());
         self.import_busy = true;
         self.asset_studio_ui.photo_export = None;
-        self.status = Some("Verifying accepted references for export…".into());
+        self.status = Some(
+            match action {
+                PhotoAction::Export => "Verifying accepted references for export…",
+                _ => "Checking the saved photo export…",
+            }
+            .into(),
+        );
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { photo_export::export(&root, &pid, &shown) });
+        let task = cx.background_executor().spawn(async move {
+            match action {
+                PhotoAction::Load => photo_export::latest(&root, &pid, &shown, None),
+                PhotoAction::Export => photo_export::export(&root, &pid, &shown).map(Some),
+                PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id)),
+            }
+        });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
@@ -199,8 +221,21 @@ impl Studio {
                     && s.asset_studio_ui.selected.as_ref() == Some(&target.2)
                 {
                     match result {
-                        Ok(report) => s.asset_studio_ui.photo_export = Some(report),
-                        Err(error) => s.status = Some(error),
+                        Ok(report) => {
+                            if let PhotoAction::Open(_) = action
+                                && let Some(dir) =
+                                    report.as_ref().and_then(|r| r.directory.as_ref())
+                            {
+                                cx.open_with_system(dir);
+                            }
+                            s.asset_studio_ui.photo_export = report;
+                        }
+                        Err(error) => {
+                            s.status = Some(match action {
+                                PhotoAction::Export => error,
+                                _ => format!("Saved photo export unavailable: {error}"),
+                            });
+                        }
                     }
                 }
                 cx.notify();
@@ -232,7 +267,7 @@ impl Studio {
                         "Export all photos",
                         true,
                         cx,
-                        |s, cx| s.export_studio_photos(cx),
+                        |s, cx| s.studio_photo_action(PhotoAction::Export, cx),
                     )),
             )
             .child(small(
@@ -241,10 +276,11 @@ impl Studio {
             .child(small("Model imports are not available in this build."));
         if let Some(report) = &self.asset_studio_ui.photo_export {
             page = page.child(title(
-                match (&report.directory, report.waiting.is_empty()) {
-                    (Some(_), true) => "Photo export ready",
-                    (Some(_), false) => "Partial photo export",
-                    (None, _) => "No current photos to export",
+                match (&report.directory, report.current, report.waiting.is_empty()) {
+                    (Some(_), false, _) => "Saved photo export is outdated",
+                    (Some(_), true, true) => "Photo export ready",
+                    (Some(_), true, false) => "Partial photo export",
+                    (None, _, _) => "No current photos to export",
                 },
             ));
             if let Some(dir) = &report.directory {
@@ -254,6 +290,15 @@ impl Studio {
                         report.files
                     )))
                     .child(small(dir.display().to_string()));
+            }
+            if let Some(id) = report.id {
+                page = page.child(div().flex().child(button(
+                    "studio-open-photo-export",
+                    "Open folder",
+                    false,
+                    cx,
+                    move |s, cx| s.studio_photo_action(PhotoAction::Open(id), cx),
+                )));
             }
             if !report.waiting.is_empty() {
                 page = page.child(small(format!("{} waiting", report.waiting.len())));

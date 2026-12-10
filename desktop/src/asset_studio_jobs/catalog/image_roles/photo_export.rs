@@ -1,6 +1,8 @@
 //! Geometry photo handoff: export original, accepted bytes, not thumbnails.
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
+mod receipt;
+pub(crate) use receipt::latest;
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -8,7 +10,7 @@ fn err(error: impl std::fmt::Display) -> String {
 
 const STORE: &str = "asset-studio-photo-exports";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Waiting {
     pub item_name: String,
@@ -22,9 +24,11 @@ pub(crate) struct Outcome {
     pub directory: Option<PathBuf>,
     pub files: usize,
     pub waiting: Vec<Waiting>,
+    pub id: Option<Uuid>,
+    pub current: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FileReceipt {
     path: PathBuf,
@@ -369,8 +373,11 @@ pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome>
             directory: None,
             files: 0,
             waiting: planned.waiting,
+            id: None,
+            current: true,
         });
     }
+    let index = receipt::index_for_write(root, &expected.id)?;
     let parent = export_parent(root, &expected.id)?;
     let folder = root.join(&parent);
     let stage = tempfile::Builder::new()
@@ -401,11 +408,12 @@ pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome>
     let relative = parent.join(id.to_string());
     let receipt = json!({
         "schemaVersion": 1, "jobId": expected.id, "workflowId": expected.workflow_id,
-        "exportId": id, "status": if planned.waiting.is_empty() { "ready" } else { "partial" },
+        "exportId": id, "projectId": project, "status": if planned.waiting.is_empty() { "ready" } else { "partial" },
         "entries": planned.entries, "waiting": planned.waiting, "sheetMap": planned.sheet_map,
         "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
     });
     projects::write_json(stage.path(), "photos.json", &receipt, true)?;
+    let anchor = receipt::Anchor::from_export(project, expected, id, stage.path(), &planned)?;
     for directory in ["colored", "depth-map"] {
         projects::sync_dir(&stage.path().join(directory));
     }
@@ -424,9 +432,18 @@ pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome>
     }
     crate::production::publish_reference_folder(stage.path(), &directory).map_err(err)?;
     projects::sync_dir(&folder);
+    if let Err(error) = anchor.register(root, &index) {
+        fs::remove_dir_all(&directory).map_err(|cleanup|
+            format!("The export could not be registered ({error}); its unregistered folder also could not be removed ({cleanup}).")
+        )?;
+        projects::sync_dir(&folder);
+        return Err(error);
+    }
     Ok(Outcome {
         directory: Some(directory),
         files: planned.files.len(),
         waiting: planned.waiting,
+        id: Some(id),
+        current: true,
     })
 }

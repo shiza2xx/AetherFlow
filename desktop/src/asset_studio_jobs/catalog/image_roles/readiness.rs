@@ -903,6 +903,11 @@ mod tests {
         );
         let partial_receipt: Value = projects::read_json(&partial.join("photos.json")).unwrap();
         assert_eq!(partial_receipt["status"], "partial");
+        let saved_partial = super::super::photo_export::latest(root, pid, &reopened, None)
+            .unwrap()
+            .unwrap();
+        assert!(saved_partial.current);
+        assert_eq!(saved_partial.directory.as_ref(), Some(&partial));
 
         let photos = geometry
             .color_candidates
@@ -916,8 +921,113 @@ mod tests {
         assert!(empty.directory.is_none());
         assert_eq!(empty.files, 0);
         assert!(!empty.waiting.is_empty());
+        let saved = super::super::photo_export::latest(root, pid, &reopened, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.directory.as_ref(), Some(&partial));
+        assert!(!saved.current);
         assert_eq!(count, fs::read_dir(out.parent().unwrap()).unwrap().count());
         assert_eq!(baseline, fs::read(root.join(INDEX)).unwrap());
+    }
+
+    #[test]
+    fn registered_photo_exports_distinguish_intact_outdated_and_damaged_without_fallback() {
+        use super::super::{photo_export, set_depth};
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, _) = ready_geometry_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let accepted = approve_sheet(root, pid, &draft);
+        let geometry = set_stage(root, pid, &accepted, Stage::Geometry).unwrap();
+        let first = photo_export::export(root, pid, &geometry).unwrap();
+        let first_dir = first.directory.as_ref().unwrap();
+        let anchor_path = root
+            .join("asset-studio-photo-export-receipts")
+            .join(format!("{}.json", geometry.id));
+        let anchor_before = fs::read(&anchor_path).unwrap();
+        let reopened = open_drafts(root, pid)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == geometry.id)
+            .unwrap();
+        assert_eq!(
+            photo_export::latest(root, pid, &reopened, None).unwrap(),
+            Some(first.clone())
+        );
+        assert!(photo_export::latest(root, "other-project", &reopened, first.id).is_err());
+        assert!(photo_export::latest(root, pid, &reopened, Some(Uuid::new_v4())).is_err());
+        fs::remove_file(&anchor_path).unwrap();
+        assert!(
+            photo_export::latest(root, pid, &reopened, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(first_dir.join("photos.json").is_file());
+        fs::write(&anchor_path, &anchor_before).unwrap();
+
+        let images = set_stage(root, pid, &reopened, Stage::Images).unwrap();
+        let images = set_depth(root, pid, &images, false).unwrap();
+        let new_front = temp.path().join("new.png");
+        RgbaImage::from_pixel(32, 32, Rgba([163, 33, 155, 255]))
+            .save(&new_front)
+            .unwrap();
+        let images = import_color(
+            root,
+            pid,
+            &images,
+            "Barrel",
+            "image:front",
+            &new_front,
+            true,
+        );
+        let images = approve_sheet(root, pid, &images);
+        let geometry = set_stage(root, pid, &images, Stage::Geometry).unwrap();
+        let outdated = photo_export::latest(root, pid, &geometry, first.id)
+            .unwrap()
+            .unwrap();
+        assert!(!outdated.current);
+        assert_eq!(outdated.directory, first.directory);
+
+        let second = photo_export::export(root, pid, &geometry).unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, first.id).is_err());
+        assert_eq!(
+            photo_export::latest(root, pid, &geometry, second.id).unwrap(),
+            Some(second.clone())
+        );
+        let second_dir = second.directory.as_ref().unwrap();
+        let manifest = second_dir.join("photos.json");
+        let archive = fs::read(&manifest).unwrap();
+        fs::copy(first_dir.join("photos.json"), &manifest).unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, None).is_err());
+        fs::write(&manifest, archive).unwrap();
+        let extra = second_dir.join("colored/extra.png");
+        fs::write(&extra, b"extra").unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, second.id).is_err());
+        fs::remove_file(extra).unwrap();
+        let member = fs::read_dir(second_dir.join("colored"))
+            .unwrap()
+            .map(|r| r.unwrap().path())
+            .find(|p| p.file_name().unwrap() != "shared-props-geometry-sheet.png")
+            .unwrap();
+        let bytes = fs::read(&member).unwrap();
+        fs::remove_file(&member).unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, second.id).is_err());
+        let wrong: Vec<_> = bytes.iter().map(|b| !b).collect();
+        fs::write(&member, wrong).unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, second.id).is_err());
+        fs::write(&member, bytes).unwrap();
+
+        let anchor_latest = fs::read(&anchor_path).unwrap();
+        let mut foreign: Value = serde_json::from_slice(&anchor_latest).unwrap();
+        foreign["jobId"] = json!("asset-studio-job-another");
+        fs::write(&anchor_path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+        assert!(photo_export::latest(root, pid, &geometry, None).is_err());
+        fs::write(&anchor_path, &anchor_latest).unwrap();
+        let copied = first_dir.join("photos.json");
+        assert!(copied.is_file());
+        assert_eq!(
+            photo_export::latest(root, pid, &geometry, second.id).unwrap(),
+            Some(second)
+        );
     }
 
     #[test]

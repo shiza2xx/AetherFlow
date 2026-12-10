@@ -233,6 +233,7 @@ impl Studio {
                 Some(error)
             }
         };
+        self.reload_studio_photo_export(cx);
         cx.notify();
     }
 

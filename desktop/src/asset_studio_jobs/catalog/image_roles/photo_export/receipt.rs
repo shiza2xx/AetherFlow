@@ -1,0 +1,276 @@
+//! Detached latest-export anchor, kept out of the editable handoff directory.
+use super::*;
+use std::collections::BTreeSet;
+
+const REGISTRY: &str = "asset-studio-photo-export-receipts";
+const MAX_RECEIPT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_ANCHOR_BYTES: u64 = 8192;
+
+fn valid_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Anchor {
+    schema_version: u32,
+    project_id: String,
+    job_id: String,
+    workflow_id: String,
+    export_id: Uuid,
+    manifest_bytes: u64,
+    manifest_sha256: String,
+    plan_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    schema_version: u32,
+    project_id: String,
+    job_id: String,
+    workflow_id: String,
+    export_id: Uuid,
+    status: String,
+    files: Vec<FileReceipt>,
+    waiting: Vec<Waiting>,
+}
+
+fn index_path(job: &str) -> PathBuf {
+    Path::new(REGISTRY).join(format!("{job}.json"))
+}
+
+pub(super) fn index_for_write(root: &Path, job: &str) -> R<PathBuf> {
+    let registry = Path::new(REGISTRY);
+    if projects::checked(root, registry)?.is_none() {
+        fs::create_dir(root.join(registry)).map_err(err)?;
+        projects::sync_dir(root);
+    }
+    if projects::directory(&root.join(registry))? != root.join(registry) {
+        return Err("Unsafe photo export receipt folder.".into());
+    }
+    let index = index_path(job);
+    if projects::checked(root, &index)?.is_some() {
+        projects::open_regular_member(root, &index)?;
+    }
+    Ok(index)
+}
+
+fn plan_digest(plan: &Plan) -> R<String> {
+    // Normalize order and omit diagnostic wording. Decisions/candidate IDs,
+    // map lineage, accepted bytes, and exact unresolved slots still matter.
+    let entries: BTreeSet<_> = plan
+        .entries
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    let waiting: BTreeSet<_> = plan.waiting.iter().map(|w| (w.item_id, &w.role)).collect();
+    let files: Vec<_> = plan.files.values().map(|f| &f.receipt).collect();
+    let bytes = serde_json::to_vec(&(entries, waiting, &plan.sheet_map, files)).map_err(err)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+impl Anchor {
+    pub(super) fn from_export(
+        project: &str,
+        draft: &Draft,
+        id: Uuid,
+        staging: &Path,
+        plan: &Plan,
+    ) -> R<Self> {
+        let manifest = projects::open_regular_member(staging, Path::new("photos.json"))?;
+        let limit = manifest.metadata().map_err(err)?.len();
+        if !(1..=MAX_RECEIPT_BYTES).contains(&limit) {
+            return Err("The photo export manifest is too large.".into());
+        }
+        let (manifest_bytes, manifest_sha256) = projects::stream(manifest, std::io::sink(), limit)?;
+        Ok(Self {
+            schema_version: 1,
+            project_id: project.into(),
+            job_id: draft.id.clone(),
+            workflow_id: draft.workflow_id.clone(),
+            export_id: id,
+            manifest_bytes,
+            manifest_sha256,
+            plan_sha256: plan_digest(plan)?,
+        })
+    }
+
+    pub(super) fn register(&self, root: &Path, index: &Path) -> R<()> {
+        if index_for_write(root, &self.job_id)? != index {
+            return Err("The photo export receipt location changed.".into());
+        }
+        let registry = root.join(REGISTRY);
+        let name = index
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid photo receipt name.")?;
+        projects::write_json(&registry, name, self, false)
+    }
+
+    fn matches(&self, project: &str, draft: &Draft) -> bool {
+        self.schema_version == 1
+            && self.project_id == project
+            && self.job_id == draft.id
+            && self.workflow_id == draft.workflow_id
+            && !self.export_id.is_nil()
+            && (1..=MAX_RECEIPT_BYTES).contains(&self.manifest_bytes)
+            && valid_digest(&self.manifest_sha256)
+            && valid_digest(&self.plan_sha256)
+    }
+}
+
+fn read_anchor(root: &Path, project: &str, draft: &Draft) -> R<Option<Anchor>> {
+    let path = index_path(&draft.id);
+    if projects::checked(root, &path)?.is_none() {
+        return Ok(None);
+    }
+    let file = projects::open_regular_member(root, &path)?;
+    let size = file.metadata().map_err(err)?.len();
+    if !(1..=MAX_ANCHOR_BYTES).contains(&size) {
+        return Err("The detached photo export receipt has an invalid size.".into());
+    }
+    let mut bytes = Vec::new();
+    projects::stream(file, &mut bytes, size)?;
+    let anchor: Anchor = serde_json::from_slice(&bytes).map_err(err)?;
+    if !anchor.matches(project, draft) {
+        return Err(
+            "The photo export receipt does not belong to this exact project and job.".into(),
+        );
+    }
+    Ok(Some(anchor))
+}
+
+fn checked_names(absolute: &Path) -> R<BTreeSet<std::ffi::OsString>> {
+    fs::read_dir(absolute)
+        .map_err(err)?
+        .map(|e| Ok(e.map_err(err)?.file_name()))
+        .collect()
+}
+
+fn verify_package(root: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
+    let relative = Path::new(STORE)
+        .join(&anchor.job_id)
+        .join(anchor.export_id.to_string());
+    let directory = root.join(&relative);
+    if !projects::checked(root, &relative)?.is_some_and(|m| m.is_dir())
+        || projects::directory(&directory)? != directory
+    {
+        return Err("The saved photo export folder is missing or unsafe.".into());
+    }
+    let file = projects::open_regular_member(root, &relative.join("photos.json"))?;
+    let mut bytes = Vec::new();
+    if projects::stream(file, &mut bytes, anchor.manifest_bytes)?.1 != anchor.manifest_sha256 {
+        return Err("The saved photo export manifest changed.".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(err)?;
+    if manifest.schema_version != 1
+        || manifest.project_id != anchor.project_id
+        || manifest.job_id != anchor.job_id
+        || manifest.workflow_id != anchor.workflow_id
+        || manifest.export_id != anchor.export_id
+        || manifest.status
+            != if manifest.waiting.is_empty() {
+                "ready"
+            } else {
+                "partial"
+            }
+        || manifest.files.is_empty()
+    {
+        return Err("The saved photo export manifest does not match its receipt.".into());
+    }
+    let mut paths = BTreeSet::new();
+    let mut base = BTreeSet::from(["photos.json".into(), "colored".into(), "depth-map".into()]);
+    let mut colored = BTreeSet::new();
+    let mut depth = BTreeSet::new();
+    for row in &manifest.files {
+        use std::path::Component::Normal;
+        let mut parts = row.path.components();
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(Normal(name)), None, None) if name == "sheet-map.json" => {
+                base.insert(name.into());
+            }
+            (Some(Normal(folder)), Some(Normal(name)), None) if folder == "colored" => {
+                colored.insert(name.into());
+            }
+            (Some(Normal(folder)), Some(Normal(name)), None) if folder == "depth-map" => {
+                depth.insert(name.into());
+            }
+            _ => return Err("The photo export contains an invalid relative path.".into()),
+        }
+        if row.bytes == 0 || !valid_digest(&row.sha256) || !paths.insert(&row.path) {
+            return Err("The photo export contains invalid or repeated file records.".into());
+        }
+        let file = projects::open_regular_member(root, &relative.join(&row.path))?;
+        if projects::stream(file, std::io::sink(), row.bytes)?.1 != row.sha256 {
+            return Err(format!(
+                "The saved photo export file changed: {}.",
+                row.path.display()
+            ));
+        }
+    }
+    if checked_names(&directory)? != base {
+        return Err("The saved photo export folder structure changed.".into());
+    }
+    for (name, expected) in [("colored", colored), ("depth-map", depth)] {
+        let rel = relative.join(name);
+        if !projects::checked(root, &rel)?.is_some_and(|m| m.is_dir())
+            || checked_names(&root.join(rel))? != expected
+        {
+            return Err(format!("The saved photo export {name} folder changed."));
+        }
+    }
+    Ok((directory, manifest))
+}
+
+/// An intact outdated result is still safe to open, never a current input.
+pub(crate) fn latest(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_id: Option<Uuid>,
+) -> R<Option<Outcome>> {
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before reading its photo export.".into());
+    }
+    let _lease = request::lock_expected(root, project, draft)?.into_lease();
+    let Some(anchor) = read_anchor(root, project, draft)? else {
+        return if shown_id.is_some() {
+            Err("The saved photo export receipt is missing.".into())
+        } else {
+            Ok(None)
+        };
+    };
+    if shown_id.is_some_and(|id| id != anchor.export_id) {
+        return Err(
+            "The last photo export changed. Reopen this job before opening the folder.".into(),
+        );
+    }
+    let plan = make_plan(root, project, draft).ok();
+    let current =
+        plan.as_ref().and_then(|p| plan_digest(p).ok()).as_ref() == Some(&anchor.plan_sha256);
+    let (directory, manifest) = verify_package(root, &anchor)?;
+    if read_anchor(root, project, draft)?.as_ref() != Some(&anchor) {
+        return Err("The saved photo export receipt changed during verification.".into());
+    }
+    check_project(root, project)?;
+    if !Book::load(root)?.drafts.contains(draft) {
+        return Err(
+            "The selected Geometry job changed. Reopen it before opening the export.".into(),
+        );
+    }
+    Ok(Some(Outcome {
+        directory: Some(directory),
+        files: manifest.files.len(),
+        waiting: if current {
+            manifest.waiting
+        } else {
+            plan.map_or(manifest.waiting, |p| p.waiting)
+        },
+        id: Some(anchor.export_id),
+        current,
+    }))
+}
