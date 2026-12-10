@@ -24,6 +24,7 @@ pub struct ModelSurface {
     interactive: bool,
     running: bool,
     completed: Option<(Request, Arc<RenderImage>)>,
+    review_frame: Option<bool>,
     painted: Rc<RefCell<Option<Arc<RenderImage>>>>,
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pins: Vec<(raster::Anchor, bool)>,
@@ -43,6 +44,7 @@ impl ModelSurface {
             interactive: false,
             running: false,
             completed: None,
+            review_frame: None,
             painted: Default::default(),
             bounds: Default::default(),
             pins: vec![],
@@ -53,6 +55,16 @@ impl ModelSurface {
             render_error: None,
             marks_version: 0,
         }
+    }
+
+    pub(crate) fn new_review(model: Arc<glb::Scene>, view: raster::View) -> Self {
+        let mut surface = Self::new(model, view);
+        surface.review_frame = Some(false);
+        surface
+    }
+
+    pub(crate) fn review_frame_ready(&self) -> bool {
+        self.review_frame == Some(true)
     }
 
     pub fn new_motion(clip: Arc<Clip>, mut view: raster::View) -> Self {
@@ -230,6 +242,7 @@ impl ModelSurface {
 impl Render for ModelSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.weak_entity();
+        let review_entity = (self.review_frame == Some(false)).then(|| entity.clone());
         let view = self.requested_view;
         let interactive = self.interactive || self.playing;
         let image = self.completed.as_ref().map(|(_, image)| image.clone());
@@ -281,8 +294,22 @@ impl Render for ModelSurface {
                                 let _ = window.drop_image(old);
                             }
                         }
-                        let _ =
-                            window.paint_image(bounds, Default::default(), image.clone(), 0, false);
+                        if window
+                            .paint_image(bounds, Default::default(), image.clone(), 0, false)
+                            .is_ok()
+                            && let Some(review_entity) = &review_entity
+                            && window.content_mask().bounds.intersects(&bounds)
+                        {
+                            let entity = review_entity.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = entity.update(cx, |surface, cx| {
+                                    if surface.review_frame == Some(false) {
+                                        surface.review_frame = Some(true);
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
                     },
                 )
                 .size_full(),

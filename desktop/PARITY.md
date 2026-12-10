@@ -502,12 +502,18 @@ export. It requires the module's current Front (and its paired depth when
 enabled); the remaining accepted color and enabled depth roles bind the
 version too. The native app preserves the original GLB bytes, including
 embedded materials, and includes the scoped return in project backups.
-An identical current pending file is not duplicated, and an older lineage
-never silently replaces the active one. **Review model** opens the exact current pending model in the native 3D
-viewer. It also works after restoring a backup if the accepted references
-still match, without another photo export. Preview does not modify models or
-approve anything; decisions, other formats and shared-prop returns remain
-separate.
+An identical non-rejected file for the same current reference lineage is not
+duplicated. **Review model** opens the exact current pending model in the
+native 3D viewer, including after backup restore without another photo export.
+**Accept candidate** is available only after this opened candidate submits a
+frame to the window. **Reject** does not rely on render readiness. Both check
+the selected job, exact saved candidate and its file hash and current accepted
+references under the draft lease, then save an explicit human decision.
+Reject leaves any previously accepted model active. A rejected file can be
+submitted again as a new pending candidate; replacement of an accepted model
+requires its own decision. Old files and decisions remain in history.
+Neither action advances Geometry, modifies model bytes, or starts external
+processing. Other formats, shared returns, and later stages remain separate.
 
 ## Native character production, stages 1–16
 

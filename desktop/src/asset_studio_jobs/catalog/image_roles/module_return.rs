@@ -19,12 +19,35 @@ struct Record {
     sha256: String,
     bytes: u64,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
+}
+
+fn inactive(active: &bool) -> bool {
+    !active
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanReview {
+    reviewed_at_unix_ms: u64,
+    reviewed_by: Reviewer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reviewer {
+    Human,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Pending,
+    Accepted,
+    Rejected,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,11 +75,23 @@ pub(crate) struct Row {
     pub binding: Option<Binding>,
     pub pending_name: Option<String>,
     pub review: Option<ReviewKey>,
+    pub accepted_name: Option<String>,
+    pub accepted_damaged: bool,
+    pub rejected: usize,
     pub earlier: usize,
     pub damaged: bool,
 }
 
 impl Record {
+    fn key(&self) -> ReviewKey {
+        ReviewKey {
+            id: self.id,
+            item: self.item_id,
+            lineage: self.lineage_sha256.clone(),
+            sha256: self.sha256.clone(),
+        }
+    }
+
     fn path(&self, job: &str) -> PathBuf {
         Path::new(STORE)
             .join(job)
@@ -84,12 +119,22 @@ impl Records {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        let (mut ids, mut lineages) = (HashSet::new(), HashSet::new());
+        let (mut ids, mut pending, mut active) = (HashSet::new(), HashSet::new(), HashSet::new());
         self.0.iter().all(|r| {
             !r.id.is_nil()
                 && !r.item_id.is_nil()
                 && ids.insert(r.id)
-                && lineages.insert((r.item_id, &r.lineage_sha256))
+                && match r.status {
+                    Status::Pending => {
+                        !r.active
+                            && r.review.is_none()
+                            && pending.insert((r.item_id, &r.lineage_sha256))
+                    }
+                    Status::Rejected => !r.active && r.review.is_some(),
+                    Status::Accepted => {
+                        r.review.is_some() && (!r.active || active.insert(r.item_id))
+                    }
+                }
                 && valid_text(&r.name, 160, false)
                 && (1..=MAX_BYTES).contains(&r.bytes)
                 && digest(&r.lineage_sha256)
@@ -145,7 +190,20 @@ pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             .filter(|r| r.item_id == id)
             .collect();
         let lineage = lineages.get(&id);
-        let pending = lineage.and_then(|l| item_rows.iter().find(|r| &r.lineage_sha256 == l));
+        let pending = lineage.and_then(|l| {
+            item_rows
+                .iter()
+                .find(|r| r.status == Status::Pending && &r.lineage_sha256 == l)
+        });
+        let accepted = lineage.and_then(|l| {
+            item_rows
+                .iter()
+                .find(|r| r.active && &r.lineage_sha256 == l)
+        });
+        let rejected = item_rows
+            .iter()
+            .filter(|r| r.status == Status::Rejected)
+            .count();
         let damaged = pending.is_some_and(|r| r.verify(root, &draft.id).is_err());
         let binding = if pending.is_none() {
             export.zip(lineage).map(|(export, lineage)| Binding {
@@ -160,13 +218,14 @@ pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             name: item.name.clone(),
             binding,
             pending_name: pending.map(|r| r.name.clone()),
-            review: pending.filter(|_| !damaged).map(|r| ReviewKey {
-                id: r.id,
-                item: id,
-                lineage: r.lineage_sha256.clone(),
-                sha256: r.sha256.clone(),
-            }),
-            earlier: item_rows.len() - usize::from(pending.is_some()),
+            review: pending.filter(|_| !damaged).map(|r| r.key()),
+            accepted_name: accepted.map(|r| r.name.clone()),
+            accepted_damaged: accepted.is_some_and(|r| r.verify(root, &draft.id).is_err()),
+            rejected,
+            earlier: item_rows.len()
+                - rejected
+                - usize::from(pending.is_some())
+                - usize::from(accepted.is_some()),
             damaged,
         });
     }
@@ -183,28 +242,8 @@ pub(crate) fn preview(
         return Err("Open Geometry before reviewing a module.".into());
     }
     let _scope = request::lock_expected(root, project, expected)?;
-    let check = || -> R<()> {
-        if photo_export::current_module_lineages(root, project, expected)?.get(&shown.item)
-            != Some(&shown.lineage)
-            || !Book::load(root)?.drafts.contains(expected)
-        {
-            return Err("The module or its accepted references changed. Reopen Geometry.".into());
-        }
-        check_project(root, project)
-    };
-    check()?;
-    let record = expected
-        .module_returns
-        .0
-        .iter()
-        .find(|r| {
-            r.status == Status::Pending
-                && r.id == shown.id
-                && r.item_id == shown.item
-                && r.lineage_sha256 == shown.lineage
-                && r.sha256 == shown.sha256
-        })
-        .ok_or("The shown pending module changed. Reopen Geometry.")?;
+    check_review_scope(root, project, expected, shown)?;
+    let record = pending_record(expected, shown)?;
     let item = retained_items(expected)
         .iter()
         .find(|item| item.id == Some(record.item_id) && item.route == Route::Module)
@@ -217,12 +256,70 @@ pub(crate) fn preview(
         record.bytes,
         &record.sha256,
     )?;
-    check()?;
+    check_review_scope(root, project, expected, shown)?;
     record.verify(root, &expected.id)?;
     Ok(Preview {
         name: item.name.clone(),
         model,
     })
+}
+
+fn check_review_scope(root: &Path, project: &str, expected: &Draft, shown: &ReviewKey) -> R<()> {
+    if expected.stage != Stage::Geometry
+        || photo_export::current_module_lineages(root, project, expected)?.get(&shown.item)
+            != Some(&shown.lineage)
+        || !Book::load(root)?.drafts.contains(expected)
+    {
+        return Err("The module or its accepted references changed. Reopen Geometry.".into());
+    }
+    check_project(root, project)
+}
+
+fn pending_record<'a>(draft: &'a Draft, shown: &ReviewKey) -> R<&'a Record> {
+    draft
+        .module_returns
+        .0
+        .iter()
+        .find(|r| r.status == Status::Pending && r.key() == *shown)
+        .ok_or_else(|| "The shown pending module changed. Reopen Geometry.".into())
+}
+
+pub(crate) fn review_pending(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &ReviewKey,
+    decision: Decision,
+) -> R<Draft> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    check_review_scope(root, project, expected, shown)?;
+    let draft = scope.draft_mut();
+    let record = pending_record(draft, shown)?;
+    record.verify(root, &draft.id)?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    let receipt = HumanReview {
+        reviewed_at_unix_ms: u64::try_from(at.as_millis()).map_err(|e| e.to_string())?,
+        reviewed_by: Reviewer::Human,
+    };
+    check_review_scope(root, project, expected, shown)?;
+    record.verify(root, &draft.id)?;
+    for r in &mut draft.module_returns.0 {
+        if r.key() == *shown {
+            r.status = match decision {
+                Decision::Accept => Status::Accepted,
+                Decision::Reject => Status::Rejected,
+            };
+            r.active = matches!(decision, Decision::Accept);
+            r.review = Some(receipt.clone());
+        } else if r.item_id == shown.item && matches!(decision, Decision::Accept) {
+            r.active = false;
+        }
+    }
+    let saved = draft.clone();
+    scope.save(root, project)?;
+    Ok(saved)
 }
 
 fn snapshot(path: &Path) -> R<(String, String, crate::glb::Scene)> {
@@ -280,18 +377,25 @@ pub(crate) fn import(
     let (name, sha256, scene) = snapshot(file)?;
     let draft = scope.draft_mut();
     check(draft)?;
+    let existing = |r: &&Record| r.item_id == shown.item && r.lineage_sha256 == shown.lineage;
     if let Some(prior) = draft
         .module_returns
         .0
         .iter()
-        .find(|r| r.item_id == shown.item && r.lineage_sha256 == shown.lineage)
+        .filter(existing)
+        .find(|r| r.status != Status::Rejected && r.sha256 == sha256)
     {
         prior.verify(root, &draft.id)?;
-        return if prior.sha256 == sha256 {
-            Ok((draft.clone(), false))
-        } else {
-            Err("This module already has a current model waiting for review.".into())
-        };
+        return Ok((draft.clone(), false));
+    }
+    if draft
+        .module_returns
+        .0
+        .iter()
+        .filter(existing)
+        .any(|r| r.status == Status::Pending)
+    {
+        return Err("This module already has a current model waiting for review.".into());
     }
     let record = Record {
         id: Uuid::new_v4(),
@@ -301,6 +405,8 @@ pub(crate) fn import(
         sha256,
         bytes: scene.bytes.len() as u64,
         status: Status::Pending,
+        review: None,
+        active: false,
     };
     let path = record.path(&draft.id);
     candidate::with_candidate_file(root, &path, &scene.bytes, || {

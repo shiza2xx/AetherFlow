@@ -1215,6 +1215,12 @@ mod tests {
         let geometry = set_stage(root, pid, &images, Stage::Geometry).unwrap();
         assert!(module_return::import(root, pid, &before, &binding, &model).is_err());
         assert!(module_return::preview(root, pid, &geometry, &shown).is_err());
+        let unchanged = fs::read(root.join(INDEX)).unwrap();
+        for decision in [Decision::Accept, Decision::Reject] {
+            assert!(module_return::review_pending(root, pid, &geometry, &shown, decision).is_err());
+        }
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), unchanged);
+
         assert!(
             module_return::rows(root, pid, &geometry).unwrap()[0]
                 .review
@@ -1240,6 +1246,120 @@ mod tests {
         assert!(module_return::rows(root, pid, &new).unwrap()[0].damaged);
         assert!(module_return::preview(root, pid, &new, &current).is_err());
         assert!(module_return::preview(root, pid, &new, &shown).is_err());
+    }
+
+    #[test]
+    fn exact_module_review_preserves_history_and_needs_no_local_export_after_restore() {
+        use super::super::{module_return as m, photo_export};
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, model) = module_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        photo_export::export(root, pid, &draft).unwrap();
+        let row = |draft: &Draft| m::rows(root, pid, draft).unwrap().remove(0);
+        let binding = row(&draft).binding.unwrap();
+        let (pending, _) = m::import(root, pid, &draft, &binding, &model).unwrap();
+        let first = row(&pending).review.unwrap();
+        let local = |draft: &Draft| draft.module_returns.backup_files(root, &draft.id).unwrap();
+        let backup_home = temp.path().join("backups");
+        fs::create_dir(&backup_home).unwrap();
+        let backup = project.backup(&backup_home).unwrap();
+        let restored = projects::Library::at(temp.path().join("restored"))
+            .restore(&backup)
+            .unwrap();
+        let rp = &restored.info.id;
+        let copy = open_drafts(&restored.root, rp).unwrap().remove(0);
+        assert!(m::review_pending(&restored.root, pid, &copy, &first, Decision::Accept).is_err());
+        assert!(!restored.root.join("asset-studio-photo-exports").exists());
+        let accepted_copy =
+            m::review_pending(&restored.root, rp, &copy, &first, Decision::Accept).unwrap();
+        assert_eq!(accepted_copy.stage, Stage::Geometry);
+        let r = m::rows(&restored.root, rp, &accepted_copy)
+            .unwrap()
+            .remove(0);
+        assert_eq!(r.accepted_name.as_deref(), Some("Wall-textured.glb"));
+        assert!(r.review.is_none() && r.binding.is_none());
+        assert_eq!(open_drafts(root, pid).unwrap()[0], pending);
+        let accepted = m::review_pending(root, pid, &pending, &first, Decision::Accept).unwrap();
+        assert!(!m::import(root, pid, &accepted, &binding, &model).unwrap().1);
+        assert!(m::review_pending(root, pid, &pending, &first, Decision::Reject).is_err());
+        assert!(m::review_pending(root, pid, &accepted, &first, Decision::Reject).is_err());
+        assert_eq!(local(&accepted), local(&pending));
+
+        // A second valid GLB with distinct bytes, but unchanged visible geometry.
+        let original = textured_fixture(false);
+        let length = u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
+        let mut bytes = original[..20 + length].to_vec();
+        bytes.extend_from_slice(b"    ");
+        bytes.extend_from_slice(&original[20 + length..]);
+        let total = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&total.to_le_bytes());
+        bytes[12..16].copy_from_slice(&((length + 4) as u32).to_le_bytes());
+        let other = temp.path().join("Replacement.glb");
+        fs::write(&other, &bytes).unwrap();
+        let (next, added) = m::import(
+            root,
+            pid,
+            &accepted,
+            &row(&accepted).binding.unwrap(),
+            &other,
+        )
+        .unwrap();
+        assert!(added);
+        let second = row(&next).review.unwrap();
+        assert_ne!(first, second);
+        let stored = root.join(&local(&next)[1].0);
+        let index = fs::read(root.join(INDEX)).unwrap();
+        bytes[20 + length] = b'\t';
+        fs::write(&stored, &bytes).unwrap();
+        for decision in [Decision::Accept, Decision::Reject] {
+            assert!(m::review_pending(root, pid, &next, &second, decision).is_err());
+            assert!(m::review_pending(root, pid, &next, &first, decision).is_err());
+        }
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), index);
+        fs::copy(&other, &stored).unwrap();
+        let rejected = m::review_pending(root, pid, &next, &second, Decision::Reject).unwrap();
+        assert_eq!(rejected.stage, Stage::Geometry);
+        let reopened = open_drafts(root, pid).unwrap().remove(0);
+        assert_eq!(reopened, rejected);
+        let status = row(&reopened);
+        assert_eq!(status.accepted_name.as_deref(), Some("Wall-textured.glb"));
+        assert!(!status.accepted_damaged);
+        assert_eq!(status.rejected, 1);
+        assert!(status.review.is_none());
+        assert_eq!(local(&next), local(&reopened));
+        let (retry, added) =
+            m::import(root, pid, &reopened, &status.binding.unwrap(), &other).unwrap();
+        assert!(added);
+        let third = row(&retry).review.unwrap();
+        assert_ne!(third, second);
+        assert!(m::review_pending(root, pid, &retry, &second, Decision::Accept).is_err());
+        let replacement = m::review_pending(root, pid, &retry, &third, Decision::Accept).unwrap();
+        let status = row(&replacement);
+        assert_eq!(status.accepted_name.as_deref(), Some("Replacement.glb"));
+        assert_eq!((status.earlier, status.rejected), (1, 1));
+        assert_eq!(local(&replacement).len(), 3);
+
+        let backup2 = project.backup(&backup_home).unwrap();
+        let again = projects::Library::at(temp.path().join("restored-again"))
+            .restore(&backup2)
+            .unwrap();
+        let restored_again = open_drafts(&again.root, &again.info.id).unwrap().remove(0);
+        assert_eq!(restored_again.module_returns, replacement.module_returns);
+        assert_eq!(
+            restored_again
+                .module_returns
+                .backup_files(&again.root, &replacement.id)
+                .unwrap(),
+            local(&replacement)
+        );
+        let json = serde_json::to_value(&replacement.module_returns).unwrap();
+        assert_eq!(json[0]["status"], "accepted");
+        assert_eq!(json[1]["status"], "rejected");
+        assert_eq!(json[2]["active"], true);
+        for entry in json.as_array().unwrap() {
+            assert_eq!(entry["review"]["reviewedBy"], "human");
+            assert!(entry["review"]["reviewedAtUnixMs"].as_u64().unwrap() > 0);
+        }
     }
 
     #[test]

@@ -2,11 +2,14 @@ use super::*;
 use crate::{model_surface::ModelSurface, raster};
 use asset_studio_jobs::{
     Stage,
-    catalog::image_roles::module_return::{self, Binding, ReviewKey},
+    catalog::{
+        Decision,
+        image_roles::module_return::{self, Binding, ReviewKey},
+    },
 };
 use gpui::{
     Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta,
-    ScrollWheelEvent, rgb,
+    ScrollWheelEvent, Subscription, rgb,
 };
 use std::path::Path;
 
@@ -14,6 +17,8 @@ pub(super) struct ModulePreviewUi {
     name: String,
     model_name: String,
     surface: Entity<ModelSurface>,
+    key: ReviewKey,
+    _frame_observer: Subscription,
     view: raster::View,
     drag: Option<Point<Pixels>>,
 }
@@ -120,7 +125,7 @@ impl Studio {
                                 if added {
                                     "Module GLB saved as pending. Nothing approved."
                                 } else {
-                                    "This exact module GLB is already pending."
+                                    "This exact module GLB is already registered for these references."
                                 }
                                 .into(),
                             );
@@ -151,6 +156,7 @@ impl Studio {
         self.status = Some("Verifying the pending module for 3D review…".into());
         cx.notify();
         let target = (root.clone(), pid.clone(), expected.clone());
+        let key = shown.clone();
         let task = cx
             .background_executor()
             .spawn(async move { module_return::preview(&root, &pid, &expected, &shown) });
@@ -165,11 +171,27 @@ impl Studio {
                             let model_name = loaded.model.name.clone();
                             let surface_model = Arc::new(loaded.model);
                             let view = module_view(0., 0.);
-                            let surface = cx.new(|_| ModelSurface::new(surface_model, view));
+                            let surface = cx.new(|_| ModelSurface::new_review(surface_model, view));
+                            let observed_key = key.clone();
+                            let mut reported = false;
+                            let frame_observer = cx.observe(&surface, move |s, rendered, cx| {
+                                if !reported
+                                    && rendered.read(cx).review_frame_ready()
+                                    && s.asset_studio_ui.module_preview.as_ref().is_some_and(|p| {
+                                        p.key == observed_key
+                                            && p.surface.entity_id() == rendered.entity_id()
+                                    })
+                                {
+                                    reported = true;
+                                    cx.notify();
+                                }
+                            });
                             s.asset_studio_ui.module_preview = Some(ModulePreviewUi {
                                 name: loaded.name,
                                 model_name,
                                 surface,
+                                key,
+                                _frame_observer: frame_observer,
                                 view,
                                 drag: None,
                             });
@@ -183,6 +205,71 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn decide_module(
+        &mut self,
+        key: ReviewKey,
+        surface: gpui::EntityId,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(project), Some(draft), Some(preview)) = (
+            &self.project,
+            &self.asset_studio_ui.selected,
+            &self.asset_studio_ui.module_preview,
+        ) else {
+            return;
+        };
+        let (root, pid, expected) = (project.root.clone(), project.info.id.clone(), draft.clone());
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.asset_studio_ui.open
+            || !self.scope_matches(&root, &pid, &expected)
+            || preview.key != key
+            || preview.surface.entity_id() != surface
+            || (matches!(decision, Decision::Accept)
+                && !preview.surface.read(cx).review_frame_ready())
+        {
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Verifying this module before saving the decision…".into());
+        cx.notify();
+        let target = (root.clone(), pid.clone(), expected.clone());
+        let task = cx.background_executor().spawn(async move {
+            let saved = module_return::review_pending(&root, &pid, &expected, &key, decision)?;
+            let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
+            Ok::<_, String>((saved, rows))
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
+                    s.asset_studio_ui.module_preview = None;
+                    match result {
+                        Ok((saved, rows)) => {
+                            if let Some(row) =
+                                s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
+                            {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                            s.asset_studio_ui.module_rows = rows;
+                            s.status = Some(match decision {
+                                Decision::Accept => "Module candidate accepted.",
+                                Decision::Reject => "Module candidate rejected. Existing accepted models were not changed.",
+                            }.into());
+                        }
+                        Err(error) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn set_module_view(
@@ -232,16 +319,49 @@ impl Studio {
                 cx.notify();
             },
         ));
+        let surface_id = preview.surface.entity_id();
+        let mut decisions = div().flex().flex_wrap().gap_1();
+        if self.import_busy || self.chat.busy() {
+            decisions = decisions.child(small("Saving decision…"));
+        } else {
+            if preview.surface.read(cx).review_frame_ready() {
+                let key = preview.key.clone();
+                decisions = decisions.child(button(
+                    "module-review-accept",
+                    "Accept candidate",
+                    true,
+                    cx,
+                    move |s, cx| s.decide_module(key.clone(), surface_id, Decision::Accept, cx),
+                ));
+            } else {
+                decisions = decisions.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(rgb(0x3c3c3c))
+                        .text_size(px(12.))
+                        .text_color(rgb(0x818181))
+                        .child("Accept candidate"),
+                );
+            }
+            let key = preview.key.clone();
+            decisions = decisions.child(button(
+                "module-review-reject",
+                "Reject",
+                false,
+                cx,
+                move |s, cx| s.decide_module(key.clone(), surface_id, Decision::Reject, cx),
+            ));
+        }
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title(format!("Model review · {}", preview.name)))
-            .child(small(format!(
-                "{} · Pending review · Read only",
-                preview.model_name
-            )))
+            .child(small(format!("{} · Pending review", preview.model_name)))
             .child(controls)
+            .child(decisions)
             .child(
                 div()
                     .id("module-review-surface")
@@ -342,10 +462,23 @@ impl Studio {
                     cx,
                     move |s, cx| s.pick_module_glb(shown.clone(), cx),
                 )));
-            } else {
+            } else if row.accepted_name.is_none() {
                 section = section.child(small(
                     "Accept the matching Front and export current photos to import this module.",
                 ));
+            }
+            if let Some(name) = &row.accepted_name {
+                section = section.child(small(if row.accepted_damaged {
+                    format!("Saved accepted GLB failed verification: {name}")
+                } else {
+                    format!("Accepted: {name}")
+                }));
+            }
+            if row.rejected > 0 {
+                section = section.child(small(format!(
+                    "{} rejected model(s) kept in history",
+                    row.rejected
+                )));
             }
             if let Some(shown) = &row.review {
                 let shown = shown.clone();
@@ -359,7 +492,7 @@ impl Studio {
             }
             if row.earlier > 0 {
                 section = section.child(small(format!(
-                    "{} saved model(s) outside the current import scope",
+                    "{} earlier model(s) kept in history",
                     row.earlier
                 )));
             }
@@ -368,7 +501,7 @@ impl Studio {
         if let Some(preview) = &self.asset_studio_ui.module_preview {
             panel = panel.child(self.studio_module_preview(preview, cx));
         }
-        panel.child(small("Acceptance is not available in this build."))
+        panel
     }
 }
 
