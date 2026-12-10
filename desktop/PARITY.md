@@ -436,8 +436,9 @@ in history. **Open reference folder** and **Copy both reference paths** verify
 and expose exactly two local files: the accepted color for this view (original
 bytes) and the bundled depth-style example. Reopening the same pair does not
 duplicate files. This local delivery is not part of project backups and never
-uploads either file. **Import depth PNG** accepts one technically valid local
-PNG for the opened depth role and exact accepted color version. It keeps the
+uploads either file. **Import depth PNG**, or dropping exactly one PNG onto
+that open card’s import row, accepts one technically valid local PNG for the
+opened depth role and exact accepted color version. It keeps the
 original bytes in project backups, does not require a saved generator prompt or
 an exported reference folder, and leaves the result pending human review.
 Repeated imports for that exact pair do not duplicate records. The technical

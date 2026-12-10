@@ -242,6 +242,60 @@ impl Studio {
             && self.asset_studio_ui.new_job.is_none()
     }
 
+    fn studio_depth_import_row(&self, preview: &Preview, cx: &mut Context<Self>) -> Div {
+        let import = preview.clone();
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(button(
+                "studio-import-depth-png",
+                "Import depth PNG",
+                false,
+                cx,
+                move |s, cx| s.pick_depth_candidate(import.clone(), cx),
+            ))
+            .child(small("Or drop one local PNG here. Import is not approval."))
+            .child(small(match &preview.pending_name {
+                Some(name) => {
+                    format!("Pending human review: {} · {name}", preview.pending_count)
+                }
+                None => "No pending depth map for this pair.".into(),
+            }));
+        let (Some(draft), Some(project)) = (self.asset_studio_ui.selected.clone(), &self.project)
+        else {
+            return row;
+        };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        let shown = preview.clone();
+        div().child(row.id("studio-depth-drop").on_drop(cx.listener(
+            move |s, paths: &gpui::ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                if s.import_busy
+                    || s.chat.busy()
+                    || s.asset_studio_ui.picker.is_some()
+                    || !s.depth_card_matches(&root, &pid, &draft, Some(&shown))
+                {
+                    return;
+                }
+                let [path] = paths.paths() else {
+                    s.status = Some("Drop exactly one depth PNG for this view.".into());
+                    cx.notify();
+                    return;
+                };
+                s.import_depth_candidate(
+                    root.clone(),
+                    pid.clone(),
+                    draft.clone(),
+                    shown.clone(),
+                    path.clone(),
+                    cx,
+                );
+            },
+        )))
+    }
+
     pub(super) fn studio_depth_request_preview(
         &self,
         preview: &Preview,
@@ -250,7 +304,6 @@ impl Studio {
         let target = preview.target.clone();
         let open = preview.clone();
         let copy = preview.clone();
-        let import = preview.clone();
         div()
             .flex()
             .flex_col()
@@ -335,26 +388,7 @@ impl Studio {
                         move |s, cx| s.studio_depth_references(copy.clone(), true, cx),
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(button(
-                        "studio-import-depth-png",
-                        "Import depth PNG",
-                        false,
-                        cx,
-                        move |s, cx| s.pick_depth_candidate(import.clone(), cx),
-                    ))
-                    .child(small(match &preview.pending_name {
-                        Some(name) => {
-                            format!("Pending human review: {} · {name}", preview.pending_count)
-                        }
-                        None => "No pending depth map for this pair.".into(),
-                    })),
-            )
+            .child(self.studio_depth_import_row(preview, cx))
             .when(preview.earlier_pending_count > 0, |view| {
                 view.child(small(format!(
                     "Earlier color inputs: {} pending retained",
