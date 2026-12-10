@@ -1,4 +1,4 @@
-//! Saved external-generator text for an exact manual color card. Never executes it.
+//! Separate saved external-generator text records for exact manual image slots.
 use super::{
     request::{self, Preview, Target},
     *,
@@ -40,34 +40,54 @@ impl Records {
     }
 
     pub(crate) fn valid(&self) -> bool {
+        self.valid_for(false)
+    }
+
+    pub(crate) fn valid_depth(&self) -> bool {
+        self.valid_for(true)
+    }
+
+    fn valid_for(&self, depth: bool) -> bool {
         let version = |v: &Version| {
             v.lineage_sha256.len() == 64
                 && v.lineage_sha256
                     .bytes()
                     .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
                 && v.saved_at_unix_ms > 0
-                && validate(&v.text) == Ok(v.text.as_str())
+                && (if depth {
+                    validate_depth(&v.text)
+                } else {
+                    validate(&v.text)
+                }) == Ok(v.text.as_str())
         };
         self.0.len() <= MAX_ITEMS * 4
             && self.0.iter().all(|(key, r)| {
                 key.split_once(':').is_some_and(|(id, role)| {
                     Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id && !v.is_nil())
-                        && matches!(
-                            role,
-                            "image:front"
-                                | "image:side"
-                                | "foliage:front"
-                                | "foliage:back"
-                                | "foliage:side"
-                                | "foliage:top"
-                        )
+                        && if depth {
+                            matches!(role, "depth:front" | "depth:side")
+                        } else {
+                            matches!(
+                                role,
+                                "image:front"
+                                    | "image:side"
+                                    | "foliage:front"
+                                    | "foliage:back"
+                                    | "foliage:side"
+                                    | "foliage:top"
+                            )
+                        }
                 }) && version(&r.current)
                     && r.history.iter().all(version)
             })
     }
 
     pub(super) fn state(&self, target: &Target, lineage_sha256: String) -> State {
-        let record = self.0.get(&key(target));
+        self.state_for(target.item_id, &target.role, lineage_sha256)
+    }
+
+    pub(super) fn state_for(&self, item_id: Uuid, role: &str, lineage_sha256: String) -> State {
+        let record = self.0.get(&format!("{item_id}:{role}"));
         let current = record
             .filter(|r| r.current.lineage_sha256 == lineage_sha256)
             .map(|r| r.current.text.clone());
@@ -77,10 +97,51 @@ impl Records {
             lineage_sha256,
         }
     }
+    /// The caller has already checked the target, full Draft, references and plain text.
+    pub(super) fn record(
+        &mut self,
+        item_id: Uuid,
+        role: &str,
+        lineage_sha256: &str,
+        text: &str,
+    ) -> R<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Cannot timestamp this prompt.")?;
+        let saved_at_unix_ms =
+            u64::try_from(now.as_millis()).map_err(|_| "Cannot timestamp this prompt.")?;
+        let version = Version {
+            lineage_sha256: lineage_sha256.into(),
+            text: text.into(),
+            saved_at_unix_ms,
+        };
+        match self.0.entry(format!("{item_id}:{role}")) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(Record {
+                    current: version,
+                    history: vec![],
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let r = slot.get_mut();
+                let previous = std::mem::replace(&mut r.current, version);
+                r.history.push(previous);
+            }
+        }
+        Ok(())
+    }
 }
 
-fn key(target: &Target) -> String {
-    format!("{}:{}", target.item_id, target.role)
+pub(super) fn validate_depth(raw: &str) -> R<&str> {
+    let checked = validate(raw)?;
+    let lower = checked.to_lowercase();
+    if lower.contains("depth preparation request")
+        || lower.contains("checked inputs (paired accepted color")
+        || lower.starts_with('#')
+    {
+        return Err("Save the image description only, not the depth preparation request.".into());
+    }
+    Ok(checked)
 }
 
 pub(crate) fn validate(raw: &str) -> R<&str> {
@@ -141,31 +202,13 @@ pub(crate) fn save(
         );
     }
     if checked.saved_prompt.current.as_deref() != Some(text) {
-        let record_key = key(&shown.target);
         let lineage_sha256 = checked.saved_prompt.lineage_sha256.clone();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| "Cannot timestamp this prompt.")?;
-        let saved_at_unix_ms =
-            u64::try_from(now.as_millis()).map_err(|_| "Cannot timestamp this prompt.")?;
-        let version = Version {
-            lineage_sha256: lineage_sha256.clone(),
-            text: text.to_owned(),
-            saved_at_unix_ms,
-        };
-        match draft.manual_color_prompts.0.entry(record_key) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(Record {
-                    current: version,
-                    history: vec![],
-                });
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                let record = slot.get_mut();
-                let previous = std::mem::replace(&mut record.current, version);
-                record.history.push(previous);
-            }
-        }
+        draft.manual_color_prompts.record(
+            shown.target.item_id,
+            &shown.target.role,
+            &lineage_sha256,
+            text,
+        )?;
         checked.saved_prompt = draft
             .manual_color_prompts
             .state(&shown.target, lineage_sha256);

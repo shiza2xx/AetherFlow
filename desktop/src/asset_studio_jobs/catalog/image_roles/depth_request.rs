@@ -21,6 +21,7 @@ pub(crate) struct Preview {
     pub color_role: String,
     pub color_name: String,
     pub text: String,
+    pub saved_prompt: saved_prompt::State,
     color: AcceptedColor,
 }
 
@@ -67,6 +68,22 @@ fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Previe
     if style_sha != STYLE_SHA256 {
         return Err("The bundled depth style example did not pass its SHA-256 check.".into());
     }
+    // Exclude the pending queue, saved text, depth toggle and local paths from
+    // the generator text's lineage. Full Draft equality is still required per operation.
+    let key = json!({
+        "project": project, "job": draft.id, "workflow": draft.workflow_id,
+        "item": target.item_id, "depthRole": target.role, "colorRole": color_role,
+        "acceptedId": color.id, "acceptedSha256": color.sha256,
+        "contextSha256": color.context_sha256, "styleSha256": style_sha
+    });
+    let mut digest = Sha256::new();
+    digest.update(b"asset-studio/manual-depth-prompt/v1\0");
+    digest.update(serde_json::to_vec(&key).map_err(|_| "Cannot bind the depth prompt.")?);
+    let saved_prompt = draft.manual_depth_prompts.state_for(
+        target.item_id,
+        &target.role,
+        format!("{:x}", digest.finalize()),
+    );
     let inputs = json!({
         "projectId": project,
         "jobId": draft.id,
@@ -98,6 +115,56 @@ fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Previe
         color_role: color_role.into(),
         color_name: color.name.clone(),
         text,
+        saved_prompt,
         color,
     })
+}
+
+pub(crate) fn save_prompt(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    raw: &str,
+) -> R<(Draft, Preview)> {
+    let text = saved_prompt::validate_depth(raw)?;
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let mut checked = render(root, project, draft, shown.target.clone())?;
+    if &checked != shown {
+        return Err("This depth card changed. Reopen it before saving the prompt.".into());
+    }
+    if checked.saved_prompt.current.as_deref() != Some(text) {
+        let lineage = checked.saved_prompt.lineage_sha256.clone();
+        draft.manual_depth_prompts.record(
+            shown.target.item_id,
+            &shown.target.role,
+            &lineage,
+            text,
+        )?;
+        checked.saved_prompt =
+            draft
+                .manual_depth_prompts
+                .state_for(shown.target.item_id, &shown.target.role, lineage);
+        let saved = draft.clone();
+        scope.save(root, project)?;
+        return Ok((saved, checked));
+    }
+    check_project(root, project)?;
+    Ok((draft.clone(), checked))
+}
+
+pub(crate) fn prompt_for_copy(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    raw: &str,
+) -> R<String> {
+    let text = saved_prompt::validate_depth(raw)?;
+    let checked = prepare(root, project, expected, shown.target.clone())?;
+    if &checked != shown || checked.saved_prompt.current.as_deref() != Some(text) {
+        return Err("Save the current depth prompt before copying it. Nothing copied.".into());
+    }
+    Ok(text.into())
 }

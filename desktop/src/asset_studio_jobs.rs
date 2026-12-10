@@ -103,6 +103,11 @@ pub(crate) struct Draft {
     manual_color_prompts: catalog::image_roles::saved_prompt::Records,
     #[serde(
         default,
+        skip_serializing_if = "catalog::image_roles::saved_prompt::Records::is_empty"
+    )]
+    manual_depth_prompts: catalog::image_roles::saved_prompt::Records,
+    #[serde(
+        default,
         skip_serializing_if = "catalog::image_roles::candidate::Records::is_empty"
     )]
     color_candidates: catalog::image_roles::candidate::Records,
@@ -343,6 +348,7 @@ impl Draft {
             && self.reference_plan.valid()
             && catalog::valid(self)
             && self.manual_color_prompts.valid()
+            && self.manual_depth_prompts.valid_depth()
             && self.color_candidates.valid()
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
@@ -874,6 +880,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         catalog_review_sequence: None,
         depth_enabled: None,
         manual_color_prompts: Default::default(),
+        manual_depth_prompts: Default::default(),
         color_candidates: Default::default(),
     };
     let id = draft.id.clone();

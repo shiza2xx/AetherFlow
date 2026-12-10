@@ -1,6 +1,6 @@
 use super::*;
 use crate::{LINE, notebook_ui::Editor};
-use asset_studio_jobs::catalog::image_roles::saved_prompt;
+use asset_studio_jobs::catalog::image_roles::{depth_request as depth_backend, saved_prompt};
 use gpui::{Entity, Subscription, rgb};
 
 pub(super) struct Form {
@@ -9,12 +9,45 @@ pub(super) struct Form {
     focus_pending: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Shown {
+    Color(image_request::Preview),
+    Depth(depth_request::Preview),
+}
+
+impl Shown {
+    fn state(&self) -> &saved_prompt::State {
+        match self {
+            Self::Color(p) => &p.saved_prompt,
+            Self::Depth(p) => &p.saved_prompt,
+        }
+    }
+
+    fn caption(&self) -> (&str, &str, bool) {
+        match self {
+            Self::Color(p) => (&p.master_name, &p.target.role, false),
+            Self::Depth(p) => (&p.item_name, &p.target.role, true),
+        }
+    }
+}
+
 enum Outcome {
-    Saved(Box<(Draft, image_request::Preview)>),
+    Saved(Box<(Draft, Shown)>),
     Copy(String),
 }
 
 impl Studio {
+    fn shown_prompt(&self) -> Option<Shown> {
+        match (
+            &self.asset_studio_ui.image_request_preview,
+            &self.asset_studio_ui.depth_request_preview,
+        ) {
+            (Some(p), None) => Some(Shown::Color(p.clone())),
+            (None, Some(p)) => Some(Shown::Depth(p.clone())),
+            _ => None,
+        }
+    }
+
     pub(crate) fn sync_studio_image_prompt(
         &mut self,
         window: &mut gpui::Window,
@@ -44,10 +77,10 @@ impl Studio {
         {
             return;
         }
-        let Some(preview) = &self.asset_studio_ui.image_request_preview else {
+        let Some(preview) = self.shown_prompt() else {
             return;
         };
-        let text = preview.saved_prompt.current.clone().unwrap_or_default();
+        let text = preview.state().current.clone().unwrap_or_default();
         let field = cx.new(|cx| Editor::plain_field(text, saved_prompt::MAX_BYTES, true, cx));
         let subscription = cx.observe(&field, |_, _, cx| cx.notify());
         self.asset_studio_ui.image_prompt_editor = Some(Form {
@@ -66,7 +99,7 @@ impl Studio {
         let (Some(project), Some(draft), Some(preview), Some(form)) = (
             &self.project,
             &self.asset_studio_ui.selected,
-            &self.asset_studio_ui.image_request_preview,
+            self.shown_prompt(),
             &self.asset_studio_ui.image_prompt_editor,
         ) else {
             return;
@@ -76,26 +109,39 @@ impl Studio {
             return;
         }
         let text = editor.text.to_string();
-        let same_text = preview.saved_prompt.current.as_deref() == Some(text.trim());
+        let same_text = preview.state().current.as_deref() == Some(text.trim());
         if copy != same_text {
             return;
         }
         let field = form.field.clone();
         let shown = preview.clone();
         let expected = draft.clone();
+        let scope_draft = expected.clone();
+        let shown_snapshot = shown.clone();
         let scope = (project.root.clone(), project.info.id.clone());
         let (root, pid) = scope.clone();
         self.import_busy = true;
         self.status = None;
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            if copy {
-                saved_prompt::for_copy(&root, &pid, &expected, &shown, &text).map(Outcome::Copy)
-            } else {
-                saved_prompt::save(&root, &pid, &expected, &shown, &text)
-                    .map(|pair| Outcome::Saved(Box::new(pair)))
-            }
-        });
+        let task =
+            cx.background_executor().spawn(async move {
+                match &shown {
+                    Shown::Color(p) if copy => {
+                        saved_prompt::for_copy(&root, &pid, &expected, p, &text).map(Outcome::Copy)
+                    }
+                    Shown::Depth(p) if copy => {
+                        depth_backend::prompt_for_copy(&root, &pid, &expected, p, &text)
+                            .map(Outcome::Copy)
+                    }
+                    Shown::Color(p) => saved_prompt::save(&root, &pid, &expected, p, &text).map(
+                        |(draft, checked)| Outcome::Saved(Box::new((draft, Shown::Color(checked)))),
+                    ),
+                    Shown::Depth(p) => depth_backend::save_prompt(&root, &pid, &expected, p, &text)
+                        .map(|(draft, checked)| {
+                            Outcome::Saved(Box::new((draft, Shown::Depth(checked))))
+                        }),
+                }
+            });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
@@ -105,6 +151,8 @@ impl Studio {
                     && s.project
                         .as_ref()
                         .is_some_and(|p| p.root == scope.0 && p.info.id == scope.1)
+                    && s.asset_studio_ui.selected.as_ref() == Some(&scope_draft)
+                    && s.shown_prompt().as_ref() == Some(&shown_snapshot)
                     && s.asset_studio_ui
                         .image_prompt_editor
                         .as_ref()
@@ -119,12 +167,22 @@ impl Studio {
                                 *row = saved.clone();
                             }
                             s.asset_studio_ui.selected = Some(saved);
-                            s.asset_studio_ui.image_request_preview = Some(checked);
+                            match checked {
+                                Shown::Color(checked) => {
+                                    s.asset_studio_ui.image_request_preview = Some(checked)
+                                }
+                                Shown::Depth(checked) => {
+                                    s.asset_studio_ui.depth_request_preview = Some(checked)
+                                }
+                            }
                             s.status = Some("Image prompt saved locally.".into());
                         }
-                        Ok(Outcome::Copy(text)) => {
+                        Ok(Outcome::Copy(text)) if field.read(cx).text.trim() == text => {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                             s.status = Some("Saved image prompt copied. Nothing sent.".into());
+                        }
+                        Ok(Outcome::Copy(_)) => {
+                            s.status = Some("The editor changed. Nothing copied.".into())
                         }
                         Err(error) => s.status = Some(error),
                     }
@@ -136,32 +194,30 @@ impl Studio {
     }
 
     pub(super) fn studio_image_prompt_form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
-        let Some(preview) = &self.asset_studio_ui.image_request_preview else {
+        let Some(preview) = self.shown_prompt() else {
             return div();
         };
+        let (master, role, depth) = preview.caption();
         let mut layout = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title("Prompt for the image generator"))
-            .child(small(format!(
-                "{} · {}",
-                preview.master_name, preview.target.role
-            )))
+            .child(small(format!("{} · {}", master, role)))
             .child(small(
                 "Plain description only. The preparation request is separate.",
             ));
         if self.import_busy {
-            return layout.child(small("Checking the saved color view…"));
+            return layout.child(small("Checking the input references…"));
         }
         let editor = form.field.read(cx);
         let focus = editor.focus.clone();
-        let same = preview.saved_prompt.current.as_deref() == Some(editor.text.trim());
+        let same = preview.state().current.as_deref() == Some(editor.text.trim());
         let prompt_status = if same {
             "Saved"
         } else if !editor.text.trim().is_empty() {
             "Unsaved changes"
-        } else if preview.saved_prompt.stale {
+        } else if preview.state().stale {
             "Earlier prompt is out of date. Save a prompt for the current references."
         } else {
             "No saved prompt"
@@ -195,7 +251,11 @@ impl Studio {
         if same {
             actions = actions.child(button(
                 "studio-color-prompt-copy",
-                "Copy image prompt",
+                if depth {
+                    "Copy depth prompt"
+                } else {
+                    "Copy image prompt"
+                },
                 true,
                 cx,
                 |s, cx| s.use_studio_image_prompt(true, cx),

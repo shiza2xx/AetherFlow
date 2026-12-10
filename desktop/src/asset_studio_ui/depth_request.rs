@@ -132,6 +132,26 @@ impl Studio {
             .child(small(
                 "Preparation text only. No map generated or imported.",
             ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(button(
+                        "studio-edit-depth-prompt",
+                        "Edit depth prompt",
+                        false,
+                        cx,
+                        |s, cx| s.open_studio_image_prompt(cx),
+                    ))
+                    .child(small(if preview.saved_prompt.current.is_some() {
+                        "Depth prompt saved"
+                    } else if preview.saved_prompt.stale {
+                        "Saved depth prompt is out of date"
+                    } else {
+                        "No saved depth prompt"
+                    })),
+            )
             .child(div().min_w_0().child(preview.text.clone()))
     }
 }

@@ -428,6 +428,11 @@ reference. A newer pending color never replaces the accepted input. Copy
 rechecks the saved draft, exact accepted bytes, and reference context; missing,
 stale, or damaged color blocks preparation. This is local context for writing
 one prompt, not generation, import, approval, or a stage transition.
+**Edit depth prompt** saves separate plain text for the external generator,
+not the preparation request. Only the exact saved, current text can be
+copied. Replacing the accepted color with a different version invalidates the
+saved prompt, while importing a pending candidate does not. Prior edits stay
+in history.
 
 
 ## Native character production, stages 1–16

@@ -849,6 +849,44 @@ mod tests {
         assert!(depth_preview.text.contains("depth-style-example.png"));
         assert!(depth_request::prepare(rr, rp, &yes, front_depth.clone()).is_err());
         assert_eq!(fs::read(rr.join(INDEX)).unwrap(), saved_yes);
+        let p1 = "Describe one orthographic side depth map with neutral gradations.";
+        let p2 = "Preserve the accepted side silhouette with a smooth depth ramp.";
+        let unedited = serde_json::to_value(&yes).unwrap();
+        assert!(
+            depth_request::save_prompt(rr, rp, &yes, &depth_preview, &depth_preview.text).is_err()
+        );
+        assert_eq!(fs::read(rr.join(INDEX)).unwrap(), saved_yes);
+        let (yes, first_prompt) =
+            depth_request::save_prompt(rr, rp, &yes, &depth_preview, p1).unwrap();
+        assert!(depth_request::prompt_for_copy(rr, rp, &yes, &first_prompt, p2).is_err());
+        assert_eq!(
+            depth_request::prompt_for_copy(rr, rp, &yes, &first_prompt, p1).unwrap(),
+            p1
+        );
+        let (yes, saved_prompt) =
+            depth_request::save_prompt(rr, rp, &yes, &first_prompt, p2).unwrap();
+        assert_eq!(
+            saved_prompt,
+            depth_request::prepare(rr, rp, &read(rr, rp), side_depth.clone()).unwrap()
+        );
+        let serialized = serde_json::to_value(&yes).unwrap();
+        let slot = format!("{}:depth:side", target.item_id);
+        assert_eq!(
+            serialized["manualDepthPrompts"][&slot]["history"][0]["text"],
+            p1
+        );
+        assert_eq!(
+            serialized["manualDepthPrompts"][&slot]["current"]["text"],
+            p2
+        );
+        for key in [
+            "manualColorPrompts",
+            "colorCandidates",
+            "acceptedCatalog",
+            "stage",
+        ] {
+            assert_eq!(serialized[key], unedited[key]);
+        }
         let reject = state.latest.unwrap().key;
         assert!(
             review_pending(
@@ -911,6 +949,9 @@ mod tests {
         let replacement = depth_request::prepare(rr, rp, &swap, side_depth.clone()).unwrap();
         assert_ne!(replacement, depth_preview);
         assert!(replacement.text.contains(&old_key.sha256));
+        assert!(replacement.saved_prompt.stale);
+        assert!(replacement.saved_prompt.current.is_none());
+        assert!(depth_request::prompt_for_copy(rr, rp, &swap, &replacement, p2).is_err());
         let opened_restore = depth_request::prepare(
             &roundtrip.root,
             &roundtrip.info.id,
@@ -933,6 +974,20 @@ mod tests {
         let (original_accepted, _) =
             review_pending(root, pid, &depth, &shown, &last, Decision::Accept).unwrap();
 
+        let source_depth =
+            depth_request::prepare(root, pid, &original_accepted, side_depth.clone()).unwrap();
+        let (original_accepted, source_depth) =
+            depth_request::save_prompt(root, pid, &original_accepted, &source_depth, p1).unwrap();
+        let another = temp.path().join("another.png");
+        image::RgbImage::from_pixel(60, 120, image::Rgb([14, 53, 68]))
+            .save(&another)
+            .unwrap();
+        let original_accepted = import(root, pid, &original_accepted, &shown, &another)
+            .unwrap()
+            .draft;
+        let with_pending =
+            depth_request::prepare(root, pid, &original_accepted, side_depth.clone()).unwrap();
+        assert_eq!(with_pending, source_depth);
         let changed = {
             let composition = set_stage(root, pid, &original_accepted, Stage::Composition).unwrap();
             let source_mode = set_stage(root, pid, &composition, Stage::Source).unwrap();
@@ -962,10 +1017,10 @@ mod tests {
                 .contains("earlier inputs")
         );
         let (fresh, stale) = open(root, pid, &changed, target).unwrap();
-        assert_eq!((stale.count, stale.stale), (0, 3));
+        assert_eq!((stale.count, stale.stale), (0, 4));
         assert!(import(root, pid, &changed, &shown, &next).is_err());
         let again = import(root, pid, &changed, &fresh, &first).unwrap();
-        assert_eq!((again.card.count, again.card.stale), (1, 3));
+        assert_eq!((again.card.count, again.card.stale), (1, 4));
         assert_eq!(
             again
                 .draft
@@ -973,7 +1028,7 @@ mod tests {
                 .backup_files(root, &again.draft.id)
                 .unwrap()
                 .len(),
-            3
+            4
         );
     }
 }
