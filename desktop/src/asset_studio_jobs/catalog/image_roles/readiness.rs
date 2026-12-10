@@ -1031,6 +1031,13 @@ mod tests {
     }
 
     fn module_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
+        module_fixture_with_walls(temp, &["North wall"])
+    }
+
+    fn module_fixture_with_walls(
+        temp: &Path,
+        walls: &[&str],
+    ) -> (projects::Project, Draft, PathBuf) {
         let project = projects::Library::at(temp.join("app"))
             .create("Module review QA")
             .unwrap();
@@ -1039,33 +1046,15 @@ mod tests {
         RgbaImage::from_pixel(32, 32, Rgba([100, 25, 30, 255]))
             .save(&color)
             .unwrap();
-        let image_stage = new_job(
-            root,
-            pid,
-            &color,
-            "Return one module",
-            json!([
-                {"name":"North wall","route":"module","viewType":"wall","views":["front","side"],"depthEnabled":false}
-            ]),
-        );
-        let image_stage = import_color(
-            root,
-            pid,
-            &image_stage,
-            "North wall",
-            "image:front",
-            &color,
-            true,
-        );
-        let image_stage = import_color(
-            root,
-            pid,
-            &image_stage,
-            "North wall",
-            "image:side",
-            &color,
-            true,
-        );
+        let items: Vec<_> = walls.iter().map(|name| json!({
+            "name":name,"route":"module","viewType":"wall","views":["front","side"],"depthEnabled":false
+        })).collect();
+        let mut image_stage = new_job(root, pid, &color, "Return one module", json!(items));
+        for name in walls {
+            for role in ["image:front", "image:side"] {
+                image_stage = import_color(root, pid, &image_stage, name, role, &color, true);
+            }
+        }
         let geometry = set_stage(root, pid, &image_stage, Stage::Geometry).unwrap();
         let model = temp.join("Wall-textured.glb");
         fs::write(&model, textured_fixture(false)).unwrap();
@@ -1360,6 +1349,41 @@ mod tests {
             assert_eq!(entry["review"]["reviewedBy"], "human");
             assert!(entry["review"]["reviewedAtUnixMs"].as_u64().unwrap() > 0);
         }
+    }
+
+    #[test]
+    #[ignore = "Creates a two-module disposable fixture for native OS-drop testing"]
+    fn manual_gpui_module_drop_fixture() {
+        use super::super::{module_return, photo_export};
+        let target = std::env::var("AETHER_MODULE_QA").unwrap();
+        let (project, draft, model) =
+            module_fixture_with_walls(Path::new(&target), &["North wall", "East wall"]);
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        photo_export::export(root, pid, &draft).unwrap();
+        let rows = module_return::rows(root, pid, &draft).unwrap();
+        let north = rows
+            .iter()
+            .find(|r| r.name == "North wall")
+            .unwrap()
+            .binding
+            .as_ref()
+            .unwrap();
+        let (saved, added) = module_return::import(root, pid, &draft, north, &model).unwrap();
+        assert!(added);
+        let rows = module_return::rows(root, pid, &saved).unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.name == "North wall" && r.review.is_some())
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.name == "East wall" && r.binding.is_some())
+        );
+        println!(
+            "MODULE_FIXTURE={}\nMODULE_MODEL={}",
+            root.display(),
+            model.display()
+        );
     }
 
     #[test]

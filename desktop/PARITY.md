@@ -498,7 +498,10 @@ their local registry.
 
 **Geometry → Individual geometry** can register one local self-contained
 GLB as a pending return for an exact module after a current verified photo
-export. It requires the module's current Front (and its paired depth when
+export. Drop one local GLB on the eligible module row or use its file picker.
+Both paths use the same validated import: the row, not the filename or
+current preview, determines the destination. Drops outside an eligible row
+never go to another module or the general Assets queue. It requires the module's current Front (and its paired depth when
 enabled); the remaining accepted color and enabled depth roles bind the
 version too. The native app preserves the original GLB bytes, including
 embedded materials, and includes the scoped return in project backups.

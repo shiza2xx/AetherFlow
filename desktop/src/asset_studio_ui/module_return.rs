@@ -8,7 +8,7 @@ use asset_studio_jobs::{
     },
 };
 use gpui::{
-    Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta,
+    Entity, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta,
     ScrollWheelEvent, Subscription, rgb,
 };
 use std::path::Path;
@@ -83,6 +83,43 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    fn drop_module_glb(
+        &mut self,
+        root: &Path,
+        pid: &str,
+        draft: &Draft,
+        shown: &Binding,
+        paths: &ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.asset_studio_ui.open
+            || !self.scope_matches(root, pid, draft)
+            || !self
+                .asset_studio_ui
+                .module_rows
+                .iter()
+                .any(|r| r.binding.as_ref() == Some(shown))
+        {
+            return;
+        }
+        let [path] = paths.paths() else {
+            self.status = Some("Drop exactly one GLB into this module.".into());
+            cx.notify();
+            return;
+        };
+        self.import_module_glb(
+            root.to_path_buf(),
+            pid.into(),
+            draft.clone(),
+            shown.clone(),
+            path.clone(),
+            cx,
+        );
     }
 
     fn import_module_glb(
@@ -441,6 +478,10 @@ impl Studio {
             return panel;
         }
         panel = panel.child(title("Individual geometry"));
+        let target = self
+            .project
+            .as_ref()
+            .zip(self.asset_studio_ui.selected.as_ref());
         for (index, row) in rows.iter().enumerate() {
             let mut section = div()
                 .flex()
@@ -455,13 +496,15 @@ impl Studio {
                 }));
             } else if let Some(shown) = &row.binding {
                 let shown = shown.clone();
-                section = section.child(div().flex().child(button(
-                    ("studio-return-module", index),
-                    "Choose module GLB",
-                    false,
-                    cx,
-                    move |s, cx| s.pick_module_glb(shown.clone(), cx),
-                )));
+                section = section
+                    .child(small("Drop one GLB here or choose a file."))
+                    .child(div().flex().child(button(
+                        ("studio-return-module", index),
+                        "Choose module GLB",
+                        false,
+                        cx,
+                        move |s, cx| s.pick_module_glb(shown.clone(), cx),
+                    )));
             } else if row.accepted_name.is_none() {
                 section = section.child(small(
                     "Accept the matching Front and export current photos to import this module.",
@@ -496,7 +539,22 @@ impl Studio {
                     row.earlier
                 )));
             }
-            panel = panel.child(section);
+            if let (Some(shown), Some((project, draft))) = (&row.binding, target) {
+                let (root, pid, draft, shown) = (
+                    project.root.clone(),
+                    project.info.id.clone(),
+                    draft.clone(),
+                    shown.clone(),
+                );
+                panel = panel.child(section.id(("studio-module-drop", index)).on_drop(
+                    cx.listener(move |s, paths: &ExternalPaths, _, cx| {
+                        cx.stop_propagation();
+                        s.drop_module_glb(&root, &pid, &draft, &shown, paths, cx);
+                    }),
+                ));
+            } else {
+                panel = panel.child(section);
+            }
         }
         if let Some(preview) = &self.asset_studio_ui.module_preview {
             panel = panel.child(self.studio_module_preview(preview, cx));
