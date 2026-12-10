@@ -1,4 +1,4 @@
-//! Local shared-prop Geometry sheet preparation. Output is pending, not accepted.
+//! Local shared-prop Geometry sheet preparation and explicit human review.
 use super::{candidate::AcceptedColor, depth_candidate::SheetDepth, depth_request, request, *};
 use crate::characters::valid_digest;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -24,6 +24,10 @@ struct Record {
     owner_item_id: Uuid,
     source_fingerprint: String,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
     png: Receipt,
     map: Receipt,
 }
@@ -32,6 +36,33 @@ struct Record {
 #[serde(rename_all = "lowercase")]
 enum Status {
     Pending,
+    Accepted,
+    Rejected,
+}
+
+fn inactive(active: &bool) -> bool {
+    !active
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanReview {
+    reviewed_at_unix_ms: u64,
+    reviewed_by: Reviewer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reviewer {
+    Human,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    id: Uuid,
+    png_sha256: String,
+    map_sha256: String,
+    source_fingerprint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,14 +213,19 @@ impl Input {
     }
 }
 
-pub(crate) struct PendingSheet {
+pub(crate) struct SheetPreview {
+    pub key: Key,
     pub pixels: RgbaImage,
     pub inputs: usize,
+    pub tiles: Vec<String>,
 }
 pub(crate) struct View {
-    pub current: Option<PendingSheet>,
+    pub pending: Option<SheetPreview>,
+    pub accepted: Option<SheetPreview>,
     pub earlier: usize,
+    pub rejected: usize,
     pub blocked: Option<String>,
+    pub issues: Vec<String>,
 }
 
 pub(crate) fn applicable(draft: &Draft) -> bool {
@@ -398,9 +434,32 @@ impl Record {
             && valid_digest(&self.source_fingerprint)
             && self.png.valid(PNG_LIMIT)
             && self.map.valid(MAP_LIMIT)
+            && match self.status {
+                Status::Pending => self.review.is_none() && !self.active,
+                Status::Accepted => self
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.reviewed_at_unix_ms > 0),
+                Status::Rejected => {
+                    !self.active
+                        && self
+                            .review
+                            .as_ref()
+                            .is_some_and(|r| r.reviewed_at_unix_ms > 0)
+                }
+            }
     }
 
-    fn load(&self, root: &Path, job: &str, workflow: &str, path: &Path) -> R<PendingSheet> {
+    fn key(&self) -> Key {
+        Key {
+            id: self.id,
+            png_sha256: self.png.sha256.clone(),
+            map_sha256: self.map.sha256.clone(),
+            source_fingerprint: self.source_fingerprint.clone(),
+        }
+    }
+
+    fn load(&self, root: &Path, job: &str, workflow: &str, path: &Path) -> R<SheetPreview> {
         let map: Manifest =
             serde_json::from_slice(&self.map.read(root, &path.join(MAP))?).map_err(err)?;
         validate_sources(map.tiles.iter().map(|t| &t.source))?;
@@ -440,9 +499,23 @@ impl Record {
         if pixels.width() != SIZE || pixels.height() != SIZE {
             return Err("Unexpected shared sheet PNG dimensions.".into());
         }
-        Ok(PendingSheet {
+        Ok(SheetPreview {
+            key: self.key(),
             pixels: pixels.thumbnail(320, 320).into_rgba8(),
             inputs: count,
+            tiles: map
+                .tiles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    format!(
+                        "{}. {} · {}",
+                        i + 1,
+                        t.source.item_name,
+                        t.source.source_role
+                    )
+                })
+                .collect(),
         })
     }
 }
@@ -452,10 +525,61 @@ impl Records {
         self.0.is_empty()
     }
     pub(crate) fn valid(&self) -> bool {
-        let (mut ids, mut fingerprints) = (HashSet::new(), HashSet::new());
+        let (mut ids, mut pending) = (HashSet::new(), HashSet::new());
+        let mut active = false;
+        self.0.iter().all(|r| {
+            let one_active = !r.active || !std::mem::replace(&mut active, true);
+            r.valid()
+                && ids.insert(r.id)
+                && one_active
+                && (r.status != Status::Pending || pending.insert(&r.source_fingerprint))
+        })
+    }
+
+    fn pending_index(&self, fingerprint: &str) -> Option<usize> {
         self.0
             .iter()
-            .all(|r| r.valid() && ids.insert(r.id) && fingerprints.insert(&r.source_fingerprint))
+            .position(|r| r.status == Status::Pending && r.source_fingerprint == fingerprint)
+    }
+
+    fn view(
+        &self,
+        root: &Path,
+        job: &str,
+        workflow: &str,
+        fingerprint: Option<&str>,
+        blocked: Option<String>,
+    ) -> View {
+        let mut result = View {
+            pending: None,
+            accepted: None,
+            earlier: 0,
+            rejected: 0,
+            blocked,
+            issues: Vec::new(),
+        };
+        for r in &self.0 {
+            let current = fingerprint == Some(r.source_fingerprint.as_str());
+            let (place, label) = match r.status {
+                Status::Rejected => {
+                    result.rejected += 1;
+                    continue;
+                }
+                Status::Pending if current => (&mut result.pending, "Pending"),
+                Status::Accepted if current && r.active => (&mut result.accepted, "Accepted"),
+                _ => {
+                    result.earlier += 1;
+                    continue;
+                }
+            };
+            match r.load(root, job, workflow, &r.path(job)) {
+                Ok(pixels) => *place = Some(pixels),
+                Err(why) => result
+                    .issues
+                    .push(format!("{label} shared sheet unavailable: {why}")),
+            }
+        }
+        result
     }
 
     pub(crate) fn backup_files(
@@ -486,11 +610,6 @@ fn recheck(root: &Path, project: &str, expected: &Draft, inputs: &[Input]) -> R<
 pub(crate) fn open(root: &Path, project: &str, expected: &Draft) -> R<View> {
     let mut scope = request::lock_expected(root, project, expected)?;
     let draft = scope.draft_mut();
-    let mut view = View {
-        current: None,
-        earlier: draft.shared_sheets.0.len(),
-        blocked: None,
-    };
     match sources(root, project, draft) {
         Ok(inputs) => {
             let key = fingerprint(
@@ -498,25 +617,107 @@ pub(crate) fn open(root: &Path, project: &str, expected: &Draft) -> R<View> {
                 &draft.workflow_id,
                 inputs.iter().map(|i| &i.source),
             )?;
-            if let Some(record) = draft
-                .shared_sheets
-                .0
-                .iter()
-                .find(|r| r.source_fingerprint == key)
-            {
-                view.earlier -= 1;
-                view.current = Some(record.load(
-                    root,
-                    &draft.id,
-                    &draft.workflow_id,
-                    &record.path(&draft.id),
-                )?);
-            }
+            let view =
+                draft
+                    .shared_sheets
+                    .view(root, &draft.id, &draft.workflow_id, Some(&key), None);
             recheck(root, project, expected, &inputs)?;
+            Ok(view)
         }
-        Err(why) => view.blocked = Some(why),
+        Err(why) => {
+            Ok(draft
+                .shared_sheets
+                .view(root, &draft.id, &draft.workflow_id, None, Some(why)))
+        }
     }
-    Ok(view)
+}
+
+pub(crate) fn review_pending(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Key,
+    decision: Decision,
+) -> R<(Draft, View)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let draft = scope.draft_mut();
+    let inputs = sources(root, project, draft)?;
+    let fingerprint = fingerprint(
+        &draft.id,
+        &draft.workflow_id,
+        inputs.iter().map(|i| &i.source),
+    )?;
+    let reopen =
+        "The shown pending shared sheet or its inputs changed. Reopen it before reviewing.";
+    let index = draft
+        .shared_sheets
+        .pending_index(&fingerprint)
+        .ok_or(reopen)?;
+    let record = &draft.shared_sheets.0[index];
+    if record.key() != *shown {
+        return Err(reopen.into());
+    }
+    record.load(root, &draft.id, &draft.workflow_id, &record.path(&draft.id))?;
+    recheck(root, project, expected, &inputs)?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(err)?;
+    let receipt = HumanReview {
+        reviewed_at_unix_ms: u64::try_from(at.as_millis()).map_err(err)?,
+        reviewed_by: Reviewer::Human,
+    };
+    let records = &mut draft.shared_sheets.0;
+    match decision {
+        Decision::Accept => {
+            for r in records.iter_mut() {
+                r.active = false;
+            }
+            records[index].active = true;
+            records[index].status = Status::Accepted;
+        }
+        Decision::Reject => records[index].status = Status::Rejected,
+    }
+    records[index].review = Some(receipt);
+    let view = draft.shared_sheets.view(
+        root,
+        &draft.id,
+        &draft.workflow_id,
+        Some(&fingerprint),
+        None,
+    );
+    if matches!(decision, Decision::Accept) && view.accepted.as_ref().map(|p| &p.key) != Some(shown)
+    {
+        return Err("The accepted sheet became unavailable before saving the decision.".into());
+    }
+    // A reviewer acted on the actual displayed PNG and mapping, not a row number.
+    // Recheck the target after deriving the new view and then persist the receipt.
+    records_verify_before_commit(
+        root,
+        project,
+        expected,
+        &inputs,
+        &draft.shared_sheets.0[index],
+    )?;
+    let saved = draft.clone();
+    scope.save(root, project)?;
+    Ok((saved, view))
+}
+
+fn records_verify_before_commit(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    inputs: &[Input],
+    record: &Record,
+) -> R<()> {
+    let path = record.path(&expected.id);
+    for (name, receipt) in [(PNG, &record.png), (MAP, &record.map)] {
+        let file = projects::open_regular_member(root, &path.join(name))?;
+        if projects::stream(file, std::io::sink(), receipt.bytes)?.1 != receipt.sha256 {
+            return Err("A reviewed sheet file changed before saving the decision.".into());
+        }
+    }
+    recheck(root, project, expected, inputs)
 }
 
 fn ensure_dir(root: &Path, path: &Path) -> R<()> {
@@ -539,24 +740,19 @@ pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, V
         &draft.workflow_id,
         inputs.iter().map(|i| &i.source),
     )?;
-    let old = draft.shared_sheets.0.len();
-    if let Some(record) = draft
-        .shared_sheets
-        .0
-        .iter()
-        .find(|r| r.source_fingerprint == key)
-    {
-        let current = record.load(root, &draft.id, &draft.workflow_id, &record.path(&draft.id))?;
+    if draft.shared_sheets.pending_index(&key).is_some() {
+        let view = draft
+            .shared_sheets
+            .view(root, &draft.id, &draft.workflow_id, Some(&key), None);
+        if view.pending.is_none() {
+            return Err(view
+                .issues
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Pending sheet unavailable.".into()));
+        }
         recheck(root, project, expected, &inputs)?;
-        return Ok((
-            draft.clone(),
-            View {
-                current: Some(current),
-                earlier: old - 1,
-                blocked: None,
-            },
-            false,
-        ));
+        return Ok((draft.clone(), view, false));
     }
     let (png, tiles) = compose(root, &inputs)?;
     let owner_item_id = inputs[0].source.item_id;
@@ -575,8 +771,10 @@ pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, V
     let record = Record {
         id: Uuid::new_v4(),
         owner_item_id,
-        source_fingerprint: key,
+        source_fingerprint: key.clone(),
         status: Status::Pending,
+        review: None,
+        active: false,
         png: png_receipt,
         map: Receipt::new(&map),
     };
@@ -603,7 +801,7 @@ pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, V
             .and_then(|_| file.sync_all())
             .map_err(err)?;
     }
-    let preview = record.load(
+    record.load(
         root,
         &draft.id,
         &draft.workflow_id,
@@ -618,22 +816,21 @@ pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, V
     crate::production::publish_reference_folder(temp.path(), &destination).map_err(err)?;
     projects::sync_dir(&root.join(parent));
     draft.shared_sheets.0.push(record);
-    let saved = draft.clone();
-    if let Err(why) = scope.save(root, project) {
+    let view = draft
+        .shared_sheets
+        .view(root, &draft.id, &draft.workflow_id, Some(&key), None);
+    let result = if view.pending.is_some() {
+        let saved = draft.clone();
+        scope.save(root, project).map(|_| (saved, view, true))
+    } else {
+        Err("The prepared sheet failed verification before saving.".into())
+    };
+    if result.is_err() {
         for name in [PNG, MAP] {
             let _ = fs::remove_file(destination.join(name));
         }
         let _ = fs::remove_dir(&destination);
         projects::sync_dir(&root.join(parent));
-        return Err(why);
     }
-    Ok((
-        saved,
-        View {
-            current: Some(preview),
-            earlier: old,
-            blocked: None,
-        },
-        true,
-    ))
+    result
 }

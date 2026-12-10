@@ -461,9 +461,12 @@ and SHA-verified tile mapping with exact source versions and source/output
 rectangles. The mixed canvas uses black outside the tiles; color tiles retain
 their neutral matte. The original coloring files are not changed. The same
 current pending sheet is reused, and an earlier source version's output is
-retained but not presented as current. **View pending sheet** rechecks both
-files and the paired sources before showing the preview. Neither action accepts
-a sheet or opens Geometry.
+retained but not presented as current. **Review shared prop sheet** rechecks both
+files and paired sources and shows the pending and current accepted overviews.
+Only explicit **Accept sheet** changes the accepted version; **Return sheet for
+changes** retains the accepted version and allows preparing a fresh candidate
+from the same inputs. Rejected and replaced sheets are kept; none of these
+actions opens Geometry.
 
 
 ## Native character production, stages 1–16

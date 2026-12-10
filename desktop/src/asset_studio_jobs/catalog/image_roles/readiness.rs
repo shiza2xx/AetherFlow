@@ -386,7 +386,7 @@ mod tests {
 
         let (saved, view, created) = shared_sheet::build(root, pid, &mixed).unwrap();
         assert!(created);
-        assert_eq!(view.current.unwrap().inputs, 2);
+        assert_eq!(view.pending.unwrap().inputs, 2);
         let mut same = saved.clone();
         same.shared_sheets = Default::default();
         assert_eq!(same, mixed);
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(
             shared_sheet::open(&restored.root, &restored.info.id, &restored_draft)
                 .unwrap()
-                .current
+                .pending
                 .unwrap()
                 .inputs,
             2
@@ -453,14 +453,19 @@ mod tests {
 
         fs::write(&map_path, b"tampered").unwrap();
         assert!(shared_sheet::build(root, pid, &saved).is_err());
-        assert!(shared_sheet::open(root, pid, &saved).is_err());
+        assert!(
+            !shared_sheet::open(root, pid, &saved)
+                .unwrap()
+                .issues
+                .is_empty()
+        );
         assert_eq!(fs::read(root.join(INDEX)).unwrap(), old_index);
         fs::write(&map_path, map_bytes).unwrap();
 
         let off = set_depth(root, pid, &saved, false).unwrap();
         let earlier = shared_sheet::open(root, pid, &off).unwrap();
         assert_eq!(earlier.earlier, 1);
-        assert!(earlier.current.is_none());
+        assert!(earlier.pending.is_none());
         let (after, view, created) = shared_sheet::build(root, pid, &off).unwrap();
         assert!(created);
         assert_eq!(view.earlier, 1);
@@ -473,8 +478,153 @@ mod tests {
             4
         );
         assert_eq!(
-            view.current.unwrap().pixels.get_pixel(0, 0).0,
+            view.pending.unwrap().pixels.get_pixel(0, 0).0,
             [238, 238, 238, 255]
+        );
+    }
+
+    #[test]
+    fn rejected_sheet_can_retry_same_bytes_but_old_review_cannot_target_new_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, mixed, _, _, _) = fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let (a, v, _) = shared_sheet::build(root, pid, &mixed).unwrap();
+        let a_key = v.pending.unwrap().key;
+        let old_files = a
+            .shared_sheets
+            .backup_files(root, &a.id, &a.workflow_id)
+            .unwrap();
+        let (rejected_a, v) =
+            shared_sheet::review_pending(root, pid, &a, &a_key, Decision::Reject).unwrap();
+        assert_eq!(v.rejected, 1);
+        assert!(v.pending.is_none() && v.accepted.is_none());
+        let (b, v, fresh) = shared_sheet::build(root, pid, &rejected_a).unwrap();
+        assert!(fresh);
+        let b_key = v.pending.unwrap().key;
+        assert_ne!(b_key, a_key);
+        let four = b
+            .shared_sheets
+            .backup_files(root, &b.id, &b.workflow_id)
+            .unwrap();
+        assert_eq!(four.len(), 4);
+        assert_eq!(&four[..2], &old_files);
+        assert_eq!(four[0].1, four[2].1);
+        assert_eq!(four[1].1, four[3].1);
+        assert!(!shared_sheet::build(root, pid, &b).unwrap().2);
+        assert!(shared_sheet::review_pending(root, pid, &b, &a_key, Decision::Accept).is_err());
+        assert!(shared_sheet::review_pending(root, pid, &a, &b_key, Decision::Accept).is_err());
+
+        let map = root.join(&four[3].0);
+        let png = root.join(&four[2].0);
+        let before = fs::read(root.join(INDEX)).unwrap();
+        for path in [&map, &png] {
+            let bytes = fs::read(path).unwrap();
+            fs::write(path, b"tampered").unwrap();
+            assert!(shared_sheet::review_pending(root, pid, &b, &b_key, Decision::Accept).is_err());
+            assert!(shared_sheet::review_pending(root, pid, &b, &b_key, Decision::Reject).is_err());
+            assert_eq!(fs::read(root.join(INDEX)).unwrap(), before);
+            fs::write(path, bytes).unwrap();
+        }
+
+        let (accepted, v) =
+            shared_sheet::review_pending(root, pid, &b, &b_key, Decision::Accept).unwrap();
+        assert_eq!(v.accepted.unwrap().key, b_key);
+        assert_eq!(v.rejected, 1);
+        let (c, v, fresh) = shared_sheet::build(root, pid, &accepted).unwrap();
+        assert!(fresh);
+        assert_eq!(v.accepted.unwrap().key, b_key);
+        let c_key = v.pending.unwrap().key;
+        let (rejected_c, v) =
+            shared_sheet::review_pending(root, pid, &c, &c_key, Decision::Reject).unwrap();
+        assert_eq!(v.accepted.unwrap().key, b_key);
+        assert_eq!(v.rejected, 2);
+        let records = serde_json::to_value(&rejected_c).unwrap()["sharedSheets"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r["status"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["rejected", "accepted", "rejected"]
+        );
+        assert!(records.iter().all(|r| r["review"]["reviewedBy"] == "human"
+            && r["review"]["reviewedAtUnixMs"].as_u64().unwrap() > 0));
+
+        let (replace, pending, _) = shared_sheet::build(root, pid, &rejected_c).unwrap();
+        let d_key = pending.pending.unwrap().key;
+        let (replace, swapped) =
+            shared_sheet::review_pending(root, pid, &replace, &d_key, Decision::Accept).unwrap();
+        assert_eq!(swapped.accepted.unwrap().key, d_key);
+        assert_eq!(swapped.earlier, 1);
+        let variant = temp.path().join("source-replacement.png");
+        RgbaImage::from_pixel(32, 32, Rgba([15, 20, 70, 255]))
+            .save(&variant)
+            .unwrap();
+        let side = import_color(
+            root,
+            pid,
+            &replace,
+            "Ash Barrel",
+            "image:side",
+            &variant,
+            true,
+        );
+        let pending_color = import_color(
+            root,
+            pid,
+            &side,
+            "Ash Barrel",
+            "image:front",
+            &variant,
+            false,
+        );
+        assert_eq!(
+            shared_sheet::open(root, pid, &pending_color)
+                .unwrap()
+                .accepted
+                .unwrap()
+                .key,
+            d_key
+        );
+        let library = projects::Library::at(temp.path().join("app"));
+        let restored = library
+            .restore(&library.backup(&project, None).unwrap())
+            .unwrap();
+        let restored_draft = open_drafts(&restored.root, &restored.info.id)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == accepted.id)
+            .unwrap();
+        let restored_view =
+            shared_sheet::open(&restored.root, &restored.info.id, &restored_draft).unwrap();
+        assert_eq!(restored_view.accepted.unwrap().key, d_key);
+        assert_eq!((restored_view.earlier, restored_view.rejected), (1, 2));
+
+        let (new_pending, v, _) = shared_sheet::build(root, pid, &pending_color).unwrap();
+        let pending_key = v.pending.unwrap().key;
+        let target = request::Target {
+            item_id: retained_items(&new_pending)[1].id.unwrap(),
+            role: "image:front".into(),
+        };
+        let (shown_color, card) = candidate::open(root, pid, &new_pending, target).unwrap();
+        let changed = candidate::review_pending(
+            root,
+            pid,
+            &new_pending,
+            &shown_color,
+            &card.latest.unwrap().key,
+            Decision::Accept,
+        )
+        .unwrap()
+        .0;
+        let stale = shared_sheet::open(root, pid, &changed).unwrap();
+        assert!(stale.pending.is_none() && stale.accepted.is_none());
+        assert_eq!(stale.earlier, 3);
+        assert!(
+            shared_sheet::review_pending(root, pid, &changed, &pending_key, Decision::Accept)
+                .is_err()
         );
     }
 
