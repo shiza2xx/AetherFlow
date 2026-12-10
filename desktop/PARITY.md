@@ -410,15 +410,17 @@ explicitly before **Copy image prompt**. Saved text and prior edits survive
 reopen; changing depth alone does not affect a color prompt. A changed card
 or damaged reference blocks the clipboard. Editing prompt text does not
 change approvals, generate images, or create candidates.
-**Choose image** saves exactly one local PNG, JPEG or WebP to the selected
-color role as pending. The app preserves original bytes and displays the
+**Choose image** or drop exactly one local PNG, JPEG or WebP in the
+opened view’s candidate area to save it to that color role as pending. The app preserves original bytes and displays the
 latest pending candidate; byte-identical replay under another name is a
 no-op within the same card context. File decoding does not verify the view
-or imply approval. A saved prompt is not required. **Accept image** and **Request changes** apply only to the shown pending
-image after rechecking its bytes and input context. Active acceptance is separate
+or imply approval. A saved prompt is not required. **Accept image** and
+**Request changes** apply only to the shown pending image after rechecking
+its bytes and input context. Active acceptance is separate
 from pending candidates; rejection and new imports preserve it. Accepting a
 replacement preserves earlier decisions and their files. No decision advances
-the stage. Drag-and-drop and the history browser are not in this slice.
+the stage. Dropping outside the candidate area does not import it.
+The history browser is not in this slice.
 
 
 ## Native character production, stages 1–16

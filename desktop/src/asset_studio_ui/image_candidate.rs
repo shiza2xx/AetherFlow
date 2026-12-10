@@ -1,6 +1,6 @@
 use super::*;
 use asset_studio_jobs::catalog::image_roles::candidate;
-use gpui::ObjectFit;
+use gpui::{ExternalPaths, ObjectFit};
 
 struct PreviewImage {
     key: candidate::Key,
@@ -276,7 +276,7 @@ impl Studio {
                     |s, cx| s.pick_color_candidate(cx),
                 ))
                 .child(small(
-                    "One local PNG, JPEG or WebP. Saving is not approval.",
+                    "Or drop one local PNG, JPEG or WebP here. Import is not approval.",
                 )),
         );
         let Some(card) = &self.asset_studio_ui.image_candidate_card else {
@@ -355,6 +355,39 @@ impl Studio {
         } else if card.accepted.is_none() {
             section = section.child(small("No accepted image for this view."));
         }
-        section
+        let (Some(draft), Some(preview), Some(project)) = (
+            self.asset_studio_ui.selected.clone(),
+            self.asset_studio_ui.image_request_preview.clone(),
+            &self.project,
+        ) else {
+            return section;
+        };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        div().child(section.id("studio-color-drop").on_drop(cx.listener(
+            move |s, paths: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                if s.import_busy
+                    || s.chat.busy()
+                    || s.asset_studio_ui.picker.is_some()
+                    || s.asset_studio_ui.image_candidate_card.is_none()
+                    || !s.color_card_matches(&root, &pid, &draft, &preview)
+                {
+                    return;
+                }
+                let [path] = paths.paths() else {
+                    s.status = Some("Drop exactly one image for this view.".into());
+                    cx.notify();
+                    return;
+                };
+                s.import_color_candidate(
+                    root.clone(),
+                    pid.clone(),
+                    draft.clone(),
+                    preview.clone(),
+                    path.clone(),
+                    cx,
+                );
+            },
+        )))
     }
 }
