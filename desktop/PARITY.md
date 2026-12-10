@@ -468,6 +468,16 @@ changes** retains the accepted version and allows preparing a fresh candidate
 from the same inputs. Rejected and replaced sheets are kept; none of these
 actions opens Geometry.
 
+**Continue to Geometry** checks the current catalog and nonempty Composite
+placements, then verifies every required accepted color/depth file and its
+exact pairing. A current pending role blocks the transition even if the
+previously accepted file still counts towards readiness. For shared props the
+current accepted sheet and mapping must verify, and a pending sheet for the
+same inputs blocks entry. Earlier, noncurrent candidates remain in history
+rather than blocking the current inputs. **Back to Images** does not alter
+files or decisions and is available for repairs. Geometry tools are not yet
+available in the native Geometry stage.
+
 
 ## Native character production, stages 1–16
 

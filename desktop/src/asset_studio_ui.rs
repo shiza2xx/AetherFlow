@@ -731,6 +731,10 @@ impl Studio {
         } else if let Some(form) = &self.asset_studio_ui.brief {
             detail = detail.child(self.studio_brief_form(form, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected
+            && draft.stage == Stage::Geometry
+        {
+            detail = detail.child(self.studio_geometry(draft, cx));
+        } else if let Some(draft) = &self.asset_studio_ui.selected
             && draft.stage == Stage::Images
         {
             detail = detail.child(self.studio_images(draft, cx));

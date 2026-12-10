@@ -57,6 +57,16 @@ pub(crate) struct Master {
 pub(crate) fn check(root: &Path, project: &str, expected: &Draft) -> R<Vec<Master>> {
     let mut scope = request::lock_expected(root, project, expected)?;
     let draft = scope.draft_mut();
+    let masters = check_draft(root, project, draft)?;
+    check_project(root, project)?;
+    if !Book::load(root)?.drafts.contains(expected) {
+        return Err("The job changed during verification. Reopen it and check again.".into());
+    }
+    Ok(masters)
+}
+
+// The caller either holds the draft lease or is the read-only, scoped check above.
+fn check_draft(root: &Path, project: &str, draft: &Draft) -> R<Vec<Master>> {
     if draft.stage != Stage::Images {
         return Err("Open the Images stage before checking its required views.".into());
     }
@@ -140,11 +150,30 @@ pub(crate) fn check(root: &Path, project: &str, expected: &Draft) -> R<Vec<Maste
             sheet_input,
         });
     }
-    check_project(root, project)?;
-    if !Book::load(root)?.drafts.contains(expected) {
-        return Err("The job changed during verification. Reopen it and check again.".into());
-    }
     Ok(masters)
+}
+
+pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<()> {
+    for master in check_draft(root, project, draft)? {
+        for Row { role, state } in master.roles {
+            let why = if state.pending == Pending::Unverified {
+                "pending candidate failed verification; restore its saved file before review"
+            } else if state.pending == Pending::Review {
+                "review the pending candidate"
+            } else if state.waiting_for_color {
+                "first accept the matching color view"
+            } else {
+                match state.accepted {
+                    Accepted::Current => continue,
+                    Accepted::Missing => "add and accept the required view",
+                    Accepted::Earlier => "accept a view for the current inputs",
+                    Accepted::Unverified => "the accepted view failed verification",
+                }
+            };
+            return Err(format!("{} / {role}: {why}.", master.name));
+        }
+    }
+    super::shared_sheet::require_geometry(root, project, draft)
 }
 
 #[cfg(test)]
@@ -626,6 +655,163 @@ mod tests {
             shared_sheet::review_pending(root, pid, &changed, &pending_key, Decision::Accept)
                 .is_err()
         );
+    }
+
+    fn ready_geometry_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
+        let project = projects::Library::at(temp.join("app"))
+            .create("Geometry gate QA")
+            .unwrap();
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let color = temp.join("front.png");
+        RgbaImage::from_pixel(32, 32, Rgba([60, 35, 18, 255]))
+            .save(&color)
+            .unwrap();
+        let draft = new_job(
+            root,
+            pid,
+            &color,
+            "Ready geometry",
+            json!([
+                {"name":"Barrel","route":"shared-prop","views":["front"],"depthEnabled":true}
+            ]),
+        );
+        let draft = import_color(root, pid, &draft, "Barrel", "image:front", &color, true);
+        let target = depth_request::Target {
+            item_id: retained_items(&draft)[0].id.unwrap(),
+            role: "depth:front".into(),
+        };
+        let shown = depth_request::prepare(root, pid, &draft, target).unwrap();
+        let depth = temp.join("depth.png");
+        let mut pixels = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 255]));
+        for y in 4..28 {
+            for x in 4..28 {
+                pixels.put_pixel(x, y, Rgba([x as u8 * 4, x as u8 * 4, x as u8 * 4, 255]));
+            }
+        }
+        pixels.save(&depth).unwrap();
+        let (draft, shown, _) = depth_candidate::import(root, pid, &draft, &shown, &depth).unwrap();
+        let key = depth_candidate::open_review(root, pid, &draft, &shown)
+            .unwrap()
+            .pending
+            .unwrap()
+            .unwrap()
+            .key;
+        let (draft, _, _) =
+            depth_candidate::review_pending(root, pid, &draft, &shown, &key, Decision::Accept)
+                .unwrap();
+        (project, draft, color)
+    }
+
+    fn approve_sheet(root: &Path, pid: &str, draft: &Draft) -> Draft {
+        let (pending, view, _) = shared_sheet::build(root, pid, draft).unwrap();
+        let key = view.pending.unwrap().key;
+        shared_sheet::review_pending(root, pid, &pending, &key, Decision::Accept)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn geometry_checks_exact_accepted_inputs_and_back_preserves_everything() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, _) = ready_geometry_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let refuse = |draft: &Draft, why: &str| {
+            let before = fs::read(root.join(INDEX)).unwrap();
+            let result = set_stage(root, pid, draft, Stage::Geometry);
+            let error = result.unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert_eq!(before, fs::read(root.join(INDEX)).unwrap());
+        };
+        refuse(&draft, "Prepare and accept");
+        let accepted = approve_sheet(root, pid, &draft);
+        let (pending, view, _) = shared_sheet::build(root, pid, &accepted).unwrap();
+        let key = view.pending.unwrap().key;
+        refuse(&pending, "current pending shared prop sheet");
+        assert!(set_stage(root, pid, &accepted, Stage::Geometry).is_err());
+        let pending_map = pending
+            .shared_sheets
+            .backup_files(root, &pending.id, &pending.workflow_id)
+            .unwrap()
+            .into_iter()
+            .last()
+            .unwrap()
+            .0;
+        let map = root.join(pending_map);
+        let bytes = fs::read(&map).unwrap();
+        fs::write(&map, b"damaged").unwrap();
+        refuse(&pending, "current pending shared prop sheet");
+        fs::write(&map, bytes).unwrap();
+        let (resolved, _) =
+            shared_sheet::review_pending(root, pid, &pending, &key, Decision::Reject).unwrap();
+        let active_map = root.join(
+            resolved
+                .shared_sheets
+                .backup_files(root, &resolved.id, &resolved.workflow_id)
+                .unwrap()[1]
+                .0
+                .clone(),
+        );
+        let bytes = fs::read(&active_map).unwrap();
+        fs::write(&active_map, b"damaged").unwrap();
+        refuse(&resolved, "accepted shared prop sheet failed verification");
+        fs::write(&active_map, &bytes).unwrap();
+
+        let replacement = temp.path().join("replacement.png");
+        RgbaImage::from_pixel(32, 32, Rgba([12, 72, 92, 255]))
+            .save(&replacement)
+            .unwrap();
+        let proposed = import_color(
+            root,
+            pid,
+            &resolved,
+            "Barrel",
+            "image:front",
+            &replacement,
+            false,
+        );
+        refuse(&proposed, "review the pending candidate");
+        let (shown, card) = candidate::open(
+            root,
+            pid,
+            &proposed,
+            request::Target {
+                item_id: retained_items(&proposed)[0].id.unwrap(),
+                role: "image:front".into(),
+            },
+        )
+        .unwrap();
+        let key = card.latest.unwrap().key;
+        let (rejected, _) =
+            candidate::review_pending(root, pid, &proposed, &shown, &key, Decision::Reject)
+                .unwrap();
+        let geometry = set_stage(root, pid, &rejected, Stage::Geometry).unwrap();
+        let reopened = open_drafts(root, pid)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == geometry.id)
+            .unwrap();
+        assert_eq!(reopened, geometry);
+        assert!(set_stage(root, pid, &reopened, Stage::Composition).is_err());
+        fs::write(&active_map, b"damaged after entry").unwrap();
+        let back = set_stage(root, pid, &reopened, Stage::Images).unwrap();
+        assert_eq!(back, rejected);
+        fs::write(&active_map, bytes).unwrap();
+
+        let another = temp.path().join("another-front.png");
+        RgbaImage::from_pixel(32, 32, Rgba([42, 75, 12, 255]))
+            .save(&another)
+            .unwrap();
+        let changed = import_color(root, pid, &back, "Barrel", "image:front", &another, true);
+        refuse(&changed, "depth:front");
+    }
+
+    #[test]
+    #[ignore = "Creates a disposable fixture for local GPUI testing"]
+    fn manual_gpui_geometry_fixture() {
+        let target = std::env::var("AETHER_GEOMETRY_QA").unwrap();
+        let (project, draft, _) = ready_geometry_fixture(Path::new(&target));
+        approve_sheet(&project.root, &project.info.id, &draft);
+        println!("GEOMETRY_FIXTURE={}", project.root.display());
     }
 
     #[test]

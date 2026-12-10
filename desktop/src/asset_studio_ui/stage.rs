@@ -13,6 +13,9 @@ impl Studio {
             || self.asset_studio_ui.composition_preview.is_some()
             || self.asset_studio_ui.image_request_preview.is_some()
             || self.asset_studio_ui.depth_request_preview.is_some()
+            || self.asset_studio_ui.depth_review.is_some()
+            || self.asset_studio_ui.image_candidate_card.is_some()
+            || self.asset_studio_ui.image_prompt_editor.is_some()
         {
             return;
         }
@@ -58,6 +61,8 @@ impl Studio {
                                 *row = saved.clone();
                             }
                             s.asset_studio_ui.selected = Some(saved);
+                            s.asset_studio_ui.image_readiness = None;
+                            s.asset_studio_ui.shared_sheet = None;
                             s.install_studio_source_view(prepared, cx);
                         }
                         Err(error) => s.status = Some(error),
@@ -161,6 +166,25 @@ impl Studio {
 }
 
 impl Studio {
+    pub(super) fn studio_geometry(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title(draft.name.clone()))
+            .child(small("04  GEOMETRY"))
+            .child(small("Geometry tools are not available in this build."))
+            .child(button(
+                "studio-back-images",
+                "Back to Images",
+                false,
+                cx,
+                |s, cx| {
+                    s.switch_studio_stage(Stage::Images, cx);
+                },
+            ))
+    }
+
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         use asset_studio_jobs::catalog::{
             self,
@@ -178,6 +202,13 @@ impl Studio {
                 false,
                 cx,
                 |s, cx| s.switch_studio_stage(Stage::Composition, cx),
+            ))
+            .child(button(
+                "studio-continue-geometry",
+                "Continue to Geometry",
+                true,
+                cx,
+                |s, cx| s.switch_studio_stage(Stage::Geometry, cx),
             ))
             .child(small(if draft.image_generation_mode == ImageMode::Manual {
                 "Open a color view to prepare or import it. Depth requests need the accepted matching color."

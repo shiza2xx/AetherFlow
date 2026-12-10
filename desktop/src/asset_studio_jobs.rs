@@ -46,6 +46,7 @@ pub(crate) enum Stage {
     Source,
     Composition,
     Images,
+    Geometry,
 }
 
 impl Stage {
@@ -493,12 +494,25 @@ pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Sta
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let mut book = Book::load(root)?;
+    let expected_book = (stage == Stage::Geometry).then(|| book.drafts.clone());
     let draft = book
         .drafts
         .iter_mut()
         .find(|row| *row == expected)
         .ok_or("The selected draft changed while switching stages. Reopen it.")?;
     match (draft.stage, stage) {
+        (Stage::Images, Stage::Geometry) => {
+            catalog::image_roles::readiness::require_geometry(root, project, draft)?;
+            if Some(Book::load(root)?.drafts) != expected_book {
+                return Err(
+                    "The job list changed during verification. Reopen it and try again.".into(),
+                );
+            }
+        }
+        (Stage::Geometry, Stage::Geometry | Stage::Images) => {}
+        (_, Stage::Geometry) | (Stage::Geometry, _) => {
+            return Err("Use the Images stage before entering or leaving Geometry.".into());
+        }
         (Stage::Source, Stage::Images) | (Stage::Images, Stage::Source) => {
             return Err(
                 "Use the Composition stage before switching between Source and Images.".into(),

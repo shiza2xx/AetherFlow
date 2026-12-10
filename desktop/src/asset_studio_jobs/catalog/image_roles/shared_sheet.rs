@@ -607,6 +607,37 @@ fn recheck(root: &Path, project: &str, expected: &Draft, inputs: &[Input]) -> R<
     Ok(())
 }
 
+// Called inside the stage-change lease. Do not lock again via open().
+pub(super) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<()> {
+    if !applicable(draft) {
+        return Ok(());
+    }
+    let inputs = sources(root, project, draft)?;
+    let key = fingerprint(
+        &draft.id,
+        &draft.workflow_id,
+        inputs.iter().map(|i| &i.source),
+    )?;
+    let records = &draft.shared_sheets;
+    if records.pending_index(&key).is_some() {
+        return Err("Resolve the current pending shared prop sheet before continuing.".into());
+    }
+    let accepted = records
+        .0
+        .iter()
+        .find(|r| r.active && r.source_fingerprint == key)
+        .ok_or("Prepare and accept the current shared prop sheet before continuing.")?;
+    accepted
+        .load(
+            root,
+            &draft.id,
+            &draft.workflow_id,
+            &accepted.path(&draft.id),
+        )
+        .map_err(|why| format!("The accepted shared prop sheet failed verification: {why}"))?;
+    Ok(())
+}
+
 pub(crate) fn open(root: &Path, project: &str, expected: &Draft) -> R<View> {
     let mut scope = request::lock_expected(root, project, expected)?;
     let draft = scope.draft_mut();
