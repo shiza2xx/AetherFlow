@@ -219,6 +219,7 @@ impl Studio {
         page = page
             .child(title("Required views"))
             .child(self.studio_image_readiness(draft, cx));
+        page = page.child(self.studio_shared_sheet(draft, cx));
         let shown = Arc::new(draft.clone());
         for row in image_roles::requirements(draft) {
             if draft.image_generation_mode != ImageMode::Manual {

@@ -360,6 +360,125 @@ mod tests {
     }
 
     #[test]
+    fn local_sheet_has_exact_mixed_pixels_and_mapping_and_is_pending_after_restore() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, mixed, unrelated, _, depth) = fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let alt = temp.path().join("barrel-nonsquare.png");
+        let mut pixels = RgbaImage::from_pixel(32, 16, Rgba([54, 18, 18, 200]));
+        pixels.put_pixel(0, 0, Rgba([54, 18, 18, 0]));
+        pixels.save(&alt).unwrap();
+        let mixed = import_color(root, pid, &mixed, "Ash Barrel", "image:front", &alt, true);
+        let baseline = fs::read(root.join(INDEX)).unwrap();
+        let managed_depth = root.join(
+            &mixed
+                .depth_candidates
+                .backup_files(root, &mixed.id)
+                .unwrap()[0]
+                .0,
+        );
+        fs::write(&managed_depth, b"tampered").unwrap();
+        assert!(shared_sheet::build(root, pid, &mixed).is_err());
+        assert!(shared_sheet::build(root, pid, &unrelated).is_err());
+        assert!(!root.join(shared_sheet::STORE).exists());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), baseline);
+        fs::copy(depth, &managed_depth).unwrap();
+
+        let (saved, view, created) = shared_sheet::build(root, pid, &mixed).unwrap();
+        assert!(created);
+        assert_eq!(view.current.unwrap().inputs, 2);
+        let mut same = saved.clone();
+        same.shared_sheets = Default::default();
+        assert_eq!(same, mixed);
+        let old_index = fs::read(root.join(INDEX)).unwrap();
+        assert!(shared_sheet::build(root, pid, &mixed).is_err());
+        let (repeat, view, created) = shared_sheet::build(root, pid, &saved).unwrap();
+        assert!(!created);
+        assert_eq!(repeat, saved);
+        assert_eq!(view.earlier, 0);
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), old_index);
+
+        let files = saved
+            .shared_sheets
+            .backup_files(root, &saved.id, &saved.workflow_id)
+            .unwrap();
+        assert_eq!(files.len(), 2);
+        let png_path = root.join(&files[0].0);
+        let map_path = root.join(&files[1].0);
+        let map_bytes = fs::read(&map_path).unwrap();
+        let manifest: Value = serde_json::from_slice(&map_bytes).unwrap();
+        let output = image::open(&png_path).unwrap().to_rgba8();
+        assert_eq!(output.dimensions(), (2048, 2048));
+        assert_eq!(output.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(manifest["outputHash"], files[0].1);
+        assert_eq!(manifest["tiles"][0]["source"]["sourceRole"], "depth:front");
+        assert_eq!(manifest["tiles"][1]["source"]["sourceRole"], "image:front");
+        assert_eq!(
+            manifest["tiles"][0]["rect"],
+            json!({ "x":32, "y":544, "width":960, "height":960 })
+        );
+        assert_eq!(
+            manifest["tiles"][1]["rect"],
+            json!({ "x":1056, "y":784, "width":960, "height":480 })
+        );
+        assert_eq!(output.get_pixel(1056, 784).0, [238, 238, 238, 255]);
+        assert_eq!(output.get_pixel(1400, 950).0, [94, 65, 65, 255]);
+        assert_eq!(output.get_pixel(512, 1024).0, [64, 65, 64, 255]);
+        assert_eq!(
+            manifest["tiles"][1]["source"]["sourceHash"],
+            format!("{:x}", Sha256::digest(fs::read(&alt).unwrap()))
+        );
+
+        let library = projects::Library::at(temp.path().join("app"));
+        let restored = library
+            .restore(&library.backup(&project, None).unwrap())
+            .unwrap();
+        let restored_draft = open_drafts(&restored.root, &restored.info.id)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == saved.id)
+            .unwrap();
+        assert_eq!(
+            shared_sheet::open(&restored.root, &restored.info.id, &restored_draft)
+                .unwrap()
+                .current
+                .unwrap()
+                .inputs,
+            2
+        );
+        assert_eq!(
+            fs::read(restored.root.join(&files[1].0)).unwrap(),
+            map_bytes
+        );
+
+        fs::write(&map_path, b"tampered").unwrap();
+        assert!(shared_sheet::build(root, pid, &saved).is_err());
+        assert!(shared_sheet::open(root, pid, &saved).is_err());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), old_index);
+        fs::write(&map_path, map_bytes).unwrap();
+
+        let off = set_depth(root, pid, &saved, false).unwrap();
+        let earlier = shared_sheet::open(root, pid, &off).unwrap();
+        assert_eq!(earlier.earlier, 1);
+        assert!(earlier.current.is_none());
+        let (after, view, created) = shared_sheet::build(root, pid, &off).unwrap();
+        assert!(created);
+        assert_eq!(view.earlier, 1);
+        assert_eq!(
+            after
+                .shared_sheets
+                .backup_files(root, &after.id, &after.workflow_id)
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            view.current.unwrap().pixels.get_pixel(0, 0).0,
+            [238, 238, 238, 255]
+        );
+    }
+
+    #[test]
     #[ignore = "creates a disposable project for real GPUI QA, prints the local fixture path"]
     fn manual_gpui_shared_sheet_fixture() {
         let temp = tempfile::tempdir().unwrap();

@@ -456,6 +456,14 @@ accepted catalog order. It selects only one Front per shared prop: depth Front
 with its verified current color pair when depth is enabled, color Front
 otherwise. Side, module and foliage never fill the list. The check neither
 creates nor approves a sheet and does not report Geometry readiness.
+**Prepare shared prop sheet** explicitly writes a pending local 2048×2048 PNG
+and SHA-verified tile mapping with exact source versions and source/output
+rectangles. The mixed canvas uses black outside the tiles; color tiles retain
+their neutral matte. The original coloring files are not changed. The same
+current pending sheet is reused, and an earlier source version's output is
+retained but not presented as current. **View pending sheet** rechecks both
+files and the paired sources before showing the preview. Neither action accepts
+a sheet or opens Geometry.
 
 
 ## Native character production, stages 1–16

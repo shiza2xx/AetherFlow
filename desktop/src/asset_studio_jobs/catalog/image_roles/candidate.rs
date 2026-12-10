@@ -146,6 +146,10 @@ pub(super) struct AcceptedColor {
 
 impl AcceptedColor {
     pub(super) fn verified_thumbnail(&self, root: &Path) -> R<image::RgbaImage> {
+        Ok(self.verified_pixels(root)?.thumbnail(768, 768).to_rgba8())
+    }
+
+    pub(super) fn verified_pixels(&self, root: &Path) -> R<image::DynamicImage> {
         let path = self
             .path
             .strip_prefix(root)
@@ -155,7 +159,7 @@ impl AcceptedColor {
         if projects::stream(file, &mut bytes, self.bytes)?.1 != self.sha256 {
             return Err("The paired accepted color failed its SHA-256 check.".into());
         }
-        let (dimensions, pixels) = decode(&bytes, Format::from_path(path)?)?;
+        let (dimensions, pixels) = decode_original(&bytes, Format::from_path(path)?)?;
         if dimensions != (self.width, self.height) {
             return Err("The paired accepted color changed dimensions.".into());
         }
@@ -412,6 +416,11 @@ impl Records {
 }
 
 fn decode(bytes: &[u8], format: Format) -> R<((u32, u32), image::RgbaImage)> {
+    let (dimensions, decoded) = decode_original(bytes, format)?;
+    Ok((dimensions, decoded.thumbnail(768, 768).to_rgba8()))
+}
+
+fn decode_original(bytes: &[u8], format: Format) -> R<((u32, u32), image::DynamicImage)> {
     if image::guess_format(bytes).ok() != Some(format.image()) {
         return Err("Image contents do not match the selected file extension.".into());
     }
@@ -445,7 +454,7 @@ fn decode(bytes: &[u8], format: Format) -> R<((u32, u32), image::RgbaImage)> {
     }
     let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|_| "Cannot decode this candidate image.")?;
-    Ok(((width, height), decoded.thumbnail(768, 768).to_rgba8()))
+    Ok(((width, height), decoded))
 }
 
 fn metadata(path: &Path) -> R<fs::Metadata> {

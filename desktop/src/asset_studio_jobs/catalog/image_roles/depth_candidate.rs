@@ -80,6 +80,55 @@ pub(crate) struct Card {
     pub stale: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SheetDepth {
+    pub id: Uuid,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    path: PathBuf,
+    bytes: u64,
+}
+
+impl SheetDepth {
+    pub(super) fn pixels(&self, root: &Path) -> R<image::RgbaImage> {
+        verified_pixels(
+            root,
+            &self.path,
+            self.bytes,
+            &self.sha256,
+            (self.width, self.height),
+        )
+    }
+}
+
+fn verify_hash(root: &Path, path: &Path, bytes: u64, hash: &str) -> R<()> {
+    let file = projects::open_regular_member(root, path)?;
+    if projects::stream(file, std::io::sink(), bytes)?.1 != hash {
+        return Err("The stored depth candidate failed its SHA-256 check.".into());
+    }
+    Ok(())
+}
+
+fn verified_pixels(
+    root: &Path,
+    path: &Path,
+    len: u64,
+    sha: &str,
+    dimensions: (u32, u32),
+) -> R<image::RgbaImage> {
+    let mut bytes = Vec::new();
+    let file = projects::open_regular_member(root, path)?;
+    if projects::stream(file, &mut bytes, len)?.1 != sha {
+        return Err("The stored depth candidate failed its SHA-256 check.".into());
+    }
+    let pixels = decode_ai_depth_png(&bytes)?;
+    if pixels.dimensions() != dimensions {
+        return Err("The stored depth candidate dimensions changed.".into());
+    }
+    Ok(pixels)
+}
+
 impl Record {
     fn path(&self, job: &str) -> PathBuf {
         Path::new(STORE)
@@ -123,16 +172,8 @@ impl Record {
     }
 
     fn image(&self, root: &Path, job: &str) -> R<Image> {
-        let mut bytes = Vec::new();
-        let file = projects::open_regular_member(root, &self.path(job))?;
-        if projects::stream(file, &mut bytes, self.bytes)?.1 != self.sha256 {
-            return Err("The stored depth candidate failed its SHA-256 check.".into());
-        }
-        let pixels = decode_ai_depth_png(&bytes)?;
-        if pixels.dimensions() != (self.width, self.height) {
-            return Err("The stored depth candidate dimensions changed.".into());
-        }
-        let dimensions = pixels.dimensions();
+        let dimensions = (self.width, self.height);
+        let pixels = verified_pixels(root, &self.path(job), self.bytes, &self.sha256, dimensions)?;
         let thumbnail = if dimensions.0 > 512 || dimensions.1 > 512 {
             image::DynamicImage::ImageRgba8(pixels)
                 .thumbnail(512, 512)
@@ -149,11 +190,7 @@ impl Record {
     }
 
     fn verify(&self, root: &Path, path: &Path) -> R<()> {
-        let file = projects::open_regular_member(root, path)?;
-        if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
-            return Err("The stored depth candidate failed its SHA-256 check.".into());
-        }
-        Ok(())
+        verify_hash(root, path, self.bytes, &self.sha256)
     }
 }
 
@@ -201,6 +238,28 @@ impl Records {
             }
         }
         (current, last, earlier)
+    }
+
+    pub(super) fn sheet_front(
+        &self,
+        root: &Path,
+        job: &str,
+        target: &Target,
+        lineage: &str,
+    ) -> R<SheetDepth> {
+        let r = self.0.iter().find(|r| &r.target == target && r.lineage_sha256 == lineage
+            && r.active && r.status == Status::Accepted)
+            .ok_or("Accept the current Depth Front for its exact Color Front before preparing the sheet.")?;
+        let path = r.path(job);
+        r.verify(root, &path)?;
+        Ok(SheetDepth {
+            id: r.id,
+            sha256: r.sha256.clone(),
+            width: r.width,
+            height: r.height,
+            path,
+            bytes: r.bytes,
+        })
     }
 
     pub(super) fn readiness(

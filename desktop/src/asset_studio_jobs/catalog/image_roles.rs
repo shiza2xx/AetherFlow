@@ -6,6 +6,7 @@ pub(crate) mod depth_request;
 pub(crate) mod readiness;
 pub(crate) mod request;
 pub(crate) mod saved_prompt;
+pub(crate) mod shared_sheet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DepthSetting {

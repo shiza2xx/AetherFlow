@@ -8,6 +8,7 @@ mod image_prompt;
 mod image_readiness;
 mod image_request;
 mod reference_plan;
+mod shared_sheet;
 mod stage;
 use crate::{
     Page, Studio,
@@ -57,6 +58,7 @@ pub(crate) struct Ui {
     image_request_preview: Option<image_request::Preview>,
     depth_request_preview: Option<depth_request::Preview>,
     image_readiness: Option<image_readiness::Snapshot>,
+    shared_sheet: Option<shared_sheet::Snapshot>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
@@ -66,6 +68,7 @@ impl Ui {
     pub(crate) fn leave_assets(&mut self) {
         self.crop_drag = None;
         self.image_readiness = None;
+        self.shared_sheet = None;
         self.brief = None;
         self.reference_preview = None;
         self.composition_preview = None;
@@ -185,6 +188,7 @@ impl Studio {
         self.entry = None;
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.image_readiness = None;
+        self.asset_studio_ui.shared_sheet = None;
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
