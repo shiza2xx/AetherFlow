@@ -243,6 +243,7 @@ fn basis(draft: &Draft) -> String {
     basis.color_candidates = Default::default();
     basis.depth_candidates = Default::default();
     basis.shared_sheets = Default::default();
+    basis.module_returns = Default::default();
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))

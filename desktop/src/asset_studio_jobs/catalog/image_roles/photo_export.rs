@@ -346,6 +346,51 @@ fn make_plan(root: &Path, project: &str, draft: &Draft) -> R<Plan> {
     Ok(result)
 }
 
+// A module click depends on the exact accepted Front and all other exported
+// color and enabled depth roles for that module, not on the export UUID itself.
+pub(super) fn module_inputs(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_export: Option<Uuid>,
+) -> R<(Uuid, BTreeMap<Uuid, String>)> {
+    let plan = make_plan(root, project, draft)?;
+    let mut bindings = BTreeMap::new();
+    for item in retained_items(draft)
+        .iter()
+        .filter(|i| i.route == Route::Module)
+    {
+        let id = item.id.ok_or("Missing module identity.")?;
+        let roles: Vec<_> = plan.entries.iter().filter(|e| e.item_id == id).collect();
+        let depth = item_depth(draft, item);
+        let role = if depth { "depth:front" } else { "image:front" };
+        if !roles
+            .iter()
+            .any(|e| e.role == role && e.purpose == "geometry-view")
+        {
+            continue;
+        }
+        let missing: Vec<_> = plan
+            .waiting
+            .iter()
+            .filter(|r| r.item_id == id)
+            .map(|w| &w.role)
+            .collect();
+        let material =
+            serde_json::to_vec(&(&draft.id, &draft.workflow_id, id, depth, roles, missing))
+                .map_err(err)?;
+        let mut sha = Sha256::new();
+        sha.update(b"asset-studio/module-return/v1\0");
+        sha.update(material);
+        bindings.insert(id, format!("{:x}", sha.finalize()));
+    }
+    let export = receipt::latest_draft(root, project, draft, shown_export, Some(plan))?
+        .filter(|out| out.current && out.files > 0)
+        .and_then(|r| r.id)
+        .ok_or("Export the current accepted reference photos before importing a module.")?;
+    Ok((export, bindings))
+}
+
 fn export_parent(root: &Path, job: &str) -> R<PathBuf> {
     let mut path = PathBuf::new();
     for piece in [STORE, job] {

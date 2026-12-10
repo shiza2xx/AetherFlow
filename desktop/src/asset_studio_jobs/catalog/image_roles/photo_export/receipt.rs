@@ -237,6 +237,22 @@ pub(crate) fn latest(
         return Err("Open Geometry before reading its photo export.".into());
     }
     let _lease = request::lock_expected(root, project, draft)?.into_lease();
+    latest_draft(
+        root,
+        project,
+        draft,
+        shown_id,
+        make_plan(root, project, draft).ok(),
+    )
+}
+
+pub(super) fn latest_draft(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_id: Option<Uuid>,
+    plan: Option<Plan>,
+) -> R<Option<Outcome>> {
     let Some(anchor) = read_anchor(root, project, draft)? else {
         return if shown_id.is_some() {
             Err("The saved photo export receipt is missing.".into())
@@ -249,7 +265,6 @@ pub(crate) fn latest(
             "The last photo export changed. Reopen this job before opening the folder.".into(),
         );
     }
-    let plan = make_plan(root, project, draft).ok();
     let current =
         plan.as_ref().and_then(|p| plan_digest(p).ok()).as_ref() == Some(&anchor.plan_sha256);
     let (directory, manifest) = verify_package(root, &anchor)?;

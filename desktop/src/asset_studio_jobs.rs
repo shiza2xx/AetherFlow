@@ -122,6 +122,11 @@ pub(crate) struct Draft {
         skip_serializing_if = "catalog::image_roles::shared_sheet::Records::is_empty"
     )]
     shared_sheets: catalog::image_roles::shared_sheet::Records,
+    #[serde(
+        default,
+        skip_serializing_if = "catalog::image_roles::module_return::Records::is_empty"
+    )]
+    module_returns: catalog::image_roles::module_return::Records,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +368,7 @@ impl Draft {
             && self.color_candidates.valid()
             && self.depth_candidates.valid()
             && self.shared_sheets.valid()
+            && self.module_returns.valid()
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -462,6 +468,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
                 .shared_sheets
                 .backup_files(root, &draft.id, &draft.workflow_id)?,
         );
+        files.extend(draft.module_returns.backup_files(root, &draft.id)?);
         if let Some(source) = draft.source {
             if let Some(crop) = &draft.crop {
                 let (size, _) = source.inspect_crop_input(root, &draft.id)?;
@@ -916,6 +923,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         color_candidates: Default::default(),
         depth_candidates: Default::default(),
         shared_sheets: Default::default(),
+        module_returns: Default::default(),
     };
     let id = draft.id.clone();
     let save = |source| {

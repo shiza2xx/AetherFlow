@@ -496,6 +496,16 @@ backups preserve the source assets and decisions, not export folders or
 their local registry.
 
 
+**Geometry → Individual geometry** can register one local self-contained
+GLB as a pending return for an exact module after a current verified photo
+export. It requires the module's current Front (and its paired depth when
+enabled); the remaining accepted color and enabled depth roles bind the
+version too. The native app preserves the original GLB bytes, including
+embedded materials, and includes the scoped return in project backups.
+An identical current pending file is not duplicated, and an older lineage
+never silently replaces the active one. Review/acceptance, other model
+formats and shared-prop returns are not part of this import slice.
+
 ## Native character production, stages 1–16
 
 The sixteen legacy keys are retained in the native **Production route**.

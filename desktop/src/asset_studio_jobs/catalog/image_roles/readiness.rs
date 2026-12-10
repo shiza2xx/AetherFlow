@@ -1030,6 +1030,198 @@ mod tests {
         );
     }
 
+    fn module_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
+        let project = projects::Library::at(temp.join("app"))
+            .create("Module review QA")
+            .unwrap();
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let color = temp.join("front.png");
+        RgbaImage::from_pixel(32, 32, Rgba([100, 25, 30, 255]))
+            .save(&color)
+            .unwrap();
+        let image_stage = new_job(
+            root,
+            pid,
+            &color,
+            "Return one module",
+            json!([
+                {"name":"North wall","route":"module","viewType":"wall","views":["front","side"],"depthEnabled":false}
+            ]),
+        );
+        let image_stage = import_color(
+            root,
+            pid,
+            &image_stage,
+            "North wall",
+            "image:front",
+            &color,
+            true,
+        );
+        let image_stage = import_color(
+            root,
+            pid,
+            &image_stage,
+            "North wall",
+            "image:side",
+            &color,
+            true,
+        );
+        let geometry = set_stage(root, pid, &image_stage, Stage::Geometry).unwrap();
+        let model = temp.join("Wall-textured.glb");
+        fs::write(&model, textured_fixture(false)).unwrap();
+        (project, geometry, model)
+    }
+
+    fn textured_fixture(external: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        // One nondegenerate triangle and three UVs.
+        for value in [
+            0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1.,
+        ] {
+            bin.extend(value.to_le_bytes());
+        }
+        let mut image = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, Rgba([120, 25, 65, 255])))
+            .write_to(&mut image, image::ImageFormat::Png)
+            .unwrap();
+        let image = image.into_inner();
+        bin.extend_from_slice(&image);
+        let texture = if external {
+            json!({"uri":"offline-texture.png"})
+        } else {
+            json!({"bufferView":2,"mimeType":"image/png"})
+        };
+        let payload = json!({
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+            "textures":[{"source":0}],"images":[texture],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},
+                {"buffer":0,"byteOffset":36,"byteLength":24,"target":34962},
+                {"buffer":0,"byteOffset":60,"byteLength":image.len()}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}]
+        });
+        let mut chunk = serde_json::to_vec(&payload).unwrap();
+        while chunk.len() % 4 != 0 {
+            chunk.push(b' ');
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let mut out = b"glTF".to_vec();
+        out.extend(2u32.to_le_bytes());
+        out.extend(((28 + chunk.len() + bin.len()) as u32).to_le_bytes());
+        out.extend((chunk.len() as u32).to_le_bytes());
+        out.extend(b"JSON");
+        out.extend(chunk);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(bin);
+        out
+    }
+
+    #[test]
+    fn exact_textured_module_return_survives_backup_and_does_not_follow_old_side_binding() {
+        use super::super::{module_return, photo_export};
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, model) = module_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        assert!(
+            module_return::rows(root, pid, &draft).unwrap()[0]
+                .binding
+                .is_none()
+        );
+        photo_export::export(root, pid, &draft).unwrap();
+        let binding = module_return::rows(root, pid, &draft)
+            .unwrap()
+            .remove(0)
+            .binding
+            .unwrap();
+        let external = temp.path().join("External.glb");
+        fs::write(&external, textured_fixture(true)).unwrap();
+        assert!(
+            module_return::import(root, pid, &draft, &binding, &external)
+                .unwrap_err()
+                .contains("External GLB images")
+        );
+        let invalid = temp.path().join("Invalid.glb");
+        fs::write(&invalid, b"not a GLB").unwrap();
+        assert!(module_return::import(root, pid, &draft, &binding, &invalid).is_err());
+        assert!(module_return::import(root, "other-project", &draft, &binding, &model).is_err());
+        let (pending, added) = module_return::import(root, pid, &draft, &binding, &model).unwrap();
+        assert!(added);
+        assert_eq!(pending.stage, Stage::Geometry);
+        let (same, added) = module_return::import(root, pid, &pending, &binding, &model).unwrap();
+        assert!(!added);
+        assert_eq!(same, pending);
+        let before = open_drafts(root, pid).unwrap().remove(0);
+        let rows = module_return::rows(root, pid, &before).unwrap();
+        assert_eq!(rows[0].pending_name.as_deref(), Some("Wall-textured.glb"));
+        assert!(rows[0].binding.is_none());
+        let files = before
+            .module_returns
+            .backup_files(root, &before.id)
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            fs::read(root.join(&files[0].0)).unwrap(),
+            fs::read(&model).unwrap()
+        );
+        let backup_home = temp.path().join("backups");
+        fs::create_dir(&backup_home).unwrap();
+        let backup = project.backup(&backup_home).unwrap();
+        let restored = projects::Library::at(temp.path().join("restored"))
+            .restore(&backup)
+            .unwrap();
+        let copy = open_drafts(&restored.root, &restored.info.id)
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            fs::read(restored.root.join(&files[0].0)).unwrap(),
+            fs::read(&model).unwrap()
+        );
+        let history = module_return::rows(&restored.root, &restored.info.id, &copy).unwrap();
+        assert_eq!(history[0].earlier, 1);
+        assert!(history[0].binding.is_none());
+
+        let images = set_stage(root, pid, &before, Stage::Images).unwrap();
+        let side = temp.path().join("new-side.png");
+        RgbaImage::from_pixel(32, 32, Rgba([55, 9, 15, 255]))
+            .save(&side)
+            .unwrap();
+        let images = import_color(root, pid, &images, "North wall", "image:side", &side, true);
+        let geometry = set_stage(root, pid, &images, Stage::Geometry).unwrap();
+        assert!(module_return::import(root, pid, &before, &binding, &model).is_err());
+        assert!(module_return::import(root, pid, &geometry, &binding, &model).is_err());
+        photo_export::export(root, pid, &geometry).unwrap();
+        assert!(module_return::import(root, pid, &geometry, &binding, &model).is_err());
+        let row = module_return::rows(root, pid, &geometry).unwrap().remove(0);
+        assert_eq!(row.earlier, 1);
+        let (new, added) =
+            module_return::import(root, pid, &geometry, &row.binding.unwrap(), &model).unwrap();
+        assert!(added);
+        let copies = new.module_returns.backup_files(root, &new.id).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[0].0, copies[1].0);
+        assert_eq!(copies[0].1, copies[1].1);
+        fs::write(root.join(&copies[1].0), b"changed").unwrap();
+        assert!(module_return::rows(root, pid, &new).unwrap()[0].damaged);
+    }
+
+    #[test]
+    #[ignore = "Creates a disposable fixture for local GPUI testing"]
+    fn manual_gpui_module_fixture() {
+        let target = std::env::var("AETHER_MODULE_QA").unwrap();
+        let (project, _, model) = module_fixture(Path::new(&target));
+        println!(
+            "MODULE_FIXTURE={}\nMODULE_MODEL={}",
+            project.root.display(),
+            model.display()
+        );
+    }
+
     #[test]
     #[ignore = "Creates a disposable fixture for local GPUI testing"]
     fn manual_gpui_geometry_fixture() {

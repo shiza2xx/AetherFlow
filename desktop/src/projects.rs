@@ -692,6 +692,19 @@ fn allowed_payload(path: &Path) -> bool {
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
         [
+            crate::asset_studio_jobs::catalog::image_roles::module_return::STORE,
+            id,
+            item,
+            file,
+        ] => {
+            let uuid = |v: &str| {
+                uuid::Uuid::parse_str(v).is_ok_and(|id| !id.is_nil() && id.to_string() == v)
+            };
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid(item)
+                && file.strip_suffix(".glb").is_some_and(uuid)
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::shared_sheet::STORE,
             id,
             sheet,

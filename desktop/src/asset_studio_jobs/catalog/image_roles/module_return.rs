@@ -1,0 +1,237 @@
+//! One exact individual-module geometry return. Import never approves it.
+use super::{candidate, photo_export, request, *};
+use std::collections::BTreeMap;
+
+pub(crate) const STORE: &str = "asset-studio-module-returns";
+const MAX_BYTES: u64 = 384 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Records(Vec<Record>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    id: Uuid,
+    item_id: Uuid,
+    lineage_sha256: String,
+    name: String,
+    sha256: String,
+    bytes: u64,
+    status: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Pending,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    item: Uuid,
+    export: Uuid,
+    lineage: String,
+}
+
+pub(crate) struct Row {
+    pub name: String,
+    pub binding: Option<Binding>,
+    pub pending_name: Option<String>,
+    pub earlier: usize,
+    pub damaged: bool,
+}
+
+impl Record {
+    fn path(&self, job: &str) -> PathBuf {
+        Path::new(STORE)
+            .join(job)
+            .join(self.item_id.to_string())
+            .join(format!("{}.glb", self.id))
+    }
+    fn verify(&self, root: &Path, job: &str) -> R<()> {
+        let file = projects::open_regular_member(root, &self.path(job))?;
+        if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
+            return Err("Saved module model failed its SHA-256 check.".into());
+        }
+        Ok(())
+    }
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+impl Records {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let (mut ids, mut lineages) = (HashSet::new(), HashSet::new());
+        self.0.iter().all(|r| {
+            !r.id.is_nil()
+                && !r.item_id.is_nil()
+                && ids.insert(r.id)
+                && lineages.insert((r.item_id, &r.lineage_sha256))
+                && valid_text(&r.name, 160, false)
+                && (1..=MAX_BYTES).contains(&r.bytes)
+                && digest(&r.lineage_sha256)
+                && digest(&r.sha256)
+        })
+    }
+
+    pub(crate) fn backup_files(&self, root: &Path, job: &str) -> R<Vec<(PathBuf, String)>> {
+        self.0
+            .iter()
+            .map(|r| {
+                r.verify(root, job)?;
+                Ok((r.path(job), r.sha256.clone()))
+            })
+            .collect()
+    }
+}
+
+fn guarded_inputs(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    export: Option<Uuid>,
+) -> R<(Uuid, BTreeMap<Uuid, String>)> {
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before returning a module.".into());
+    }
+    photo_export::module_inputs(root, project, draft, export)
+}
+
+pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
+    let _scope = request::lock_expected(root, project, draft)?;
+    let inputs = guarded_inputs(root, project, draft, None).ok();
+    // Portable history remains visible even when the local export is outdated
+    // or wasn't restored. Matching it never allows a new import by itself.
+    let mut rows = Vec::new();
+    for item in retained_items(draft)
+        .iter()
+        .filter(|item| item.route == Route::Module)
+    {
+        let id = item.id.ok_or("Missing module identity.")?;
+        let item_rows: Vec<_> = draft
+            .module_returns
+            .0
+            .iter()
+            .filter(|r| r.item_id == id)
+            .collect();
+        let binding = inputs.as_ref().and_then(|(export, bindings)| {
+            bindings.get(&id).map(|lineage| Binding {
+                item: id,
+                export: *export,
+                lineage: lineage.clone(),
+            })
+        });
+        let pending = binding
+            .as_ref()
+            .and_then(|b| item_rows.iter().find(|r| r.lineage_sha256 == b.lineage));
+        rows.push(Row {
+            name: item.name.clone(),
+            binding: if pending.is_some() { None } else { binding },
+            pending_name: pending.map(|r| r.name.clone()),
+            earlier: item_rows.len() - usize::from(pending.is_some()),
+            damaged: pending.is_some_and(|r| r.verify(root, &draft.id).is_err()),
+        });
+    }
+    Ok(rows)
+}
+
+fn snapshot(path: &Path) -> R<(String, String, crate::glb::Scene)> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Choose one local GLB.")?;
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("glb"))
+    {
+        return Err(
+            "Choose one self-contained GLB file; other formats aren't available here yet.".into(),
+        );
+    }
+    let parent = projects::directory(path.parent().ok_or("Missing GLB folder.")?)?;
+    let file = projects::open_regular_member(&parent, Path::new(name))?;
+    let bytes = file.metadata().map_err(|e| e.to_string())?.len();
+    if !(1..=MAX_BYTES).contains(&bytes) {
+        return Err("Choose a nonempty GLB under 384 MiB.".into());
+    }
+    let mut original = Vec::new();
+    let (_, hash) = projects::stream(file, &mut original, bytes)?;
+    let stored_name: String = name.chars().filter(|c| !c.is_control()).take(160).collect();
+    let stored_name = stored_name.trim().to_owned();
+    if !valid_text(&stored_name, 160, false) {
+        return Err("The selected GLB has an invalid filename.".into());
+    }
+    let scene = crate::glb::parse_staged_bytes(stored_name.clone().into(), original)?;
+    if scene.triangles == 0 {
+        return Err("The GLB contains no visible triangle geometry.".into());
+    }
+    Ok((stored_name, hash, scene))
+}
+
+pub(crate) fn import(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Binding,
+    file: &Path,
+) -> R<(Draft, bool)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let check = |draft: &Draft| -> R<()> {
+        let (_, bindings) = guarded_inputs(root, project, draft, Some(shown.export))?;
+        if bindings.get(&shown.item) != Some(&shown.lineage) {
+            return Err(
+                "The selected module or its accepted references changed. Reopen Geometry.".into(),
+            );
+        }
+        Ok(())
+    };
+    check(scope.draft_mut())?;
+    let (name, sha256, scene) = snapshot(file)?;
+    let draft = scope.draft_mut();
+    check(draft)?;
+    if let Some(prior) = draft
+        .module_returns
+        .0
+        .iter()
+        .find(|r| r.item_id == shown.item && r.lineage_sha256 == shown.lineage)
+    {
+        prior.verify(root, &draft.id)?;
+        return if prior.sha256 == sha256 {
+            Ok((draft.clone(), false))
+        } else {
+            Err("This module already has a current model waiting for review.".into())
+        };
+    }
+    let record = Record {
+        id: Uuid::new_v4(),
+        item_id: shown.item,
+        lineage_sha256: shown.lineage.clone(),
+        name,
+        sha256,
+        bytes: scene.bytes.len() as u64,
+        status: Status::Pending,
+    };
+    let path = record.path(&draft.id);
+    candidate::with_candidate_file(root, &path, &scene.bytes, || {
+        let draft = scope.draft_mut();
+        record.verify(root, &draft.id)?;
+        if !Book::load(root)?.drafts.contains(expected) {
+            return Err("The job changed during import. Nothing was registered.".into());
+        }
+        check(draft)?;
+        draft.module_returns.0.push(record);
+        let saved = draft.clone();
+        scope.save(root, project)?;
+        Ok((saved, true))
+    })
+}

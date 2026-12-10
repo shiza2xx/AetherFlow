@@ -64,6 +64,7 @@ impl Studio {
                             s.asset_studio_ui.image_readiness = None;
                             s.asset_studio_ui.shared_sheet = None;
                             s.asset_studio_ui.photo_export = None;
+                            s.asset_studio_ui.module_rows.clear();
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
                         }
@@ -180,8 +181,12 @@ impl Studio {
     }
 
     fn studio_photo_action(&mut self, action: PhotoAction, cx: &mut Context<Self>) {
-        use asset_studio_jobs::catalog::image_roles::photo_export;
-        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+        use asset_studio_jobs::catalog::image_roles::{module_return, photo_export};
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || self.page != Page::Assets
+        {
             return;
         }
         let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
@@ -194,6 +199,7 @@ impl Studio {
         let target = (root.clone(), pid.clone(), shown.clone());
         self.import_busy = true;
         self.asset_studio_ui.photo_export = None;
+        self.asset_studio_ui.module_rows.clear();
         self.status = Some(
             match action {
                 PhotoAction::Export => "Verifying accepted references for export…",
@@ -203,14 +209,16 @@ impl Studio {
         );
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            match action {
+            let report = match action {
                 PhotoAction::Load => photo_export::latest(&root, &pid, &shown, None),
                 PhotoAction::Export => photo_export::export(&root, &pid, &shown).map(Some),
                 PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id)),
-            }
+            };
+            let rows = module_return::rows(&root, &pid, &shown).unwrap_or_default();
+            (report, rows)
         });
         cx.spawn(async move |entity, cx| {
-            let result = task.await;
+            let (result, rows) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -220,6 +228,7 @@ impl Studio {
                         .is_some_and(|p| p.root == target.0 && p.info.id == target.1)
                     && s.asset_studio_ui.selected.as_ref() == Some(&target.2)
                 {
+                    s.asset_studio_ui.module_rows = rows;
                     match result {
                         Ok(report) => {
                             if let PhotoAction::Open(_) = action
@@ -272,8 +281,7 @@ impl Studio {
             )
             .child(small(
                 "Photo handoff: export current accepted photos for geometry and texturing.",
-            ))
-            .child(small("Model imports are not available in this build."));
+            ));
         if let Some(report) = &self.asset_studio_ui.photo_export {
             page = page.child(title(
                 match (&report.directory, report.current, report.waiting.is_empty()) {
@@ -310,7 +318,7 @@ impl Studio {
                 }
             }
         }
-        page
+        page.child(self.studio_module_returns(cx))
     }
 
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
