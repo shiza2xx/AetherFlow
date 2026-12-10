@@ -447,7 +447,11 @@ the exact accepted color and the latest pending depth map side by side. Only
 an explicit **Accept depth map** changes the active result. **Return for
 changes** retains the current accepted map. Replaced and declined files remain
 in history. Accepting a replacement color retires just the corresponding
-earlier depth pair, and never deletes its files.
+earlier depth pair, and never deletes its files. **Check image readiness**
+shows a read-only snapshot of required views by master. Only verified, current,
+human-accepted originals count as ready; pending review is reported separately.
+Depth off never creates missing roles, and enabled depth waits for its exact
+accepted color. This snapshot does not report shared sheets or Geometry readiness.
 
 
 ## Native character production, stages 1–16

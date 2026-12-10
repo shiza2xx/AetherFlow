@@ -312,9 +312,12 @@ impl Records {
                 "The accepted {role} uses earlier inputs. Accept a color image for the current inputs."
             ));
         }
-        record
-            .read_preview(root, job)
-            .map_err(|why| format!("The accepted {role} could not be verified: {why}"))?;
+        Self::verify_accepted(root, job, record)
+            .map_err(|why| format!("The accepted {role} could not be verified: {why}"))
+    }
+
+    fn verify_accepted(root: &Path, job: &str, record: &Record) -> R<AcceptedColor> {
+        record.read_preview(root, job)?;
         Ok(AcceptedColor {
             id: record.id,
             sha256: record.sha256.clone(),
@@ -325,6 +328,44 @@ impl Records {
             width: record.width,
             height: record.height,
         })
+    }
+
+    pub(super) fn readiness(
+        &self,
+        root: &Path,
+        job: &str,
+        preview: &Preview,
+    ) -> (readiness::State, Option<AcceptedColor>) {
+        use readiness::{Accepted, Pending, State};
+        let rows = || self.0.iter().filter(|r| r.target == preview.target);
+        let current = |r: &Record| r.context_sha256 == preview.color_context_sha256;
+        let (accepted, color) = match rows().find(|r| r.active && r.status == Status::Accepted) {
+            Some(r) if !current(r) => (Accepted::Earlier, None),
+            Some(r) => match Self::verify_accepted(root, job, r) {
+                Ok(color) => (Accepted::Current, Some(color)),
+                Err(_) => (Accepted::Unverified, None),
+            },
+            None if rows().any(|r| !current(r) && r.status == Status::Pending) => {
+                (Accepted::Earlier, None)
+            }
+            None => (Accepted::Missing, None),
+        };
+        let pending = match rows()
+            .rev()
+            .find(|r| current(r) && r.status == Status::Pending)
+        {
+            Some(r) if r.read_preview(root, job).is_ok() => Pending::Review,
+            Some(_) => Pending::Unverified,
+            None => Pending::None,
+        };
+        (
+            State {
+                accepted,
+                pending,
+                waiting_for_color: false,
+            },
+            color,
+        )
     }
 
     fn card(&self, root: &Path, job: &str, preview: &Preview) -> Card {
@@ -1149,6 +1190,51 @@ mod tests {
         let newest = temp.path().join("newest-depth.png");
         pixels.save(&newest).unwrap();
         let (with_new, new_card, _) = depth_import(&with_map, &card, &newest).unwrap();
+        use readiness::{Accepted, Pending, State};
+        let readiness = |d: &Draft, name: &str, role: &str| {
+            readiness::check(tr, tp, d)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == name)
+                .unwrap()
+                .roles
+                .into_iter()
+                .find(|r| r.role == role)
+                .unwrap()
+                .state
+        };
+        let measured = || readiness(&with_new, "Wall", "depth:side");
+        let baseline = fs::read(tr.join(INDEX)).unwrap();
+        assert_eq!(
+            measured(),
+            State {
+                accepted: Accepted::Current,
+                pending: Pending::Review,
+                waiting_for_color: false
+            }
+        );
+        assert!(readiness(&with_new, "Wall", "depth:front").waiting_for_color);
+        let new_hash = format!("{:x}", Sha256::digest(fs::read(&newest).unwrap()));
+        let later_path = tr.join(
+            &with_new
+                .depth_candidates
+                .backup_files(tr, &with_new.id)
+                .unwrap()
+                .into_iter()
+                .find(|(_, h)| h == &new_hash)
+                .unwrap()
+                .0,
+        );
+        fs::write(&later_path, b"tampered pending").unwrap();
+        assert!(measured().ready());
+        assert_eq!(measured().pending, Pending::Unverified);
+        fs::copy(&newest, &later_path).unwrap();
+        fs::write(&depth_bytes, b"tampered accepted").unwrap();
+        assert!(!measured().ready());
+        assert_eq!(measured().accepted, Accepted::Unverified);
+        assert_eq!(measured().pending, Pending::Review);
+        fs::copy(&png, &depth_bytes).unwrap();
+        assert_eq!(fs::read(tr.join(INDEX)).unwrap(), baseline);
         let new_key = open_depth(&with_new, &new_card)
             .pending
             .unwrap()
@@ -1247,6 +1333,21 @@ mod tests {
         let stale = open_depth(&new_side, &side_fresh);
         assert!(stale.accepted.is_none());
         assert_eq!(stale.stale, 3);
+        assert_eq!(
+            readiness(&new_side, "Wall", "depth:side").accepted,
+            Accepted::Earlier
+        );
+        assert!(readiness(&new_side, "Wall", "depth:front").ready());
+        let off = set_depth(tr, tp, &new_side, false).unwrap();
+        assert!(
+            readiness::check(tr, tp, &off)
+                .unwrap()
+                .iter()
+                .all(|m| m.roles.iter().all(|r| !r.role.starts_with("depth:")))
+        );
+        let on = set_depth(tr, tp, &off, true).unwrap();
+        assert_eq!(on, new_side);
+
         assert_eq!(
             new_side
                 .depth_candidates

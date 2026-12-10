@@ -216,7 +216,9 @@ impl Studio {
         } else {
             page = page.child(small("Foliage uses color views only."));
         }
-        page = page.child(title("Required views"));
+        page = page
+            .child(title("Required views"))
+            .child(self.studio_image_readiness(draft, cx));
         let shown = Arc::new(draft.clone());
         for row in image_roles::requirements(draft) {
             if draft.image_generation_mode != ImageMode::Manual {

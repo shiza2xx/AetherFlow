@@ -203,6 +203,42 @@ impl Records {
         (current, last, earlier)
     }
 
+    pub(super) fn readiness(
+        &self,
+        root: &Path,
+        job: &str,
+        target: &Target,
+        lineage: &str,
+    ) -> readiness::State {
+        use readiness::{Accepted, Pending, State};
+        let rows = || self.0.iter().filter(|r| &r.target == target);
+        let current = |r: &Record| r.lineage_sha256 == lineage;
+        let accepted = match rows().find(|r| current(r) && r.active && r.status == Status::Accepted)
+        {
+            Some(r) if r.image(root, job).is_ok() => Accepted::Current,
+            Some(_) => Accepted::Unverified,
+            None if rows()
+                .any(|r| !current(r) && matches!(r.status, Status::Accepted | Status::Pending)) =>
+            {
+                Accepted::Earlier
+            }
+            None => Accepted::Missing,
+        };
+        let pending = match rows()
+            .rev()
+            .find(|r| current(r) && r.status == Status::Pending)
+        {
+            Some(r) if r.image(root, job).is_ok() => Pending::Review,
+            Some(_) => Pending::Unverified,
+            None => Pending::None,
+        };
+        State {
+            accepted,
+            pending,
+            waiting_for_color: false,
+        }
+    }
+
     /// A new accepted color retires just its paired depth, not the history.
     /// Importing a pending color or requesting changes does not call this.
     pub(super) fn invalidate_color_view(&mut self, item_id: Uuid, color_role: &str) {

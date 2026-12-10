@@ -30,6 +30,38 @@ pub(crate) struct Preview {
     pub earlier_pending_count: usize,
 }
 
+/// Reuse the exact paired-candidate lineage for non-mutating readiness.
+pub(super) fn binding(
+    project: &str,
+    draft: &Draft,
+    target: &Target,
+    color_role: &str,
+    color: &AcceptedColor,
+) -> R<(serde_json::Value, String)> {
+    let style_sha = format!("{:x}", Sha256::digest(STYLE_PNG));
+    if style_sha != STYLE_SHA256 {
+        return Err("The bundled depth style example did not pass its SHA-256 check.".into());
+    }
+    // Exclude the pending queue, saved text, depth toggle and local paths from
+    // the generator text's lineage. Full Draft equality is still required per operation.
+    let key = json!({
+        "project": project, "job": draft.id, "workflow": draft.workflow_id,
+        "item": target.item_id, "depthRole": target.role, "colorRole": color_role,
+        "acceptedId": color.id, "acceptedSha256": color.sha256,
+        "contextSha256": color.context_sha256, "styleSha256": style_sha
+    });
+    let mut portable = key.clone();
+    portable
+        .as_object_mut()
+        .expect("depth lineage object")
+        .remove("project");
+    let mut hash = Sha256::new();
+    hash.update(b"asset-studio/manual-depth-candidate/v1\0");
+    hash.update(serde_json::to_vec(&portable).map_err(|_| "Cannot bind the depth candidate.")?);
+    let candidate_lineage = format!("{:x}", hash.finalize());
+    Ok((key, candidate_lineage))
+}
+
 pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Target) -> R<Preview> {
     let mut scope = request::lock_expected(root, project, expected)?;
     let draft = scope.draft_mut();
@@ -69,18 +101,8 @@ pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) 
     let color = draft
         .color_candidates
         .checked_accepted(root, &draft.id, &paired)?;
-    let style_sha = format!("{:x}", Sha256::digest(STYLE_PNG));
-    if style_sha != STYLE_SHA256 {
-        return Err("The bundled depth style example did not pass its SHA-256 check.".into());
-    }
-    // Exclude the pending queue, saved text, depth toggle and local paths from
-    // the generator text's lineage. Full Draft equality is still required per operation.
-    let key = json!({
-        "project": project, "job": draft.id, "workflow": draft.workflow_id,
-        "item": target.item_id, "depthRole": target.role, "colorRole": color_role,
-        "acceptedId": color.id, "acceptedSha256": color.sha256,
-        "contextSha256": color.context_sha256, "styleSha256": style_sha
-    });
+    let (key, candidate_lineage) = binding(project, draft, &target, color_role, &color)?;
+    // Excludes pending candidates, draft text, toggle and local paths.
     let mut digest = Sha256::new();
     digest.update(b"asset-studio/manual-depth-prompt/v1\0");
     digest.update(serde_json::to_vec(&key).map_err(|_| "Cannot bind the depth prompt.")?);
@@ -89,17 +111,6 @@ pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) 
         &target.role,
         format!("{:x}", digest.finalize()),
     );
-    // Per-project write checks use the project ID. The saved candidate
-    // dependency fingerprint survives restoring the same job into a new project.
-    let mut portable = key;
-    portable
-        .as_object_mut()
-        .expect("depth lineage object")
-        .remove("project");
-    let mut hash = Sha256::new();
-    hash.update(b"asset-studio/manual-depth-candidate/v1\0");
-    hash.update(serde_json::to_vec(&portable).map_err(|_| "Cannot bind the depth candidate.")?);
-    let candidate_lineage = format!("{:x}", hash.finalize());
     let (pending_count, pending_name, earlier_pending_count) =
         draft.depth_candidates.summary(&target, &candidate_lineage);
     let inputs = json!({
@@ -113,7 +124,7 @@ pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) 
             "candidateId": color.id, "sha256": color.sha256, "contextSha256": color.context_sha256,
             "name": color.name, "path": color.path, "width": color.width, "height": color.height
         },
-        "styleExample": { "bundledReference": STYLE_REFERENCE, "sha256": style_sha }
+        "styleExample": { "bundledReference": STYLE_REFERENCE, "sha256": STYLE_SHA256 }
     });
     let text = format!(
         "# AetherFlow · Depth preparation request\n\n\

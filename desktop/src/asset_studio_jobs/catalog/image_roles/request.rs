@@ -69,6 +69,22 @@ pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) 
         return Err("Manual color-view preparation is available only in manual image mode.".into());
     }
     require_images_catalog(draft)?;
+    let plan = verified_inputs(root, draft)?;
+    render_with_plan(root, project, draft, target, plan.as_deref())
+}
+
+pub(super) fn verified_inputs(root: &Path, draft: &Draft) -> R<Option<String>> {
+    draft.verify_stage_source(root)?;
+    reference_plan::read_for_composition(root, draft)
+}
+
+pub(super) fn render_with_plan(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    target: Target,
+    plan: Option<&str>,
+) -> R<Preview> {
     let item = retained_items(draft)
         .iter()
         .find(|item| item.id == Some(target.item_id))
@@ -79,8 +95,6 @@ pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) 
         .copied()
         .find(|view| color_role(item, *view) == target.role)
         .ok_or("This color role is not required for the selected master.")?;
-    draft.verify_stage_source(root)?;
-    let plan = reference_plan::read_for_composition(root, draft)?;
     let source = draft.source.as_ref().ok_or("Missing source image.")?;
     let [(original, digest, _), _] = source.members(&draft.id);
     let mut inputs = json!({
