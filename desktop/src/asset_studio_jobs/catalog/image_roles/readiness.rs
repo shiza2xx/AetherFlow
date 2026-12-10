@@ -806,6 +806,121 @@ mod tests {
     }
 
     #[test]
+    fn geometry_photo_export_keeps_originals_and_reports_partial_or_empty_without_changing_the_job()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, mut draft, _, color, depth) = fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        assert!(super::super::photo_export::export(root, pid, &draft).is_err());
+        for master in check(root, pid, &draft).unwrap() {
+            for row in master.roles.into_iter().filter(|row| !row.state.ready()) {
+                assert!(!row.role.starts_with("depth:"));
+                draft = import_color(root, pid, &draft, &master.name, &row.role, &color, true);
+            }
+        }
+        let accepted = approve_sheet(root, pid, &draft);
+        let geometry = set_stage(root, pid, &accepted, Stage::Geometry).unwrap();
+        let baseline = fs::read(root.join(INDEX)).unwrap();
+        let exported = super::super::photo_export::export(root, pid, &geometry).unwrap();
+        assert!(exported.waiting.is_empty());
+        let out = exported.directory.unwrap();
+        let receipt: Value = projects::read_json(&out.join("photos.json")).unwrap();
+        assert_eq!(receipt["status"], "ready");
+        let files = receipt["files"].as_array().unwrap();
+        assert_eq!(files.len(), exported.files);
+        for f in files {
+            let path = f["path"].as_str().unwrap();
+            let bytes = fs::read(out.join(path)).unwrap();
+            assert_eq!(f["bytes"], bytes.len());
+            assert_eq!(f["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        }
+        let rows = receipt["entries"].as_array().unwrap();
+        let sheets: Vec<_> = rows.iter().filter(|r| r["role"] == "sheet").collect();
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[0]["path"], sheets[1]["path"]);
+        assert_eq!(
+            sheets[0]["path"],
+            "depth-map/shared-props-geometry-sheet.png"
+        );
+        let shared_assets = geometry
+            .shared_sheets
+            .backup_files(root, &geometry.id, &geometry.workflow_id)
+            .unwrap();
+        assert_eq!(
+            fs::read(out.join("sheet-map.json")).unwrap(),
+            fs::read(root.join(&shared_assets[1].0)).unwrap()
+        );
+        assert_eq!(receipt["sheetMap"]["sha256"], shared_assets[1].1);
+        assert_eq!(
+            fs::read(out.join(sheets[0]["path"].as_str().unwrap())).unwrap(),
+            fs::read(root.join(&shared_assets[0].0)).unwrap()
+        );
+        let depths: Vec<_> = rows.iter().filter(|r| r["role"] == "depth:front").collect();
+        assert_eq!(depths.len(), 1);
+        assert_eq!(depths[0]["itemName"], "Zinc Lantern");
+        assert_eq!(
+            fs::read(out.join(depths[0]["path"].as_str().unwrap())).unwrap(),
+            fs::read(depth).unwrap()
+        );
+        let module: Vec<_> = rows
+            .iter()
+            .filter(|r| r["itemName"] == "Stone wall" && r["role"] == "image:front")
+            .collect();
+        assert_eq!(module.len(), 2);
+        assert_eq!(module[0]["path"], module[1]["path"]);
+        let foliage: Vec<_> = rows.iter().filter(|r| r["itemName"] == "Fern").collect();
+        assert_eq!(foliage.len(), 4);
+        assert!(
+            foliage
+                .iter()
+                .all(|r| r["purpose"] == "texturing-reference")
+        );
+        assert_eq!(
+            fs::read(out.join(foliage[0]["path"].as_str().unwrap())).unwrap(),
+            fs::read(color).unwrap()
+        );
+
+        let reopened = open_drafts(root, pid)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == geometry.id)
+            .unwrap();
+        assert_eq!(reopened, geometry);
+        fs::write(root.join(&shared_assets[1].0), b"tampered map").unwrap();
+        let report = super::super::photo_export::export(root, pid, &reopened).unwrap();
+        assert_eq!(
+            report.waiting.iter().filter(|r| r.role == "sheet").count(),
+            2
+        );
+        let partial = report.directory.unwrap();
+        assert_ne!(out, partial);
+        assert!(out.join("sheet-map.json").is_file());
+        assert!(!partial.join("sheet-map.json").exists());
+        assert!(
+            !partial
+                .join("depth-map/shared-props-geometry-sheet.png")
+                .exists()
+        );
+        let partial_receipt: Value = projects::read_json(&partial.join("photos.json")).unwrap();
+        assert_eq!(partial_receipt["status"], "partial");
+
+        let photos = geometry
+            .color_candidates
+            .backup_files(root, &geometry.id)
+            .unwrap();
+        for (path, _) in photos {
+            fs::write(root.join(path), b"tampered color").unwrap();
+        }
+        let count = fs::read_dir(out.parent().unwrap()).unwrap().count();
+        let empty = super::super::photo_export::export(root, pid, &reopened).unwrap();
+        assert!(empty.directory.is_none());
+        assert_eq!(empty.files, 0);
+        assert!(!empty.waiting.is_empty());
+        assert_eq!(count, fs::read_dir(out.parent().unwrap()).unwrap().count());
+        assert_eq!(baseline, fs::read(root.join(INDEX)).unwrap());
+    }
+
+    #[test]
     #[ignore = "Creates a disposable fixture for local GPUI testing"]
     fn manual_gpui_geometry_fixture() {
         let target = std::env::var("AETHER_GEOMETRY_QA").unwrap();

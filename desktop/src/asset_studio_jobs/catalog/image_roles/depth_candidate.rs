@@ -86,8 +86,8 @@ pub(super) struct SheetDepth {
     pub sha256: String,
     pub width: u32,
     pub height: u32,
-    path: PathBuf,
-    bytes: u64,
+    pub(super) path: PathBuf,
+    pub(super) bytes: u64,
 }
 
 impl SheetDepth {
@@ -240,16 +240,23 @@ impl Records {
         (current, last, earlier)
     }
 
-    pub(super) fn sheet_front(
+    pub(super) fn checked_accepted(
         &self,
         root: &Path,
         job: &str,
         target: &Target,
         lineage: &str,
     ) -> R<SheetDepth> {
-        let r = self.0.iter().find(|r| &r.target == target && r.lineage_sha256 == lineage
-            && r.active && r.status == Status::Accepted)
-            .ok_or("Accept the current Depth Front for its exact Color Front before preparing the sheet.")?;
+        let r = self
+            .0
+            .iter()
+            .find(|r| {
+                &r.target == target
+                    && r.lineage_sha256 == lineage
+                    && r.active
+                    && r.status == Status::Accepted
+            })
+            .ok_or("Accept the current depth for its exact paired color view.")?;
         let path = r.path(job);
         r.verify(root, &path)?;
         Ok(SheetDepth {

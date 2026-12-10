@@ -475,8 +475,20 @@ previously accepted file still counts towards readiness. For shared props the
 current accepted sheet and mapping must verify, and a pending sheet for the
 same inputs blocks entry. Earlier, noncurrent candidates remain in history
 rather than blocking the current inputs. **Back to Images** does not alter
-files or decisions and is available for repairs. Geometry tools are not yet
-available in the native Geometry stage.
+files or decisions and is available for repairs. Model import is not yet available.
+
+In **Geometry → Photo handoff → Export all photos**, the app writes a fresh
+local folder of exact accepted originals and a `photos.json` manifest. The
+colored folder holds the original color views, including foliage. Modules
+use paired depth where enabled, otherwise their original color also serves
+as geometry input without a second copy. Shared props reference one physical
+accepted sheet and its verified `sheet-map.json`; original companion Front
+depths are included only for members of that accepted sheet that use depth.
+Partial runs report waiting item/role rows, and empty runs create no export.
+Exports never advance the job or send files. These are derived local copies;
+checked project backups still preserve the source assets and decisions, not
+export folders. Reopening past receipts and opening their folder from GPUI
+are separate from this first export action.
 
 
 ## Native character production, stages 1–16

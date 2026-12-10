@@ -59,6 +59,7 @@ pub(crate) struct Ui {
     depth_request_preview: Option<depth_request::Preview>,
     image_readiness: Option<image_readiness::Snapshot>,
     shared_sheet: Option<shared_sheet::Snapshot>,
+    photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
@@ -69,6 +70,7 @@ impl Ui {
         self.crop_drag = None;
         self.image_readiness = None;
         self.shared_sheet = None;
+        self.photo_export = None;
         self.brief = None;
         self.reference_preview = None;
         self.composition_preview = None;
@@ -189,6 +191,7 @@ impl Studio {
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.image_readiness = None;
         self.asset_studio_ui.shared_sheet = None;
+        self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;

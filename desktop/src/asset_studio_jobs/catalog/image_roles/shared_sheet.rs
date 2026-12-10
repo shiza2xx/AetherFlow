@@ -239,6 +239,11 @@ fn sources(root: &Path, project: &str, draft: &Draft) -> R<Vec<Input>> {
         return Err("Open the Images stage first.".into());
     }
     require_images_catalog(draft)?;
+    let plan = request::verified_inputs(root, draft)?;
+    gather_sources(root, project, draft, plan.as_deref())
+}
+
+fn gather_sources(root: &Path, project: &str, draft: &Draft, plan: Option<&str>) -> R<Vec<Input>> {
     let props = retained_items(draft)
         .iter()
         .filter(|item| item.route == Route::SharedProp)
@@ -246,7 +251,6 @@ fn sources(root: &Path, project: &str, draft: &Draft) -> R<Vec<Input>> {
     if !(1..=MAX_INPUTS).contains(&props.len()) {
         return Err("A sheet needs one to 64 distinct shared props.".into());
     }
-    let plan = request::verified_inputs(root, draft)?;
     let mut result = Vec::new();
     for prop in props {
         let item_id = prop.id.ok_or("Missing accepted master ID.")?;
@@ -255,7 +259,7 @@ fn sources(root: &Path, project: &str, draft: &Draft) -> R<Vec<Input>> {
             item_id,
             role: color_role.into(),
         };
-        let request = request::render_with_plan(root, project, draft, target, plan.as_deref())?;
+        let request = request::render_with_plan(root, project, draft, target, plan)?;
         let annotate = |e| format!("{} · {e}", prop.name);
         let color = draft
             .color_candidates
@@ -282,7 +286,7 @@ fn sources(root: &Path, project: &str, draft: &Draft) -> R<Vec<Input>> {
             let (_, lineage) = depth_request::binding(project, draft, &target, color_role, &color)?;
             let depth = draft
                 .depth_candidates
-                .sheet_front(root, &draft.id, &target, &lineage)
+                .checked_accepted(root, &draft.id, &target, &lineage)
                 .map_err(annotate)?;
             source.source_type = Kind::Depth;
             source.source_role = role.into();
@@ -636,6 +640,58 @@ pub(super) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
         )
         .map_err(|why| format!("The accepted shared prop sheet failed verification: {why}"))?;
     Ok(())
+}
+
+// A photo export uses the active accepted sheet, not a pending replacement.
+pub(super) struct ExportSheet {
+    pub id: Uuid,
+    pub fingerprint: String,
+    pub png: ExportMember,
+    pub map: ExportMember,
+    pub members: Vec<(Uuid, String, Option<SheetDepth>)>,
+}
+
+pub(super) struct ExportMember {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+pub(super) fn for_photo_export(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    plan: Option<&str>,
+) -> R<ExportSheet> {
+    let inputs = gather_sources(root, project, draft, plan)?;
+    let key = fingerprint(
+        &draft.id,
+        &draft.workflow_id,
+        inputs.iter().map(|i| &i.source),
+    )?;
+    let record = draft
+        .shared_sheets
+        .0
+        .iter()
+        .find(|r| r.active && r.source_fingerprint == key)
+        .ok_or("Accept the current shared geometry sheet.")?;
+    let directory = record.path(&draft.id);
+    record.load(root, &draft.id, &draft.workflow_id, &directory)?;
+    let member = |name, receipt: &Receipt| ExportMember {
+        path: directory.join(name),
+        sha256: receipt.sha256.clone(),
+        bytes: receipt.bytes,
+    };
+    Ok(ExportSheet {
+        id: record.id,
+        fingerprint: key,
+        png: member(PNG, &record.png),
+        map: member(MAP, &record.map),
+        members: inputs
+            .into_iter()
+            .map(|i| (i.source.item_id, i.source.item_name, i.depth))
+            .collect(),
+    })
 }
 
 pub(crate) fn open(root: &Path, project: &str, expected: &Draft) -> R<View> {

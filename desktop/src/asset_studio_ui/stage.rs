@@ -63,6 +63,7 @@ impl Studio {
                             s.asset_studio_ui.selected = Some(saved);
                             s.asset_studio_ui.image_readiness = None;
                             s.asset_studio_ui.shared_sheet = None;
+                            s.asset_studio_ui.photo_export = None;
                             s.install_studio_source_view(prepared, cx);
                         }
                         Err(error) => s.status = Some(error),
@@ -166,23 +167,105 @@ impl Studio {
 }
 
 impl Studio {
+    fn export_studio_photos(&mut self, cx: &mut Context<Self>) {
+        use asset_studio_jobs::catalog::image_roles::photo_export;
+        if self.import_busy || self.chat.busy() || self.page != Page::Assets {
+            return;
+        }
+        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+            return;
+        };
+        if draft.stage != Stage::Geometry {
+            return;
+        }
+        let (root, pid, shown) = (project.root.clone(), project.info.id.clone(), draft.clone());
+        let target = (root.clone(), pid.clone(), shown.clone());
+        self.import_busy = true;
+        self.asset_studio_ui.photo_export = None;
+        self.status = Some("Verifying accepted references for export…".into());
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { photo_export::export(&root, &pid, &shown) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.page == Page::Assets
+                    && s.project
+                        .as_ref()
+                        .is_some_and(|p| p.root == target.0 && p.info.id == target.1)
+                    && s.asset_studio_ui.selected.as_ref() == Some(&target.2)
+                {
+                    match result {
+                        Ok(report) => s.asset_studio_ui.photo_export = Some(report),
+                        Err(error) => s.status = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn studio_geometry(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
-        div()
+        let mut page = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title(draft.name.clone()))
             .child(small("04  GEOMETRY"))
-            .child(small("Geometry tools are not available in this build."))
-            .child(button(
-                "studio-back-images",
-                "Back to Images",
-                false,
-                cx,
-                |s, cx| {
-                    s.switch_studio_stage(Stage::Images, cx);
-                },
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        "studio-back-images",
+                        "Back to Images",
+                        false,
+                        cx,
+                        |s, cx| s.switch_studio_stage(Stage::Images, cx),
+                    ))
+                    .child(button(
+                        "studio-export-photos",
+                        "Export all photos",
+                        true,
+                        cx,
+                        |s, cx| s.export_studio_photos(cx),
+                    )),
+            )
+            .child(small(
+                "Photo handoff: export current accepted photos for geometry and texturing.",
             ))
+            .child(small("Model imports are not available in this build."));
+        if let Some(report) = &self.asset_studio_ui.photo_export {
+            page = page.child(title(
+                match (&report.directory, report.waiting.is_empty()) {
+                    (Some(_), true) => "Photo export ready",
+                    (Some(_), false) => "Partial photo export",
+                    (None, _) => "No current photos to export",
+                },
+            ));
+            if let Some(dir) = &report.directory {
+                page = page
+                    .child(small(format!(
+                        "{} reference files · photos.json",
+                        report.files
+                    )))
+                    .child(small(dir.display().to_string()));
+            }
+            if !report.waiting.is_empty() {
+                page = page.child(small(format!("{} waiting", report.waiting.len())));
+                for row in &report.waiting {
+                    page = page.child(small(format!(
+                        "{} / {}: {}",
+                        row.item_name, row.role, row.reason
+                    )));
+                }
+            }
+        }
+        page
     }
 
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {

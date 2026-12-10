@@ -3,6 +3,7 @@ use super::*;
 pub(crate) mod candidate;
 pub(crate) mod depth_candidate;
 pub(crate) mod depth_request;
+pub(crate) mod photo_export;
 pub(crate) mod readiness;
 pub(crate) mod request;
 pub(crate) mod saved_prompt;
@@ -43,6 +44,10 @@ pub(crate) fn requirements(draft: &Draft) -> Vec<Requirement> {
     if draft.stage != Stage::Images || require_images_catalog(draft).is_err() {
         return Vec::new();
     }
+    accepted_requirements(draft)
+}
+
+fn accepted_requirements(draft: &Draft) -> Vec<Requirement> {
     retained_items(draft)
         .iter()
         .filter_map(|item| {

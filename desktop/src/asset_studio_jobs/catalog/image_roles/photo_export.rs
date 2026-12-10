@@ -1,0 +1,432 @@
+//! Geometry photo handoff: export original, accepted bytes, not thumbnails.
+use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
+use std::collections::BTreeMap;
+
+fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+const STORE: &str = "asset-studio-photo-exports";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Waiting {
+    pub item_name: String,
+    pub role: String,
+    pub reason: String,
+    item_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub directory: Option<PathBuf>,
+    pub files: usize,
+    pub waiting: Vec<Waiting>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileReceipt {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+    candidate_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct File {
+    source: PathBuf,
+    receipt: FileReceipt,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    item_id: Uuid,
+    item_name: String,
+    role: String,
+    purpose: &'static str,
+    path: PathBuf,
+    sha256: String,
+    candidate_id: Uuid,
+    paired_color_sha256: Option<String>,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Plan {
+    files: BTreeMap<PathBuf, File>,
+    entries: Vec<Entry>,
+    waiting: Vec<Waiting>,
+    sheet_map: Option<SheetMap>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SheetMap {
+    path: PathBuf,
+    sha256: String,
+    sheet_input_fingerprint: String,
+}
+
+struct Owner<'a> {
+    id: Uuid,
+    name: &'a str,
+}
+
+impl Plan {
+    fn missing(&mut self, item: &Owner<'_>, role: &str, reason: impl Into<String>) {
+        self.waiting.push(Waiting {
+            item_id: item.id,
+            item_name: item.name.into(),
+            role: role.into(),
+            reason: reason.into(),
+        });
+    }
+
+    fn file(&mut self, file: File) -> R<()> {
+        let path = file.receipt.path.clone();
+        match self.files.entry(path) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(file);
+            }
+            std::collections::btree_map::Entry::Occupied(slot) if slot.get() == &file => {}
+            _ => return Err("Two different references would use the same export path.".into()),
+        }
+        Ok(())
+    }
+
+    fn attach(
+        &mut self,
+        owner: &Owner<'_>,
+        role: &str,
+        purpose: &'static str,
+        file: File,
+        paired: Option<String>,
+    ) -> R<()> {
+        self.entries.push(Entry {
+            item_id: owner.id,
+            item_name: owner.name.into(),
+            role: role.into(),
+            purpose,
+            path: file.receipt.path.clone(),
+            sha256: file.receipt.sha256.clone(),
+            candidate_id: file.receipt.candidate_id,
+            paired_color_sha256: paired,
+        });
+        self.file(file)
+    }
+}
+
+fn file(path: PathBuf, source: PathBuf, candidate_id: Uuid, bytes: u64, sha256: &str) -> File {
+    File {
+        source,
+        receipt: FileReceipt {
+            path,
+            candidate_id,
+            bytes,
+            sha256: sha256.into(),
+        },
+    }
+}
+
+// Short readable names, with full immutable master identity for portable collision safety.
+fn photo_path(folder: &str, item: &Owner<'_>, role: &str, ext: &str) -> PathBuf {
+    let label: String = item
+        .name
+        .chars()
+        .take(40)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let role = role.split(':').next_back().expect("nonempty role");
+    let name = label.trim_matches('-');
+    Path::new(folder).join(format!(
+        "{}-{role}-{}.{ext}",
+        if name.is_empty() { "item" } else { name },
+        item.id
+    ))
+}
+
+fn color_file(root: &Path, owner: &Owner<'_>, role: &str, color: &AcceptedColor) -> R<File> {
+    let ext = color
+        .path
+        .extension()
+        .and_then(|v| v.to_str())
+        .filter(|v| matches!(*v, "png" | "jpg" | "jpeg" | "webp"))
+        .ok_or("Unsupported accepted color file extension.")?;
+    Ok(file(
+        photo_path("colored", owner, role, ext),
+        color
+            .path
+            .strip_prefix(root)
+            .map_err(|_| "Invalid accepted color path.")?
+            .into(),
+        color.id,
+        color.bytes,
+        &color.sha256,
+    ))
+}
+
+fn make_plan(root: &Path, project: &str, draft: &Draft) -> R<Plan> {
+    require_images_catalog(draft)?;
+    let inputs = request::verified_inputs(root, draft)?;
+    let mut result = Plan::default();
+    let requirements = accepted_requirements(draft);
+    for req in &requirements {
+        let item = retained_items(draft)
+            .iter()
+            .find(|i| i.id == Some(req.item_id))
+            .ok_or("Missing accepted photo export master.")?;
+        let owner = Owner {
+            id: req.item_id,
+            name: &req.name,
+        };
+        for role in &req.color_roles {
+            let preview = request::render_with_plan(
+                root,
+                project,
+                draft,
+                request::Target {
+                    item_id: req.item_id,
+                    role: role.clone(),
+                },
+                inputs.as_deref(),
+            )?;
+            let color = draft
+                .color_candidates
+                .checked_accepted(root, &draft.id, &preview);
+            let depth_role = role
+                .strip_prefix("image:")
+                .map(|view| format!("depth:{view}"));
+            let module = item.route == Route::Module;
+            let with_depth = module && item_depth(draft, item);
+            match color {
+                Ok(color) => {
+                    let source = color_file(root, &owner, role, &color)?;
+                    result.attach(&owner, role, "texturing-reference", source.clone(), None)?;
+                    if module && !with_depth {
+                        result.attach(&owner, role, "geometry-view", source, None)?;
+                    } else if let Some(depth_role) = depth_role.filter(|_| with_depth) {
+                        let target = depth_request::Target {
+                            item_id: req.item_id,
+                            role: depth_role.clone(),
+                        };
+                        let (_, lineage) =
+                            depth_request::binding(project, draft, &target, role, &color)?;
+                        match draft
+                            .depth_candidates
+                            .checked_accepted(root, &draft.id, &target, &lineage)
+                        {
+                            Ok(depth) => result.attach(
+                                &owner,
+                                &depth_role,
+                                "geometry-view",
+                                file(
+                                    photo_path("depth-map", &owner, &depth_role, "png"),
+                                    depth.path,
+                                    depth.id,
+                                    depth.bytes,
+                                    &depth.sha256,
+                                ),
+                                Some(color.sha256),
+                            )?,
+                            Err(why) => result.missing(&owner, &depth_role, why),
+                        }
+                    }
+                }
+                Err(why) => {
+                    result.missing(&owner, role, why);
+                    if let Some(depth_role) = depth_role.filter(|_| with_depth) {
+                        result.missing(
+                            &owner,
+                            &depth_role,
+                            "Accept the corresponding color view first.",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if shared_sheet::applicable(draft) {
+        match shared_sheet::for_photo_export(root, project, draft, inputs.as_deref()) {
+            Ok(sheet) => {
+                let folder = if sheet.members.iter().any(|(_, _, depth)| depth.is_some()) {
+                    "depth-map"
+                } else {
+                    "colored"
+                };
+                let sheet_path = Path::new(folder).join("shared-props-geometry-sheet.png");
+                let map_path = PathBuf::from("sheet-map.json");
+                result.file(file(
+                    map_path.clone(),
+                    sheet.map.path,
+                    sheet.id,
+                    sheet.map.bytes,
+                    &sheet.map.sha256,
+                ))?;
+                result.sheet_map = Some(SheetMap {
+                    path: map_path,
+                    sha256: sheet.map.sha256,
+                    sheet_input_fingerprint: sheet.fingerprint,
+                });
+                for (id, name, depth) in sheet.members {
+                    let owner = Owner { id, name: &name };
+                    result.attach(
+                        &owner,
+                        "sheet",
+                        "shared-geometry-sheet",
+                        file(
+                            sheet_path.clone(),
+                            sheet.png.path.clone(),
+                            sheet.id,
+                            sheet.png.bytes,
+                            &sheet.png.sha256,
+                        ),
+                        None,
+                    )?;
+                    // Electron includes only the companion Front depths used by
+                    // this accepted sheet, never every pending or saved prop depth.
+                    if let Some(depth) = depth {
+                        let preview = request::render_with_plan(
+                            root,
+                            project,
+                            draft,
+                            request::Target {
+                                item_id: id,
+                                role: "image:front".into(),
+                            },
+                            inputs.as_deref(),
+                        )?;
+                        let color = draft
+                            .color_candidates
+                            .checked_accepted(root, &draft.id, &preview)?;
+                        result.attach(
+                            &owner,
+                            "depth:front",
+                            "geometry-view",
+                            file(
+                                photo_path("depth-map", &owner, "depth:front", "png"),
+                                depth.path,
+                                depth.id,
+                                depth.bytes,
+                                &depth.sha256,
+                            ),
+                            Some(color.sha256),
+                        )?;
+                    }
+                }
+            }
+            Err(why) => {
+                for item in retained_items(draft)
+                    .iter()
+                    .filter(|i| i.route == Route::SharedProp)
+                {
+                    result.missing(
+                        &Owner {
+                            id: item.id.ok_or("Missing shared master ID.")?,
+                            name: &item.name,
+                        },
+                        "sheet",
+                        why.clone(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn export_parent(root: &Path, job: &str) -> R<PathBuf> {
+    let mut path = PathBuf::new();
+    for piece in [STORE, job] {
+        path.push(piece);
+        match projects::checked(root, &path)? {
+            Some(m) if m.is_dir() => {}
+            None => {
+                fs::create_dir(root.join(&path)).map_err(err)?;
+                projects::sync_dir(&root.join(path.parent().unwrap_or(Path::new(""))));
+            }
+            _ => return Err("Unsafe photo export folder.".into()),
+        }
+    }
+    Ok(path)
+}
+
+pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome> {
+    if expected.stage != Stage::Geometry {
+        return Err("Open Geometry before exporting photos.".into());
+    }
+    let _lease = request::lock_expected(root, project, expected)?.into_lease();
+    let planned = make_plan(root, project, expected)?;
+    if planned.files.is_empty() {
+        return Ok(Outcome {
+            directory: None,
+            files: 0,
+            waiting: planned.waiting,
+        });
+    }
+    let parent = export_parent(root, &expected.id)?;
+    let folder = root.join(&parent);
+    let stage = tempfile::Builder::new()
+        .prefix(".staging-")
+        .tempdir_in(&folder)
+        .map_err(err)?;
+    for directory in ["colored", "depth-map"] {
+        fs::create_dir(stage.path().join(directory)).map_err(err)?;
+    }
+    for f in planned.files.values() {
+        let source = projects::open_regular_member(root, &f.source)?;
+        let dest = stage.path().join(&f.receipt.path);
+        let mut target = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(err)?;
+        let (_, actual) = projects::stream(source, &mut target, f.receipt.bytes)?;
+        if actual != f.receipt.sha256 {
+            return Err(format!(
+                "Source changed while exporting {}.",
+                f.receipt.path.display()
+            ));
+        }
+        target.sync_all().map_err(err)?;
+    }
+    let id = Uuid::new_v4();
+    let relative = parent.join(id.to_string());
+    let receipt = json!({
+        "schemaVersion": 1, "jobId": expected.id, "workflowId": expected.workflow_id,
+        "exportId": id, "status": if planned.waiting.is_empty() { "ready" } else { "partial" },
+        "entries": planned.entries, "waiting": planned.waiting, "sheetMap": planned.sheet_map,
+        "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
+    });
+    projects::write_json(stage.path(), "photos.json", &receipt, true)?;
+    for directory in ["colored", "depth-map"] {
+        projects::sync_dir(&stage.path().join(directory));
+    }
+    check_project(root, project)?;
+    if !Book::load(root)?.drafts.contains(expected)
+        || make_plan(root, project, expected)? != planned
+    {
+        return Err("The job or selected photos changed during export. Try again.".into());
+    }
+    if projects::checked(root, &relative)?.is_some() {
+        return Err("The photo export folder already exists.".into());
+    }
+    let directory = root.join(relative);
+    if projects::directory(&folder)? != folder {
+        return Err("Unsafe photo export folder.".into());
+    }
+    crate::production::publish_reference_folder(stage.path(), &directory).map_err(err)?;
+    projects::sync_dir(&folder);
+    Ok(Outcome {
+        directory: Some(directory),
+        files: planned.files.len(),
+        waiting: planned.waiting,
+    })
+}
