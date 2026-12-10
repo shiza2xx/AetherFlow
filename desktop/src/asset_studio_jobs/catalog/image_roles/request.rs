@@ -51,9 +51,11 @@ pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<S
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let index = book.drafts.iter().position(|row| row == expected).ok_or(
-        "The selected Images job changed. Reopen it before preparing or copying this request.",
-    )?;
+    let index = book
+        .drafts
+        .iter()
+        .position(|row| row == expected)
+        .ok_or("The selected Asset Studio job changed. Reopen it before retrying.")?;
     Ok(Scope {
         index,
         book,

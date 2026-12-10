@@ -503,8 +503,11 @@ enabled); the remaining accepted color and enabled depth roles bind the
 version too. The native app preserves the original GLB bytes, including
 embedded materials, and includes the scoped return in project backups.
 An identical current pending file is not duplicated, and an older lineage
-never silently replaces the active one. Review/acceptance, other model
-formats and shared-prop returns are not part of this import slice.
+never silently replaces the active one. **Review model** opens the exact current pending model in the native 3D
+viewer. It also works after restoring a backup if the accepted references
+still match, without another photo export. Preview does not modify models or
+approve anything; decisions, other formats and shared-prop returns remain
+separate.
 
 ## Native character production, stages 1–16
 

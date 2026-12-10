@@ -62,6 +62,7 @@ pub(crate) struct Ui {
     shared_sheet: Option<shared_sheet::Snapshot>,
     photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
+    module_preview: Option<module_return::ModulePreviewUi>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
@@ -74,6 +75,7 @@ impl Ui {
         self.shared_sheet = None;
         self.photo_export = None;
         self.module_rows.clear();
+        self.module_preview = None;
         self.brief = None;
         self.reference_preview = None;
         self.composition_preview = None;
@@ -196,6 +198,7 @@ impl Studio {
         self.asset_studio_ui.shared_sheet = None;
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
+        self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
@@ -887,6 +890,7 @@ impl Studio {
                             s.asset_studio_ui.depth_review = None;
                             s.asset_studio_ui.image_candidate_card = None;
                             s.asset_studio_ui.image_prompt_editor = None;
+                            s.asset_studio_ui.module_preview = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;
                             cx.notify();

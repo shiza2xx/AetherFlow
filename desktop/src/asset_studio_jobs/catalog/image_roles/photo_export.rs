@@ -348,13 +348,7 @@ fn make_plan(root: &Path, project: &str, draft: &Draft) -> R<Plan> {
 
 // A module click depends on the exact accepted Front and all other exported
 // color and enabled depth roles for that module, not on the export UUID itself.
-pub(super) fn module_inputs(
-    root: &Path,
-    project: &str,
-    draft: &Draft,
-    shown_export: Option<Uuid>,
-) -> R<(Uuid, BTreeMap<Uuid, String>)> {
-    let plan = make_plan(root, project, draft)?;
+fn module_lineages(draft: &Draft, plan: &Plan) -> R<BTreeMap<Uuid, String>> {
     let mut bindings = BTreeMap::new();
     for item in retained_items(draft)
         .iter()
@@ -384,10 +378,40 @@ pub(super) fn module_inputs(
         sha.update(material);
         bindings.insert(id, format!("{:x}", sha.finalize()));
     }
+    Ok(bindings)
+}
+
+pub(super) fn current_module_lineages(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+) -> R<BTreeMap<Uuid, String>> {
+    module_lineages(draft, &make_plan(root, project, draft)?)
+}
+
+pub(super) fn module_inputs(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_export: Option<Uuid>,
+) -> R<(Uuid, BTreeMap<Uuid, String>)> {
+    let (export, bindings) = module_review_inputs(root, project, draft, shown_export)?;
+    let export =
+        export.ok_or("Export the current accepted reference photos before importing a module.")?;
+    Ok((export, bindings))
+}
+
+pub(super) fn module_review_inputs(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_export: Option<Uuid>,
+) -> R<(Option<Uuid>, BTreeMap<Uuid, String>)> {
+    let plan = make_plan(root, project, draft)?;
+    let bindings = module_lineages(draft, &plan)?;
     let export = receipt::latest_draft(root, project, draft, shown_export, Some(plan))?
         .filter(|out| out.current && out.files > 0)
-        .and_then(|r| r.id)
-        .ok_or("Export the current accepted reference photos before importing a module.")?;
+        .and_then(|r| r.id);
     Ok((export, bindings))
 }
 

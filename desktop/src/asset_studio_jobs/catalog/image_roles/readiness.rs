@@ -1160,6 +1160,14 @@ mod tests {
         let rows = module_return::rows(root, pid, &before).unwrap();
         assert_eq!(rows[0].pending_name.as_deref(), Some("Wall-textured.glb"));
         assert!(rows[0].binding.is_none());
+        let shown = rows[0].review.clone().unwrap();
+        let unchanged = fs::read(root.join(INDEX)).unwrap();
+        let preview = module_return::preview(root, pid, &before, &shown).unwrap();
+        assert_eq!(preview.name, "North wall");
+        assert_eq!(preview.model.images.len(), 1);
+        assert_eq!(preview.model.bytes.as_slice(), fs::read(&model).unwrap());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), unchanged);
+        assert!(module_return::preview(root, "other-project", &before, &shown).is_err());
         let files = before
             .module_returns
             .backup_files(root, &before.id)
@@ -1183,8 +1191,20 @@ mod tests {
             fs::read(&model).unwrap()
         );
         let history = module_return::rows(&restored.root, &restored.info.id, &copy).unwrap();
-        assert_eq!(history[0].earlier, 1);
+        assert_eq!(history[0].earlier, 0);
         assert!(history[0].binding.is_none());
+        assert!(!restored.root.join("asset-studio-photo-exports").exists());
+        let restored_preview = module_return::preview(
+            &restored.root,
+            &restored.info.id,
+            &copy,
+            history[0].review.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            restored_preview.model.bytes.as_slice(),
+            fs::read(&model).unwrap()
+        );
 
         let images = set_stage(root, pid, &before, Stage::Images).unwrap();
         let side = temp.path().join("new-side.png");
@@ -1194,6 +1214,12 @@ mod tests {
         let images = import_color(root, pid, &images, "North wall", "image:side", &side, true);
         let geometry = set_stage(root, pid, &images, Stage::Geometry).unwrap();
         assert!(module_return::import(root, pid, &before, &binding, &model).is_err());
+        assert!(module_return::preview(root, pid, &geometry, &shown).is_err());
+        assert!(
+            module_return::rows(root, pid, &geometry).unwrap()[0]
+                .review
+                .is_none()
+        );
         assert!(module_return::import(root, pid, &geometry, &binding, &model).is_err());
         photo_export::export(root, pid, &geometry).unwrap();
         assert!(module_return::import(root, pid, &geometry, &binding, &model).is_err());
@@ -1206,8 +1232,14 @@ mod tests {
         assert_eq!(copies.len(), 2);
         assert_ne!(copies[0].0, copies[1].0);
         assert_eq!(copies[0].1, copies[1].1);
+        let current = module_return::rows(root, pid, &new).unwrap()[0]
+            .review
+            .clone()
+            .unwrap();
         fs::write(root.join(&copies[1].0), b"changed").unwrap();
         assert!(module_return::rows(root, pid, &new).unwrap()[0].damaged);
+        assert!(module_return::preview(root, pid, &new, &current).is_err());
+        assert!(module_return::preview(root, pid, &new, &shown).is_err());
     }
 
     #[test]

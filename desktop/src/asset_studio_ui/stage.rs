@@ -26,6 +26,7 @@ impl Studio {
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone(), draft.id.clone());
         self.asset_studio_ui.crop_drag = None;
+        self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.error = None;
         self.import_busy = true;
         self.status = Some("Checking Asset Studio stage…".into());
@@ -200,6 +201,7 @@ impl Studio {
         self.import_busy = true;
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
+        self.asset_studio_ui.module_preview = None;
         self.status = Some(
             match action {
                 PhotoAction::Export => "Verifying accepted references for export…",

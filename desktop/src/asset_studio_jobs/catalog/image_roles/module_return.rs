@@ -34,10 +34,24 @@ pub(crate) struct Binding {
     lineage: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewKey {
+    id: Uuid,
+    item: Uuid,
+    lineage: String,
+    sha256: String,
+}
+
+pub(crate) struct Preview {
+    pub name: String,
+    pub model: crate::glb::Scene,
+}
+
 pub(crate) struct Row {
     pub name: String,
     pub binding: Option<Binding>,
     pub pending_name: Option<String>,
+    pub review: Option<ReviewKey>,
     pub earlier: usize,
     pub damaged: bool,
 }
@@ -108,9 +122,16 @@ fn guarded_inputs(
 
 pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
     let _scope = request::lock_expected(root, project, draft)?;
-    let inputs = guarded_inputs(root, project, draft, None).ok();
-    // Portable history remains visible even when the local export is outdated
-    // or wasn't restored. Matching it never allows a new import by itself.
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before reviewing a module.".into());
+    }
+    let (export, lineages) = photo_export::module_review_inputs(root, project, draft, None)
+        .or_else(|_| {
+            photo_export::current_module_lineages(root, project, draft).map(|refs| (None, refs))
+        })
+        .unwrap_or_default();
+    // Display and preview use source lineage, not disposable export receipts.
+    // Only the import path also requires a current, fully verified package.
     let mut rows = Vec::new();
     for item in retained_items(draft)
         .iter()
@@ -123,25 +144,85 @@ pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             .iter()
             .filter(|r| r.item_id == id)
             .collect();
-        let binding = inputs.as_ref().and_then(|(export, bindings)| {
-            bindings.get(&id).map(|lineage| Binding {
+        let lineage = lineages.get(&id);
+        let pending = lineage.and_then(|l| item_rows.iter().find(|r| &r.lineage_sha256 == l));
+        let damaged = pending.is_some_and(|r| r.verify(root, &draft.id).is_err());
+        let binding = if pending.is_none() {
+            export.zip(lineage).map(|(export, lineage)| Binding {
                 item: id,
-                export: *export,
+                export,
                 lineage: lineage.clone(),
             })
-        });
-        let pending = binding
-            .as_ref()
-            .and_then(|b| item_rows.iter().find(|r| r.lineage_sha256 == b.lineage));
+        } else {
+            None
+        };
         rows.push(Row {
             name: item.name.clone(),
-            binding: if pending.is_some() { None } else { binding },
+            binding,
             pending_name: pending.map(|r| r.name.clone()),
+            review: pending.filter(|_| !damaged).map(|r| ReviewKey {
+                id: r.id,
+                item: id,
+                lineage: r.lineage_sha256.clone(),
+                sha256: r.sha256.clone(),
+            }),
             earlier: item_rows.len() - usize::from(pending.is_some()),
-            damaged: pending.is_some_and(|r| r.verify(root, &draft.id).is_err()),
+            damaged,
         });
     }
     Ok(rows)
+}
+
+pub(crate) fn preview(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &ReviewKey,
+) -> R<Preview> {
+    if expected.stage != Stage::Geometry {
+        return Err("Open Geometry before reviewing a module.".into());
+    }
+    let _scope = request::lock_expected(root, project, expected)?;
+    let check = || -> R<()> {
+        if photo_export::current_module_lineages(root, project, expected)?.get(&shown.item)
+            != Some(&shown.lineage)
+            || !Book::load(root)?.drafts.contains(expected)
+        {
+            return Err("The module or its accepted references changed. Reopen Geometry.".into());
+        }
+        check_project(root, project)
+    };
+    check()?;
+    let record = expected
+        .module_returns
+        .0
+        .iter()
+        .find(|r| {
+            r.status == Status::Pending
+                && r.id == shown.id
+                && r.item_id == shown.item
+                && r.lineage_sha256 == shown.lineage
+                && r.sha256 == shown.sha256
+        })
+        .ok_or("The shown pending module changed. Reopen Geometry.")?;
+    let item = retained_items(expected)
+        .iter()
+        .find(|item| item.id == Some(record.item_id) && item.route == Route::Module)
+        .ok_or("The shown module is no longer in the accepted catalog.")?;
+    let path = record.path(&expected.id);
+    let stream = projects::open_regular_member(root, &path)?;
+    let model = crate::glb::load_sized_verified_stream(
+        record.name.clone().into(),
+        stream,
+        record.bytes,
+        &record.sha256,
+    )?;
+    check()?;
+    record.verify(root, &expected.id)?;
+    Ok(Preview {
+        name: item.name.clone(),
+        model,
+    })
 }
 
 fn snapshot(path: &Path) -> R<(String, String, crate::glb::Scene)> {

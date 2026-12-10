@@ -1,9 +1,22 @@
 use super::*;
+use crate::{model_surface::ModelSurface, raster};
 use asset_studio_jobs::{
     Stage,
-    catalog::image_roles::module_return::{self, Binding},
+    catalog::image_roles::module_return::{self, Binding, ReviewKey},
+};
+use gpui::{
+    Entity, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta,
+    ScrollWheelEvent, rgb,
 };
 use std::path::Path;
+
+pub(super) struct ModulePreviewUi {
+    name: String,
+    model_name: String,
+    surface: Entity<ModelSurface>,
+    view: raster::View,
+    drag: Option<Point<Pixels>>,
+}
 
 impl Studio {
     fn scope_matches(&self, root: &Path, pid: &str, draft: &Draft) -> bool {
@@ -121,6 +134,186 @@ impl Studio {
         .detach();
     }
 
+    fn open_module_preview(&mut self, shown: ReviewKey, cx: &mut Context<Self>) {
+        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+            return;
+        };
+        let (root, pid, expected) = (project.root.clone(), project.info.id.clone(), draft.clone());
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.scope_matches(&root, &pid, &expected)
+        {
+            return;
+        }
+        self.asset_studio_ui.module_preview = None;
+        self.import_busy = true;
+        self.status = Some("Verifying the pending module for 3D review…".into());
+        cx.notify();
+        let target = (root.clone(), pid.clone(), expected.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { module_return::preview(&root, &pid, &expected, &shown) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
+                    match result {
+                        Ok(loaded) => {
+                            let model_name = loaded.model.name.clone();
+                            let surface_model = Arc::new(loaded.model);
+                            let view = module_view(0., 0.);
+                            let surface = cx.new(|_| ModelSurface::new(surface_model, view));
+                            s.asset_studio_ui.module_preview = Some(ModulePreviewUi {
+                                name: loaded.name,
+                                model_name,
+                                surface,
+                                view,
+                                drag: None,
+                            });
+                        }
+                        Err(why) => {
+                            s.status = Some(format!("Pending module preview unavailable: {why}"))
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_module_view(
+        &mut self,
+        change: impl FnOnce(&mut ModulePreviewUi),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(preview) = &mut self.asset_studio_ui.module_preview {
+            change(preview);
+            preview.surface.update(cx, |s, cx| {
+                s.set_view(preview.view, preview.drag.is_some(), cx)
+            });
+            cx.notify();
+        }
+    }
+
+    fn studio_module_preview(&self, preview: &ModulePreviewUi, cx: &mut Context<Self>) -> Div {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut controls = div().flex().flex_wrap().gap_1();
+        for (i, (label, yaw)) in [("Front", 0.), ("Side", FRAC_PI_2), ("Back", PI)]
+            .into_iter()
+            .enumerate()
+        {
+            controls = controls.child(button(
+                ("module-view", i),
+                label,
+                preview.view.yaw == yaw && preview.view.pitch == 0.,
+                cx,
+                move |s, cx| {
+                    s.set_module_view(
+                        |p| {
+                            p.drag = None;
+                            p.view = module_view(yaw, 0.);
+                        },
+                        cx,
+                    )
+                },
+            ));
+        }
+        controls = controls.child(button(
+            "module-preview-close",
+            "Close preview",
+            false,
+            cx,
+            |s, cx| {
+                s.asset_studio_ui.module_preview = None;
+                cx.notify();
+            },
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title(format!("Model review · {}", preview.name)))
+            .child(small(format!(
+                "{} · Pending review · Read only",
+                preview.model_name
+            )))
+            .child(controls)
+            .child(
+                div()
+                    .id("module-review-surface")
+                    .h(px(396.))
+                    .w_full()
+                    .overflow_hidden()
+                    .bg(rgb(0x171717))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                            s.set_module_view(|p| p.drag = Some(event.position), cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.set_module_view(|p| p.drag = None, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.set_module_view(|p| p.drag = None, cx)),
+                    )
+                    .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+                        if !s
+                            .asset_studio_ui
+                            .module_preview
+                            .as_ref()
+                            .is_some_and(|p| p.drag.is_some())
+                        {
+                            return;
+                        }
+                        s.set_module_view(
+                            |p| {
+                                if !event.dragging() {
+                                    p.drag = None;
+                                    return;
+                                }
+                                let Some(last) = p.drag.replace(event.position) else {
+                                    return;
+                                };
+                                let d = event.position - last;
+                                if event.modifiers.shift {
+                                    p.view.pan = (p.view.pan
+                                        + glam::Vec2::new(f32::from(d.x), f32::from(d.y)) * 0.002)
+                                        .clamp(glam::Vec2::splat(-3.), glam::Vec2::splat(3.));
+                                } else {
+                                    p.view.yaw = (p.view.yaw - f32::from(d.x) * 0.01)
+                                        .rem_euclid(std::f32::consts::TAU);
+                                    p.view.pitch =
+                                        (p.view.pitch + f32::from(d.y) * 0.009).clamp(-1.45, 1.45);
+                                }
+                            },
+                            cx,
+                        );
+                    }))
+                    .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
+                        let delta = match event.delta {
+                            ScrollDelta::Pixels(p) => f32::from(p.y) * 0.006,
+                            ScrollDelta::Lines(p) => p.y * 0.16,
+                        };
+                        s.set_module_view(
+                            |p| {
+                                p.view.zoom =
+                                    (p.view.zoom * delta.clamp(-2., 2.).exp()).clamp(0.35, 7.)
+                            },
+                            cx,
+                        );
+                    }))
+                    .child(preview.surface.clone()),
+            )
+            .child(small("Drag to orbit. Shift + drag to pan. Scroll to zoom."))
+    }
+
     pub(super) fn studio_module_returns(&self, cx: &mut Context<Self>) -> Div {
         let mut panel = div().flex().flex_col().gap_2();
         let rows = &self.asset_studio_ui.module_rows;
@@ -154,6 +347,16 @@ impl Studio {
                     "Accept the matching Front and export current photos to import this module.",
                 ));
             }
+            if let Some(shown) = &row.review {
+                let shown = shown.clone();
+                section = section.child(div().flex().child(button(
+                    ("studio-review-module", index),
+                    "Review model",
+                    false,
+                    cx,
+                    move |s, cx| s.open_module_preview(shown.clone(), cx),
+                )));
+            }
             if row.earlier > 0 {
                 section = section.child(small(format!(
                     "{} saved model(s) outside the current import scope",
@@ -162,8 +365,20 @@ impl Studio {
             }
             panel = panel.child(section);
         }
-        panel.child(small(
-            "Model review and acceptance are not available in this build.",
-        ))
+        if let Some(preview) = &self.asset_studio_ui.module_preview {
+            panel = panel.child(self.studio_module_preview(preview, cx));
+        }
+        panel.child(small("Acceptance is not available in this build."))
+    }
+}
+
+fn module_view(yaw: f32, pitch: f32) -> raster::View {
+    raster::View {
+        yaw,
+        pitch,
+        zoom: 1.,
+        pan: glam::Vec2::ZERO,
+        look: raster::Look::Material,
+        frame: None,
     }
 }
