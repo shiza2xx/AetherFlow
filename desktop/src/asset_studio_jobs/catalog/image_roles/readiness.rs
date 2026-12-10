@@ -36,9 +36,22 @@ pub(crate) struct Row {
     pub state: State,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SheetFront {
+    Color,
+    Depth,
+}
+
+pub(crate) struct SheetInput {
+    pub front: SheetFront,
+    pub state: State,
+    pub color: State,
+}
+
 pub(crate) struct Master {
     pub name: String,
     pub roles: Vec<Row>,
+    pub sheet_input: Option<SheetInput>,
 }
 
 pub(crate) fn check(root: &Path, project: &str, expected: &Draft) -> R<Vec<Master>> {
@@ -94,9 +107,37 @@ pub(crate) fn check(root: &Path, project: &str, expected: &Draft) -> R<Vec<Maste
             };
             roles.push(Row { role, state });
         }
+        let sheet_input = retained_items(draft)
+            .iter()
+            .find(|item| item.id == Some(req.item_id) && item.route == Route::SharedProp)
+            .map(|item| {
+                let read = |role: &str| {
+                    roles
+                        .iter()
+                        .find(|row| row.role == role)
+                        .map_or_else(State::default, |row| row.state)
+                };
+                let color = read("image:front");
+                // Side and other masters are never eligible. A depth-enabled
+                // prop must have a verified depth Front and its exact color Front.
+                if item_depth(draft, item) {
+                    SheetInput {
+                        front: SheetFront::Depth,
+                        state: read("depth:front"),
+                        color,
+                    }
+                } else {
+                    SheetInput {
+                        front: SheetFront::Color,
+                        state: color,
+                        color,
+                    }
+                }
+            });
         masters.push(Master {
             name: req.name,
             roles,
+            sheet_input,
         });
     }
     check_project(root, project)?;
@@ -104,4 +145,226 @@ pub(crate) fn check(root: &Path, project: &str, expected: &Draft) -> R<Vec<Maste
         return Err("The job changed during verification. Reopen it and check again.".into());
     }
     Ok(masters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    fn new_job(root: &Path, pid: &str, base: &Path, name: &str, items: Value) -> Draft {
+        let created = create_with_local_source(
+            root,
+            pid,
+            name.into(),
+            "Disposable sheet source fixture".into(),
+            Mode::PropSet,
+            ImageMode::Manual,
+            base,
+        )
+        .unwrap();
+        let compose = set_stage(root, pid, &created, Stage::Composition).unwrap();
+        let args = json!({"projectId":pid,"id":compose.id,
+            "expectedRevision":revision(&compose,pid,b"workflow"),"items":items});
+        submit(root, pid, serde_json::from_value(args).unwrap()).unwrap();
+        let pending = open_drafts(root, pid)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == compose.id)
+            .unwrap();
+        let accepted = review(root, pid, &pending, Decision::Accept).unwrap();
+        set_stage(root, pid, &accepted, Stage::Images).unwrap()
+    }
+
+    fn import_color(
+        root: &Path,
+        pid: &str,
+        draft: &Draft,
+        item: &str,
+        role: &str,
+        file: &Path,
+        accept: bool,
+    ) -> Draft {
+        let item_id = retained_items(draft)
+            .iter()
+            .find(|row| row.name == item)
+            .unwrap()
+            .id
+            .unwrap();
+        let (shown, _) = candidate::open(
+            root,
+            pid,
+            draft,
+            request::Target {
+                item_id,
+                role: role.into(),
+            },
+        )
+        .unwrap();
+        let result = candidate::import(root, pid, draft, &shown, file).unwrap();
+        if !accept {
+            return result.draft;
+        }
+        let key = result.card.latest.unwrap().key;
+        candidate::review_pending(root, pid, &result.draft, &shown, &key, Decision::Accept)
+            .unwrap()
+            .0
+    }
+
+    fn fixture(temp: &Path) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
+        let project = projects::Library::at(temp.join("app"))
+            .create("Shared inputs QA")
+            .unwrap();
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let color = temp.join("sort-before.png");
+        RgbaImage::from_pixel(32, 32, Rgba([50, 20, 20, 255]))
+            .save(&color)
+            .unwrap();
+        let mixed = new_job(
+            root,
+            pid,
+            &color,
+            "Shared masters",
+            json!([
+                {"name":"Zinc Lantern","route":"shared-prop","views":["front","side"],"depthEnabled":true},
+                {"name":"Ash Barrel","route":"shared-prop","views":["front","side"],"depthEnabled":false},
+                {"name":"Stone wall","route":"module","viewType":"wall"},
+                {"name":"Fern","route":"foliage"}
+            ]),
+        );
+        let unrelated = new_job(
+            root,
+            pid,
+            &color,
+            "No shared props",
+            json!([
+                {"name":"Fern","route":"foliage"}
+            ]),
+        );
+        let mixed = import_color(
+            root,
+            pid,
+            &mixed,
+            "Zinc Lantern",
+            "image:front",
+            &color,
+            true,
+        );
+        let mixed = import_color(root, pid, &mixed, "Ash Barrel", "image:front", &color, true);
+        let mixed = import_color(root, pid, &mixed, "Stone wall", "image:front", &color, true);
+        let item_id = retained_items(&mixed)[0].id.unwrap();
+        let target = depth_request::Target {
+            item_id,
+            role: "depth:front".into(),
+        };
+        let shown = depth_request::prepare(root, pid, &mixed, target).unwrap();
+        let depth = temp.join("verified-depth.png");
+        let mut pixels = RgbaImage::from_pixel(32, 32, Rgba([0, 1, 0, 255]));
+        for y in 4..28 {
+            for x in 4..28 {
+                pixels.put_pixel(x, y, Rgba([x as u8 * 4, x as u8 * 4 + 1, x as u8 * 4, 255]));
+            }
+        }
+        pixels.save(&depth).unwrap();
+        let (mixed, shown, _) = depth_candidate::import(root, pid, &mixed, &shown, &depth).unwrap();
+        let key = depth_candidate::open_review(root, pid, &mixed, &shown)
+            .unwrap()
+            .pending
+            .unwrap()
+            .unwrap()
+            .key;
+        let (mixed, _, _) =
+            depth_candidate::review_pending(root, pid, &mixed, &shown, &key, Decision::Accept)
+                .unwrap();
+        (project, mixed, unrelated, color, depth)
+    }
+
+    #[test]
+    fn shared_sheet_inputs_ignore_side_and_other_masters_and_never_fall_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, mixed, unrelated, _, depth) = fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let baseline = fs::read(root.join(INDEX)).unwrap();
+        let checked = check(root, pid, &mixed).unwrap();
+        let sheet = |rows: Vec<Master>| {
+            rows.into_iter()
+                .filter_map(|m| m.sheet_input.map(|s| (m.name, s.front, s.state)))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            checked
+                .iter()
+                .flat_map(|m| &m.roles)
+                .any(|row| !row.state.ready())
+        );
+        let sources = sheet(checked);
+        assert_eq!(
+            sources
+                .iter()
+                .map(|(n, f, s)| (n.as_str(), *f, s.ready()))
+                .collect::<Vec<_>>(),
+            [
+                ("Zinc Lantern", SheetFront::Depth, true),
+                ("Ash Barrel", SheetFront::Color, true)
+            ]
+        );
+        assert!(sheet(check(root, pid, &unrelated).unwrap()).is_empty());
+        let stored = root.join(
+            &mixed
+                .depth_candidates
+                .backup_files(root, &mixed.id)
+                .unwrap()[0]
+                .0,
+        );
+        fs::write(&stored, b"tampered").unwrap();
+        let broken = sheet(check(root, pid, &mixed).unwrap());
+        assert_eq!(broken[0].1, SheetFront::Depth);
+        assert_eq!(broken[0].2.accepted, Accepted::Unverified);
+        assert!(broken[1].2.ready());
+        fs::copy(depth, &stored).unwrap();
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), baseline);
+
+        let next = temp.path().join("replacement.png");
+        RgbaImage::from_pixel(32, 32, Rgba([40, 50, 20, 255]))
+            .save(&next)
+            .unwrap();
+        let side_ready = import_color(root, pid, &mixed, "Zinc Lantern", "image:side", &next, true);
+        let pending = import_color(
+            root,
+            pid,
+            &side_ready,
+            "Zinc Lantern",
+            "image:front",
+            &next,
+            false,
+        );
+        assert!(
+            sheet(check(root, pid, &pending).unwrap())
+                .iter()
+                .all(|(_, _, s)| s.ready())
+        );
+        let target = request::Target {
+            item_id: retained_items(&pending)[0].id.unwrap(),
+            role: "image:front".into(),
+        };
+        let (shown, card) = candidate::open(root, pid, &pending, target).unwrap();
+        let latest = card.latest.unwrap().key;
+        let changed =
+            candidate::review_pending(root, pid, &pending, &shown, &latest, Decision::Accept)
+                .unwrap()
+                .0;
+        let new_sources = sheet(check(root, pid, &changed).unwrap());
+        assert_eq!(new_sources[0].1, SheetFront::Depth);
+        assert_eq!(new_sources[0].2.accepted, Accepted::Earlier);
+        assert!(new_sources[1].2.ready());
+    }
+
+    #[test]
+    #[ignore = "creates a disposable project for real GPUI QA, prints the local fixture path"]
+    fn manual_gpui_shared_sheet_fixture() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, _, _, _, _) = fixture(temp.path());
+        println!("SHARED_FIXTURE={}", project.root.display());
+        let _ = temp.keep();
+    }
 }

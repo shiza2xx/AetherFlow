@@ -451,7 +451,11 @@ earlier depth pair, and never deletes its files. **Check image readiness**
 shows a read-only snapshot of required views by master. Only verified, current,
 human-accepted originals count as ready; pending review is reported separately.
 Depth off never creates missing roles, and enabled depth waits for its exact
-accepted color. This snapshot does not report shared sheets or Geometry readiness.
+accepted color. **Shared prop sheet inputs** is a separate readiness list in
+accepted catalog order. It selects only one Front per shared prop: depth Front
+with its verified current color pair when depth is enabled, color Front
+otherwise. Side, module and foliage never fill the list. The check neither
+creates nor approves a sheet and does not report Geometry readiness.
 
 
 ## Native character production, stages 1–16

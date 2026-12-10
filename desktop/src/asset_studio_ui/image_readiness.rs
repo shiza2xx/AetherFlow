@@ -1,5 +1,7 @@
 use super::*;
-use asset_studio_jobs::catalog::image_roles::readiness::{self, Accepted, Master, Pending, State};
+use asset_studio_jobs::catalog::image_roles::readiness::{
+    self, Accepted, Master, Pending, SheetFront, State,
+};
 
 pub(super) struct Snapshot {
     draft: Draft,
@@ -120,6 +122,31 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join(" · ");
             section = section.child(small(format!("{} · {summary}", m.name)));
+        }
+        let sources = rows
+            .iter()
+            .filter_map(|m| m.sheet_input.as_ref().map(|input| (m, input)))
+            .collect::<Vec<_>>();
+        if !sources.is_empty() {
+            let ready = sources.iter().filter(|(_, row)| row.state.ready()).count();
+            section = section
+                .child(title("Shared prop sheet inputs"))
+                .child(small(format!(
+                    "{ready}/{} Front inputs ready. This does not build or approve a sheet.",
+                    sources.len()
+                )));
+            for (master, input) in sources {
+                let choice = match input.front {
+                    SheetFront::Color => "Color Front",
+                    SheetFront::Depth => "Depth Front",
+                };
+                let status = if input.state.waiting_for_color {
+                    format!("Waiting for Color Front ({})", label(input.color))
+                } else {
+                    label(input.state)
+                };
+                section = section.child(small(format!("{} · {choice}: {status}", master.name)));
+            }
         }
         section
     }
