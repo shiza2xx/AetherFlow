@@ -132,6 +132,17 @@ impl Key {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AcceptedColor {
+    pub id: Uuid,
+    pub sha256: String,
+    pub context_sha256: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
 fn within_dimensions(width: u32, height: u32) -> bool {
     width > 0
         && height > 0
@@ -255,6 +266,44 @@ impl Records {
             }
         }
         Ok(files.into_iter().collect())
+    }
+
+    pub(super) fn checked_accepted(
+        &self,
+        root: &Path,
+        job: &str,
+        preview: &Preview,
+    ) -> R<AcceptedColor> {
+        let target_rows = || self.0.iter().filter(|r| r.target == preview.target);
+        let role = &preview.target.role;
+        let Some(record) = target_rows().find(|r| r.active && r.status == Status::Accepted) else {
+            return Err(
+                if target_rows().any(|r| {
+                    r.status == Status::Pending && r.context_sha256 == preview.color_context_sha256
+                }) {
+                    format!("The paired {role} is pending. Accept its color image first.")
+                } else {
+                    format!("No accepted color image for {role}. Accept that exact view first.")
+                },
+            );
+        };
+        if record.context_sha256 != preview.color_context_sha256 {
+            return Err(format!(
+                "The accepted {role} uses earlier inputs. Accept a color image for the current inputs."
+            ));
+        }
+        record
+            .read_preview(root, job)
+            .map_err(|why| format!("The accepted {role} could not be verified: {why}"))?;
+        Ok(AcceptedColor {
+            id: record.id,
+            sha256: record.sha256.clone(),
+            context_sha256: record.context_sha256.clone(),
+            name: record.name.clone(),
+            path: root.join(record.path(job)),
+            width: record.width,
+            height: record.height,
+        })
     }
 
     fn card(&self, root: &Path, job: &str, preview: &Preview) -> Card {
@@ -689,6 +738,30 @@ mod tests {
         let depth = set_depth(root, pid, &three, true).unwrap();
         assert_eq!(open(root, pid, &depth, target.clone()).unwrap().1.count, 3);
 
+        let side_depth = depth_request::Target {
+            item_id: target.item_id,
+            role: "depth:side".into(),
+        };
+        let front_depth = depth_request::Target {
+            item_id: target.item_id,
+            role: "depth:front".into(),
+        };
+        let bad_depth = depth_request::Target {
+            item_id: target.item_id,
+            role: "depth:back".into(),
+        };
+        assert!(
+            depth_request::prepare(root, pid, &depth, side_depth.clone())
+                .unwrap_err()
+                .contains("pending")
+        );
+        assert!(
+            depth_request::prepare(root, pid, &depth, front_depth.clone())
+                .unwrap_err()
+                .contains("No accepted")
+        );
+        assert!(depth_request::prepare(root, pid, &depth, bad_depth).is_err());
+        assert!(depth_request::prepare(root, pid, &three, side_depth.clone()).is_err());
         let artifact_copy = fs::read(&saved).unwrap();
         fs::write(&saved, vec![0; artifact_copy.len()]).unwrap();
         assert!(library.backup(&project, None).is_err());
@@ -765,6 +838,17 @@ mod tests {
         .unwrap();
         assert_eq!(state.accepted.unwrap().key, last);
         assert_eq!(state.count, 2);
+        let saved_yes = fs::read(rr.join(INDEX)).unwrap();
+        let depth_preview = depth_request::prepare(rr, rp, &yes, side_depth.clone()).unwrap();
+        assert_eq!(depth_preview.color_name, "next.webp");
+        assert!(
+            depth_preview.text.contains(&last.sha256)
+                && depth_preview.text.contains(&last.id.to_string())
+        );
+        assert!(!depth_preview.text.contains(&old_key.sha256));
+        assert!(depth_preview.text.contains("depth-style-example.png"));
+        assert!(depth_request::prepare(rr, rp, &yes, front_depth.clone()).is_err());
+        assert_eq!(fs::read(rr.join(INDEX)).unwrap(), saved_yes);
         let reject = state.latest.unwrap().key;
         assert!(
             review_pending(
@@ -823,14 +907,34 @@ mod tests {
         .unwrap();
         assert_eq!(state.accepted.unwrap().key, old_key);
         assert_eq!(confirmed.color_candidates, swap.color_candidates);
+        assert!(depth_request::prepare(rr, rp, &yes, side_depth.clone()).is_err());
+        let replacement = depth_request::prepare(rr, rp, &swap, side_depth.clone()).unwrap();
+        assert_ne!(replacement, depth_preview);
+        assert!(replacement.text.contains(&old_key.sha256));
+        let opened_restore = depth_request::prepare(
+            &roundtrip.root,
+            &roundtrip.info.id,
+            &confirmed,
+            side_depth.clone(),
+        )
+        .unwrap();
+        assert!(opened_restore.text.contains(&old_key.sha256));
         let accepted_bytes = rr.join(records[0].path(&swap.id));
         fs::write(&accepted_bytes, b"wrong bytes").unwrap();
         let (_, state) = open(rr, rp, &swap, target.clone()).unwrap();
         assert!(state.accepted.is_none() && state.accepted_issue.is_some());
         assert!(open_drafts(root, pid).unwrap().contains(&sibling));
 
+        assert!(
+            depth_request::prepare(rr, rp, &swap, side_depth.clone())
+                .unwrap_err()
+                .contains("could not be verified")
+        );
+        let (original_accepted, _) =
+            review_pending(root, pid, &depth, &shown, &last, Decision::Accept).unwrap();
+
         let changed = {
-            let composition = set_stage(root, pid, &depth, Stage::Composition).unwrap();
+            let composition = set_stage(root, pid, &original_accepted, Stage::Composition).unwrap();
             let source_mode = set_stage(root, pid, &composition, Stage::Source).unwrap();
             let edited = save_brief(
                 root,
@@ -852,6 +956,11 @@ mod tests {
             let accepted = review(root, pid, &read(root, pid), Decision::Accept).unwrap();
             set_stage(root, pid, &accepted, Stage::Images).unwrap()
         };
+        assert!(
+            depth_request::prepare(root, pid, &changed, side_depth)
+                .unwrap_err()
+                .contains("earlier inputs")
+        );
         let (fresh, stale) = open(root, pid, &changed, target).unwrap();
         assert_eq!((stale.count, stale.stale), (0, 3));
         assert!(import(root, pid, &changed, &shown, &next).is_err());

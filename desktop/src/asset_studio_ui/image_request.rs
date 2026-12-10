@@ -16,6 +16,7 @@ impl Studio {
             || self.chat.busy()
             || self.page != Page::Assets
             || !self.asset_studio_ui.open
+            || self.asset_studio_ui.depth_request_preview.is_some()
             || draft.stage != Stage::Images
             || self.asset_studio_ui.selected.as_ref() != Some(&draft)
             || copy != shown.is_some()

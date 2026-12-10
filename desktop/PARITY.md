@@ -422,6 +422,13 @@ replacement preserves earlier decisions and their files. No decision advances
 the stage. Dropping outside the candidate area does not import it.
 The history browser is not in this slice.
 
+Manual **Depth front request** and **Depth side request** use only the verified
+accepted color of that same master and view plus the bundled depth style
+reference. A newer pending color never replaces the accepted input. Copy
+rechecks the saved draft, exact accepted bytes, and reference context; missing,
+stale, or damaged color blocks preparation. This is local context for writing
+one prompt, not generation, import, approval, or a stage transition.
+
 
 ## Native character production, stages 1–16
 

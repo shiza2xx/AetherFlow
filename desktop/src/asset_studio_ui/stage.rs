@@ -12,6 +12,7 @@ impl Studio {
             || self.asset_studio_ui.reference_preview.is_some()
             || self.asset_studio_ui.composition_preview.is_some()
             || self.asset_studio_ui.image_request_preview.is_some()
+            || self.asset_studio_ui.depth_request_preview.is_some()
         {
             return;
         }
@@ -179,7 +180,7 @@ impl Studio {
                 |s, cx| s.switch_studio_stage(Stage::Composition, cx),
             ))
             .child(small(if draft.image_generation_mode == ImageMode::Manual {
-                "Choose a color view to prepare a request or import a pending image."
+                "Open a color view to prepare or import it. Depth requests need the accepted matching color."
             } else {
                 "Required views only. Image generation is not available here yet."
             }));
@@ -254,6 +255,23 @@ impl Studio {
                     s.studio_image_request((*shown).clone(), target.clone(), false, cx);
                 }));
             }
+            let mut depth = div().flex().flex_wrap().gap_2();
+            for role in row.required_depth_roles {
+                let key = SharedString::from(format!("studio-request-{}-{role}", row.item_id));
+                let label = match role.as_str() {
+                    "depth:front" => "Depth front request",
+                    "depth:side" => "Depth side request",
+                    _ => continue,
+                };
+                let target = depth_request::Target {
+                    item_id: row.item_id,
+                    role,
+                };
+                let shown = shown.clone();
+                depth = depth.child(button(key, label, false, cx, move |s, cx| {
+                    s.studio_depth_request((*shown).clone(), target.clone(), false, cx);
+                }));
+            }
             page = page.child(
                 div()
                     .flex()
@@ -261,12 +279,7 @@ impl Studio {
                     .gap_1()
                     .child(small(row.name))
                     .child(tools)
-                    .when(!row.required_depth_roles.is_empty(), |line| {
-                        line.child(small(format!(
-                            "Depth: {}",
-                            row.required_depth_roles.join(", ")
-                        )))
-                    }),
+                    .child(depth),
             );
         }
         page
