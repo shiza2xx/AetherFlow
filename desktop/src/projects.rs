@@ -692,6 +692,20 @@ fn allowed_payload(path: &Path) -> bool {
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
         [
+            crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
+            id,
+            item,
+            role,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(item).is_ok_and(|v| !v.is_nil() && v.to_string() == *item)
+                && matches!(*role, "depth-front" | "depth-side")
+                && file
+                    .strip_suffix(".png")
+                    .is_some_and(characters::valid_digest)
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::candidate::STORE,
             id,
             item,
@@ -898,6 +912,10 @@ fn plan(root: &Path) -> Result<Plan> {
     safe_storage_dir(
         root,
         &root.join(crate::asset_studio_jobs::catalog::image_roles::candidate::STORE),
+    )?;
+    safe_storage_dir(
+        root,
+        &root.join(crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE),
     )?;
     safe_storage_dir(
         root,

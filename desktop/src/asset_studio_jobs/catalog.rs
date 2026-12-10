@@ -241,6 +241,7 @@ fn basis(draft: &Draft) -> String {
     basis.manual_color_prompts = Default::default();
     basis.manual_depth_prompts = Default::default();
     basis.color_candidates = Default::default();
+    basis.depth_candidates = Default::default();
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))

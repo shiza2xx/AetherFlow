@@ -116,6 +116,108 @@ impl Studio {
         .detach();
     }
 
+    fn pick_depth_candidate(&mut self, shown: Preview, cx: &mut Context<Self>) {
+        let (Some(project), Some(draft)) = (&self.project, self.asset_studio_ui.selected.clone())
+        else {
+            return;
+        };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.depth_card_matches(&root, &pid, &draft, Some(&shown))
+        {
+            return;
+        }
+        let ticket = Arc::new(());
+        self.asset_studio_ui.picker = Some(ticket.clone());
+        let request = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose one depth PNG".into()),
+        });
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let paths = request.await;
+            let _ = entity.update(cx, |s, cx| {
+                if !s
+                    .asset_studio_ui
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &ticket))
+                {
+                    return;
+                }
+                s.asset_studio_ui.picker = None;
+                if !s.depth_card_matches(&root, &pid, &draft, Some(&shown)) {
+                    cx.notify();
+                    return;
+                }
+                match paths {
+                    Ok(Ok(Some(mut items))) if items.len() == 1 => {
+                        s.import_depth_candidate(root, pid, draft, shown, items.remove(0), cx);
+                    }
+                    Ok(Ok(None)) => (),
+                    Ok(Ok(Some(_))) => s.status = Some("Choose exactly one depth PNG.".into()),
+                    _ => s.status = Some("Cannot open the local depth chooser.".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_depth_candidate(
+        &mut self,
+        root: PathBuf,
+        pid: String,
+        expected: Draft,
+        shown: Preview,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Checking the selected depth PNG…".into());
+        cx.notify();
+        let original = (root.clone(), pid.clone(), expected.clone(), shown.clone());
+        let task = cx.background_executor().spawn(async move {
+            asset_studio_jobs::catalog::image_roles::depth_candidate::import(
+                &root, &pid, &expected, &shown, &path,
+            )
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                if s.depth_card_matches(&original.0, &original.1, &original.2, Some(&original.3)) {
+                    match result {
+                        Ok((saved, preview, added)) => {
+                            if let Some(row) =
+                                s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
+                            {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                            s.asset_studio_ui.depth_request_preview = Some(preview);
+                            s.status = Some(if added {
+                                "Depth map imported. Pending human review."
+                            } else {
+                                "This depth PNG is already imported for this pair. Nothing added."
+                            }.into());
+                        }
+                        Err(why) => s.status = Some(format!("Depth PNG not imported. {why}")),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn depth_card_matches(
         &self,
         root: &std::path::Path,
@@ -133,6 +235,7 @@ impl Studio {
             && self.asset_studio_ui.selected.as_ref() == Some(draft)
             && self.asset_studio_ui.depth_request_preview.as_ref() == shown
             && self.asset_studio_ui.image_request_preview.is_none()
+            && self.asset_studio_ui.image_prompt_editor.is_none()
             && self.asset_studio_ui.new_job.is_none()
     }
 
@@ -144,6 +247,7 @@ impl Studio {
         let target = preview.target.clone();
         let open = preview.clone();
         let copy = preview.clone();
+        let import = preview.clone();
         div()
             .flex()
             .flex_col()
@@ -227,6 +331,32 @@ impl Studio {
                         move |s, cx| s.studio_depth_references(copy.clone(), true, cx),
                     )),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(button(
+                        "studio-import-depth-png",
+                        "Import depth PNG",
+                        false,
+                        cx,
+                        move |s, cx| s.pick_depth_candidate(import.clone(), cx),
+                    ))
+                    .child(small(match &preview.pending_name {
+                        Some(name) => {
+                            format!("Pending human review: {} · {name}", preview.pending_count)
+                        }
+                        None => "No pending depth map for this pair.".into(),
+                    })),
+            )
+            .when(preview.earlier_pending_count > 0, |view| {
+                view.child(small(format!(
+                    "Earlier color inputs: {} pending retained",
+                    preview.earlier_pending_count
+                )))
+            })
             .child(div().min_w_0().child(preview.text.clone()))
     }
 }

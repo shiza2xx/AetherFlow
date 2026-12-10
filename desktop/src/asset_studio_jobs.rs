@@ -111,6 +111,11 @@ pub(crate) struct Draft {
         skip_serializing_if = "catalog::image_roles::candidate::Records::is_empty"
     )]
     color_candidates: catalog::image_roles::candidate::Records,
+    #[serde(
+        default,
+        skip_serializing_if = "catalog::image_roles::depth_candidate::Records::is_empty"
+    )]
+    depth_candidates: catalog::image_roles::depth_candidate::Records,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +355,7 @@ impl Draft {
             && self.manual_color_prompts.valid()
             && self.manual_depth_prompts.valid_depth()
             && self.color_candidates.valid()
+            && self.depth_candidates.valid()
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -443,6 +449,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     for draft in Book::load(root)?.drafts {
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
+        files.extend(draft.depth_candidates.backup_files(root, &draft.id)?);
         if let Some(source) = draft.source {
             if let Some(crop) = &draft.crop {
                 let (size, _) = source.inspect_crop_input(root, &draft.id)?;
@@ -882,6 +889,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         manual_color_prompts: Default::default(),
         manual_depth_prompts: Default::default(),
         color_candidates: Default::default(),
+        depth_candidates: Default::default(),
     };
     let id = draft.id.clone();
     let save = |source| {

@@ -510,6 +510,34 @@ pub(crate) fn import(
     }
 
     let path = record.path(&draft.id);
+    with_candidate_file(root, &path, &original, || {
+        let draft = scope.draft_mut();
+        let (_, actual) = projects::stream(
+            record.checked_file(root, &draft.id)?,
+            std::io::sink(),
+            record.bytes,
+        )?;
+        if actual != record.sha256 {
+            return Err("Stored candidate failed its SHA-256 check.".into());
+        }
+        draft.color_candidates.0.push(record);
+        let card = draft.color_candidates.card(root, &draft.id, shown);
+        let saved = draft.clone();
+        scope.save(root, project)?;
+        Ok(Import {
+            draft: saved,
+            card,
+            added: true,
+        })
+    })
+}
+
+pub(super) fn with_candidate_file<T>(
+    root: &Path,
+    path: &Path,
+    original: &[u8],
+    commit: impl FnOnce() -> R<T>,
+) -> R<T> {
     let mut dir = PathBuf::new();
     let parent = path.parent().ok_or("Missing candidate directory.")?;
     for part in parent.components() {
@@ -524,15 +552,15 @@ pub(crate) fn import(
             _ => return Err("Unsafe candidate directory.".into()),
         }
     }
-    let created = if projects::checked(root, &path)?.is_none() {
+    let created = if projects::checked(root, path)?.is_none() {
         let mut temporary = tempfile::NamedTempFile::new_in(root.join(parent))
             .map_err(|_| "Cannot stage candidate bytes.")?;
         temporary
-            .write_all(&original)
+            .write_all(original)
             .and_then(|_| temporary.as_file().sync_all())
             .map_err(|_| "Cannot save candidate bytes.")?;
         temporary
-            .persist_noclobber(root.join(&path))
+            .persist_noclobber(root.join(path))
             .map_err(|_| "Cannot publish candidate bytes.")?;
         projects::sync_dir(&root.join(parent));
         true
@@ -540,29 +568,9 @@ pub(crate) fn import(
         false
     };
 
-    let stage_record = || -> R<(Draft, Card)> {
-        let (_, actual) = projects::stream(
-            record.checked_file(root, &draft.id)?,
-            std::io::sink(),
-            record.bytes,
-        )?;
-        if actual != record.sha256 {
-            return Err("Stored candidate failed its SHA-256 check.".into());
-        }
-        draft.color_candidates.0.push(record);
-        let card = draft.color_candidates.card(root, &draft.id, shown);
-        Ok((draft.clone(), card))
-    };
-    let result = stage_record().and_then(|(saved, card)| {
-        scope.save(root, project)?;
-        Ok(Import {
-            draft: saved,
-            card,
-            added: true,
-        })
-    });
+    let result = commit();
     if result.is_err() && created {
-        let _ = fs::remove_file(root.join(&path));
+        let _ = fs::remove_file(root.join(path));
         projects::sync_dir(&root.join(parent));
     }
     result
@@ -1009,9 +1017,71 @@ mod tests {
         )
         .unwrap();
         assert!(opened_restore.text.contains(&old_key.sha256));
+        let png = temp.path().join("depth-result.png");
+        let mut pixels = image::RgbaImage::from_pixel(32, 32, image::Rgba([0, 1, 0, 255]));
+        for y in 4..28 {
+            for x in 4..28 {
+                pixels.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([x as u8 * 5, x as u8 * 5 + 1, x as u8 * 5, 255]),
+                );
+            }
+        }
+        pixels.save(&png).unwrap();
+        let dup = temp.path().join("same-depth.png");
+        fs::copy(&png, &dup).unwrap();
+        let bright = temp.path().join("bright-border.png");
+        pixels.put_pixel(1, 0, image::Rgba([9, 9, 9, 255]));
+        pixels.save(&bright).unwrap();
+        let depth_import = |draft: &Draft, shown: &depth_request::Preview, path: &Path| {
+            depth_candidate::import(&roundtrip.root, &roundtrip.info.id, draft, shown, path)
+        };
+        assert!(depth_import(&confirmed, &replacement, &png).is_err());
+        assert!(depth_import(&confirmed, &opened_restore, &bright).is_err());
+        assert_eq!(read(&roundtrip.root, &roundtrip.info.id), confirmed);
+        assert!(!roundtrip.root.join(depth_candidate::STORE).exists());
+        assert!(opened_restore.saved_prompt.current.is_none());
+        let (with_map, card, added) = depth_import(&confirmed, &opened_restore, &png).unwrap();
+        assert!(added);
+        assert_eq!(card.pending_name.as_deref(), Some("depth-result.png"));
+        assert_eq!(card.pending_count, 1);
+        assert_eq!(card.earlier_pending_count, 0);
+        let mut just_map = with_map.clone();
+        just_map.depth_candidates = Default::default();
+        assert_eq!(just_map, confirmed);
+        assert!(depth_import(&confirmed, &opened_restore, &dup).is_err());
+        let (unchanged, reopened, added) = depth_import(&with_map, &card, &dup).unwrap();
+        assert_eq!(unchanged, with_map);
+        assert_eq!(reopened, card);
+        assert!(!added);
+        let returned = library
+            .restore(&library.backup(&roundtrip, None).unwrap())
+            .unwrap();
+        let checked = read(&returned.root, &returned.info.id);
+        let returned_card = depth_request::prepare(
+            &returned.root,
+            &returned.info.id,
+            &checked,
+            side_depth.clone(),
+        )
+        .unwrap();
+        assert_eq!(returned_card.pending_count, 1);
+        let members = checked
+            .depth_candidates
+            .backup_files(&returned.root, &checked.id)
+            .unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(
+            fs::read(returned.root.join(&members[0].0)).unwrap(),
+            fs::read(&png).unwrap()
+        );
+        fs::write(returned.root.join(&members[0].0), b"corrupt").unwrap();
+        assert!(library.backup(&returned, None).is_err());
         let accepted_bytes = rr.join(records[0].path(&swap.id));
         fs::write(&accepted_bytes, b"wrong bytes").unwrap();
         assert!(deliver(&swap, &replacement).is_err());
+        assert!(depth_candidate::import(rr, rp, &swap, &replacement, &png).is_err());
         let (_, state) = open(rr, rp, &swap, target.clone()).unwrap();
         assert!(state.accepted.is_none() && state.accepted_issue.is_some());
         assert!(open_drafts(root, pid).unwrap().contains(&sibling));

@@ -8,7 +8,8 @@ const STYLE_PNG: &[u8] = include_bytes!(
 );
 const STYLE_SHA256: &str = "579b7d25ec8f05fa036417cfe32ddac928017673f0a8861fee7b7669ab302adb";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Target {
     pub item_id: Uuid,
     pub role: String,
@@ -23,6 +24,10 @@ pub(crate) struct Preview {
     pub text: String,
     pub saved_prompt: saved_prompt::State,
     color: AcceptedColor,
+    pub(super) candidate_lineage: String,
+    pub pending_count: usize,
+    pub pending_name: Option<String>,
+    pub earlier_pending_count: usize,
 }
 
 pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Target) -> R<Preview> {
@@ -33,7 +38,7 @@ pub(crate) fn prepare(root: &Path, project: &str, expected: &Draft, target: Targ
     Ok(result)
 }
 
-fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Preview> {
+pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Preview> {
     if draft.stage != Stage::Images || draft.image_generation_mode != ImageMode::Manual {
         return Err("Open the manual Images stage before preparing depth.".into());
     }
@@ -84,6 +89,19 @@ fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Previe
         &target.role,
         format!("{:x}", digest.finalize()),
     );
+    // Per-project write checks use the project ID. The saved candidate
+    // dependency fingerprint survives restoring the same job into a new project.
+    let mut portable = key;
+    portable
+        .as_object_mut()
+        .expect("depth lineage object")
+        .remove("project");
+    let mut hash = Sha256::new();
+    hash.update(b"asset-studio/manual-depth-candidate/v1\0");
+    hash.update(serde_json::to_vec(&portable).map_err(|_| "Cannot bind the depth candidate.")?);
+    let candidate_lineage = format!("{:x}", hash.finalize());
+    let (pending_count, pending_name, earlier_pending_count) =
+        draft.depth_candidates.summary(&target, &candidate_lineage);
     let inputs = json!({
         "projectId": project,
         "jobId": draft.id,
@@ -117,6 +135,10 @@ fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Previe
         text,
         saved_prompt,
         color,
+        candidate_lineage,
+        pending_count,
+        pending_name,
+        earlier_pending_count,
     })
 }
 

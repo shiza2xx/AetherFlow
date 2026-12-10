@@ -28,6 +28,64 @@ fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
     Ok((ext, decoded))
 }
 
+pub(crate) const MAX_AI_DEPTH_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_AI_DEPTH_AXIS: u32 = 4096;
+
+/// Exact technical contract shared by Electron's asset and guided-image
+/// validation. The older thumbnail check below is only a visual heuristic.
+pub(crate) fn decode_ai_depth_png(bytes: &[u8]) -> R<image::RgbaImage> {
+    if bytes.len() < 45
+        || bytes.len() as u64 > MAX_AI_DEPTH_BYTES
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")
+        || !bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
+    {
+        return Err("Depth maps must be complete PNG images up to 8 MiB.".into());
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    if !(1..=MAX_AI_DEPTH_AXIS).contains(&width) || !(1..=MAX_AI_DEPTH_AXIS).contains(&height) {
+        return Err("Depth-map dimensions must not exceed 4096 pixels per side.".into());
+    }
+    let (_, decoded) = decode_image(bytes)?;
+    let pixels = decoded.into_rgba8();
+    if pixels.dimensions() != (width, height) {
+        return Err("Depth-map PNG dimensions are inconsistent.".into());
+    }
+    let count = u64::from(width) * u64::from(height);
+    let (mut sum, mut foreground_sum, mut foreground, mut outliers) = (0u64, 0u64, 0u64, 0u64);
+    for (x, y, image::Rgba([r, g, b, a])) in pixels.enumerate_pixels() {
+        let peak = *r.max(g).max(b);
+        let spread = u64::from(peak - *r.min(g).min(b));
+        if *a < 250 {
+            return Err("Depth-map content and background must be opaque.".into());
+        }
+        if (x == 0 || y == 0 || x + 1 == width || y + 1 == height) && peak > 8 {
+            return Err(
+                "Depth-map borders and corners must be near-black (each channel at most 8).".into(),
+            );
+        }
+        if spread > 16 {
+            return Err("Depth-map tint exceeds the maximum neutral RGB tolerance.".into());
+        }
+        sum += spread;
+        outliers += u64::from(spread > 4);
+        if peak > 8 {
+            foreground += 1;
+            foreground_sum += spread;
+        }
+    }
+    if foreground == 0 {
+        return Err("Depth map is empty: add visible grayscale foreground.".into());
+    }
+    if sum > 2 * count || foreground_sum > 2 * foreground || 1000 * outliers > count {
+        return Err(
+            "Depth-map tint exceeds the neutral RGB tolerance (mean 2, at most 0.1% above 4)."
+                .into(),
+        );
+    }
+    Ok(pixels)
+}
+
 fn validate_depth_pixels(decoded: &image::DynamicImage) -> R<()> {
     let sample = decoded.thumbnail(128, 128).into_rgba8();
     let (mut seen, mut chromatic, mut light, mut dark) = (0usize, 0usize, 0u8, 255u8);
