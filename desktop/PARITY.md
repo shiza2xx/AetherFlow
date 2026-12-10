@@ -432,7 +432,11 @@ one prompt, not generation, import, approval, or a stage transition.
 not the preparation request. Only the exact saved, current text can be
 copied. Replacing the accepted color with a different version invalidates the
 saved prompt, while importing a pending candidate does not. Prior edits stay
-in history.
+in history. **Open reference folder** and **Copy both reference paths** verify
+and expose exactly two local files: the accepted color for this view (original
+bytes) and the bundled depth-style example. Reopening the same pair does not
+duplicate files. This local delivery is not part of project backups and never
+uploads either file.
 
 
 ## Native character production, stages 1–16

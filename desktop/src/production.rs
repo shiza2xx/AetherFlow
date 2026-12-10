@@ -94,7 +94,8 @@ mod manual_view_prompts;
 mod view_history;
 pub(crate) use manual_view_prompts::{
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
-    VisibleViewPrompts, manual_view_prompt_context, save_manual_view_prompts,
+    VisibleViewPrompts, manual_view_prompt_context, publish_reference_folder,
+    save_manual_view_prompts,
 };
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};

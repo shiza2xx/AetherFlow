@@ -63,6 +63,59 @@ impl Studio {
         .detach();
     }
 
+    fn studio_depth_references(
+        &mut self,
+        shown: Preview,
+        copy_paths: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(project), Some(draft)) = (&self.project, self.asset_studio_ui.selected.clone())
+        else {
+            return;
+        };
+        let (root, pid) = (project.root.clone(), project.info.id.clone());
+        if self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.depth_card_matches(&root, &pid, &draft, Some(&shown))
+        {
+            return;
+        }
+        let (work_root, work_pid, work_draft, work_shown) =
+            (root.clone(), pid.clone(), draft.clone(), shown.clone());
+        self.import_busy = true;
+        self.status = Some("Verifying both depth references…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            backend::reference_files(&work_root, &work_pid, &work_draft, &work_shown)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.depth_card_matches(&root, &pid, &draft, Some(&shown)) {
+                    s.status = Some(match result {
+                        Ok((files, _lease)) if copy_paths => match files.clipboard_text() {
+                            Ok(text) => {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                "Copied both reference paths. Nothing sent.".into()
+                            }
+                            Err(why) => why,
+                        },
+                        Ok((files, _lease)) => {
+                            cx.open_with_system(&files.directory);
+                            "Opened the local depth reference folder.".into()
+                        }
+                        Err(why) => format!("Depth references not delivered. {why}"),
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn depth_card_matches(
         &self,
         root: &std::path::Path,
@@ -89,6 +142,8 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Div {
         let target = preview.target.clone();
+        let open = preview.clone();
+        let copy = preview.clone();
         div()
             .flex()
             .flex_col()
@@ -130,7 +185,7 @@ impl Studio {
                 preview.item_name, preview.target.role, preview.color_role, preview.color_name
             )))
             .child(small(
-                "Preparation text only. No map generated or imported.",
+                "Use both references for manual generation. No files are sent.",
             ))
             .child(
                 div()
@@ -151,6 +206,26 @@ impl Studio {
                     } else {
                         "No saved depth prompt"
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(button(
+                        "studio-open-depth-references",
+                        "Open reference folder",
+                        false,
+                        cx,
+                        move |s, cx| s.studio_depth_references(open.clone(), false, cx),
+                    ))
+                    .child(button(
+                        "studio-copy-depth-reference-paths",
+                        "Copy both reference paths",
+                        false,
+                        cx,
+                        move |s, cx| s.studio_depth_references(copy.clone(), true, cx),
+                    )),
             )
             .child(div().min_w_0().child(preview.text.clone()))
     }

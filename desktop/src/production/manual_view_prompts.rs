@@ -681,7 +681,7 @@ fn checked_attachment_folder(root: &Path, directory: &Path, create: bool) -> R<(
 
 /// Atomically expose the complete set, never replace an existing destination.
 #[cfg(target_os = "linux")]
-fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::OpenOptionsExt},
@@ -719,7 +719,7 @@ fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let a = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let b = std::ffi::CString::new(to.as_os_str().as_bytes())?;
@@ -730,7 +730,7 @@ fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
     // The Windows directory rename fails if the destination directory exists.
     fs::rename(from, to)
 }

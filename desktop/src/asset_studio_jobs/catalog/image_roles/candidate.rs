@@ -139,6 +139,7 @@ pub(super) struct AcceptedColor {
     pub context_sha256: String,
     pub name: String,
     pub path: PathBuf,
+    pub bytes: u64,
     pub width: u32,
     pub height: u32,
 }
@@ -301,6 +302,7 @@ impl Records {
             context_sha256: record.context_sha256.clone(),
             name: record.name.clone(),
             path: root.join(record.path(job)),
+            bytes: record.bytes,
             width: record.width,
             height: record.height,
         })
@@ -849,6 +851,44 @@ mod tests {
         assert!(depth_preview.text.contains("depth-style-example.png"));
         assert!(depth_request::prepare(rr, rp, &yes, front_depth.clone()).is_err());
         assert_eq!(fs::read(rr.join(INDEX)).unwrap(), saved_yes);
+        let data = tempfile::tempdir().unwrap();
+        let deliver = |draft: &Draft, shown: &depth_request::Preview| {
+            depth_request::reference_files_at(rr, rp, draft, shown, data.path())
+        };
+        let (pack, lease) = deliver(&yes, &depth_preview).unwrap();
+        drop(lease);
+        assert!(pack.directory.starts_with(data.path()));
+        assert_eq!(pack.color.file_name().unwrap(), "01-accepted-side.webp");
+        assert_eq!(fs::read(&pack.color).unwrap(), fs::read(&webp).unwrap());
+        assert_eq!(
+            pack.style.file_name().unwrap(),
+            "02-depth-style-example.png"
+        );
+        assert_eq!(
+            fs::read(&pack.style).unwrap(),
+            include_bytes!(
+                "../../../../../app/docs/skills/aetherflow-ai-depth-maps/references/depth-style-example.png"
+            )
+        );
+        assert_eq!(pack.directory.read_dir().unwrap().count(), 2);
+        let reopened = depth_request::prepare(rr, rp, &read(rr, rp), side_depth.clone()).unwrap();
+        assert_eq!(
+            deliver(&yes, &reopened).unwrap().0.directory,
+            pack.directory
+        );
+        let extra = pack.directory.join("notes.txt");
+        fs::write(&extra, b"keep these notes").unwrap();
+        assert!(deliver(&yes, &depth_preview).is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"keep these notes");
+        fs::remove_file(extra).unwrap();
+        fs::write(&pack.style, b"tampered").unwrap();
+        assert!(deliver(&yes, &depth_preview).is_err());
+        assert_eq!(fs::read(&pack.style).unwrap(), b"tampered");
+        assert_eq!(
+            pack.directory.parent().unwrap().read_dir().unwrap().count(),
+            1
+        );
+        assert_eq!(fs::read(rr.join(INDEX)).unwrap(), saved_yes);
         let p1 = "Describe one orthographic side depth map with neutral gradations.";
         let p2 = "Preserve the accepted side silhouette with a smooth depth ramp.";
         let unedited = serde_json::to_value(&yes).unwrap();
@@ -948,6 +988,15 @@ mod tests {
         assert!(depth_request::prepare(rr, rp, &yes, side_depth.clone()).is_err());
         let replacement = depth_request::prepare(rr, rp, &swap, side_depth.clone()).unwrap();
         assert_ne!(replacement, depth_preview);
+        assert!(deliver(&yes, &depth_preview).is_err());
+        assert!(deliver(&swap, &depth_preview).is_err());
+        let (replacement_pack, lease) = deliver(&swap, &replacement).unwrap();
+        drop(lease);
+        assert_ne!(replacement_pack.directory, pack.directory);
+        assert_eq!(
+            fs::read(&replacement_pack.color).unwrap(),
+            fs::read(&first).unwrap()
+        );
         assert!(replacement.text.contains(&old_key.sha256));
         assert!(replacement.saved_prompt.stale);
         assert!(replacement.saved_prompt.current.is_none());
@@ -962,6 +1011,7 @@ mod tests {
         assert!(opened_restore.text.contains(&old_key.sha256));
         let accepted_bytes = rr.join(records[0].path(&swap.id));
         fs::write(&accepted_bytes, b"wrong bytes").unwrap();
+        assert!(deliver(&swap, &replacement).is_err());
         let (_, state) = open(rr, rp, &swap, target.clone()).unwrap();
         assert!(state.accepted.is_none() && state.accepted_issue.is_some());
         assert!(open_drafts(root, pid).unwrap().contains(&sibling));

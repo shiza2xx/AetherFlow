@@ -1,4 +1,4 @@
-//! Read-only preparation context for one depth slot from its exact accepted color.
+//! Manual depth preparation and local reference delivery for an exact accepted color.
 use super::{candidate::AcceptedColor, request, *};
 
 const STYLE_REFERENCE: &str =
@@ -167,4 +167,171 @@ pub(crate) fn prompt_for_copy(
         return Err("Save the current depth prompt before copying it. Nothing copied.".into());
     }
     Ok(text.into())
+}
+
+pub(crate) struct ReferenceFiles {
+    pub directory: PathBuf,
+    pub color: PathBuf,
+    pub style: PathBuf,
+}
+
+impl ReferenceFiles {
+    pub(crate) fn clipboard_text(&self) -> R<String> {
+        let path = |p: &PathBuf| {
+            p.to_str()
+                .filter(|s| !s.chars().any(char::is_control))
+                .map(str::to_owned)
+                .ok_or("These paths cannot be copied as text. Open the reference folder instead.")
+        };
+        Ok(format!("{}\n{}", path(&self.color)?, path(&self.style)?))
+    }
+}
+
+pub(crate) fn reference_files(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+) -> R<(ReferenceFiles, fs::File)> {
+    let review = crate::workspace::default_root().ok_or("No local application data folder.")?;
+    let data = review.parent().ok_or("No local application data folder.")?;
+    reference_files_at(root, project, expected, shown, data)
+}
+
+pub(super) fn reference_files_at(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &Preview,
+    data: &Path,
+) -> R<(ReferenceFiles, fs::File)> {
+    let mut scope = request::lock_expected(root, project, expected)?;
+    let checked = render(root, project, scope.draft_mut(), shown.target.clone())?;
+    if &checked != shown {
+        return Err("The paired depth references changed. Reopen this request.".into());
+    }
+    let extension = checked
+        .color
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| matches!(*e, "png" | "jpg" | "webp"))
+        .ok_or("Unsupported accepted color file type.")?;
+    let view = checked
+        .color_role
+        .strip_prefix("image:")
+        .ok_or("Invalid color role.")?;
+    let color_name = format!("01-accepted-{view}.{extension}");
+    let style_name = "02-depth-style-example.png";
+    let key = format!("depth-{view}-{}", checked.saved_prompt.lineage_sha256);
+    let rel_color = checked
+        .color
+        .path
+        .strip_prefix(root)
+        .map_err(|_| "Invalid accepted color path.")?;
+    let io_err = |e| format!("Cannot prepare local depth references: {e}");
+
+    // Re-creatable delivery, intentionally separate from the project and its backup.
+    let data = projects::directory(data)?;
+    let cache = Path::new("asset-studio-depth-references");
+    let parent = data.join(cache);
+    if parent.starts_with(root) {
+        return Err("The delivery folder must be outside the project.".into());
+    }
+    if projects::checked(&data, cache)?.is_none() {
+        match fs::create_dir(&parent) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(io_err(e)),
+        }
+    }
+    if !projects::checked(&data, cache)?.is_some_and(|m| m.is_dir())
+        || projects::directory(&parent)? != parent
+    {
+        return Err("Unsafe local depth reference folder.".into());
+    }
+    let destination = cache.join(key);
+    let directory = data.join(&destination);
+    let verify = |relative: &Path| -> R<()> {
+        if !projects::checked(&data, relative)?.is_some_and(|m| m.is_dir())
+            || data.join(relative).read_dir().map_err(io_err)?.count() != 2
+        {
+            return Err("The reference folder changed; no files were replaced.".into());
+        }
+        for (name, size, hash) in [
+            (
+                color_name.as_str(),
+                checked.color.bytes,
+                checked.color.sha256.as_str(),
+            ),
+            (style_name, STYLE_PNG.len() as u64, STYLE_SHA256),
+        ] {
+            let file = projects::open_regular_member(&data, &relative.join(name))?;
+            if projects::stream(file, std::io::sink(), size)?.1 != hash {
+                return Err(
+                    "A local depth reference failed verification; no files were replaced.".into(),
+                );
+            }
+        }
+        Ok(())
+    };
+    let current = || -> R<()> {
+        check_project(root, project)?;
+        let book = Book::load(root)?;
+        if !book.drafts.contains(expected)
+            || render(root, project, expected, shown.target.clone())? != checked
+        {
+            return Err("The paired depth references changed. Reopen this request.".into());
+        }
+        Ok(())
+    };
+
+    if projects::checked(&data, &destination)?.is_none() {
+        let temp = tempfile::Builder::new()
+            .prefix(".preparing-depth-")
+            .tempdir_in(&parent)
+            .map_err(io_err)?;
+        let create = |name: &str| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(temp.path().join(name))
+                .map_err(io_err)
+        };
+        let mut color = create(&color_name)?;
+        let original = projects::open_regular_member(root, rel_color)?;
+        if projects::stream(original, &mut color, checked.color.bytes)?.1 != checked.color.sha256 {
+            return Err("The accepted color changed during reference copy.".into());
+        }
+        color.sync_all().map_err(io_err)?;
+        drop(color);
+        let mut style = create(style_name)?;
+        style
+            .write_all(STYLE_PNG)
+            .and_then(|_| style.sync_all())
+            .map_err(io_err)?;
+        drop(style);
+        verify(&cache.join(temp.path().file_name().ok_or("Invalid staging folder.")?))?;
+        projects::sync_dir(temp.path());
+        current()?;
+        if projects::directory(&parent)? != parent {
+            return Err("Unsafe local depth reference folder.".into());
+        }
+        match crate::production::publish_reference_folder(temp.path(), &directory) {
+            Ok(()) => projects::sync_dir(&parent),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => verify(&destination)?,
+            Err(e) => return Err(io_err(e)),
+        }
+    } else {
+        verify(&destination)?;
+        current()?;
+    }
+    Ok((
+        ReferenceFiles {
+            color: directory.join(color_name),
+            style: directory.join(style_name),
+            directory,
+        },
+        scope.into_lease(),
+    ))
 }

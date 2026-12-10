@@ -31,6 +31,10 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn into_lease(self) -> fs::File {
+        self._lease
+    }
+
     pub(super) fn draft_mut(&mut self) -> &mut Draft {
         &mut self.book.drafts[self.index]
     }
