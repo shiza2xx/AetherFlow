@@ -496,6 +496,13 @@ folders are left on disk. These are derived local copies; checked project
 backups preserve the source assets and decisions, not export folders or
 their local registry.
 
+Returning from **Settings** to **Assets** in the same project resumes the
+open Geometry job by its saved ID. The app reloads the job's saved stage,
+rechecks the latest registered photo export and rebuilds the module rows.
+It does not export again, open a folder, change the job, or reopen a model
+preview. An unfinished **New Job** form stays open; cancelling it returns
+to the previously selected Geometry job.
+
 **Verify a Geometry photo export over project MCP.** Call
 `asset_job_get(projectId, id)` for the Asset Studio draft. In Geometry,
 `workflow.photoExport` is either `null` (no readable registration) or a
@@ -536,6 +543,8 @@ submitted again as a new pending candidate; replacement of an accepted model
 requires its own decision. Old files and decisions remain in history.
 Neither action advances Geometry, modifies model bytes, or starts external
 processing. Other formats, shared returns, and later stages remain separate.
+A damaged pending GLB cannot be reviewed or backed up. There is no in-app
+repair action for that file yet.
 
 ## Native character production, stages 1–16
 

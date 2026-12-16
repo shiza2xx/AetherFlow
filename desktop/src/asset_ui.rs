@@ -37,7 +37,8 @@ impl Studio {
     }
 
     pub fn open_assets(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Assets {
+        let returning = self.page != Page::Assets;
+        if returning {
             self.asset_workflow_open = false;
             self.status = None;
         }
@@ -45,6 +46,9 @@ impl Studio {
         self.entry = None;
         if let Some(id) = self.assets.active.clone() {
             self.activate_asset(&id, cx);
+        }
+        if returning {
+            self.resume_studio_geometry(cx);
         }
         cx.notify();
     }

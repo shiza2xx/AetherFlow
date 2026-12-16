@@ -69,6 +69,16 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
+    fn geometry_resume_id(&self) -> Option<String> {
+        if !self.open || self.new_job.is_some() || self.picker.is_some() {
+            return None;
+        }
+        self.selected
+            .as_ref()
+            .filter(|draft| draft.stage == Stage::Geometry)
+            .map(|draft| draft.id.clone())
+    }
+
     pub(crate) fn leave_assets(&mut self) {
         self.crop_drag = None;
         self.image_readiness = None;
@@ -186,6 +196,14 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn resume_studio_geometry(&mut self, cx: &mut Context<Self>) {
+        // Navigation drops the verified rows. Select the same saved job again:
+        // its revision or stage may have changed while Geometry was hidden.
+        if let Some(id) = self.asset_studio_ui.geometry_resume_id() {
+            self.select_studio_draft(&id, cx);
+        }
     }
 
     fn select_studio_draft(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -673,6 +691,7 @@ impl Studio {
                             if s.studio_form_editable() {
                                 s.asset_studio_ui.new_job = None;
                                 s.asset_studio_ui.error = None;
+                                s.resume_studio_geometry(cx);
                                 cx.notify();
                             }
                         },
@@ -906,5 +925,48 @@ impl Studio {
                     .child(list)
                     .child(detail),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asset_studio_jobs::catalog::image_roles::{module_return, photo_export, readiness};
+
+    #[test]
+    fn geometry_resume_keeps_only_the_selected_job_and_respects_new_job_and_picker() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, _) = readiness::module_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        let mut ui = Ui {
+            open: true,
+            selected: Some(draft.clone()),
+            photo_export: Some(photo_export::export(root, pid, &draft).unwrap()),
+            module_rows: module_return::rows(root, pid, &draft).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(ui.module_rows.len(), 1);
+        ui.leave_assets();
+        assert!(ui.photo_export.is_none() && ui.module_rows.is_empty());
+        assert_eq!(ui.geometry_resume_id().as_ref(), Some(&draft.id));
+
+        ui.new_job = Some(NewJob {
+            name: "Unsaved draft".into(),
+            ..Default::default()
+        });
+        ui.leave_assets();
+        assert!(ui.geometry_resume_id().is_none());
+        assert_eq!(ui.new_job.take().unwrap().name, "Unsaved draft");
+        assert_eq!(ui.geometry_resume_id().as_ref(), Some(&draft.id));
+        ui.picker = Some(Arc::new(()));
+        assert!(ui.geometry_resume_id().is_none());
+        ui.picker = None;
+        ui.open = false;
+        assert!(ui.geometry_resume_id().is_none());
+        ui.open = true;
+        ui.selected.as_mut().unwrap().stage = Stage::Images;
+        assert!(ui.geometry_resume_id().is_none());
+        ui.selected = None;
+        assert!(ui.geometry_resume_id().is_none());
     }
 }
