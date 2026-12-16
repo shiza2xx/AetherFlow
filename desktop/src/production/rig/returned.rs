@@ -1,9 +1,101 @@
 //! FBX return bound to one exact local rig handoff. No external service calls.
 use super::*;
+use crate::production::groups::{CONTRACT as SURFACE_CONTRACT, HELPER as SURFACE_HELPER};
 
 const VERIFY_RETURN: &str = include_str!("../stage13_verify.py");
 const FBX_MAGIC: &[u8] = b"Kaydara FBX Binary  \x00\x1a\x00";
 const MAX_BONES: usize = 1024;
+
+fn stage_audit_scripts(work: &Path) -> R<()> {
+    // The independent verifier imports these exact bundled modules from its
+    // own scratch directory. It never needs a project or checkout Python path.
+    for (name, script) in [
+        ("stage13_verify.py", VERIFY_RETURN),
+        ("guided_surface_tools.py", SURFACE_HELPER),
+        ("group_contract.py", SURFACE_CONTRACT),
+        ("preservation_fingerprint.py", FINGERPRINT),
+    ] {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(work.join(name))
+            .map_err(err)?;
+        file.write_all(script.as_bytes()).map_err(err)?;
+    }
+    Ok(())
+}
+
+fn run_rig_audit(work: &Path) -> R<()> {
+    let args = [
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--threads",
+        "1",
+        "--python-exit-code",
+        "2",
+        "--python",
+        "stage13_verify.py",
+        "--",
+        "rig-audit-request.json",
+    ]
+    .map(std::ffi::OsStr::new);
+    run_blender(work, &args, "rig-audit.log", Duration::from_secs(300))
+}
+
+#[cfg(test)]
+mod audit_bundle_tests {
+    use super::*;
+
+    #[test]
+    fn returned_rig_audit_stages_only_exact_bundled_scripts() {
+        let scratch = tempfile::tempdir().unwrap();
+        let work = scratch.path();
+        stage_audit_scripts(work).unwrap();
+        // Never reuse an unexpected preexisting module in the worker folder.
+        assert!(stage_audit_scripts(work).is_err());
+        assert_eq!(fs::read_dir(work).unwrap().count(), 4);
+        for (name, expected) in [
+            ("stage13_verify.py", VERIFY_RETURN),
+            ("guided_surface_tools.py", SURFACE_HELPER),
+            ("group_contract.py", SURFACE_CONTRACT),
+            ("preservation_fingerprint.py", FINGERPRINT),
+        ] {
+            assert_eq!(fs::read(work.join(name)).unwrap(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local Blender 5.3 CLI"]
+    fn returned_rig_audit_cli_imports_bundle_and_refuses_changed_input() {
+        let scratch = tempfile::tempdir().unwrap();
+        let work = scratch.path().canonicalize().unwrap();
+        blender_version(&work).unwrap();
+        stage_audit_scripts(&work).unwrap();
+        let raw = work.join("returned.fbx");
+        let baseline = work.join("baseline.blend");
+        let restored = work.join("restored.blend");
+        let preview = work.join("preview.glb");
+        let report = work.join("rig-audit.json");
+        for path in [&raw, &baseline, &restored] {
+            fs::write(path, b"deliberate changed audit input").unwrap();
+        }
+        write_json(
+            &work.join("rig-audit-request.json"),
+            &json!({"return":raw,"baseline":baseline,"restored":restored,
+                "report":report,"preview":preview,
+                "hashes":{"return":"0".repeat(64),"baseline":"0".repeat(64),"restored":"0".repeat(64)}
+            }),
+        )
+        .unwrap();
+        assert!(run_rig_audit(&work).is_err());
+        assert_eq!(
+            json_read(&report, 4096).unwrap(),
+            json!({"error":"Rig audit received a changed input."})
+        );
+        assert!(!preview.exists());
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -705,7 +797,7 @@ impl Route {
         Self::copy_checked_member(dir, &saved.model, create(&restored)?, "Restored rig BLEND")?;
         drop(preflight);
         blender_version(&work)?;
-        fs::write(work.join("stage13_verify.py"), VERIFY_RETURN).map_err(err)?;
+        stage_audit_scripts(&work)?;
         let preview_path = outputs.join("restored-preview.glb");
         let hashes = json!({"return":input.sha256,"baseline":source.baseline.sha256,"restored":saved.model.sha256});
         let audit_path = work.join("rig-audit.json");
@@ -715,21 +807,7 @@ impl Route {
             "restored":restored,"report":audit_path,"preview":preview_path,"hashes":hashes,"triangles":source.triangles,
             "rigCoreHash":swap["rigCoreBeforeHash"],"restoredSurfaceHashes":swap["restoredSurfaceHashes"],"alignment":swap["globalAlignment"]}),
         )?;
-        let args = [
-            "--background",
-            "--factory-startup",
-            "--disable-autoexec",
-            "--threads",
-            "1",
-            "--python-exit-code",
-            "2",
-            "--python",
-            "stage13_verify.py",
-            "--",
-            "rig-audit-request.json",
-        ]
-        .map(std::ffi::OsStr::new);
-        let status = run_blender(&work, &args, "rig-audit.log", Duration::from_secs(300));
+        let status = run_rig_audit(&work);
         let audit = match json_read(&audit_path, 2 * 1024 * 1024) {
             Ok(p) => p,
             Err(e) => {

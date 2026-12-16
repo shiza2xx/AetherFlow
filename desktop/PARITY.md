@@ -779,11 +779,20 @@ a package. On the same offline Blender 5.3.1 fixture, Stage 13 restored
 materials and saved the BLEND and mapping receipt from revision 67 at
 revision 68. The origin revision remains unchanged and must precede the
 stored revision; tampered input or proof is rejected. Restoration alone
-creates no audited candidate or approval. The aggregate test now reaches
-the separate Blender audit, which exits before verification with
-`ModuleNotFoundError: No module named 'guided_surface_tools'`. Stage 13
-approval and later stages were not reached in this run. No real Tripo
-submission, rig return from the provider, or Windows run was exercised.
+creates no audited candidate or approval. The separate Stage 13 Blender
+audit now runs with the verifier and its three bundled Python modules in
+its own temporary directory, with the existing checks unchanged. The
+offline fixture passed the audit on Blender 5.3.1: it saved the audit
+receipt and rest-pose GLB at revision 69 (four triangles, three bones,
+twelve weighted vertices). Linux headless GPUI confirmed that approval
+remains manual and requires opening the preview first; it did not approve
+the rig. Separately, the original synthetic 16-step native test passed
+on Blender 5.3.1 Stable. It explicitly approved the audited return,
+repaired Base Color and Normal maps, capped only over-limit weight rows,
+refused a tampered final candidate, exported byte-identical GLB and BLEND,
+and checked backup restore and earlier-stage reopening. This is offline
+fixture evidence, not a Windows, Unity import, live Tripo, user-asset or
+animation deformation test.
 
 Step 13 accepts a binary FBX-only return,
 requires a real single-armature skin with normalized weights, and restores

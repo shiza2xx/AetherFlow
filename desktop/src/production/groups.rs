@@ -22,10 +22,10 @@ pub(crate) use texture_return::{
 pub(super) const MAX_REPORT: u64 = 128 * 1024 * 1024;
 const MAX_COMPONENTS: usize = 8192;
 const MAX_RUNS: usize = 8;
-const HELPER: &str = include_str!(
+pub(super) const HELPER: &str = include_str!(
     "../../../app/docs/skills/aetherflow-character-pipeline/scripts/guided_surface_tools.py"
 );
-const CONTRACT: &str = include_str!(
+pub(super) const CONTRACT: &str = include_str!(
     "../../../app/docs/skills/aetherflow-character-pipeline/scripts/group_contract.py"
 );
 
