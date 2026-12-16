@@ -271,6 +271,14 @@ pub struct Report {
 }
 
 impl Report {
+    /// Search display text only. The caller supplies a trimmed, lowercased
+    /// query so the filter can reuse it for every stored report.
+    pub(crate) fn matches_query(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.name.to_lowercase().contains(query)
+            || self.summary.to_lowercase().contains(query)
+    }
+
     fn artifacts(&self) -> Vec<Artifact> {
         self.evidence
             .iter()
@@ -1885,6 +1893,21 @@ pub fn preview(root: &Path, before: Option<Media>, after: Option<Media>) -> Resu
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn unity_report_search_matches_only_name_and_summary() {
+        let mut report = manual_report("Orbit Camera".into());
+        report.summary = "Ёлка рядом с Überraschung.".into();
+        report.unity_project_path = Some(std::env::temp_dir().join("hidden-path"));
+        report.checks.push("hidden-check".into());
+        assert!(report.matches_query(""));
+        assert!(report.matches_query("orbit camera"));
+        assert!(report.matches_query("ёлка"));
+        assert!(report.matches_query("überraschung"));
+        assert!(!report.matches_query("orbit camera ёлка"));
+        assert!(!report.matches_query("hidden-path"));
+        assert!(!report.matches_query("hidden-check"));
+    }
 
     fn fixture() -> TempDir {
         let d = tempfile::tempdir().unwrap();

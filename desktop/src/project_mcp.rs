@@ -857,7 +857,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "unity_report_list",
-            "Read native Unity verification reports saved in this project.",
+            "Read native Unity verification reports saved in this project. Search report names and summaries without regard to case, then apply offset and limit.",
             true,
             list(),
         ),
@@ -1662,20 +1662,14 @@ impl Scope {
             "unity_report_list" => {
                 let (q, o, l) = page(args)?;
                 let book = crate::unity_report::Book::open(&self.root)?;
-                let reports = book.reports.iter().map(as_json).collect::<R<Vec<_>>>()?;
-                return Ok(json!(
-                    reports
-                        .into_iter()
-                        .filter(|r| r["name"]
-                            .as_str()
-                            .or_else(|| r["title"].as_str())
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&q))
+                return as_json(
+                    book.reports
+                        .iter()
+                        .filter(|r| r.matches_query(&q))
                         .skip(o)
                         .take(l)
-                        .collect::<Vec<_>>()
-                ));
+                        .collect::<Vec<_>>(),
+                );
             }
             _ => {}
         }

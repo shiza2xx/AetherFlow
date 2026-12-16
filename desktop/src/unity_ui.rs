@@ -769,12 +769,7 @@ impl Studio {
             .book
             .reports
             .iter()
-            .filter(|r| {
-                r.archived == ui.archived
-                    && (query.is_empty()
-                        || r.name.to_lowercase().contains(&query)
-                        || r.summary.to_lowercase().contains(&query))
-            })
+            .filter(|r| r.archived == ui.archived && r.matches_query(&query))
             .collect::<Vec<_>>();
         if filtered.is_empty() {
             content=content.child(panel().p_4().gap_1()

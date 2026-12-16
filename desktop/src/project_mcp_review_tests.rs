@@ -460,6 +460,164 @@ fn scoped_plan_milestone_progress_over_stdio_rejects_other_scopes_and_mixed_patc
     assert_eq!(hashes(&other.root), other_files);
 }
 
+#[test]
+fn scoped_unity_report_search_over_stdio_filters_summary_before_pagination() {
+    use crate::unity_report::{self as u, Category, DraftRequest, Edit, Publish, Role};
+    let home = tempfile::tempdir().unwrap();
+    let lib = projects::Library::at(home.path().join("scope"));
+    let a = lib.create("Unity Search").unwrap();
+    let b = lib.create("Other Unity Project").unwrap();
+    let a = Scope {
+        root: a.root,
+        id: a.info.id,
+    };
+    let b = Scope {
+        root: b.root,
+        id: b.info.id,
+    };
+
+    // Store real PNG evidence in this disposable project, with separate search
+    // canaries for the path, filename, reported checks and a missing reason.
+    let folder = a.root.join("pathonly-wooden-tower");
+    fs::create_dir(&folder).unwrap();
+    let evidence = a.root.join("filenameonly-amber-shot.png");
+    image::RgbaImage::from_pixel(32, 24, image::Rgba([80, 90, 110, 255]))
+        .save(&evidence)
+        .unwrap();
+    let recorded = u::publish(
+        &a.root,
+        Publish {
+            name: "Camera Capture".into(),
+            summary: "Стабильная ЁЛКА в архивной сцене.".into(),
+            unity_project_path: folder,
+            project_id: Some(a.id.clone()),
+            category: Category::General,
+            checks: vec!["checkonly-verification".into()],
+            task_ids: vec![],
+            evidence: BTreeMap::from([(Role::Before, evidence)]),
+            missing_evidence: BTreeMap::from([
+                (Role::After, "missingonly-render".into()),
+                (Role::Gif, "No GIF for this fixture.".into()),
+            ]),
+            video_views: None,
+            idempotency_key: "search-recorded-report".into(),
+        },
+        &[],
+    )
+    .unwrap()
+    .report;
+    let archived = u::edit(
+        &a.root,
+        &recorded.id,
+        recorded.revision,
+        Edit::Archive(true),
+    )
+    .unwrap();
+    let draft = |s: &Scope, name: &str, summary: &str, key: &str| {
+        u::create_mcp_draft(
+            &s.root,
+            DraftRequest {
+                name: name.into(),
+                summary: summary.into(),
+                project_id: Some(s.id.clone()),
+                checks: vec![],
+                task_ids: vec![],
+                category: Category::General,
+                idempotency_key: Some(key.into()),
+            },
+            &[],
+        )
+        .unwrap()
+        .report
+    };
+    let unrelated = draft(
+        &a,
+        "Camera Capture",
+        "An unrelated material test.",
+        "search-unrelated",
+    );
+    let fresh = draft(
+        &a,
+        "Camera Capture",
+        "Новая ёлка на переднем плане.",
+        "search-live-draft",
+    );
+    let lead = draft(
+        &a,
+        "Animation",
+        "A separate motion check.",
+        "search-most-recent",
+    );
+    let foreign = draft(
+        &b,
+        "Camera Capture",
+        "Ёлка и УНИКАЛЬНАЯ ЗАРЯ.",
+        "search-foreign-report",
+    );
+
+    let before = hashes(&a.root);
+    let outside = hashes(&b.root);
+    let index = a.root.join(u::INDEX);
+    let stamp = fs::metadata(&index).unwrap();
+    let search = |s: &Scope, args: J, why| {
+        let out = call(s, "unity_report_list", args, why);
+        assert_eq!(hashes(&a.root), before);
+        assert_eq!(hashes(&b.root), outside);
+        out
+    };
+    let all = search(&a, json!({}), None);
+    assert_eq!(all, json!([lead, fresh, unrelated, archived]));
+    assert_eq!(all[1]["draft"], true);
+    assert_eq!(all[3]["archived"], true);
+    assert_eq!(all[3]["draft"], false);
+    assert_eq!(
+        all[3]["evidence"]["before"]["name"],
+        "filenameonly-amber-shot.png"
+    );
+    assert_eq!(
+        search(&a, json!({"query":" cAmErA caPTUre "}), None),
+        json!([fresh, unrelated, archived])
+    );
+    let query = "  ЁлКа  ";
+    assert_eq!(
+        search(&a, json!({"query":query}), None),
+        json!([fresh, archived])
+    );
+    for (offset, row) in [(0, json!([fresh])), (1, json!([archived])), (2, json!([]))] {
+        assert_eq!(
+            search(&a, json!({"query":query,"offset":offset,"limit":1}), None),
+            row
+        );
+    }
+    assert_eq!(
+        search(&a, json!({"query":"\t\n","limit":2,"offset":1}), None),
+        json!([fresh, unrelated])
+    );
+    for term in [
+        "pathonly-wooden-tower",
+        "filenameonly-amber-shot",
+        "checkonly-verification",
+        "missingonly-render",
+        "УНИКАЛЬНАЯ ЗАРЯ",
+    ] {
+        assert_eq!(search(&a, json!({"query":term}), None), json!([]));
+    }
+    assert_eq!(search(&b, json!({"query":query}), None), json!([foreign]));
+    for (args, why) in [
+        (json!({"query":"ё".repeat(501)}), "query is too long"),
+        (json!({"limit":0}), "limit must be"),
+        (json!({"limit":501}), "limit must be"),
+        (json!({"offset":-1}), "nonnegative integer"),
+        (json!({"projectId":b.id}), "Unknown argument"),
+    ] {
+        search(&a, args, Some(why));
+    }
+    assert!(crate::viewer_inspect::same_object(
+        &stamp,
+        &fs::metadata(&index).unwrap()
+    ));
+}
+
 const HANDOFF_PREPARE: &str = "guided_handoff_prepare";
 const HANDOFF_INSPECT: &str = "guided_handoff_inspect";
 

@@ -27,6 +27,10 @@ which stays usable until its replacement has passed the acceptance scenarios.
   before/after evidence, image/video checks, evidence revision history,
   native previews and portable HTML. Test against local fixtures; this does
   not connect to a running Unity editor or confirm game changes.
+  `unity_report_list` matches the report title or summary, as in Unity
+  Activity, before applying `offset` and `limit`. This is a read of the saved
+  project index, not a search of paths, media, or all legacy serialized
+  record fields. It does not open Unity or write files.
 - **Notebook and Gallery:** project-local notes/editor and concept images;
   compare private notes, direct Gallery-to-production paths and media
   limits against Electron separately. Project backups include Notebook notes;
@@ -1337,7 +1341,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_attach` | Native revision-guarded draft slots; staged PNG/MP4 basenames only |
 | `unity_report_publish` | Native endpoint (see scope below) |
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
-| `unity_report_list` | Native endpoint (see scope below) |
+| `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment for native Geometry. Writes Pending only; no approval or stage change. |
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
