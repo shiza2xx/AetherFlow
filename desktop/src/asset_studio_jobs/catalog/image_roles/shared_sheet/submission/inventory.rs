@@ -5,6 +5,10 @@ use crate::production::{
     Inventory, MAX_INVENTORY_BYTES, MAX_SHARED_COMPONENTS, MAX_SHARED_INVENTORY_FACES,
     component_id_valid, inventory_shared_model,
 };
+mod inspection;
+pub(crate) use inspection::{
+    INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
+};
 
 pub(crate) const STORE: &str = "asset-studio-shared-inventories";
 const MAX_OPERATIONS: usize = 1000;

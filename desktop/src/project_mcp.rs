@@ -400,13 +400,16 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_surface_run",
-            "Inventory connected components of one exact current human-accepted whole-sheet GLB in local Blender. Use the sharedSources submission ID, not the registered artifact ID. Only inventory is available: no assignments, separation, exported geometry or workflow edits.",
+            "Inventory connected components of one exact current human-accepted whole-sheet GLB in local Blender. For inspect, supply the exact inventoryOperationId and 1–8 distinct componentIds from it; returns checked orthographic PNGs at managed project-relative paths. Use the sharedSources submission ID, not the registered artifact ID. No assignment, separation, geometry export, review or stage change.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "mode":{"type":"string","enum":["inventory"]},
-                    "sharedSourceId":{"type":"string","format":"uuid"}}),
+                    "mode":{"type":"string","enum":["inventory","inspect"]},
+                    "sharedSourceId":{"type":"string","format":"uuid"},
+                    "inventoryOperationId":{"type":"string","format":"uuid"},
+                    "componentIds":{"type":"array","items":{"type":"string","pattern":"^[a-f0-9]{24}$"},
+                        "minItems":1,"maxItems":8,"uniqueItems":true}}),
                 &[
                     "projectId",
                     "id",
@@ -1212,8 +1215,13 @@ impl Scope {
         }
         if name == "asset_job_surface_run" {
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
-                InventoryRequest, run_inventory,
+                InspectRequest, InventoryRequest, run_inspection, run_inventory,
             };
+            if args.get("mode").and_then(J::as_str) == Some("inspect") {
+                let request: InspectRequest = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply exact job scope, shared source, inventory operation and component IDs for inspect.")?;
+                return run_inspection(&self.root, &self.id, request);
+            }
             let request: InventoryRequest = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply exact job scope and reviewed shared source for inventory mode only.")?;
             return run_inventory(&self.root, &self.id, request);

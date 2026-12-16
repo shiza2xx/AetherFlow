@@ -659,6 +659,52 @@ controls stayed unchanged. An existing receipt from before the backup
 allowlist fix restored byte-for-byte; the same page read with Blender
 absent did not touch project files. Windows and live Tripo were not tested.
 
+**Inspect exact components over project MCP.** In Geometry, use
+`asset_job_surface_run` with `mode: "inspect"`, `projectId`, job `id`,
+current `expectedRevision` from `workflow.revision`, the accepted
+`sharedSourceId`, the exact saved `inventoryOperationId`, and 1–8
+distinct `componentIds` from that inventory. The app rechecks the
+human-accepted source, GLB SHA-256, current sheet and map, and the
+inventory receipt. Local Blender 5.3 must reproduce the same component
+evidence; it renders each requested component from the fixed legacy
+orthographic view using Workbench. These are geometry views, not
+textured or PBR verification.
+
+Each PNG must decode to 512×512 RGBA8 and be no larger than 2 MiB. It must have
+at least 32 visible pixels (alpha ≥32), at least one pixel with alpha
+≥224, and four transparent corners. A blank, missing, extra or
+unverified image rejects the entire batch. There is no guessed fallback
+angle. The bounded worker permits a 16 MiB Blender report; the native
+inspection receipt is limited to 128 KiB.
+
+A successful call records a new `operationId` and returns the unchanged
+`workflowRevision`, `sharedSourceId`, `inventoryOperationId`,
+`inventoryReceiptSha256`, Blender `reportSha256` and native
+`receiptSha256`. The ordered `outputs` contain only each
+`componentId`, `format: "png"`, project-relative `path`, `sha256`,
+`bytes`, `width`, `height` and `foregroundPixels`. PNG hashes identify
+the files for this run, not a guaranteed byte-identical rerender.
+
+The project index links one complete managed batch outside the draft:
+`asset-studio-shared-inspections/<job>/<operation>/receipt.json` plus
+the verified `inspect-<componentId>.png` files. A failed run never
+registers a partial batch. Backup and restore allow only the canonical
+job/operation path and those exact filenames; the indexed receipt and
+all PNGs are rechecked. The operation does not assign faces, split or
+export any model, edit a review, advance Geometry or add a GUI control.
+
+In the scoped Linux Blender 5.3.1 test, three geometry views matched
+independently rendered Electron reference images pixel for pixel after
+decoding. The two-component control showed 137,639 and 62,490 foreground
+pixels; the other source's valid view showed 91,590. A repeat got a new
+operation ID. A real mixed batch with a fully transparent second view
+was refused even though Blender exited successfully, and no partial
+state was published. Unsafe storage was refused without revealing an
+absolute path or changing the source or outside target. Backup and restore
+preserved the exact checked PNGs and receipt. Geometry, workflow revision
+and existing Motion behavior stayed unchanged. No Windows or live provider
+was exercised.
+
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
 exact pairing. A current pending role blocks the transition even if the
@@ -1550,7 +1596,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: only `mode: "inventory"` of an exact human-accepted whole-sheet GLB. Writes a scoped inventory receipt, no assignment, rendering, partition or stage edit. |
+| `asset_job_surface_run` | Partial: `inventory` of an exact human-accepted whole-sheet GLB, or `inspect` of named components in its verified inventory. Stores checked inventory or orthographic PNG evidence. No assignment, partition, model export or stage edit. |
 | `asset_job_handoff_prepare` | Not yet |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |

@@ -1,5 +1,5 @@
-//! Private Blender runner for the two audited, non-exporting shared GLB modes.
-//! Rust supplies all flags, isolated inputs and report limits.
+//! Private Blender runner for audited shared GLB operations. Rust supplies
+//! every flag, isolated input and report limit; only inspect writes PNGs.
 use super::{asset_shared_worker as worker, groups::ok_version, *};
 use serde_json::{Value, json};
 use std::{
@@ -107,6 +107,11 @@ pub(super) enum SurfaceMode {
     Inventory,
 }
 
+enum WorkerMode<'a> {
+    Audit(SurfaceMode),
+    Inspect(&'a [String]),
+}
+
 pub(super) struct WorkerReport {
     pub(super) bytes: Vec<u8>,
     pub(super) sha256: String,
@@ -118,13 +123,43 @@ pub(super) fn run_checked_source(
     sha: &str,
     mode: SurfaceMode,
 ) -> R<WorkerReport> {
-    let (mode_name, scratch_prefix, report_limit) = match mode {
-        SurfaceMode::Verify => ("verify", "aetherflow-shared-verify-", MAX_REPORT),
-        SurfaceMode::Inventory => (
+    run_worker(input, size, sha, WorkerMode::Audit(mode), |report, _| {
+        Ok(report)
+    })
+}
+
+pub(super) fn render_checked_source<T>(
+    input: File,
+    size: u64,
+    sha: &str,
+    ids: &[String],
+    read: impl FnOnce(WorkerReport, &Path) -> R<T>,
+) -> R<T> {
+    run_worker(input, size, sha, WorkerMode::Inspect(ids), read)
+}
+
+fn run_worker<T>(
+    input: File,
+    size: u64,
+    sha: &str,
+    mode: WorkerMode<'_>,
+    read: impl FnOnce(WorkerReport, &Path) -> R<T>,
+) -> R<T> {
+    let (mode_name, scratch_prefix, report_limit) = match &mode {
+        WorkerMode::Audit(SurfaceMode::Verify) => {
+            ("verify", "aetherflow-shared-verify-", MAX_REPORT)
+        }
+        WorkerMode::Audit(SurfaceMode::Inventory) => (
             "inventory",
             "aetherflow-shared-inventory-",
             MAX_INVENTORY_BYTES,
         ),
+        WorkerMode::Inspect(ids) if super::asset_shared_inspection::inspection_ids_valid(ids) => {
+            ("inspect", "aetherflow-shared-inspect-", MAX_INVENTORY_BYTES)
+        }
+        WorkerMode::Inspect(_) => {
+            return Err("Choose one to eight exact inventory components.".into());
+        }
     };
     if !(1..=glb::MAX_FILE).contains(&size) || !valid_digest(sha) {
         return Err("Invalid registered shared GLB size or digest.".into());
@@ -167,11 +202,14 @@ pub(super) fn run_checked_source(
             .write_all(script.as_bytes())
             .map_err(|_| "Cannot stage the trusted shared model verifier.")?;
     }
-    let config = json!({
+    let mut config = json!({
         "mode":mode_name,"source":source,"sourceHash":sha,"report":report_path,
         "sourceManifest":{"inputRoot":input_root,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
         "outputDirectory":outputs,
     });
+    if let WorkerMode::Inspect(ids) = &mode {
+        config["componentIds"] = json!(ids);
+    }
     serde_json::to_writer(create(&work.join("request.json"))?, &config)
         .map_err(|_| "Cannot stage the shared model verification request.")?;
 
@@ -212,10 +250,11 @@ pub(super) fn run_checked_source(
             ..LIMITS
         },
     )?;
-    if fs::read_dir(&outputs)
-        .map_err(|_| "Cannot inspect Blender verification outputs.")?
-        .next()
-        .is_some()
+    if matches!(mode, WorkerMode::Audit(_))
+        && fs::read_dir(&outputs)
+            .map_err(|_| "Cannot inspect Blender verification outputs.")?
+            .next()
+            .is_some()
     {
         return Err("Shared model verification unexpectedly produced a file.".into());
     }
@@ -237,10 +276,13 @@ pub(super) fn run_checked_source(
     let mut bytes = Vec::with_capacity(len as usize);
     let (_, report_sha) = crate::projects::stream(report, &mut bytes, len)
         .map_err(|_| "The shared verification report changed while reading.")?;
-    Ok(WorkerReport {
-        bytes,
-        sha256: report_sha,
-    })
+    read(
+        WorkerReport {
+            bytes,
+            sha256: report_sha,
+        },
+        &outputs,
+    )
 }
 
 #[cfg(test)]

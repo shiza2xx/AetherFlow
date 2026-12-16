@@ -727,6 +727,21 @@ fn allowed_payload(path: &Path) -> bool {
                 })
         }
         [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::INSPECTION_STORE,
+            id,
+            operation,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(operation)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+                && (*file == "receipt.json"
+                    || file
+                        .strip_prefix("inspect-")
+                        .and_then(|name| name.strip_suffix(".png"))
+                        .is_some_and(crate::production::component_id_valid))
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
             id,
             item,
@@ -1206,6 +1221,29 @@ mod tests {
     use super::*;
     use assets_catalog::Kind;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn shared_inspection_backup_only_allows_exact_scoped_receipt_and_png_names() {
+        let store = crate::asset_studio_jobs::catalog::image_roles::shared_sheet::INSPECTION_STORE;
+        let job = "asset-studio-job-AABBCCDDEEFF";
+        let op = "bff97d78-c7bc-4cde-ad71-e312a206c8ca";
+        let png = "inspect-4879abe68f418ec5d4882cbb.png";
+        let folder = Path::new(store).join(job).join(op);
+        assert!(allowed_payload(&folder.join("receipt.json")));
+        assert!(allowed_payload(&folder.join(png)));
+        for bad in [
+            format!("{store}/unrelated/{op}/{png}"),
+            format!("{store}/{job}/{}/{png}", uuid::Uuid::nil()),
+            format!("{store}/{job}/{}/{png}", op.to_ascii_uppercase()),
+            format!("{store}/{job}/{op}/arbitrary.png"),
+            format!("{store}/{job}/{op}/inspect-{}.png", "A".repeat(24)),
+            format!("{store}/{job}/{op}/inspect-{}.glb", "a".repeat(24)),
+            format!("{store}/{job}/{op}/nested/{png}"),
+            format!("{store}/{job}/{op}/../{png}"),
+        ] {
+            assert!(!allowed_payload(Path::new(&bad)), "{bad}");
+        }
+    }
 
     #[test]
     fn shared_inventory_backup_only_allows_exact_native_job_and_operation_payload() {

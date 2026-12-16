@@ -71,7 +71,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert_eq!(tool(RUN)["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         tool(RUN)["inputSchema"]["properties"]["mode"]["enum"],
-        json!(["inventory"])
+        json!(["inventory", "inspect"])
     );
     assert_eq!(tool(RUN)["annotations"]["readOnlyHint"], false);
     assert_eq!(tool(LIST)["inputSchema"]["additionalProperties"], false);
@@ -127,7 +127,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert!(!scope.root.join(shared_sheet::INVENTORY_STORE).exists());
 }
 
-fn textured_two_objects() -> Vec<u8> {
+pub(super) fn textured_two_objects() -> Vec<u8> {
     let raw = readiness::textured_fixture(false);
     let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
     let mut doc: J = serde_json::from_slice(&glb.json).unwrap();

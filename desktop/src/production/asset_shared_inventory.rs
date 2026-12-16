@@ -25,9 +25,9 @@ struct Object {
     face_count: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Component {
+pub(super) struct Component {
     component_id: String,
     object: String,
     face_indices: Vec<u32>,
@@ -36,7 +36,7 @@ struct Component {
     materials: Vec<Option<String>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bounds {
     min: [f64; 3],
@@ -98,6 +98,15 @@ fn component_id(sha256: &str, object: &str, faces: &[u32]) -> String {
 impl Inventory {
     pub(crate) fn count(&self) -> usize {
         self.components.len()
+    }
+
+    pub(crate) fn contains_components(&self, ids: &[String]) -> bool {
+        ids.iter()
+            .all(|id| self.components.iter().any(|row| row.component_id == *id))
+    }
+
+    pub(super) fn same_components(&self, candidate: &[Component]) -> bool {
+        self.components == candidate
     }
 
     pub(crate) fn dimensions(&self) -> (u64, u64) {

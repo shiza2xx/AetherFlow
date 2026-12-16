@@ -1,0 +1,419 @@
+use super::{
+    shared_inventory_tests::textured_two_objects,
+    shared_submit_tests::{index, input as submit_args, managed_source, put_model},
+    *,
+};
+use crate::asset_studio_jobs::{
+    self as jobs, Stage,
+    catalog::{
+        Decision,
+        image_roles::{module_return, photo_export, readiness, shared_sheet},
+    },
+};
+
+const RUN: &str = "asset_job_surface_run";
+
+fn declines(scope: &Scope, request: J, reason: &str) {
+    let before = hashes(&scope.root);
+    call(scope, RUN, request, Some(reason));
+    assert_eq!(hashes(&scope.root), before);
+}
+
+fn inspect_args(scope: &Scope, draft: &jobs::Draft, source: &J, op: &J, ids: &[J]) -> J {
+    let mut req = sheet_args(scope, &draft.id);
+    req["mode"] = json!("inspect");
+    req["sharedSourceId"] = source["id"].clone();
+    req["inventoryOperationId"] = op["operationId"].clone();
+    req["componentIds"] = json!(ids);
+    req
+}
+
+#[test]
+fn scoped_shared_inspect_disallows_unbounded_components_arbitrary_paths_and_inventory_args() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scope, _, draft, _, _) = shared_model_fixture(tmp.path());
+    let src = json!({"id":uuid::Uuid::new_v4()});
+    let operation = json!({"operationId":uuid::Uuid::new_v4()});
+    let id = json!("a".repeat(24));
+    let req = inspect_args(&scope, &draft, &src, &operation, &[id.clone()]);
+    declines(
+        &scope,
+        req.clone(),
+        "does not belong to this exact shared source",
+    );
+    for (key, value, why) in [
+        ("projectId", json!("foreign"), "does not match this session"),
+        ("componentIds", json!([]), "one to eight distinct"),
+        ("componentIds", json!([id, id]), "one to eight distinct"),
+        (
+            "componentIds",
+            json!(vec![id.clone(); 9]),
+            "one to eight distinct",
+        ),
+        (
+            "componentIds",
+            json!(["Z".repeat(24)]),
+            "one to eight distinct",
+        ),
+        (
+            "sharedSourceId",
+            json!(uuid::Uuid::nil()),
+            "canonical UUIDs",
+        ),
+        (
+            "inventoryOperationId",
+            json!(uuid::Uuid::nil()),
+            "canonical UUIDs",
+        ),
+        ("path", json!("../raw.glb"), "Unknown argument"),
+        (
+            "destination",
+            json!("/never/expose/inspection-output"),
+            "Unknown argument",
+        ),
+        ("mode", json!("inventory"), "inventory mode only"),
+    ] {
+        let mut invalid = req.clone();
+        invalid[key] = value;
+        declines(&scope, invalid, why);
+    }
+    assert!(index(&scope).get("sharedInspections").is_none());
+}
+
+// Two packed triangles from the same small native GLB, one in glTF XY
+// (visible in Blender's legacy -Y orthographic view), one in glTF XZ
+// (exactly edge-on after glTF -> Blender axis conversion). No mock renderer.
+fn visible_and_edge_on() -> Vec<u8> {
+    let raw = readiness::textured_fixture(false);
+    let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
+    let mut doc: J = serde_json::from_slice(&glb.json).unwrap();
+    let mut bin = glb.bin.take().unwrap().into_owned();
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let points = bin.len();
+    for f in [0_f32, 0., 0., 1., 0., 0., 0., 0., 1.] {
+        bin.extend_from_slice(&f.to_le_bytes());
+    }
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    doc["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"buffer":0,"byteOffset":points,"byteLength":36,"target":34962}));
+    doc["accessors"].as_array_mut().unwrap().push(
+        json!({"bufferView":3,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,0,1]})
+    );
+    let mut edge = doc["meshes"][0].clone();
+    edge["name"] = json!("Edge Cut");
+    edge["primitives"][0]["attributes"]["POSITION"] = json!(2);
+    doc["meshes"][0]["name"] = json!("Visible Face");
+    doc["meshes"].as_array_mut().unwrap().push(edge);
+    doc["nodes"] = json!([{"name":"Visible Face","mesh":0},
+        {"name":"Edge Cut","mesh":1,"translation":[3,0,0]}]);
+    doc["scenes"] = json!([{"nodes":[0,1]}]);
+    glb.json = serde_json::to_vec(&doc).unwrap().into();
+    glb.bin = Some(bin.into());
+    glb.to_vec().unwrap()
+}
+
+#[test]
+#[ignore = "requires the local Blender 5.3 CLI with headless Workbench rendering"]
+fn scoped_shared_inspect_real_blender_checked_output_and_blank_batch_is_atomic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scope, project, geometry, sheet, mut import) = shared_model_fixture(tmp.path());
+    let export = photo_export::export(&scope.root, &scope.id, &geometry).unwrap();
+    let ordinary = module_return::rows(&scope.root, &scope.id, &geometry).unwrap();
+    let wall = ordinary
+        .iter()
+        .find_map(|row| row.binding.as_ref())
+        .unwrap();
+    let wall_file = scope.root.join(import["paths"][0].as_str().unwrap());
+    module_return::import(&scope.root, &scope.id, &geometry, wall, &wall_file).unwrap();
+    let live = |s: &Scope| {
+        jobs::open_drafts(&s.root, &s.id)
+            .unwrap()
+            .into_iter()
+            .find(|draft| draft.id == geometry.id)
+            .unwrap()
+    };
+    let mut stage = |bytes: Vec<u8>, name: &str| {
+        import["expectedRevision"] = sheet_args(&scope, &geometry.id)["expectedRevision"].clone();
+        let model = put_model(&scope, &import, name, &bytes);
+        fs::remove_file(scope.root.join("production-model-inbox").join(name)).unwrap();
+        let candidate = call(
+            &scope,
+            "asset_job_shared_submit",
+            submit_args(&scope, &geometry, &model),
+            None,
+        )["source"]
+            .clone();
+        let draft = live(&scope);
+        let id = uuid::Uuid::parse_str(candidate["id"].as_str().unwrap()).unwrap();
+        let shown = shared_sheet::review_rows(&scope.root, &scope.id, &draft)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.key.id == id)
+            .unwrap();
+        shared_sheet::review_source(&scope.root, &scope.id, &draft, &shown.key, Decision::Accept)
+            .unwrap();
+        let mut req = sheet_args(&scope, &geometry.id);
+        req["mode"] = json!("inventory");
+        req["sharedSourceId"] = candidate["id"].clone();
+        let operation = call(&scope, RUN, req, None);
+        let mut req = sheet_args(&scope, &geometry.id);
+        req["operationId"] = operation["operationId"].clone();
+        let parts = call(&scope, "asset_job_components_list", req, None)["components"].clone();
+        (model, candidate, operation, parts)
+    };
+    let (c_model, c, c_inventory, c_parts) = stage(textured_two_objects(), "renderable-props.glb");
+    let (a_model, a, a_inventory, a_parts) = stage(visible_and_edge_on(), "edge-and-visible.glb");
+    assert_eq!(a_parts.as_array().unwrap().len(), 2);
+    let by_name = |parts: &J, name: &str| {
+        parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["object"] == name)
+            .unwrap()["componentId"]
+            .clone()
+    };
+    let good = by_name(&a_parts, "Visible Face");
+    let edge = by_name(&a_parts, "Edge Cut");
+    let before_blank = hashes(&scope.root);
+    declines(
+        &scope,
+        inspect_args(
+            &scope,
+            &geometry,
+            &a,
+            &a_inventory,
+            &[good.clone(), edge.clone()],
+        ),
+        "is not visible from the orthographic view",
+    );
+    assert_eq!(hashes(&scope.root), before_blank);
+    assert!(index(&scope).get("sharedInspections").is_none());
+    assert!(!scope.root.join(shared_sheet::INSPECTION_STORE).exists());
+
+    let ids = [by_name(&c_parts, "Barrel"), by_name(&c_parts, "Лампа")];
+    let request = inspect_args(&scope, &geometry, &c, &c_inventory, &ids);
+    declines(
+        &scope,
+        inspect_args(&scope, &geometry, &a, &c_inventory, &ids),
+        "does not belong to this exact shared source",
+    );
+    declines(
+        &scope,
+        inspect_args(&scope, &geometry, &c, &c_inventory, &[good.clone()]),
+        "exact components from this saved inventory",
+    );
+    let mut stale = request.clone();
+    stale["expectedRevision"] = json!(request["expectedRevision"].as_u64().unwrap() ^ 1);
+    declines(&scope, stale, "workflow changed");
+    let mut registered = request.clone();
+    registered["sharedSourceId"] = c_model["source"]["id"].clone();
+    declines(
+        &scope,
+        registered,
+        "does not belong to this exact shared source",
+    );
+    let inventory_path = scope
+        .root
+        .join(shared_sheet::INVENTORY_STORE)
+        .join(&geometry.id)
+        .join(format!(
+            "{}.json",
+            c_inventory["operationId"].as_str().unwrap()
+        ));
+    for (path, message) in [
+        (
+            inventory_path.clone(),
+            "inventory receipt failed verification",
+        ),
+        (
+            managed_source(&scope, &c_model),
+            "registered shared GLB failed verification",
+        ),
+    ] {
+        let canonical = fs::read(&path).unwrap();
+        let mut corrupt = canonical.clone();
+        corrupt[0] ^= 1;
+        fs::write(&path, corrupt).unwrap();
+        declines(&scope, request.clone(), message);
+        fs::write(path, canonical).unwrap();
+    }
+
+    let store = scope.root.join(shared_sheet::INSPECTION_STORE);
+    let bad_parent = store.join(&geometry.id);
+    fs::create_dir(&store).unwrap();
+    // Reject substituted parents without a path-bearing diagnostic or any
+    // changes within or beyond this disposable project.
+    fs::write(&bad_parent, b"this is not a directory").unwrap();
+    declines(
+        &scope,
+        request.clone(),
+        "Unsafe inspection project storage.",
+    );
+    fs::remove_file(&bad_parent).unwrap();
+    #[cfg(unix)]
+    {
+        let elsewhere = tmp.path().join("untouched-inspection-neighbour");
+        fs::create_dir(&elsewhere).unwrap();
+        let sentinel = elsewhere.join("control.txt");
+        fs::write(&sentinel, b"unaltered").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &bad_parent).unwrap();
+        declines(
+            &scope,
+            request.clone(),
+            "Unsafe inspection project storage.",
+        );
+        assert_eq!(fs::read(sentinel).unwrap(), b"unaltered");
+        assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 1);
+        fs::remove_file(&bad_parent).unwrap();
+    }
+    fs::remove_dir(&store).unwrap();
+
+    let before = hashes(&scope.root);
+    let old_index = index(&scope);
+    let current_job = call(
+        &scope,
+        "asset_job_get",
+        json!({"projectId":scope.id,"id":geometry.id}),
+        None,
+    );
+    let output = call(&scope, RUN, request.clone(), None);
+    assert_eq!(output["workflowRevision"], request["expectedRevision"]);
+    assert_eq!(output["inventoryOperationId"], c_inventory["operationId"]);
+    assert_eq!(
+        output["inventoryReceiptSha256"],
+        c_inventory["receiptSha256"]
+    );
+    assert_eq!(output["sharedSourceId"], c["id"]);
+    assert_eq!(output["mode"], "inspect");
+    let folder = Path::new(shared_sheet::INSPECTION_STORE)
+        .join(&geometry.id)
+        .join(output["operationId"].as_str().unwrap());
+    let manifest = folder.join("receipt.json");
+    let receipt = fs::read(scope.root.join(&manifest)).unwrap();
+    assert_eq!(
+        output["receiptSha256"],
+        format!("{:x}", Sha256::digest(&receipt))
+    );
+    let proof: J = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(proof["binding"]["humanReview"]["reviewedBy"], "human");
+    assert_eq!(proof["binding"]["sheetArtifactId"], sheet["artifactId"]);
+    assert_eq!(
+        proof["binding"]["sourceSha256"],
+        c_model["source"]["sha256"]
+    );
+    assert_eq!(proof["reportSha256"], output["reportSha256"]);
+    assert_eq!(proof["images"].as_array().unwrap().len(), 2);
+    let mut copies = vec![(manifest.clone(), receipt.clone())];
+    let outputs = output["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 2);
+    for (i, (id, answer)) in ids.iter().zip(outputs).enumerate() {
+        assert_eq!(answer["componentId"], *id);
+        let path = folder.join(format!("inspect-{}.png", id.as_str().unwrap()));
+        assert_eq!(Path::new(answer["path"].as_str().unwrap()), path);
+        assert_eq!(answer["width"], 512);
+        assert_eq!(answer["height"], 512);
+        assert_eq!(answer["sha256"], proof["images"][i]["sha256"]);
+        let image = fs::read(scope.root.join(&path)).unwrap();
+        assert_eq!(answer["bytes"], image.len());
+        assert_eq!(answer["sha256"], format!("{:x}", Sha256::digest(&image)));
+        let actual =
+            crate::production::verify_inspection_png(&image, id.as_str().unwrap()).unwrap();
+        assert_eq!(answer["foregroundPixels"], actual);
+        copies.push((path, image));
+    }
+    let mut after = hashes(&scope.root);
+    after.retain(|path, _| !path.starts_with(shared_sheet::INSPECTION_STORE));
+    after.insert(
+        PathBuf::from(jobs::INDEX),
+        before[Path::new(jobs::INDEX)].clone(),
+    );
+    assert_eq!(before, after);
+    let mut after_index = index(&scope);
+    let added = after_index
+        .as_object_mut()
+        .unwrap()
+        .remove("sharedInspections")
+        .unwrap();
+    assert_eq!(added.as_array().unwrap().len(), 1);
+    assert_eq!(added[0]["operationId"], output["operationId"]);
+    assert_eq!(after_index, old_index);
+    assert_eq!(
+        call(
+            &scope,
+            "asset_job_get",
+            json!({"projectId":scope.id,"id":geometry.id}),
+            None
+        ),
+        current_job
+    );
+    let mut photo = sheet_args(&scope, &geometry.id);
+    photo["operationId"] = json!(export.id.unwrap());
+    assert_eq!(
+        call(&scope, "asset_job_photos_read", photo, None)["current"],
+        true
+    );
+
+    let repeated = call(&scope, RUN, request.clone(), None);
+    assert_eq!(repeated["workflowRevision"], output["workflowRevision"]);
+    assert_ne!(repeated["operationId"], output["operationId"]);
+    let tiny = call(
+        &scope,
+        RUN,
+        inspect_args(&scope, &geometry, &a, &a_inventory, &[good]),
+        None,
+    );
+    assert_eq!(tiny["outputs"].as_array().unwrap().len(), 1);
+    assert_eq!(tiny["workflowRevision"], output["workflowRevision"]);
+    assert!(fs::read(managed_source(&scope, &a_model)).is_ok());
+
+    let backup_root = tmp.path().join("inspection-backups");
+    fs::create_dir(&backup_root).unwrap();
+    let (last, last_bytes) = copies.last().unwrap();
+    let absolute = scope.root.join(last);
+    fs::remove_file(&absolute).unwrap();
+    assert!(project.backup(&backup_root).is_err());
+    let mut tampered = last_bytes.clone();
+    tampered[0] ^= 1;
+    fs::write(&absolute, tampered).unwrap();
+    assert!(project.backup(&backup_root).is_err());
+    fs::write(absolute, last_bytes).unwrap();
+    let ignored = Path::new(shared_sheet::INSPECTION_STORE)
+        .join(&geometry.id)
+        .join(uuid::Uuid::new_v4().to_string())
+        .join("receipt.json");
+    fs::create_dir(scope.root.join(ignored.parent().unwrap())).unwrap();
+    fs::write(scope.root.join(&ignored), b"unindexed neighbour").unwrap();
+    let backup = project.backup(&backup_root).unwrap();
+    let restored = projects::Library::at(tmp.path().join("inspect-restored"))
+        .restore(&backup)
+        .unwrap();
+    assert_ne!(restored.info.id, scope.id);
+    assert!(!restored.root.join(ignored).exists());
+    for (path, bytes) in copies {
+        assert_eq!(fs::read(restored.root.join(&path)).unwrap(), bytes);
+        assert_eq!(fs::read(scope.root.join(&path)).unwrap(), bytes);
+    }
+
+    let images = jobs::set_stage(&scope.root, &scope.id, &live(&scope), Stage::Images).unwrap();
+    let (pending, view, _) = shared_sheet::build(&scope.root, &scope.id, &images).unwrap();
+    let (new, _) = shared_sheet::review_pending(
+        &scope.root,
+        &scope.id,
+        &pending,
+        &view.pending.unwrap().key,
+        Decision::Accept,
+    )
+    .unwrap();
+    let now = jobs::set_stage(&scope.root, &scope.id, &new, Stage::Geometry).unwrap();
+    declines(&scope, request, "workflow changed");
+    declines(
+        &scope,
+        inspect_args(&scope, &now, &c, &c_inventory, &ids),
+        "current verified accepted shared sheet",
+    );
+}

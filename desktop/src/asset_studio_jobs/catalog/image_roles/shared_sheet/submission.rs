@@ -9,7 +9,8 @@ use crate::production::{SharedModelAudit, verify_shared_model};
 mod inventory;
 pub(crate) use inventory::STORE as INVENTORY_STORE;
 pub(crate) use inventory::{
-    ComponentPage, InventoryOperations, InventoryRequest, components_list, run_inventory,
+    ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
+    InventoryRequest, components_list, run_inspection, run_inventory,
 };
 
 const MAX_SUBMISSIONS: usize = 1000;
