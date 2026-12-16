@@ -1,0 +1,399 @@
+use super::{
+    texture_handoff_tests::{live, produce, select},
+    *,
+};
+use crate::asset_studio_jobs::Stage;
+
+const REGISTER: &str = "asset_job_model_import";
+const SUBMIT: &str = "asset_job_return_submit";
+
+fn register(scope: &Scope, job: &str, item: &J, name: &str, bytes: &[u8]) -> J {
+    let mut args = sheet_args(scope, job);
+    let path = format!("production-model-inbox/{name}");
+    fs::write(scope.root.join(&path), bytes).unwrap();
+    args["stage"] = json!("material");
+    args["paths"] = json!([path]);
+    args["itemId"] = item.clone();
+    args["expectedSha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    args
+}
+
+fn submit(scope: &Scope, job: &str, art: &J, item: &J) -> J {
+    let mut args = sheet_args(scope, job);
+    args["stage"] = json!("material");
+    args["assignments"] = json!([{"artifactId":art,"itemId":item}]);
+    args
+}
+
+fn fail(scope: &Scope, tool: &str, args: J, error: &str) {
+    let state = hashes(&scope.root);
+    call(scope, tool, args, Some(error));
+    assert_eq!(hashes(&scope.root), state);
+}
+
+#[test]
+fn scoped_material_return_contract_refuses_mixed_and_unaccepted_scope_without_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scope, _, draft, sheet, _) = shared_model_fixture(tmp.path());
+    let item = &sheet["members"][0]["itemId"];
+    let req = register(
+        &scope,
+        &draft.id,
+        item,
+        "return.glb",
+        &readiness::textured_fixture(false),
+    );
+    fail(
+        &scope,
+        REGISTER,
+        req.clone(),
+        "current human-accepted separated model",
+    );
+    let mut mixed = req.clone();
+    mixed["operationId"] = json!(uuid::Uuid::new_v4());
+    fail(&scope, REGISTER, mixed.clone(), "without operationId");
+    mixed.as_object_mut().unwrap().remove("operationId");
+    mixed.as_object_mut().unwrap().remove("stage");
+    fail(&scope, REGISTER, mixed, "Missing argument: operationId");
+    let mut outside = req.clone();
+    outside["paths"] = json!(["/unrelated/private-fixture.glb"]);
+    fail(&scope, REGISTER, outside, "production-model-inbox");
+    let mut stale = req.clone();
+    stale["expectedRevision"] = json!(req["expectedRevision"].as_u64().unwrap() ^ 1);
+    fail(&scope, REGISTER, stale, "workflow changed");
+    let mut foreign = req;
+    foreign["projectId"] = json!("outside-project");
+    fail(&scope, REGISTER, foreign, "does not match this session");
+    let s = submit(&scope, &draft.id, &json!(uuid::Uuid::new_v4()), item);
+    fail(
+        &scope,
+        SUBMIT,
+        s.clone(),
+        "Register a material GLB for this exact job and shared prop first.",
+    );
+    let mut mixed = s.clone();
+    mixed["operationId"] = json!(uuid::Uuid::new_v4());
+    fail(
+        &scope,
+        SUBMIT,
+        mixed,
+        "geometry stage uses the photo operationId",
+    );
+    let mut multiple = s;
+    multiple["assignments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"artifactId":uuid::Uuid::new_v4(),"itemId":item}));
+    fail(&scope, SUBMIT, multiple, "one exact registered artifactId");
+    let tools = rpc(&scope, "tools/list", json!({}));
+    for tool in [REGISTER, SUBMIT] {
+        let metadata = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == tool)
+            .unwrap();
+        assert_eq!(metadata["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            metadata["inputSchema"]["oneOf"].as_array().unwrap().len(),
+            2
+        );
+    }
+    assert!(
+        !scope
+            .root
+            .join(shared_sheet::MATERIAL_SOURCES_STORE)
+            .exists()
+    );
+    assert!(
+        !scope
+            .root
+            .join(shared_sheet::MATERIAL_RETURNS_STORE)
+            .exists()
+    );
+}
+
+fn pkg(scope: &Scope, store: &str, job: &str, item: &J, id: &J) -> PathBuf {
+    scope
+        .root
+        .join(store)
+        .join(job)
+        .join(item.as_str().unwrap())
+        .join(id.as_str().unwrap())
+}
+
+fn raw_without_material(raw: &[u8]) -> Vec<u8> {
+    let mut glb = gltf::binary::Glb::from_slice(raw).unwrap();
+    let mut doc: J = serde_json::from_slice(&glb.json).unwrap();
+    for mesh in doc["meshes"].as_array_mut().unwrap() {
+        for prim in mesh["primitives"].as_array_mut().unwrap() {
+            for name in ["material"] {
+                prim.as_object_mut().unwrap().remove(name);
+            }
+            prim["attributes"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|name, _| !name.starts_with("TEXCOORD_"));
+        }
+    }
+    for key in ["materials", "textures", "images", "samplers"] {
+        doc.as_object_mut().unwrap().remove(key);
+    }
+    glb.json = serde_json::to_vec(&doc).unwrap().into();
+    glb.to_vec().unwrap()
+}
+
+#[test]
+#[ignore = "requires genuine Blender 5.3 for legacy partition and verify-preview"]
+fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
+    use image::{Rgba, RgbaImage};
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, d, _, color, _) = readiness::three_prop_texture_fixture(tmp.path());
+    let scope = Scope {
+        root: project.root.clone(),
+        id: project.info.id.clone(),
+    };
+    let geometry = readiness::finish_shared_geometry(&scope.root, &scope.id, d, &color);
+    let job = &geometry.id;
+    let item = |label| {
+        job_get(&scope, job)["workflow"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == label)
+            .unwrap()["id"]
+            .clone()
+    };
+    let (zinc, ash) = (item("Zinc Lantern"), item("Ash Barrel"));
+    fs::create_dir(scope.root.join("production-model-inbox")).unwrap();
+    let partition = produce(&scope, job, &zinc, &ash, 2.);
+    for i in [&zinc, &ash] {
+        select(&scope, job, i, &partition, Decision::Accept);
+    }
+    let file = |prop: &J, format: &str| {
+        partition["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["itemId"] == *prop && f["format"] == format)
+            .unwrap()
+            .clone()
+    };
+    let original =
+        |prop| fs::read(scope.root.join(file(prop, "glb")["path"].as_str().unwrap())).unwrap();
+    let baseline = job_get(&scope, job);
+    let checked_sheet = check_sheet(&scope, &sheet_args(&scope, job), None);
+    let valid = original(&zinc);
+    let args = register(&scope, job, &zinc, "manually-textured.glb", &valid);
+    let reg = call(&scope, REGISTER, args.clone(), None);
+    let source = &reg["source"]["id"];
+    assert_eq!(reg["created"], true);
+    assert_eq!(reg["pending"], false);
+    assert_eq!(
+        reg["source"]["baselineCandidateId"],
+        file(&zinc, "fbx")["candidateId"]
+    );
+    assert_eq!(
+        reg["source"]["baselineSha256"],
+        file(&zinc, "fbx")["sha256"]
+    );
+    assert_eq!(job_get(&scope, job), baseline);
+    let frozen = hashes(&scope.root);
+    let same = call(&scope, REGISTER, args, None);
+    assert_eq!(same["created"], false);
+    assert_eq!(same["source"], reg["source"]);
+    assert_eq!(hashes(&scope.root), frozen);
+    assert_eq!(
+        fs::read(
+            pkg(
+                &scope,
+                shared_sheet::MATERIAL_SOURCES_STORE,
+                job,
+                &zinc,
+                source
+            )
+            .join("source.glb")
+        )
+        .unwrap(),
+        valid
+    );
+    fs::remove_file(
+        scope
+            .root
+            .join("production-model-inbox/manually-textured.glb"),
+    )
+    .unwrap();
+    let assert_absent =
+        |root: &Path| assert!(!root.join(shared_sheet::TEXTURE_HANDOFF_STORE).exists());
+    assert_absent(&scope.root);
+    fail(
+        &scope,
+        SUBMIT,
+        submit(&scope, job, source, &ash),
+        "exact job and shared prop",
+    );
+    let req = submit(&scope, job, source, &zinc);
+    let saved = call(&scope, SUBMIT, req.clone(), None);
+    let candidate = &saved["candidateIds"][0];
+    assert_eq!(saved["candidateIds"].as_array().unwrap().len(), 1);
+    let after = job_get(&scope, job);
+    assert_eq!(after["job"]["stage"], "geometry");
+    assert_eq!(
+        after["workflow"]["sharedGeometryReturns"],
+        baseline["workflow"]["sharedGeometryReturns"]
+    );
+    assert_eq!(
+        check_sheet(&scope, &sheet_args(&scope, job), None),
+        checked_sheet
+    );
+    let row = &after["workflow"]["sharedMaterialReturns"][0];
+    assert_eq!(row["id"], *candidate);
+    assert_eq!(row["status"], "pending");
+    assert_eq!(row["role"], "material");
+    assert_eq!(row["sourceId"], *source);
+    let folder = pkg(
+        &scope,
+        shared_sheet::MATERIAL_RETURNS_STORE,
+        job,
+        &zinc,
+        candidate,
+    );
+    let receipt = fs::read(folder.join("receipt.json")).unwrap();
+    assert_eq!(
+        row["receipt"]["sha256"],
+        format!("{:x}", Sha256::digest(&receipt))
+    );
+    assert!(!String::from_utf8_lossy(&receipt).contains(scope.root.to_str().unwrap()));
+    let proof: J = serde_json::from_slice(&receipt).unwrap();
+    let preview = fs::read(folder.join("preview.glb")).unwrap();
+    assert_eq!(
+        proof["proof"]["baselineSha256"],
+        file(&zinc, "fbx")["sha256"]
+    );
+    assert_eq!(proof["proof"]["sourceSha256"], reg["source"]["sha256"]);
+    assert_eq!(
+        proof["proof"]["bindingProof"]["proxyOutputHash"],
+        format!("{:x}", Sha256::digest(&preview))
+    );
+    assert_ne!(
+        pkg(
+            &scope,
+            shared_sheet::MATERIAL_SOURCES_STORE,
+            job,
+            &zinc,
+            source
+        ),
+        folder
+    );
+    assert!(
+        proof["proof"]["bindingProof"]["assetProxyMaterials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["maps"]["baseColor"]["decoded"] == true)
+    );
+
+    fail(&scope, SUBMIT, req, "workflow changed");
+    let duplicate = submit(&scope, job, source, &zinc);
+    let state = hashes(&scope.root);
+    let response = if std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").is_some() {
+        let raw = rpc_with_worker(
+            &scope,
+            "tools/call",
+            json!({"name":SUBMIT,"arguments":duplicate.clone()}),
+            Some(&scope.root.join("blender-must-not-launch")),
+        );
+        let payload: J = serde_json::from_str(raw["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(raw["isError"], false, "{payload}");
+        payload["data"].clone()
+    } else {
+        call(&scope, SUBMIT, duplicate.clone(), None)
+    };
+    assert_eq!(response["candidateIds"], json!([]));
+    assert_eq!(response["duplicates"][0]["candidateId"], *candidate);
+    assert_eq!(hashes(&scope.root), state);
+    fs::write(folder.join("preview.glb"), b"damaged preview").unwrap();
+    fail(&scope, SUBMIT, duplicate, "failed its byte check");
+    fs::write(folder.join("preview.glb"), &preview).unwrap();
+
+    let no_material = raw_without_material(&original(&ash));
+    let args = register(&scope, job, &ash, "manually-textured.glb", &no_material);
+    let other = call(&scope, REGISTER, args, None);
+    let stocked = call(
+        &scope,
+        SUBMIT,
+        submit(&scope, job, &other["source"]["id"], &ash),
+        None,
+    );
+    let detail = job_get(&scope, job);
+    let m = detail["workflow"]["sharedMaterialReturns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == stocked["candidateIds"][0])
+        .unwrap();
+    let warnings = m["summary"]["warnings"].as_array().unwrap();
+    assert!(warnings.contains(&json!("missing-uv-layers")));
+    assert!(warnings.contains(&json!("missing-materials")));
+    assert_eq!(m["status"], "pending");
+    assert_absent(&scope.root);
+
+    // A changed originally accepted Side stales only this exact binding.
+    let d = live(&scope, job);
+    let images = jobs::set_stage(&scope.root, &scope.id, &d, Stage::Images).unwrap();
+    let changed = tmp.path().join("new-side.png");
+    RgbaImage::from_pixel(32, 32, Rgba([2, 80, 210, 255]))
+        .save(&changed)
+        .unwrap();
+    let images = readiness::import_fixture_color(
+        &scope.root,
+        &scope.id,
+        &images,
+        "Zinc Lantern",
+        "image:side",
+        &changed,
+        true,
+    );
+    jobs::set_stage(&scope.root, &scope.id, &images, Stage::Geometry).unwrap();
+    fail(
+        &scope,
+        SUBMIT,
+        submit(&scope, job, source, &zinc),
+        "material inputs changed",
+    );
+    assert_eq!(fs::read(folder.join("receipt.json")).unwrap(), receipt);
+    let dir = tmp.path().join("backup");
+    fs::create_dir(&dir).unwrap();
+    let backup = project.backup(&dir).unwrap();
+    let clone = projects::Library::at(tmp.path().join("clone"))
+        .restore(&backup)
+        .unwrap();
+    let copy = Scope {
+        root: clone.root.clone(),
+        id: clone.info.id.clone(),
+    };
+    assert_ne!(scope.id, copy.id);
+    assert_eq!(
+        job_get(&copy, job)["workflow"]["sharedMaterialReturns"],
+        detail["workflow"]["sharedMaterialReturns"]
+    );
+    assert_eq!(
+        fs::read(
+            copy.root
+                .join(folder.strip_prefix(&scope.root).unwrap())
+                .join("preview.glb")
+        )
+        .unwrap(),
+        preview
+    );
+    assert_eq!(
+        fs::read(
+            copy.root
+                .join(folder.strip_prefix(&scope.root).unwrap())
+                .join("receipt.json")
+        )
+        .unwrap(),
+        receipt
+    );
+    assert_absent(&copy.root);
+}

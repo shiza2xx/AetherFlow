@@ -247,6 +247,7 @@ fn basis(draft: &Draft) -> String {
     // Keep concurrency revisioning on the full draft, including this history.
     basis.shared_sources = Default::default();
     basis.shared_geometry_returns = Default::default();
+    basis.shared_material_returns = Default::default();
     basis.module_returns = Default::default();
     format!(
         "{:x}",

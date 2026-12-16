@@ -6,10 +6,16 @@ use crate::production::{
     PartitionPlan, exact_partition_files, partition_shared_model,
 };
 use std::collections::HashMap;
+#[path = "partition_material_return.rs"]
+mod material_return;
 #[path = "partition_prop_review.rs"]
 mod prop_review;
 #[path = "partition_texture_handoff.rs"]
 mod texture_handoff;
+pub(crate) use material_return::{
+    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialSubmitRequest,
+    SharedMaterialReturns, SharedMaterialSources, register_prop_material, submit_prop_material,
+};
 pub(crate) use prop_review::{
     PartitionReviewKey, PartitionReviewRow, partition_review_rows, preview_partition_prop,
     review_partition_prop,

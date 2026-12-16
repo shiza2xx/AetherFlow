@@ -139,7 +139,7 @@ struct ColorPin {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Group {
+pub(super) struct Group {
     item_id: Uuid,
     item_name: String,
     geometry: GeometryPin,
@@ -161,7 +161,25 @@ impl Group {
         )
     }
 
-    fn historical_binding(&self, book: &Book, draft: &Draft) -> bool {
+    pub(super) fn item(&self) -> Uuid {
+        self.item_id
+    }
+
+    pub(super) fn baseline(&self) -> (Uuid, u64, &str) {
+        (
+            self.geometry.candidate_id,
+            self.geometry.file.bytes,
+            &self.geometry.file.sha256,
+        )
+    }
+
+    pub(super) fn fingerprint(&self) -> R<String> {
+        let canonical =
+            serde_json::to_vec(self).map_err(|_| "Cannot pin the exact material input lineage.")?;
+        Ok(format!("{:x}", Sha256::digest(&canonical)))
+    }
+
+    pub(super) fn historical_binding(&self, book: &Book, draft: &Draft) -> bool {
         let g = &self.geometry;
         let Some(op) = book.shared_partitions.for_source(g.source.shared_source_id) else {
             return false;
@@ -477,6 +495,33 @@ struct Live<'a> {
 struct Pick {
     manifest: Group,
     sources: Vec<PathBuf>,
+}
+
+/// Use identical live authority for an incoming material without either
+/// requiring or trusting a previously exported handoff directory.
+pub(super) fn material_inputs(
+    root: &Path,
+    project: &str,
+    book: &Book,
+    draft: &Draft,
+    item: Uuid,
+) -> R<(Group, PathBuf)> {
+    let pick = Live::new(root, project, book, draft)?
+        .group(item, None)?
+        .map_err(|reason| match reason {
+            WaitReason::Geometry => {
+                "Choose an exact shared prop with a current human-accepted separated model."
+            }
+            WaitReason::Front => {
+                "Accept the exact current original color Front before returning a material."
+            }
+        })?;
+    let baseline = pick
+        .sources
+        .into_iter()
+        .next()
+        .ok_or("The exact accepted FBX baseline is missing.")?;
+    Ok((pick.manifest, baseline))
 }
 
 impl<'a> Live<'a> {

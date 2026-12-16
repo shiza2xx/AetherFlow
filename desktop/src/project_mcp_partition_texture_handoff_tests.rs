@@ -54,7 +54,7 @@ fn scoped_shared_texture_handoff_closed_request_and_empty_do_not_write() {
     );
 }
 
-fn live(scope: &Scope, job: &str) -> jobs::Draft {
+pub(super) fn live(scope: &Scope, job: &str) -> jobs::Draft {
     jobs::open_drafts(&scope.root, &scope.id)
         .unwrap()
         .into_iter()
@@ -62,7 +62,7 @@ fn live(scope: &Scope, job: &str) -> jobs::Draft {
         .unwrap()
 }
 
-fn produce(scope: &Scope, job: &str, first: &J, second: &J, offset: f64) -> J {
+pub(super) fn produce(scope: &Scope, job: &str, first: &J, second: &J, offset: f64) -> J {
     let raw = planar_partition_source();
     let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
     let mut doc: J = serde_json::from_slice(&glb.json).unwrap();
@@ -123,7 +123,7 @@ fn produce(scope: &Scope, job: &str, first: &J, second: &J, offset: f64) -> J {
     )
 }
 
-fn select(scope: &Scope, job: &str, item: &J, result: &J, decision: Decision) {
+pub(super) fn select(scope: &Scope, job: &str, item: &J, result: &J, decision: Decision) {
     let exact = result["outputs"]
         .as_array()
         .unwrap()

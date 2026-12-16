@@ -797,8 +797,8 @@ metadata, not verification that an old acceptance is still current or that
 its files are intact. No MCP tool can record this decision. The checked
 project backup keeps the decisions with their exact partition packages.
 Review does not change the stage, other props, the whole-source review,
-or individual modules. Preparing a texture handoff is an explicit,
-separate operation; material return is still unported.
+or individual modules. Preparing a texture handoff or staging a material
+return is a separate explicit operation.
 
 Independent headless GPUI checks on Linux used partitions actually
 produced by Blender 5.3.1. In the 20/14-face case the reviewer accepted
@@ -869,6 +869,83 @@ a new project ID. Late source tampering during a 45 MiB copy blocked
 publication. Independent headless GPUI renders of Geometry were pixel
 identical before and after. Windows, live Tripo and material return were
 not exercised.
+
+**Stage a manually textured shared prop over project MCP.** Register one
+self-contained GLB (up to 384 MiB) with `asset_job_model_import` using
+`{projectId,id,expectedRevision,stage:"material",itemId,paths:["production-model-inbox/<name>.glb"],expectedSha256}`.
+The job remains in Geometry: `stage: "material"` selects the return role,
+not a new workflow stage. Use the current `workflow.revision`. This branch
+requires the exact current human-approved separated FBX, its owning
+accepted whole source, sheet and inventory/partition receipts, plus the
+prop's accepted original color Front and its configured current Side if
+present. It does not require an exported texture or photo handoff. Do not
+supply an `operationId`; the existing module import still requires its
+photo operation ID and omits `stage`.
+
+Registration copies the exact GLB into managed storage. It returns
+`status: "registered"`, `pending: false`, `created` and the `source` ID,
+owner, SHA-256, byte count, lineage SHA-256 and accepted baseline
+candidate ID/SHA-256. Repeating the same current binding and GLB hash
+returns the same verified source with `created: false`. Registration
+alone does not change the job revision or run Blender.
+
+Submit with `asset_job_return_submit` using the current revision and
+`{projectId,id,expectedRevision,stage:"material",assignments:[{artifactId,itemId}]}`,
+where `artifactId` is that registered `source.id`. This checks the same
+exact item and original material inputs, then runs the bounded local
+Blender 5.3 `verify-preview` on copies of the original return GLB and its
+accepted partition FBX. It records exact comparison flags for geometry
+and UVs and saves a separate re-opened, hash-checked `preview.glb` and
+normalized `receipt.json`. The preview records the supported Base Color
+and UV evidence; its texture sides are capped at 1024 pixels, not the
+original maps. A genuine geometry or UV difference is a warning, not a
+compatibility pass or a rejection. This is not visual quality, all PBR
+channels, equal geometry across representations or Tripo provenance.
+Malformed files, invalid evidence and changed source authority fail the
+submission without replacing the registered original. The worker bounds
+are 300 seconds including version check, a sampled 1.5 GiB working set,
+8,192 meshes, 750,000 faces, 512 MiB for the baseline FBX, 384 MiB for
+the input and preview GLBs, and 1 MiB each for the report and receipt.
+
+The response gives `candidateIds`, `duplicates` and the `workflowRevision`.
+One successful new candidate changes the saved draft revisions and is
+Pending, without replacing geometry, other props or the stage. With a
+fresh revision, an exact checked replay reports the original candidate
+in `duplicates` without rerunning Blender; a different current Pending
+is not overwritten. There is no material branch of `asset_job_return_map`.
+
+`asset_job_get.workflow.sharedMaterialReturns` is absent until a return is
+staged. It lists saved Pending IDs, item/source and baseline IDs and
+hashes, lineage, receipt/preview hashes and byte counts, and the bounded
+`summary` (`meshCount`, `faceCount`, `geometryCompatible`, `uvCompatible`,
+`warnings`). `uvCompatible: null` means there was no UV comparison.
+Warnings can be `geometry-differs`, `uv-layout-differs`,
+`uv-comparison-unavailable`, `missing-uv-layers`, `missing-materials`, or
+`missing-texture-files`. These are saved results, not a live check of
+whether the lineage is still current; no paths or bytes are exposed.
+
+Checked backup/restore retains the indexed exact original `source.glb`
+in `asset-studio-shared-material-sources/<job>/<item>/<source>/` and the
+separate receipt and preview in
+`asset-studio-shared-material-returns/<job>/<item>/<candidate>/`. Restoring
+the bytes does not re-approve or reverify the current material. This
+slice provides MCP staging only. There is no material preview or human
+approval in the Geometry UI yet, no Tripo upload, and no use in final
+assembly or export.
+
+Independent Linux checks with Blender 5.3.1 matched four derived GLB
+previews byte for byte to the unchanged Electron worker, including the
+C and D fixtures and a return without UVs or materials. Even C's original
+paired GLB reported a geometry difference and matching UVs against the FBX:
+the warning reflects exact importer fingerprints, not a geometry verdict.
+One 1536×768 color map kept its original pixels and produced a 1024×512
+preview with a different decoded-pixel hash. Equal original and proxy bytes
+in another case kept separate roles. Checked backup restored the exact
+files after inbox removal; an exact replay needed no Blender. A concurrent
+human geometry acceptance after the worker wrote the proxy blocked
+publication without a new Pending record or package. Geometry/Motion
+renders stayed unchanged in headless GPUI. No Windows, live Tripo or
+material approval was exercised.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1757,7 +1834,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
-| `asset_job_return_submit` | Partial: one exact registered GLB assignment for native Geometry. Writes Pending only; no approval or stage change. |
+| `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
@@ -1765,13 +1842,13 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
-| `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |
+| `asset_job_model_import` | Partial: one verified inbox GLB for a Geometry module or an exact shared-prop `material` baseline. Registration only, no candidate or review. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions and per-prop partition Pending records. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions and Pending material summaries. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

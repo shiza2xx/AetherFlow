@@ -776,6 +776,18 @@ fn allowed_payload(path: &Path) -> bool {
             crate::asset_studio_jobs::valid_id(id) && uuid(operation) && uuid(item)
                 && crate::asset_studio_jobs::catalog::image_roles::shared_sheet::texture_handoff_asset_name(file)
         }
+        [store, id, item, operation, file]
+            if matches!(*store,
+                crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MATERIAL_SOURCES_STORE
+                | crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MATERIAL_RETURNS_STORE) => {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MATERIAL_SOURCES_STORE;
+            let uuid = |s: &str| {
+                uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s)
+            };
+            crate::asset_studio_jobs::valid_id(id) && uuid(item) && uuid(operation)
+                && if *store == MATERIAL_SOURCES_STORE {*file == "source.glb"}
+                else {matches!(*file,"receipt.json"|"preview.glb")}
+        }
         [
             crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
             id,

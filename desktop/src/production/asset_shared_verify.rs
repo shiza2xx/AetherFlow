@@ -15,14 +15,19 @@ const SAFE_IMPORT: &str =
 const MESH_HELPERS: &str = include_str!(
     "../../../app/docs/skills/aetherflow-asset-pipeline/scripts/asset_mesh_helpers.py"
 );
+const PREVIEW: &str =
+    include_str!("../../../app/docs/skills/aetherflow-asset-pipeline/scripts/asset_preview.py");
+const PREVIEW_SUPPORT: &str = include_str!(
+    "../../../app/docs/skills/aetherflow-asset-pipeline/scripts/asset_preview_support.py"
+);
 const LIMITS: worker::Limits = worker::Limits {
     timeout: Duration::from_secs(300),
     working_set: 1536 * 1024 * 1024,
     output: 12 * 1024 * 1024,
 };
 const MAX_REPORT: u64 = 1024 * 1024;
-const MAX_MESHES: u64 = 8192;
-const MAX_FACES: u64 = 750_000;
+pub(super) const MAX_MESHES: u64 = 8192;
+pub(super) const MAX_FACES: u64 = 750_000;
 pub(crate) const MAX_INVENTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +117,13 @@ enum WorkerMode<'a> {
     Audit(SurfaceMode),
     Inspect(&'a [String]),
     Partition(&'a super::asset_shared_partition::PartitionPlan),
+    Material(MaterialBaseline<'a>),
+}
+
+pub(crate) struct MaterialBaseline<'a> {
+    pub file: File,
+    pub size: u64,
+    pub sha256: &'a str,
 }
 
 pub(super) struct WorkerReport {
@@ -150,6 +162,16 @@ pub(super) fn partition_checked_source<T>(
     run_worker(input, size, sha, WorkerMode::Partition(plan), read)
 }
 
+pub(super) fn material_checked_source<T>(
+    input: File,
+    size: u64,
+    sha: &str,
+    baseline: MaterialBaseline<'_>,
+    read: impl FnOnce(WorkerReport, &Path) -> R<T>,
+) -> R<T> {
+    run_worker(input, size, sha, WorkerMode::Material(baseline), read)
+}
+
 fn run_worker<T>(
     input: File,
     size: u64,
@@ -177,6 +199,15 @@ fn run_worker<T>(
             "aetherflow-shared-partition-",
             MAX_INVENTORY_BYTES,
         ),
+        WorkerMode::Material(baseline)
+            if (1..=512 * 1024 * 1024).contains(&baseline.size)
+                && valid_digest(baseline.sha256) =>
+        {
+            ("verify-preview", "aetherflow-shared-material-", MAX_REPORT)
+        }
+        WorkerMode::Material(_) => {
+            return Err("Invalid accepted FBX baseline size or digest.".into());
+        }
     };
     if !(1..=glb::MAX_FILE).contains(&size) || !valid_digest(sha) {
         return Err("Invalid registered shared GLB size or digest.".into());
@@ -224,9 +255,45 @@ fn run_worker<T>(
         "sourceManifest":{"inputRoot":input_root,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
         "outputDirectory":outputs,
     });
+    let baseline_dir = "baseline";
+    let baseline_file = "baseline/accepted.fbx";
     match &mode {
         WorkerMode::Inspect(ids) => config["componentIds"] = json!(ids),
         WorkerMode::Partition(plan) => config["assignments"] = plan.blender_assignments(),
+        WorkerMode::Material(baseline) => {
+            fs::create_dir(work.join(baseline_dir))
+                .map_err(|_| "Cannot prepare a private accepted FBX baseline.")?;
+            let fbx = create(&work.join(baseline_file))?;
+            let source_file = baseline
+                .file
+                .try_clone()
+                .map_err(|_| "Cannot read the accepted FBX baseline.")?;
+            if crate::projects::stream(source_file, fbx, baseline.size)
+                .map_err(|_| "The accepted FBX baseline failed verification.")?
+                .1
+                != baseline.sha256
+            {
+                return Err("The accepted FBX baseline failed verification.".into());
+            }
+            for (name, script) in [
+                ("asset_preview.py", PREVIEW),
+                ("asset_preview_support.py", PREVIEW_SUPPORT),
+            ] {
+                create(&work.join(name))?
+                    .write_all(script.as_bytes())
+                    .map_err(|_| "Cannot stage the trusted material preview verifier.")?;
+            }
+            // build_preview uses this known dependency list directly, while the
+            // guarded importer expects distinct manifests for the two inputs.
+            config["inputRoot"] = json!(input_root);
+            config["scratchRoot"] = json!(work);
+            config["dependencies"] = json!([]);
+            config["foliageMask"] = json!(false);
+            config["baseline"] = json!(work.join(baseline_file));
+            config["baselineHash"] = json!(baseline.sha256);
+            config["baselineManifest"] = json!({"inputRoot":work.join(baseline_dir),
+                "scratchRoot":work,"sourceHash":baseline.sha256,"dependencies":[]});
+        }
         WorkerMode::Audit(_) => {}
     }
     serde_json::to_writer(create(&work.join("request.json"))?, &config)
@@ -282,6 +349,14 @@ fn run_worker<T>(
         .is_ok_and(|(_, digest)| digest == sha);
     if !unchanged {
         return Err("The working shared GLB changed during verification.".into());
+    }
+    if let WorkerMode::Material(baseline) = &mode {
+        let unchanged = crate::projects::open_regular_member(&work, Path::new(baseline_file))
+            .and_then(|f| crate::projects::stream(f, io::sink(), baseline.size))
+            .is_ok_and(|(_, digest)| digest == baseline.sha256);
+        if !unchanged {
+            return Err("The working FBX baseline changed during verification.".into());
+        }
     }
     let report = crate::projects::open_regular_member(&work, Path::new("report.json"))
         .map_err(|_| "Blender did not save a safe shared verification report.")?;

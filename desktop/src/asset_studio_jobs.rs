@@ -134,6 +134,11 @@ pub(crate) struct Draft {
     shared_geometry_returns: catalog::image_roles::shared_sheet::SharedGeometryReturns,
     #[serde(
         default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::SharedMaterialReturns::is_empty"
+    )]
+    shared_material_returns: catalog::image_roles::shared_sheet::SharedMaterialReturns,
+    #[serde(
+        default,
         skip_serializing_if = "catalog::image_roles::module_return::Records::is_empty"
     )]
     module_returns: catalog::image_roles::module_return::Records,
@@ -340,6 +345,12 @@ struct Book {
         skip_serializing_if = "catalog::image_roles::shared_sheet::TextureHandoffRecords::is_empty"
     )]
     shared_texture_handoffs: catalog::image_roles::shared_sheet::TextureHandoffRecords,
+    #[serde(
+        rename = "sharedMaterialSources",
+        default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::SharedMaterialSources::is_empty"
+    )]
+    shared_material_sources: catalog::image_roles::shared_sheet::SharedMaterialSources,
 }
 
 fn valid_suffix(s: &str) -> bool {
@@ -427,7 +438,7 @@ impl Draft {
     }
 
     fn detail(&self, project: &str) -> Value {
-        json!({
+        let mut detail = json!({
             "contract":CONTRACT,"projectId":project,
             "job":{"id":self.id,"revision":catalog::revision(self,project,b"job"),"workflowId":self.workflow_id,"name":self.name,"mode":self.mode,
                    "imageGenerationMode":self.image_generation_mode,"target":self.target,
@@ -450,7 +461,11 @@ impl Draft {
                         "catalogProposal":self.catalog.as_ref().map(|c| &c.proposal),
                         "catalogProposalCurrent":self.catalog.as_ref().is_some_and(|c| c.current(self))},
             "sourceReady":self.source.is_some(),"startsGeneration":false
-        })
+        });
+        if !self.shared_material_returns.is_empty() {
+            detail["workflow"]["sharedMaterialReturns"] = self.shared_material_returns.summary();
+        }
+        detail
     }
 }
 
@@ -485,6 +500,7 @@ impl Book {
                 shared_inspections: Default::default(),
                 shared_partitions: Default::default(),
                 shared_texture_handoffs: Default::default(),
+                shared_material_sources: Default::default(),
             });
         }
         let mut bytes = Vec::new();
@@ -512,6 +528,7 @@ impl Book {
                 .shared_partitions
                 .valid(&book.drafts, &book.shared_inventories)
             || !book.shared_texture_handoffs.valid(&book.drafts)
+            || !book.shared_material_sources.valid(&book)
         {
             return Err("Invalid or duplicate Asset Studio draft records.".into());
         }
@@ -543,6 +560,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
         &book.shared_inventories,
     )?);
     files.extend(book.shared_texture_handoffs.backup_files(root, &book)?);
+    files.extend(book.shared_material_sources.backup_files(root, &book)?);
     for draft in book.drafts {
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
@@ -1009,6 +1027,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         shared_sheets: Default::default(),
         shared_sources: Default::default(),
         shared_geometry_returns: Default::default(),
+        shared_material_returns: Default::default(),
         module_returns: Default::default(),
     };
     let id = draft.id.clone();

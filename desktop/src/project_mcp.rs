@@ -70,6 +70,55 @@ fn surface_schema() -> J {
     ]);
     result
 }
+
+fn model_import_schema() -> J {
+    let mut result = schema(
+        json!({"projectId":{"type":"string"},"id":{"type":"string"},
+            "itemId":{"type":"string","format":"uuid"},"stage":{"const":"material"},
+            "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+            "operationId":{"type":"string","format":"uuid"},
+            "paths":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","maxLength":183}},
+            "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+        &[
+            "projectId",
+            "id",
+            "itemId",
+            "expectedRevision",
+            "paths",
+            "expectedSha256",
+        ],
+    );
+    result["oneOf"] = json!([
+        {"required":["operationId"],"not":{"required":["stage"]}},
+        {"required":["stage"],"not":{"required":["operationId"]}}
+    ]);
+    result
+}
+
+fn return_submit_schema() -> J {
+    let mut result = schema(
+        json!({"projectId":{"type":"string"},"id":{"type":"string"},
+            "stage":{"type":"string","enum":["geometry","material"]},
+            "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+            "operationId":{"type":"string","format":"uuid"},
+            "assignments":{"type":"array","minItems":1,"maxItems":1,
+                "items":schema(json!({"artifactId":{"type":"string","format":"uuid"},
+                    "itemId":{"type":"string","format":"uuid"}}),&["artifactId","itemId"])}}),
+        &[
+            "projectId",
+            "id",
+            "expectedRevision",
+            "stage",
+            "assignments",
+        ],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"stage":{"const":"geometry"}},"required":["operationId"]},
+        {"properties":{"stage":{"const":"material"}},"not":{"required":["operationId"]}}
+    ]);
+    result
+}
+
 fn tool(name: &'static str, description: &'static str, read_only: bool, schema: J) -> Tool {
     Tool {
         name,
@@ -336,25 +385,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_return_submit",
-            "Explicitly submit one registered GLB to its exact Geometry module for human review. Use the current workflow.revision, current photo operationId and one artifactId/itemId assignment from asset_job_return_map. A matching verified pending or active accepted model is reported in duplicates; a different current model is not replaced. No approval or automatic stage change.",
+            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings; this is material staging only, with no native material decision yet. Exact replays report duplicates. Neither branch approves or changes stages.",
             false,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "stage":{"type":"string","enum":["geometry"]},
-                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "operationId":{"type":"string","format":"uuid"},
-                    "assignments":{"type":"array","minItems":1,"maxItems":1,
-                        "items":schema(json!({"artifactId":{"type":"string","format":"uuid"},
-                            "itemId":{"type":"string","format":"uuid"}}),&["artifactId","itemId"])}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "stage",
-                    "operationId",
-                    "assignments",
-                ],
-            ),
+            return_submit_schema(),
         ),
         tool(
             "asset_job_return_map",
@@ -381,26 +414,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_model_import",
-            "Register one self-contained GLB (up to 384 MiB) from production-model-inbox/<name>.glb for an exact Geometry module. Supply workflow.revision from asset_job_get, current photo operationId, and the GLB SHA-256. Returns source.id only as a registered source, never a pending candidate, approval or stage change.",
+            "Register one self-contained GLB (up to 384 MiB) from production-model-inbox/<name>.glb for an exact Geometry item. Supply workflow.revision and GLB SHA-256. For a module use current photo operationId and omit stage. For a shared prop material specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
             false,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "itemId":{"type":"string","format":"uuid"},
-                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "operationId":{"type":"string","format":"uuid"},
-                    "paths":{"type":"array","minItems":1,"maxItems":1,
-                        "items":{"type":"string","maxLength":183}},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &[
-                    "projectId",
-                    "id",
-                    "itemId",
-                    "expectedRevision",
-                    "operationId",
-                    "paths",
-                    "expectedSha256",
-                ],
-            ),
+            model_import_schema(),
         ),
         tool(
             "asset_job_shared_import",
@@ -1224,6 +1240,23 @@ impl Scope {
             );
         }
         if name == "asset_job_return_submit" {
+            if args.get("stage").and_then(J::as_str) == Some("material") {
+                use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                    MaterialSubmitRequest, submit_prop_material,
+                };
+                if args.contains_key("operationId") {
+                    return Err(
+                        "Only the geometry stage uses the photo operationId; omit it for material."
+                            .into(),
+                    );
+                }
+                let req: MaterialSubmitRequest = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply one exact registered artifactId and itemId assignment for material.")?;
+                return submit_prop_material(&self.root, &self.id, req);
+            }
+            if !args.contains_key("operationId") {
+                return Err("Missing argument: operationId.".into());
+            }
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one exact artifactId and itemId assignment for Geometry.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::submit(
@@ -1293,6 +1326,17 @@ impl Scope {
             return components_list(&self.root, &self.id, request);
         }
         if name == "asset_job_model_import" {
+            if args.get("stage").and_then(J::as_str) == Some("material") {
+                use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                    MaterialRegisterRequest, register_prop_material,
+                };
+                let req: MaterialRegisterRequest = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply one inbox GLB for the exact shared prop material, without operationId.")?;
+                return register_prop_material(&self.root, &self.id, req);
+            }
+            if !args.contains_key("stage") && !args.contains_key("operationId") {
+                return Err("Missing argument: operationId.".into());
+            }
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one inbox GLB and an exact module import scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::register(

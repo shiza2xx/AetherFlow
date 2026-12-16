@@ -10,12 +10,14 @@ pub(crate) use submission::INVENTORY_STORE;
 pub(crate) use submission::check_texture_handoff_current;
 pub(crate) use submission::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey,
-    PartitionReviewRow, PendingReturns, ReturnStatus, ReviewKey, ReviewRow, SharedGeometryReturns,
-    Submit, TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest, components_list,
+    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest,
+    MaterialSubmitRequest, PARTITION_STORE, PartitionOperations, PartitionRequest,
+    PartitionReviewKey, PartitionReviewRow, PendingReturns, ReturnStatus, ReviewKey, ReviewRow,
+    SharedGeometryReturns, SharedMaterialReturns, SharedMaterialSources, Submit,
+    TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest, components_list,
     partition_review_rows, prepare_texture_handoff, preview_partition_prop, preview_source,
-    review_partition_prop, review_rows, review_source, run_inspection, run_inventory,
-    run_partition, submit_shared, texture_handoff_asset_name,
+    register_prop_material, review_partition_prop, review_rows, review_source, run_inspection,
+    run_inventory, run_partition, submit_prop_material, submit_shared, texture_handoff_asset_name,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";

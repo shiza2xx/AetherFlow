@@ -112,6 +112,7 @@ mod asset_geometry_candidate;
 pub(crate) use asset_geometry_candidate::submit_geometry_candidate;
 mod asset_shared_inspection;
 mod asset_shared_inventory;
+mod asset_shared_material;
 mod asset_shared_partition;
 mod asset_shared_verify;
 mod asset_shared_worker;
@@ -123,11 +124,13 @@ pub(crate) use asset_shared_inventory::{
     Inventory, MAX_COMPONENTS as MAX_SHARED_COMPONENTS, MAX_FACES as MAX_SHARED_INVENTORY_FACES,
     component_id_valid, inventory_shared_model,
 };
+pub(crate) use asset_shared_material::{MaterialAudit, MaterialSummary, verify_material_return};
 pub(crate) use asset_shared_partition::{
     FaceAssignment, MAX_PARTITION_FACES, MAX_PARTITION_ROW_FACES, MAX_PARTITION_ROWS,
     MAX_PARTITION_TARGETS, PartitionEvidence, PartitionFormat, PartitionPlan,
     exact_partition_files, partition_shared_model,
 };
+pub(crate) use asset_shared_verify::MaterialBaseline;
 pub(crate) use asset_shared_verify::{MAX_INVENTORY_BYTES, SharedModelAudit, verify_shared_model};
 mod asset_texture_candidate;
 pub(crate) use asset_texture_candidate::submit_texture_candidate;

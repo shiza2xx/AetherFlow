@@ -12,11 +12,13 @@ pub(crate) use inventory::STORE as INVENTORY_STORE;
 pub(crate) use inventory::check_texture_handoff_current;
 pub(crate) use inventory::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey,
-    PartitionReviewRow, SharedGeometryReturns, TEXTURE_HANDOFF_STORE, TextureHandoffRecords,
-    TextureHandoffRequest, components_list, partition_review_rows, prepare_texture_handoff,
-    preview_partition_prop, review_partition_prop, run_inspection, run_inventory, run_partition,
-    texture_handoff_asset_name,
+    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest,
+    MaterialSubmitRequest, PARTITION_STORE, PartitionOperations, PartitionRequest,
+    PartitionReviewKey, PartitionReviewRow, SharedGeometryReturns, SharedMaterialReturns,
+    SharedMaterialSources, TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest,
+    components_list, partition_review_rows, prepare_texture_handoff, preview_partition_prop,
+    register_prop_material, review_partition_prop, run_inspection, run_inventory, run_partition,
+    submit_prop_material, texture_handoff_asset_name,
 };
 
 const MAX_SUBMISSIONS: usize = 1000;
