@@ -187,6 +187,10 @@ impl Group {
         )
     }
 
+    pub(super) fn sheet(&self) -> Uuid {
+        self.geometry.source.sheet_artifact_id
+    }
+
     pub(super) fn fingerprint(&self) -> R<String> {
         let canonical =
             serde_json::to_vec(self).map_err(|_| "Cannot pin the exact material input lineage.")?;
@@ -587,6 +591,22 @@ impl<'a> Live<'a> {
         if draft.stage != Stage::Geometry {
             return Err("Open Geometry before checking this texture handoff.".into());
         }
+        Self::verified(root, project, book, draft)
+    }
+
+    pub(super) fn for_assembly(
+        root: &'a Path,
+        project: &'a str,
+        book: &'a Book,
+        draft: &'a Draft,
+    ) -> R<Self> {
+        if !draft.stage.shows_geometry_results() {
+            return Err("Open Geometry or Assembly before checking assembled inputs.".into());
+        }
+        Self::verified(root, project, book, draft)
+    }
+
+    fn verified(root: &'a Path, project: &'a str, book: &'a Book, draft: &'a Draft) -> R<Self> {
         require_images_catalog(draft)?;
         let reference_plan = request::verified_inputs(root, draft)?;
         let sheet = draft

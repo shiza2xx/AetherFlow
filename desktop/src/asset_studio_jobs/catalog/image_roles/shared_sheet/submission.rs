@@ -8,6 +8,7 @@ use super::{
 use crate::production::{SharedModelAudit, verify_shared_model};
 mod inventory;
 pub(crate) use inventory::STORE as INVENTORY_STORE;
+pub(in crate::asset_studio_jobs) use inventory::assembly_materials;
 #[cfg(test)]
 pub(crate) use inventory::check_texture_handoff_current;
 pub(crate) use inventory::{

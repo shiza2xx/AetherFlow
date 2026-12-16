@@ -6,6 +6,7 @@ mod registration;
 pub(crate) use registration::{MODEL_STORE, Models, register_model};
 mod submission;
 pub(crate) use submission::INVENTORY_STORE;
+pub(in crate::asset_studio_jobs) use submission::assembly_materials;
 #[cfg(test)]
 pub(crate) use submission::check_texture_handoff_current;
 pub(crate) use submission::{
@@ -641,6 +642,27 @@ pub(super) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
         return Ok(());
     }
     let inputs = sources(root, project, draft)?;
+    require_current_sheet(root, draft, &inputs)
+}
+
+pub(in crate::asset_studio_jobs) fn require_assembly_sheet(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+) -> R<()> {
+    if !draft.stage.shows_geometry_results() {
+        return Err("Open Geometry or Assembly to check the accepted sheet.".into());
+    }
+    if !applicable(draft) {
+        return Ok(());
+    }
+    require_images_catalog(draft)?;
+    let plan = request::verified_inputs(root, draft)?;
+    let inputs = gather_sources(root, project, draft, plan.as_deref())?;
+    require_current_sheet(root, draft, &inputs)
+}
+
+fn require_current_sheet(root: &Path, draft: &Draft, inputs: &[Input]) -> R<()> {
     let key = fingerprint(
         &draft.id,
         &draft.workflow_id,

@@ -1,0 +1,716 @@
+//! Native Asset Studio Assembly, separate from manual Prop jobs and the frozen
+//! Asset Sets layout. Composite builds only a checked local Pending candidate.
+use super::*;
+use crate::{
+    characters::valid_digest,
+    production::{
+        AssemblyEvidence, AssemblyInput, AssemblyPlacement, SCENE_BLEND, SCENE_GLB,
+        assembly_input_budget, exact_partition_files, publish_reference_folder, run_asset_assembly,
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+pub(crate) const STORE: &str = "asset-studio-scenes";
+const RECEIPT: &str = "receipt.json";
+const MAX_RECEIPT: u64 = 8 * 1024 * 1024;
+const MAX_SCENES: usize = 128;
+const CHANGED: &str = "The Assembly job or its exact accepted inputs changed. Reopen Assembly.";
+const UNSAFE: &str = "Unsafe Assembly project storage.";
+const OCCUPIED: &str = "A scene is already pending for these exact inputs.";
+const NO_PROP_SCENE: &str = "Prop Sets export as independent models; they do not build a scene.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Source {
+    pub(super) relative: PathBuf,
+    pub(super) candidate: Uuid,
+    pub(super) artifact: Uuid,
+    pub(super) lineage: String,
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Master {
+    #[serde(rename = "itemId")]
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) route: String,
+    pub(crate) issues: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Inputs {
+    pub(super) masters: Vec<Master>,
+    pub(super) placements: Vec<AssemblyPlacement>,
+    pub(super) sources: BTreeMap<Uuid, Source>,
+    pub(super) issues: Vec<String>,
+    pub(super) warnings: Vec<String>,
+}
+
+impl Inputs {
+    fn ready(&self) -> bool {
+        self.issues.is_empty()
+            && !self.masters.is_empty()
+            && self
+                .masters
+                .iter()
+                .all(|m| m.issues.is_empty() && self.sources.contains_key(&m.id))
+    }
+
+    fn first_issue(&self) -> String {
+        if let Some(why) = self.issues.first() {
+            return why.clone();
+        }
+        self.masters
+            .iter()
+            .find_map(|m| m.issues.first().map(|why| format!("{}: {why}", m.name)))
+            .unwrap_or_else(|| {
+                "Check all accepted catalog masters in Geometry before building.".into()
+            })
+    }
+
+    fn authority(&self, draft: &Draft) -> Option<Authority> {
+        if draft.mode != Mode::Composite || !self.ready() {
+            return None;
+        }
+        let masters = self
+            .masters
+            .iter()
+            .map(|m| {
+                let s = &self.sources[&m.id];
+                MasterPin {
+                    item_id: m.id,
+                    route: m.route.clone(),
+                    candidate_id: s.candidate,
+                    artifact_id: s.artifact,
+                    lineage_sha256: s.lineage.clone(),
+                    sha256: s.sha256.clone(),
+                    bytes: s.bytes,
+                }
+            })
+            .collect();
+        let authority = Authority {
+            job_id: draft.id.clone(),
+            workflow_id: draft.workflow_id.clone(),
+            mode: draft.mode,
+            masters,
+            placements: self.placements.clone(),
+        };
+        authority.valid(draft).then_some(authority)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MasterPin {
+    item_id: Uuid,
+    route: String,
+    candidate_id: Uuid,
+    artifact_id: Uuid,
+    lineage_sha256: String,
+    sha256: String,
+    bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Authority {
+    job_id: String,
+    workflow_id: String,
+    mode: Mode,
+    masters: Vec<MasterPin>,
+    placements: Vec<AssemblyPlacement>,
+}
+
+impl Authority {
+    fn valid(&self, draft: &Draft) -> bool {
+        if self.job_id != draft.id
+            || self.workflow_id != draft.workflow_id
+            || self.mode != Mode::Composite
+            || self.mode != draft.mode
+            || !(1..=1000).contains(&self.masters.len())
+            || !self.masters.windows(2).all(|p| p[0].item_id < p[1].item_id)
+            || !self.placements.windows(2).all(|p| p[0].id < p[1].id)
+        {
+            return false;
+        }
+        let all: BTreeSet<_> = self.masters.iter().map(|m| m.item_id).collect();
+        let placed: BTreeSet<_> = self.placements.iter().map(|p| p.master_item_id).collect();
+        placed.is_subset(&all)
+            && self
+                .placements
+                .iter()
+                .all(|p| p.valid() && !all.contains(&p.id))
+            && self.masters.iter().all(|m| {
+                !m.item_id.is_nil()
+                    && !m.candidate_id.is_nil()
+                    && !m.artifact_id.is_nil()
+                    && matches!(m.route.as_str(), "module" | "shared-prop")
+                    && (1..=crate::glb::MAX_FILE).contains(&m.bytes)
+                    && valid_digest(&m.lineage_sha256)
+                    && valid_digest(&m.sha256)
+            })
+            && assembly_input_budget(
+                placed.len(),
+                self.placements.len(),
+                self.masters
+                    .iter()
+                    .filter(|m| placed.contains(&m.item_id))
+                    .map(|m| m.bytes),
+            )
+    }
+
+    fn fingerprint(&self) -> R<String> {
+        let encoded =
+            serde_json::to_vec(self).map_err(|_| "Cannot pin the current scene inputs.")?;
+        let mut hash = Sha256::new();
+        hash.update(b"asset-studio/assembly-composite/v1\0");
+        hash.update(encoded);
+        Ok(format!("{:x}", hash.finalize()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReviewState {
+    Pending,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    id: Uuid,
+    operation_id: Uuid,
+    dependency_fingerprint: String,
+    status: ReviewState,
+    evidence: AssemblyEvidence,
+    receipt_bytes: u64,
+    receipt_sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Scenes(Vec<Record>);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SceneReceipt {
+    schema_version: u8,
+    candidate_id: Uuid,
+    operation_id: Uuid,
+    dependency_fingerprint: String,
+    authority: Authority,
+    evidence: AssemblyEvidence,
+}
+
+impl Record {
+    fn valid(&self) -> bool {
+        !self.id.is_nil()
+            && !self.operation_id.is_nil()
+            && self.id != self.operation_id
+            && valid_digest(&self.dependency_fingerprint)
+            && self.evidence.valid()
+            && (1..=MAX_RECEIPT).contains(&self.receipt_bytes)
+            && valid_digest(&self.receipt_sha256)
+    }
+
+    fn folder(&self, draft: &Draft) -> PathBuf {
+        Path::new(STORE).join(&draft.id).join(self.id.to_string())
+    }
+
+    fn read(&self, root: &Path, folder: &Path, draft: &Draft) -> R<SceneReceipt> {
+        if !self.valid() {
+            return Err("Malformed saved Assembly scene candidate.".into());
+        }
+        let names = [SCENE_BLEND, SCENE_GLB, RECEIPT];
+        exact_partition_files(&root.join(folder), names.into_iter().map(str::to_owned))
+            .map_err(|_| "The saved scene folder is incomplete, damaged or unsafe.")?;
+        let mut raw = Vec::new();
+        checked_copy(
+            root,
+            &folder.join(RECEIPT),
+            self.receipt_bytes,
+            &self.receipt_sha256,
+            &mut raw,
+        )?;
+        let receipt: SceneReceipt =
+            serde_json::from_slice(&raw).map_err(|_| "Malformed saved Assembly scene receipt.")?;
+        if receipt.schema_version != 1
+            || receipt.candidate_id != self.id
+            || receipt.operation_id != self.operation_id
+            || receipt.evidence != self.evidence
+            || receipt.dependency_fingerprint != self.dependency_fingerprint
+            || !receipt.authority.valid(draft)
+            || receipt.authority.fingerprint()? != self.dependency_fingerprint
+            || receipt.authority.placements.len() != self.evidence.instance_count
+        {
+            return Err(
+                "The saved scene receipt does not match its exact job and placement evidence."
+                    .into(),
+            );
+        }
+        for (name, evidence) in [
+            (SCENE_BLEND, &self.evidence.blend),
+            (SCENE_GLB, &self.evidence.glb),
+        ] {
+            checked_copy(
+                root,
+                &folder.join(name),
+                evidence.bytes,
+                &evidence.sha256,
+                std::io::sink(),
+            )?;
+        }
+        Ok(receipt)
+    }
+}
+
+impl Scenes {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(super) fn valid(&self) -> bool {
+        let (mut ids, mut operations, mut fingerprints) =
+            (HashSet::new(), HashSet::new(), HashSet::new());
+        self.0.len() <= MAX_SCENES
+            && self.0.iter().all(|r| {
+                r.valid()
+                    && ids.insert(r.id)
+                    && operations.insert(r.operation_id)
+                    && fingerprints.insert(&r.dependency_fingerprint)
+            })
+    }
+    pub(super) fn summary(&self) -> Value {
+        json!(self.0)
+    }
+    pub(super) fn backup_files(&self, root: &Path, draft: &Draft) -> R<Vec<(PathBuf, String)>> {
+        let mut entries = Vec::new();
+        for row in &self.0 {
+            let dir = row.folder(draft);
+            row.read(root, &dir, draft)?;
+            entries.extend([
+                (dir.join(SCENE_BLEND), row.evidence.blend.sha256.clone()),
+                (dir.join(SCENE_GLB), row.evidence.glb.sha256.clone()),
+                (dir.join(RECEIPT), row.receipt_sha256.clone()),
+            ]);
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Readiness {
+    pub(crate) id: String,
+    workflow_revision: u64,
+    pub(crate) mode: Mode,
+    pub(crate) stage: Stage,
+    pub(crate) ready: bool,
+    pub(crate) can_build_scene: bool,
+    pub(crate) placement_count: usize,
+    pub(crate) masters: Vec<MasterReadiness>,
+    pub(crate) issues: Vec<String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) scene_status: &'static str,
+    pub(crate) scene_candidate: Option<Uuid>,
+    dependency_fingerprint: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MasterReadiness {
+    #[serde(flatten)]
+    pub(crate) master: Master,
+    pub(crate) ready: bool,
+    candidate_id: Option<Uuid>,
+    artifact_id: Option<Uuid>,
+    sha256: Option<String>,
+}
+
+fn current_job<'a>(book: &'a Book, id: &str) -> R<&'a Draft> {
+    book.drafts
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| "Asset Studio draft not found in this project.".into())
+}
+
+pub(crate) fn validate(root: &Path, project: &str, id: &str) -> R<Readiness> {
+    validate_scoped(root, project, id, None)
+}
+
+pub(crate) fn validate_shown(root: &Path, project: &str, shown: &Draft) -> R<Readiness> {
+    validate_scoped(root, project, &shown.id, Some(shown))
+}
+
+fn validate_scoped(root: &Path, project: &str, id: &str, shown: Option<&Draft>) -> R<Readiness> {
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = current_job(&book, id)?;
+    if shown.is_some_and(|expected| expected != draft) {
+        return Err(CHANGED.into());
+    }
+    let state = inspect(root, project, &book, draft)?;
+    check_project(root, project)?;
+    if Book::load(root)? != book {
+        return Err(CHANGED.into());
+    }
+    Ok(state)
+}
+
+fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readiness> {
+    let inputs = catalog::assembly::resolve(root, project, book, draft)?;
+    let ready = inputs.ready();
+    let fingerprint = inputs
+        .authority(draft)
+        .map(|a| a.fingerprint())
+        .transpose()?;
+    let current = draft
+        .scenes
+        .0
+        .iter()
+        .find(|r| Some(&r.dependency_fingerprint) == fingerprint.as_ref());
+    let scene_status = match current {
+        Some(row) if row.read(root, &row.folder(draft), draft).is_ok() => "pending",
+        Some(_) => "unverified",
+        None if !draft.scenes.is_empty() => "stale",
+        None => "missing",
+    };
+    let mut issues = inputs.issues;
+    let can_build_scene = draft.stage == Stage::Assembly
+        && fingerprint.is_some()
+        && current.is_none()
+        && draft.scenes.0.len() < MAX_SCENES;
+    if draft.stage == Stage::Assembly && fingerprint.is_some() && draft.scenes.0.len() >= MAX_SCENES
+    {
+        issues.push("The Assembly scene history limit has been reached.".into());
+    }
+    Ok(Readiness {
+        id: draft.id.clone(),
+        workflow_revision: catalog::revision(draft, project, b"workflow"),
+        mode: draft.mode,
+        stage: draft.stage,
+        ready,
+        can_build_scene,
+        placement_count: inputs.placements.len(),
+        scene_status,
+        scene_candidate: current.map(|r| r.id),
+        dependency_fingerprint: fingerprint,
+        issues,
+        warnings: inputs.warnings,
+        masters: inputs
+            .masters
+            .into_iter()
+            .map(|master| {
+                let source = inputs.sources.get(&master.id);
+                MasterReadiness {
+                    master,
+                    ready: source.is_some(),
+                    candidate_id: source.map(|s| s.candidate),
+                    artifact_id: source.map(|s| s.artifact),
+                    sha256: source.map(|s| s.sha256.clone()),
+                }
+            })
+            .collect(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AssembleRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    mode: AssembleMode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AssembleMode {
+    Assemble,
+}
+
+struct Built {
+    draft: Draft,
+    row: Record,
+}
+
+pub(crate) fn assemble_for_mcp(root: &Path, project: &str, req: AssembleRequest) -> R<Value> {
+    let AssembleMode::Assemble = req.mode;
+    if project != req.project_id {
+        return Err("The requested project does not match this session.".into());
+    }
+    let Built { draft, row } = assemble(root, project, &req.id, req.expected_revision)?;
+    let folder = row.folder(&draft);
+    let rel = |name| folder.join(name).to_string_lossy().replace('\\', "/");
+    Ok(json!({
+        "operationId":row.operation_id, "candidateId":row.id, "status":"pending",
+        "workflowRevision":catalog::revision(&draft,project,b"workflow"),
+        "dependencyFingerprint":row.dependency_fingerprint,
+        "instanceCount":row.evidence.instance_count,"meshCount":row.evidence.mesh_count,
+        "triangleCount":row.evidence.triangle_count,
+        "outputs":[
+            {"format":"blend","relativePath":rel(SCENE_BLEND),"bytes":row.evidence.blend.bytes,"sha256":row.evidence.blend.sha256},
+            {"format":"glb","relativePath":rel(SCENE_GLB),"bytes":row.evidence.glb.bytes,"sha256":row.evidence.glb.sha256},
+        ],
+        "receipt":{"relativePath":rel(RECEIPT),"bytes":row.receipt_bytes,"sha256":row.receipt_sha256}
+    }))
+}
+
+pub(crate) fn desktop_build(root: &Path, project: &str, expected: &Draft) -> R<Draft> {
+    assemble(
+        root,
+        project,
+        &expected.id,
+        catalog::revision(expected, project, b"workflow"),
+    )
+    .map(|b| b.draft)
+}
+
+fn require_build(draft: &Draft, project: &str, revision: u64) -> R<()> {
+    if catalog::revision(draft, project, b"workflow") != revision {
+        return Err(CHANGED.into());
+    }
+    if draft.stage != Stage::Assembly {
+        return Err("Open Assembly before building a scene.".into());
+    }
+    if draft.mode != Mode::Composite {
+        return Err(NO_PROP_SCENE.into());
+    }
+    if draft.scenes.0.len() >= MAX_SCENES {
+        return Err("The Assembly scene history limit has been reached.".into());
+    }
+    Ok(())
+}
+
+fn assemble(root: &Path, project: &str, job: &str, revision: u64) -> R<Built> {
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = current_job(&book, job)?;
+    require_build(draft, project, revision)?;
+    let inputs = catalog::assembly::resolve(root, project, &book, draft)?;
+    let authority = inputs
+        .authority(draft)
+        .ok_or_else(|| inputs.first_issue())?;
+    let fingerprint = authority.fingerprint()?;
+    if draft
+        .scenes
+        .0
+        .iter()
+        .any(|r| r.dependency_fingerprint == fingerprint)
+    {
+        return Err(OCCUPIED.into());
+    }
+    let needed: BTreeSet<_> = authority
+        .placements
+        .iter()
+        .map(|p| p.master_item_id)
+        .collect();
+    let sources = authority
+        .masters
+        .iter()
+        .filter(|m| needed.contains(&m.item_id))
+        .map(|m| {
+            let source = &inputs.sources[&m.item_id];
+            let file = projects::open_regular_member(root, &source.relative)
+                .map_err(|_| "A placed accepted master could not be opened.")?;
+            Ok(AssemblyInput {
+                item_id: m.item_id,
+                route: &m.route,
+                bytes: source.bytes,
+                sha256: &source.sha256,
+                file,
+            })
+        })
+        .collect::<R<Vec<_>>>()?;
+    check_project(root, project)?;
+    if Book::load(root)? != book {
+        return Err(CHANGED.into());
+    }
+    run_asset_assembly(
+        sources,
+        &authority.placements,
+        &fingerprint,
+        |evidence, output| {
+            publish(
+                root,
+                project,
+                draft,
+                revision,
+                &authority,
+                &fingerprint,
+                output,
+                evidence,
+            )
+        },
+    )
+}
+
+fn checked_copy(root: &Path, path: &Path, bytes: u64, sha: &str, sink: impl Write) -> R<()> {
+    let unsuitable = "An exact Assembly file is missing, unsafe or failed SHA-256 verification.";
+    let file = projects::open_regular_member(root, path).map_err(|_| unsuitable)?;
+    if projects::stream(file, sink, bytes)
+        .map_err(|_| unsuitable)?
+        .1
+        != sha
+    {
+        return Err(unsuitable.into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    revision: u64,
+    authority: &Authority,
+    fingerprint: &str,
+    output: &Path,
+    evidence: AssemblyEvidence,
+) -> R<Built> {
+    check_project(root, project)?;
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let before = Book::load(root)?;
+    let index = before
+        .drafts
+        .iter()
+        .position(|d| d == draft)
+        .ok_or(CHANGED)?;
+    require_build(&before.drafts[index], project, revision)?;
+    let receipt = SceneReceipt {
+        schema_version: 1,
+        candidate_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        dependency_fingerprint: fingerprint.into(),
+        authority: authority.clone(),
+        evidence: evidence.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&receipt)
+        .map_err(|_| "Cannot encode the verified scene receipt.")?;
+    let row = Record {
+        id: receipt.candidate_id,
+        operation_id: receipt.operation_id,
+        status: ReviewState::Pending,
+        dependency_fingerprint: fingerprint.into(),
+        evidence,
+        receipt_bytes: bytes.len() as u64,
+        receipt_sha256: format!("{:x}", Sha256::digest(&bytes)),
+    };
+    let mut after = Book::load(root)?;
+    if after != before {
+        return Err(CHANGED.into());
+    }
+    let current = catalog::assembly::resolve(root, project, &before, draft)?;
+    if current.authority(draft).as_ref() != Some(authority) {
+        return Err(CHANGED.into());
+    }
+    after.drafts[index].scenes.0.push(row.clone());
+    if !after.drafts[index].scenes.valid() {
+        return Err(OCCUPIED.into());
+    }
+    after.check_size()?;
+    let parent = Path::new(STORE).join(&draft.id);
+    let folder = root.join(&parent);
+    let destination = root.join(row.folder(draft));
+    let mut created_home = false;
+    let mut created_parent = false;
+    let check_dir = |member: &Path, created: &mut bool| -> R<()> {
+        if projects::checked(root, member)
+            .map_err(|_| UNSAFE)?
+            .is_none()
+        {
+            fs::create_dir(root.join(member)).map_err(|_| UNSAFE)?;
+            *created = true;
+            projects::sync_dir(&root.join(member.parent().unwrap_or(Path::new(""))));
+        }
+        if !projects::checked(root, member)
+            .map_err(|_| UNSAFE)?
+            .is_some_and(|m| m.is_dir())
+            || projects::directory(&root.join(member)).map_err(|_| UNSAFE)? != root.join(member)
+        {
+            return Err(UNSAFE.into());
+        }
+        Ok(())
+    };
+    let write = (|| -> R<()> {
+        check_dir(Path::new(STORE), &mut created_home)?;
+        check_dir(&parent, &mut created_parent)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".assembly-")
+            .tempdir_in(&folder)
+            .map_err(|_| "Cannot stage the checked local scene.")?;
+        let create = |name| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(stage.path().join(name))
+                .map_err(|_| "Cannot stage an exact Assembly file.")
+        };
+        for (name, info) in [
+            (SCENE_BLEND, &row.evidence.blend),
+            (SCENE_GLB, &row.evidence.glb),
+        ] {
+            let mut dst = create(name)?;
+            checked_copy(output, Path::new(name), info.bytes, &info.sha256, &mut dst)?;
+            dst.sync_all()
+                .map_err(|_| "Cannot sync an Assembly file.")?;
+        }
+        let mut manifest = create(RECEIPT)?;
+        manifest
+            .write_all(&bytes)
+            .and_then(|()| manifest.sync_all())
+            .map_err(|_| "Cannot sync the Assembly receipt.")?;
+        row.read(
+            root,
+            stage.path().strip_prefix(root).map_err(|_| UNSAFE)?,
+            draft,
+        )?;
+        projects::sync_dir(stage.path());
+        // The retained master roster and all live authority are rechecked after
+        // Blender and after copying the output, before the single publication.
+        let latest = Book::load(root)?;
+        if latest != before
+            || catalog::assembly::resolve(root, project, &latest, draft)?
+                .authority(draft)
+                .as_ref()
+                != Some(authority)
+            || Book::load(root)? != before
+        {
+            return Err(CHANGED.into());
+        }
+        check_project(root, project)?;
+        if projects::directory(&folder).map_err(|_| UNSAFE)? != folder {
+            return Err(UNSAFE.into());
+        }
+        publish_reference_folder(stage.path(), &destination)
+            .map_err(|_| "Cannot publish the exact Assembly scene folder.")?;
+        projects::sync_dir(&folder);
+        if let Err(why) = after.save(root) {
+            for name in [RECEIPT, SCENE_BLEND, SCENE_GLB] {
+                let _ = fs::remove_file(destination.join(name));
+            }
+            let _ = fs::remove_dir(&destination);
+            projects::sync_dir(&folder);
+            return Err(why);
+        }
+        Ok(())
+    })();
+    if let Err(why) = write {
+        if created_parent && fs::remove_dir(&folder).is_ok() {
+            projects::sync_dir(&root.join(STORE));
+        }
+        if created_home && fs::remove_dir(root.join(STORE)).is_ok() {
+            projects::sync_dir(root);
+        }
+        return Err(why);
+    }
+    Ok(Built {
+        draft: after.drafts.remove(index),
+        row,
+    })
+}

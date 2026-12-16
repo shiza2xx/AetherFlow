@@ -37,7 +37,7 @@ fn surface_schema() -> J {
         json!({
             "projectId":{"type":"string"},"id":{"type":"string"},
             "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-            "mode":{"type":"string","enum":["inventory","inspect","partition"]},
+            "mode":{"type":"string","enum":["inventory","inspect","partition","assemble"]},
             "sharedSourceId":{"type":"string","format":"uuid"},
             "inventoryOperationId":{"type":"string","format":"uuid"},
             "componentIds":{"type":"array","items":{"type":"string","pattern":"^[a-f0-9]{24}$"},
@@ -52,21 +52,31 @@ fn surface_schema() -> J {
                 }
             }}
         }),
-        &[
-            "projectId",
-            "id",
-            "expectedRevision",
-            "mode",
-            "sharedSourceId",
-        ],
+        &["projectId", "id", "expectedRevision", "mode"],
     );
     result["oneOf"] = json!([
-        {"properties":{"mode":{"const":"inventory"}},
+        {"properties":{"mode":{"const":"inventory"}},"required":["sharedSourceId"],
             "not":{"anyOf":[{"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}},
-        {"properties":{"mode":{"const":"inspect"}},"required":["inventoryOperationId","componentIds"],
+        {"properties":{"mode":{"const":"inspect"}},"required":["sharedSourceId","inventoryOperationId","componentIds"],
             "not":{"required":["assignments"]}},
-        {"properties":{"mode":{"const":"partition"}},"required":["inventoryOperationId","assignments"],
-            "not":{"required":["componentIds"]}}
+        {"properties":{"mode":{"const":"partition"}},"required":["sharedSourceId","inventoryOperationId","assignments"],
+            "not":{"required":["componentIds"]}},
+        {"properties":{"mode":{"const":"assemble"}},
+            "not":{"anyOf":[{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
+                           {"required":["componentIds"]},{"required":["assignments"]}]}}
+    ]);
+    result
+}
+
+fn asset_job_validate_schema() -> J {
+    let native = json!({"type":"string","pattern":"^asset-studio-job-[A-Za-z0-9]{12}$"});
+    let mut result = schema(
+        json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
+        &["projectId", "id"],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"id":native},"not":{"required":["assetId"]}},
+        {"properties":{"id":{"not":native}},"required":["assetId"]}
     ]);
     result
 }
@@ -459,7 +469,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_surface_run",
-            "Operate on one exact current human-accepted whole-sheet GLB in local Blender. Inventory computes components; inspect requires the exact inventoryOperationId and 1–8 distinct componentIds. Partition requires that exact inventory and explicit assignments to accepted sheet itemIds: at most 10,000 rows, 100,000 faces per row, 200,000 faces total, every source face exactly once. Partition writes one checked FBX and GLB per assigned prop plus the packed BLEND and stages only the assigned geometry as pending. Use the sharedSources submission ID, not the registered artifact ID. No approval, inferred assignment or stage change.",
+            "Run a bounded local Blender surface operation, never approve or advance. Inventory, inspect and partition use one exact current human-accepted whole-sheet submission ID (workflow.sharedSources), not the registered artifact ID. Inspect needs the exact inventoryOperationId and 1–8 distinct componentIds. Partition needs that inventory and explicit assignments to accepted sheet itemIds (at most 10,000 rows, 100,000 faces per row, 200,000 total, every source face exactly once). Assemble uses only projectId, id and expectedRevision on a Composite draft in Assembly. It checks every retained master and writes one local packed BLEND and full GLB scene as pending, using only accepted placements. Prop Sets do not build scenes.",
             false,
             surface_schema(),
         ),
@@ -529,12 +539,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_validate",
-            "Verify exact stored image, preview and populated Review slot hashes for a native manual Prop job. Checks local data only; never opens an app or runs an asset job.",
+            "Read verified local Asset Studio Assembly readiness with projectId and exact native job id, including every retained master, blockers, placements and any scene state. For a native manual Prop job, supply assetId as before to verify its exact stored image, preview and populated Review hashes. No writes, Blender, uploads or approval.",
             true,
-            schema(
-                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
-                &["projectId", "assetId", "id"],
-            ),
+            asset_job_validate_schema(),
         ),
         tool(
             "review_list_versions",
@@ -1301,6 +1308,12 @@ impl Scope {
                 run_partition,
             };
             match args.get("mode").and_then(J::as_str) {
+                Some("assemble") => {
+                    use crate::asset_studio_jobs::assembly::{AssembleRequest, assemble_for_mcp};
+                    let request: AssembleRequest = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Supply only the exact project, job, workflow revision and assemble mode.")?;
+                    return assemble_for_mcp(&self.root, &self.id, request);
+                }
                 Some("inspect") => {
                     let request: InspectRequest = serde_json::from_value(J::Object(args.clone()))
                         .map_err(|_| "Supply exact job scope, shared source, inventory operation and component IDs for inspect.")?;
@@ -1599,6 +1612,18 @@ impl Scope {
                         );
                     }
                     return crate::asset_studio_jobs::get(&self.root, &self.id, id);
+                }
+                if name == "asset_job_validate" && crate::asset_studio_jobs::valid_id(id) {
+                    if asset_id.is_some() {
+                        return Err(
+                            "Do not use a manual Prop assetId to validate an Asset Studio draft."
+                                .into(),
+                        );
+                    }
+                    let state =
+                        crate::asset_studio_jobs::assembly::validate(&self.root, &self.id, id)?;
+                    return serde_json::to_value(state)
+                        .map_err(|_| "Cannot encode Assembly readiness.".into());
                 }
                 return crate::asset_job_queries::get(
                     &self.root,

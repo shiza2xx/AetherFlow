@@ -381,7 +381,7 @@ fn module_lineages(draft: &Draft, plan: &Plan) -> R<BTreeMap<Uuid, String>> {
     Ok(bindings)
 }
 
-pub(super) fn current_module_lineages(
+pub(in crate::asset_studio_jobs) fn current_module_lineages(
     root: &Path,
     project: &str,
     draft: &Draft,

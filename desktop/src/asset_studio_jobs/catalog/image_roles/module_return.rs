@@ -161,6 +161,40 @@ impl Records {
             })
             .collect()
     }
+
+    pub(in crate::asset_studio_jobs) fn assembly_source(
+        &self,
+        root: &Path,
+        job: &str,
+        item: Uuid,
+        lineage: &str,
+    ) -> R<crate::asset_studio_jobs::assembly::Source> {
+        let same_input = |r: &&Record| r.item_id == item && r.lineage_sha256 == lineage;
+        if self
+            .0
+            .iter()
+            .filter(same_input)
+            .any(|r| r.status == Status::Pending)
+        {
+            return Err("Review the pending module in Geometry.".into());
+        }
+        let row = self
+            .0
+            .iter()
+            .filter(same_input)
+            .find(|r| r.active && r.status == Status::Accepted)
+            .ok_or("Accept a module model for the current Geometry references.")?;
+        row.verify(root, job)
+            .map_err(|_| "The exact accepted module GLB is missing or damaged.")?;
+        Ok(crate::asset_studio_jobs::assembly::Source {
+            relative: row.path(job),
+            candidate: row.id,
+            artifact: row.id,
+            lineage: row.lineage_sha256.clone(),
+            sha256: row.sha256.clone(),
+            bytes: row.bytes,
+        })
+    }
 }
 
 fn guarded_inputs(

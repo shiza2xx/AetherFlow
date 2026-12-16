@@ -1,4 +1,5 @@
 //! Saved Asset Studio job drafts, separate from manual Prop jobs and finished Assets.
+pub(crate) mod assembly;
 pub(crate) mod catalog;
 pub(crate) mod composition;
 pub(crate) mod reference_plan;
@@ -47,11 +48,16 @@ pub(crate) enum Stage {
     Composition,
     Images,
     Geometry,
+    Assembly,
 }
 
 impl Stage {
     fn is_source(&self) -> bool {
         *self == Self::Source
+    }
+
+    pub(super) fn shows_geometry_results(self) -> bool {
+        matches!(self, Self::Geometry | Self::Assembly)
     }
 }
 
@@ -142,6 +148,8 @@ pub(crate) struct Draft {
         skip_serializing_if = "catalog::image_roles::module_return::Records::is_empty"
     )]
     module_returns: catalog::image_roles::module_return::Records,
+    #[serde(default, skip_serializing_if = "assembly::Scenes::is_empty")]
+    scenes: assembly::Scenes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +436,7 @@ impl Draft {
             && self.depth_candidates.valid()
             && self.shared_sheets.valid()
             && self.module_returns.valid()
+            && self.scenes.valid()
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -464,6 +473,9 @@ impl Draft {
         });
         if !self.shared_material_returns.is_empty() {
             detail["workflow"]["sharedMaterialReturns"] = self.shared_material_returns.summary();
+        }
+        if self.stage == Stage::Assembly || !self.scenes.is_empty() {
+            detail["workflow"]["sceneCandidates"] = self.scenes.summary();
         }
         detail
     }
@@ -562,6 +574,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     files.extend(book.shared_texture_handoffs.backup_files(root, &book)?);
     files.extend(book.shared_material_sources.backup_files(root, &book)?);
     for draft in book.drafts {
+        files.extend(draft.scenes.backup_files(root, &draft)?);
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
         files.extend(draft.depth_candidates.backup_files(root, &draft.id)?);
@@ -618,7 +631,11 @@ pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Sta
                 );
             }
         }
-        (Stage::Geometry, Stage::Geometry | Stage::Images) => {}
+        (Stage::Geometry, Stage::Geometry | Stage::Images | Stage::Assembly)
+        | (Stage::Assembly, Stage::Geometry | Stage::Assembly) => {}
+        (Stage::Assembly, _) | (_, Stage::Assembly) => {
+            return Err("Use Geometry before entering or leaving Assembly.".into());
+        }
         (_, Stage::Geometry) | (Stage::Geometry, _) => {
             return Err("Use the Images stage before entering or leaving Geometry.".into());
         }
@@ -1029,6 +1046,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         shared_geometry_returns: Default::default(),
         shared_material_returns: Default::default(),
         module_returns: Default::default(),
+        scenes: Default::default(),
     };
     let id = draft.id.clone();
     let save = |source| {

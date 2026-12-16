@@ -49,6 +49,7 @@ pub(crate) struct SheetInput {
 }
 
 pub(crate) struct Master {
+    pub(crate) item_id: Uuid,
     pub name: String,
     pub roles: Vec<Row>,
     pub sheet_input: Option<SheetInput>,
@@ -70,10 +71,18 @@ fn check_draft(root: &Path, project: &str, draft: &Draft) -> R<Vec<Master>> {
     if draft.stage != Stage::Images {
         return Err("Open the Images stage before checking its required views.".into());
     }
+    read_required_views(root, project, draft)
+}
+
+pub(in crate::asset_studio_jobs) fn read_required_views(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+) -> R<Vec<Master>> {
     require_images_catalog(draft)?;
     let plan = request::verified_inputs(root, draft)?;
     let mut masters = Vec::new();
-    for req in requirements(draft) {
+    for req in accepted_requirements(draft) {
         let mut roles = Vec::new();
         let mut accepted_colors = std::collections::BTreeMap::new();
         for role in req.color_roles {
@@ -145,6 +154,7 @@ fn check_draft(root: &Path, project: &str, draft: &Draft) -> R<Vec<Master>> {
                 }
             });
         masters.push(Master {
+            item_id: req.item_id,
             name: req.name,
             roles,
             sheet_input,

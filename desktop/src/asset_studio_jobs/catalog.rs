@@ -1,4 +1,5 @@
 //! The Electron catalog submission boundary: save a proposal, never accept.
+pub(super) mod assembly;
 pub(crate) mod image_roles;
 use super::*;
 use uuid::Uuid;
@@ -249,6 +250,7 @@ fn basis(draft: &Draft) -> String {
     basis.shared_geometry_returns = Default::default();
     basis.shared_material_returns = Default::default();
     basis.module_returns = Default::default();
+    basis.scenes = Default::default();
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&basis).expect("serializable draft basis"))

@@ -754,6 +754,14 @@ fn allowed_payload(path: &Path) -> bool {
                     || crate::production::PartitionFormat::safe_file_name(file))
         }
         [
+            crate::asset_studio_jobs::assembly::STORE,
+            job,
+            candidate,
+            "receipt.json" | crate::production::SCENE_BLEND | crate::production::SCENE_GLB,
+        ] => crate::asset_studio_jobs::valid_id(job)
+            && uuid::Uuid::parse_str(candidate)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == *candidate),
+        [
             crate::asset_studio_jobs::catalog::image_roles::shared_sheet::TEXTURE_HANDOFF_STORE,
             id,
             operation,

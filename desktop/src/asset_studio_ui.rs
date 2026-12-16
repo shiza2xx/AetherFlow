@@ -1,4 +1,5 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
+mod assembly;
 mod brief;
 mod crop;
 mod depth_request;
@@ -76,6 +77,7 @@ pub(crate) struct Ui {
         >,
     >,
     module_preview: Option<module_return::ModulePreviewUi>,
+    assembly: Option<Result<asset_studio_jobs::assembly::Readiness, String>>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
@@ -88,7 +90,7 @@ impl Ui {
         }
         self.selected
             .as_ref()
-            .filter(|draft| draft.stage == Stage::Geometry)
+            .filter(|draft| matches!(draft.stage, Stage::Geometry | Stage::Assembly))
             .map(|draft| draft.id.clone())
     }
 
@@ -119,6 +121,7 @@ impl Ui {
         self.partition_rows.clear();
         self.material_rows.clear();
         self.module_preview = None;
+        self.assembly = None;
         self.brief = None;
         self.reference_preview = None;
         self.composition_preview = None;
@@ -311,6 +314,7 @@ impl Studio {
         self.asset_studio_ui.partition_rows.clear();
         self.asset_studio_ui.material_rows.clear();
         self.asset_studio_ui.module_preview = None;
+        self.asset_studio_ui.assembly = None;
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
@@ -353,6 +357,7 @@ impl Studio {
             }
         };
         self.reload_studio_photo_export(cx);
+        self.reload_studio_assembly(cx);
         cx.notify();
     }
 
@@ -861,6 +866,10 @@ impl Studio {
             && draft.stage == Stage::Geometry
         {
             detail = detail.child(self.studio_geometry(draft, cx));
+        } else if let Some(draft) = &self.asset_studio_ui.selected
+            && draft.stage == Stage::Assembly
+        {
+            detail = detail.child(self.studio_assembly(draft, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected
             && draft.stage == Stage::Images
         {

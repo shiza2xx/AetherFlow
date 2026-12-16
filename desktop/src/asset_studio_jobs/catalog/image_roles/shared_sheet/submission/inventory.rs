@@ -10,6 +10,7 @@ mod partition;
 pub(crate) use inspection::{
     INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
 };
+pub(in crate::asset_studio_jobs) use partition::assembly_materials;
 #[cfg(test)]
 pub(crate) use partition::check_texture_handoff_current;
 pub(crate) use partition::{

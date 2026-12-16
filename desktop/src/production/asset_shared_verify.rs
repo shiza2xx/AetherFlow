@@ -103,6 +103,79 @@ fn blender(work: &Path) -> R<Command> {
     Ok(command)
 }
 
+pub(super) fn stage_surface_scripts(work: &Path) -> R<()> {
+    for (name, script) in [
+        ("asset_surface.py", SURFACE),
+        ("asset_safe_import.py", SAFE_IMPORT),
+        ("asset_mesh_helpers.py", MESH_HELPERS),
+    ] {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(work.join(name))
+            .and_then(|mut f| f.write_all(script.as_bytes()))
+            .map_err(|_| "Cannot stage the trusted Blender surface scripts.")?;
+    }
+    Ok(())
+}
+
+pub(super) fn run_surface_script(work: &Path, version_error: &str) -> R<()> {
+    let started = Instant::now();
+    let version = worker::run(
+        blender(work)?.arg("--version"),
+        worker::Limits {
+            timeout: Duration::from_secs(15),
+            ..LIMITS
+        },
+    )?;
+    if !String::from_utf8_lossy(&version)
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Blender "))
+        .and_then(|v| v.split_whitespace().next())
+        .is_some_and(ok_version)
+    {
+        return Err(version_error.into());
+    }
+    let args = [
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--threads",
+        "1",
+        "--python-exit-code",
+        "2",
+        "--python",
+        "asset_surface.py",
+        "--",
+        "request.json",
+    ];
+    worker::run(
+        blender(work)?.args(args),
+        worker::Limits {
+            timeout: LIMITS.timeout.saturating_sub(started.elapsed()),
+            ..LIMITS
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn read_worker_report(work: &Path, report_limit: u64) -> R<WorkerReport> {
+    let report = crate::projects::open_regular_member(work, Path::new("report.json"))
+        .map_err(|_| "Blender did not save a safe verification report.")?;
+    let len = report
+        .metadata()
+        .map_err(|_| "Cannot inspect the Blender verification report.")?
+        .len();
+    if !(1..=report_limit).contains(&len) {
+        return Err("The Blender verification report exceeds its byte limit.".into());
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    let (_, sha256) = crate::projects::stream(report, &mut bytes, len)
+        .map_err(|_| "The Blender verification report changed while reading.")?;
+    Ok(WorkerReport { bytes, sha256 })
+}
+
 pub(crate) fn verify_shared_model(input: File, size: u64, sha: &str) -> R<SharedModelAudit> {
     let report = run_checked_source(input, size, sha, SurfaceMode::Verify)?;
     checked_report(&report.bytes, sha, report.sha256)
@@ -241,15 +314,7 @@ fn run_worker<T>(
     {
         return Err("The registered shared GLB failed verification.".into());
     }
-    for (name, script) in [
-        ("asset_surface.py", SURFACE),
-        ("asset_safe_import.py", SAFE_IMPORT),
-        ("asset_mesh_helpers.py", MESH_HELPERS),
-    ] {
-        create(&work.join(name))?
-            .write_all(script.as_bytes())
-            .map_err(|_| "Cannot stage the trusted shared model verifier.")?;
-    }
+    stage_surface_scripts(&work)?;
     let mut config = json!({
         "mode":mode_name,"source":source,"sourceHash":sha,"report":report_path,
         "sourceManifest":{"inputRoot":input_root,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
@@ -299,43 +364,7 @@ fn run_worker<T>(
     serde_json::to_writer(create(&work.join("request.json"))?, &config)
         .map_err(|_| "Cannot stage the shared model verification request.")?;
 
-    let started = Instant::now();
-    let version = worker::run(
-        blender(&work)?.arg("--version"),
-        worker::Limits {
-            timeout: Duration::from_secs(15),
-            ..LIMITS
-        },
-    )?;
-    if !String::from_utf8_lossy(&version)
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("Blender "))
-        .and_then(|v| v.split_whitespace().next())
-        .is_some_and(ok_version)
-    {
-        return Err("Shared source verification requires Blender 5.3.".into());
-    }
-    let args = [
-        "--background",
-        "--factory-startup",
-        "--disable-autoexec",
-        "--threads",
-        "1",
-        "--python-exit-code",
-        "2",
-        "--python",
-        "asset_surface.py",
-        "--",
-        "request.json",
-    ];
-    worker::run(
-        blender(&work)?.args(args),
-        worker::Limits {
-            timeout: LIMITS.timeout.saturating_sub(started.elapsed()),
-            ..LIMITS
-        },
-    )?;
+    run_surface_script(&work, "Shared source verification requires Blender 5.3.")?;
     if matches!(mode, WorkerMode::Audit(_))
         && fs::read_dir(&outputs)
             .map_err(|_| "Cannot inspect Blender verification outputs.")?
@@ -358,25 +387,7 @@ fn run_worker<T>(
             return Err("The working FBX baseline changed during verification.".into());
         }
     }
-    let report = crate::projects::open_regular_member(&work, Path::new("report.json"))
-        .map_err(|_| "Blender did not save a safe shared verification report.")?;
-    let len = report
-        .metadata()
-        .map_err(|_| "Cannot inspect the shared verification report.")?
-        .len();
-    if !(1..=report_limit).contains(&len) {
-        return Err("The shared verification report exceeds its byte limit.".into());
-    }
-    let mut bytes = Vec::with_capacity(len as usize);
-    let (_, report_sha) = crate::projects::stream(report, &mut bytes, len)
-        .map_err(|_| "The shared verification report changed while reading.")?;
-    read(
-        WorkerReport {
-            bytes,
-            sha256: report_sha,
-        },
-        &outputs,
-    )
+    read(read_worker_report(&work, report_limit)?, &outputs)
 }
 
 #[cfg(test)]

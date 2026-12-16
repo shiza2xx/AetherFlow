@@ -640,6 +640,53 @@ fn scoped<'a>(
     Ok((source, baseline))
 }
 
+// Single read-only authority for assembly. The reduced viewer proxy is checked
+// as part of its recorded human review, but never used as a scene source.
+pub(in crate::asset_studio_jobs) fn assembly_materials(
+    root: &Path,
+    project: &str,
+    book: &Book,
+    draft: &Draft,
+    items: &[Uuid],
+) -> R<std::collections::BTreeMap<Uuid, R<crate::asset_studio_jobs::assembly::Source>>> {
+    use crate::asset_studio_jobs::assembly::Source;
+    let mut live = texture_handoff::Live::for_assembly(root, project, book, draft)?;
+    Ok(items.iter().map(|&item| {
+        let checked = (|| -> R<Source> {
+            let (binding, _) = live.material_group(item).map_err(|_|
+                "Check the current shared sheet, accepted separated model and original Front in Geometry.")?;
+            let lineage = binding.fingerprint()?;
+            if draft.shared_geometry_returns.0.iter().any(|g|
+                g.item_id == item && g.sheet_artifact_id == binding.sheet()
+                && g.status == ReturnStatus::Pending
+            ) {
+                return Err("Review the pending separated model in Geometry.".into());
+            }
+            let rows = &draft.shared_material_returns.0;
+            if rows.iter().any(|m| m.item_id == item && m.lineage_sha256 == lineage && m.status == ReturnStatus::Pending) {
+                return Err("Review the pending textured return in Geometry.".into());
+            }
+            let row = rows.iter().find(|r| r.item_id == item && r.active
+                && r.status == ReturnStatus::Accepted && r.lineage_sha256 == lineage)
+                .ok_or("Accept a current textured shared-prop return in Geometry.")?;
+            let source = book.shared_material_sources.0.iter().find(|s| s.job_id == draft.id
+                && s.item_id == item && s.binding == binding && row.matches_source(s))
+                .ok_or("The accepted material is missing its exact registered original.")?;
+            source.check(root).and_then(|()| row.read(root, &row.folder(&draft.id), draft, source))
+                .map_err(|_| "The accepted material original, preview or review evidence is missing or damaged.")?;
+            Ok(Source {
+                relative: source.original(),
+                candidate: row.id,
+                artifact: source.id,
+                lineage,
+                sha256: source.original.sha256.clone(),
+                bytes: source.original.bytes,
+            })
+        })();
+        (item, checked)
+    }).collect())
+}
+
 pub(crate) fn submit_prop_material(
     root: &Path,
     project: &str,

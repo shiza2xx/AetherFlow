@@ -110,12 +110,18 @@ pub const IMPLEMENTED: usize = 16;
 mod asset_copy_audit;
 mod asset_geometry_candidate;
 pub(crate) use asset_geometry_candidate::submit_geometry_candidate;
+mod asset_scene;
 mod asset_shared_inspection;
 mod asset_shared_inventory;
 mod asset_shared_material;
 mod asset_shared_partition;
 mod asset_shared_verify;
 mod asset_shared_worker;
+pub(crate) use asset_scene::{
+    AssemblyCounts, AssemblyEvidence, AssemblyInput, AssemblyPlacement, AssemblyTransform,
+    SCENE_BLEND, SCENE_GLB, assembly_input_budget, assembly_placed_budget, assembly_source_profile,
+    run_asset_assembly,
+};
 pub(crate) use asset_shared_inspection::{
     InspectionImage, inspect_shared_model, inspection_ids_valid, inspection_image_name,
     verify_inspection_png,

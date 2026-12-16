@@ -979,7 +979,8 @@ separate receipt and preview in
 `asset-studio-shared-material-returns/<job>/<item>/<candidate>/`. Restoring
 the bytes does not re-approve or reverify the current material. MCP only
 stages candidates; human decisions are separate. There is no Tripo
-upload and no use in final assembly or export.
+upload. Assembly below uses the exact human-accepted original, not the
+reduced review GLB.
 
 Independent Linux checks with Blender 5.3.1 matched four derived GLB
 previews byte for byte to the unchanged Electron worker, including the
@@ -1194,6 +1195,82 @@ Neither action advances Geometry, modifies model bytes, or starts external
 processing. Other formats, shared returns, and later stages remain separate.
 A damaged pending GLB cannot be reviewed or backed up. There is no in-app
 repair action for that file yet.
+
+### Asset Studio Assembly: verify inputs and build one Pending scene
+
+In **Geometry → Continue to Assembly**, Asset Studio opens the saved
+**05 ASSEMBLY** stage for that job. **Check inputs again** refreshes the
+saved catalog, placements, master-specific blockers and scene status. Use
+**Back to Geometry** to repair returns; navigation does not approve a
+model or start Blender.
+
+Readiness checks every retained accepted master, even if it is not placed.
+A Module needs the exact active accepted GLB and current required color
+views and paired depth where enabled; the exported photo folder is not an
+Assembly input. A Shared Prop needs its current accepted sheet and reviewed
+separation, current original Front/selected Side and active human-accepted
+material. Assembly uses that registered original GLB, not the untextured
+partition or the reduced review proxy. Current pending views/returns or
+missing, outdated or damaged required evidence block the relevant master.
+Foliage is a blocker even when unplaced: accepted views are not a native
+foliage card and atlas. Prop Sets can check independent masters without a
+placement plan; they do not build a scene or have independent export here.
+
+For a ready Composite in Assembly, **Build scene from current placements**
+uses the accepted, nonempty Composition plan, not a second layout editor.
+Only placed masters are loaded into Blender. The port uses the legacy
+Blender XYZ Euler rotations in radians, translations and nonuniform scale.
+The scene fingerprint pins every verified master’s candidate/artifact
+identity, lineage and file digest, plus each instance's ID, exact master
+and transform. Master and instance rows are sorted by UUID; the current
+stage, workflow revision and descriptive placement notes are not part
+of that fingerprint. The separate workflow revision still guards a write.
+
+The local Blender 5.3 worker accepts the native static triangle GLB
+profile with PNG/JPEG embedded for any images and no external resources.
+The placed inputs are limited to 128 distinct masters and 768 MiB in total,
+8,192 placed mesh nodes and 750,000 triangles. The bounded worker uses
+private copies, bundled scripts and auto-execution off; the saved receipt
+records report and output digests. The native GLB verifier checks output
+structure, exact instance/master labels and mesh/triangle counts. Blender
+availability, worker budgets and final file verification can still block
+a build that passed the input checks.
+
+A successful build saves one **Pending** scene at
+`asset-studio-scenes/<job>/<candidate>/`: packed `scene.blend`, full
+`scene.glb` and checked `receipt.json`. Inputs are checked again before
+publishing; an existing scene for the exact same inputs is not replaced.
+A previous scene with different inputs is kept as history. Checked
+backup/restore includes the three indexed files by exact size and SHA-256;
+it does not make an earlier scene current. There is no scene viewer,
+Accept/Reject, final export, or Unity or Tripo launch in this slice.
+This is separate from **Asset Sets** and its frozen layout export.
+
+**Over Project MCP:** `asset_job_validate({projectId, id})` reads native
+readiness without a manual Prop `assetId`, Blender or writes. It reports
+`ready` (inputs), `canBuildScene` (current stage/mode and slot),
+`placementCount`, exact per-master issues and identifiers, workflow
+revision and scene status: `missing`, `pending`, `stale` or `unverified`.
+The existing manual Prop validation signature is unchanged. Call
+`asset_job_surface_run({projectId, id, expectedRevision, mode: "assemble"})`
+with the current `workflow.revision` from `asset_job_get`. It accepts
+no paths, manual assignments or inventory arguments. The response gives
+the new operation/candidate IDs, revision, fingerprint, counts, and
+project-relative output/receipt paths with byte counts and digests.
+`asset_job_get.workflow.sceneCandidates` is saved metadata, not a current
+file check; run `asset_job_validate` for verified scene status.
+
+Eight independent Linux checks exercised the native and MCP paths with stock
+Blender 5.3.1. Both saved only Pending scenes. Reopening the mixed Module
+and Shared Prop fixture's BLEND and GLB showed three placements, five meshes
+and 52 triangles. Both kept the original 1536×768 Base Color pixels rather
+than the reduced proxy, with zero UV difference and at most 4.96×10⁻⁷
+position error. Repeated Module instances shared their mesh data in the BLEND.
+Restore to a new project kept the scene Pending. Placement notes did not
+make it stale; a transform change did. Tampering with the GLB, BLEND or receipt
+failed verification. A stage change after Blender wrote its temporary BLEND
+prevented publication. A missing unplaced Module and Foliage both blocked
+Build; Prop Set with zero placements had no Build. Windows and Unity were not tested.
 
 ## Native character production, stages 1–16
 
@@ -1920,10 +1997,10 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
-| `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
+| `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers and verified scene state; read-only. |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet GLB and its scoped evidence. Partition stages only assigned per-prop geometry as Pending. No inferred mapping, approval or stage edit. |
+| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; Pending only. No inferred mapping, approval or stage edit. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
@@ -1933,7 +2010,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions and material review summaries. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene candidate summaries. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

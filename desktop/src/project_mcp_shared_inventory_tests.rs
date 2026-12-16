@@ -71,7 +71,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert_eq!(tool(RUN)["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         tool(RUN)["inputSchema"]["properties"]["mode"]["enum"],
-        json!(["inventory", "inspect", "partition"])
+        json!(["inventory", "inspect", "partition", "assemble"])
     );
     assert_eq!(tool(RUN)["annotations"]["readOnlyHint"], false);
     assert_eq!(tool(LIST)["inputSchema"]["additionalProperties"], false);
@@ -105,6 +105,11 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
             "mode",
             json!("partition"),
             "Supply exact shared source and inventory scope and explicit componentId/itemId/faceIndices rows for partition.",
+        ),
+        (
+            "mode",
+            json!("assemble"),
+            "Supply only the exact project, job, workflow revision and assemble mode",
         ),
         ("mode", json!("surface-edit"), "inventory mode only"),
     ] {

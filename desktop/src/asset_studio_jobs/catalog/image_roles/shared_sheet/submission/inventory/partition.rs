@@ -8,6 +8,7 @@ use crate::production::{
 use std::collections::HashMap;
 #[path = "partition_material_return.rs"]
 mod material_return;
+pub(in crate::asset_studio_jobs) use material_return::assembly_materials;
 #[path = "partition_prop_review.rs"]
 mod prop_review;
 #[path = "partition_texture_handoff.rs"]

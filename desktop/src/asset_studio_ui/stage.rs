@@ -71,8 +71,10 @@ impl Studio {
                             s.asset_studio_ui.partition_rows.clear();
                             s.asset_studio_ui.material_rows.clear();
                             s.asset_studio_ui.clear_texture_controls();
+                            s.asset_studio_ui.assembly = None;
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
+                            s.reload_studio_assembly(cx);
                         }
                         Err(error) => s.status = Some(error),
                     }
@@ -284,6 +286,7 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(button(
                         "studio-back-images",
@@ -298,6 +301,13 @@ impl Studio {
                         true,
                         cx,
                         |s, cx| s.studio_photo_action(PhotoAction::Export, cx),
+                    ))
+                    .child(button(
+                        "studio-continue-assembly",
+                        "Continue to Assembly",
+                        false,
+                        cx,
+                        |s, cx| s.switch_studio_stage(Stage::Assembly, cx),
                     )),
             )
             .child(small(
