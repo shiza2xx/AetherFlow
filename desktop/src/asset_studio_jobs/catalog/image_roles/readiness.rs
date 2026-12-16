@@ -177,6 +177,9 @@ pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
 }
 
 #[cfg(test)]
+pub(crate) use tests::module_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
@@ -851,6 +854,22 @@ mod tests {
             fs::read(root.join(&shared_assets[1].0)).unwrap()
         );
         assert_eq!(receipt["sheetMap"]["sha256"], shared_assets[1].1);
+        let report = super::super::photo_export::read(
+            root,
+            pid,
+            &geometry.id,
+            revision(&geometry, pid, b"workflow"),
+            &exported.id.unwrap().to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            report["receipt"]["sheetMapSha256"],
+            receipt["sheetMap"]["sha256"]
+        );
+        assert_eq!(
+            report["receipt"]["entries"].as_array().unwrap().len(),
+            rows.len()
+        );
         assert_eq!(
             fs::read(out.join(sheets[0]["path"].as_str().unwrap())).unwrap(),
             fs::read(root.join(&shared_assets[0].0)).unwrap()
@@ -1030,7 +1049,7 @@ mod tests {
         );
     }
 
-    fn module_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
+    pub(crate) fn module_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
         module_fixture_with_walls(temp, &["North wall"])
     }
 

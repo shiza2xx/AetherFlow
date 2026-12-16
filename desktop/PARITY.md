@@ -475,7 +475,8 @@ previously accepted file still counts towards readiness. For shared props the
 current accepted sheet and mapping must verify, and a pending sheet for the
 same inputs blocks entry. Earlier, noncurrent candidates remain in history
 rather than blocking the current inputs. **Back to Images** does not alter
-files or decisions and is available for repairs. Model import is not yet available.
+files or decisions and is available for repairs. The individual module
+import below requires a separate, current photo export.
 
 In **Geometry → Photo handoff → Export all photos**, the app writes a fresh
 local folder of exact accepted originals and a `photos.json` manifest. The
@@ -495,6 +496,24 @@ folders are left on disk. These are derived local copies; checked project
 backups preserve the source assets and decisions, not export folders or
 their local registry.
 
+**Verify a Geometry photo export over project MCP.** Call
+`asset_job_get(projectId, id)` for the Asset Studio draft. In Geometry,
+`workflow.photoExport` is either `null` (no readable registration) or a
+pointer with `operationId` and `verified: false`. Use that ID and
+`workflow.revision` as `expectedRevision` in
+`asset_job_photos_read(projectId, id, expectedRevision, operationId)`.
+Both are required: exporting again can replace the registered package
+without changing the workflow revision.
+
+The read verifies the latest registered manifest, files and mapping.
+`receipt.verified` confirms integrity, not currentness. The receipt includes
+the saved status, file count, manifest and optional sheet-map hashes, role
+entries with candidate IDs and hashes, and the original waiting slots.
+Top-level `waiting` lists the current missing item/role pairs; `status` is
+`ready` or `partial` for current inputs, or `outdated` with `current: false`
+for intact but superseded inputs. A wrong revision or operation, damaged
+package or unreadable input plan fails the read. No historical lookup,
+file paths, image bytes, export or model submission through this call.
 
 **Geometry → Individual geometry** can register one local self-contained
 GLB as a pending return for an exact module after a current verified photo
@@ -996,9 +1015,11 @@ The Electron registry currently lists 124 names. “Native endpoint” means
 that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint lists 45
-registered tools (including the two native Review queries); the separate
-Review endpoint is not included in that count.
+count as ports of old tool names. The native project endpoint
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 55 tools, including two
+native Review queries. Of these, 40 share a name with the Electron registry
+and 15 are native-only. These counts exclude the separate Review endpoint
+and do not measure feature parity.
 
 For native manual mesh intake, read `guided_workflow_get` for current
 `revision`, `meshCandidateHistory` slots and the source digest list.
@@ -1171,15 +1192,15 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_components_list` | Not yet |
 | `asset_job_surface_run` | Not yet |
 | `asset_job_handoff_prepare` | Not yet |
-| `asset_job_photos_export` | Not yet |
-| `asset_job_photos_read` | Not yet |
+| `asset_job_photos_export` | Not yet over MCP. **Export all photos** is local to the Geometry UI. |
+| `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
 | `asset_job_model_import` | Not yet |
 | `asset_job_shared_sheets` | Not yet |
 | `asset_job_shared_import` | Not yet |
 | `asset_job_shared_submit` | Not yet |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native exact manual job and Review slots or exact Asset Studio draft, no file verification. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Geometry exposes an unverified photo export pointer, not a package check. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
@@ -1190,7 +1211,6 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_restore` | Not yet |
 | `plan_get_context` | Native endpoint (see scope below) |
 | `plan_start` | Partial user workflow via the task inspector and the separate native `task_prepare_character` for existing cards; the legacy tool is not registered. |
-| `task_prepare_character` | Scoped native reference handoff to an existing linked character, with saved stage receipt and no UI selection or route transition. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

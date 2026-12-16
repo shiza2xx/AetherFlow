@@ -34,6 +34,8 @@ struct Manifest {
     workflow_id: String,
     export_id: Uuid,
     status: String,
+    entries: Vec<Entry>,
+    sheet_map: Option<SheetMap>,
     files: Vec<FileReceipt>,
     waiting: Vec<Waiting>,
 }
@@ -59,17 +61,29 @@ pub(super) fn index_for_write(root: &Path, job: &str) -> R<PathBuf> {
 }
 
 fn plan_digest(plan: &Plan) -> R<String> {
+    digest(
+        &plan.entries,
+        &plan.waiting,
+        &plan.sheet_map,
+        plan.files.values().map(|f| &f.receipt).collect(),
+    )
+}
+
+fn digest(
+    entries: &[Entry],
+    waiting: &[Waiting],
+    sheet_map: &Option<SheetMap>,
+    files: Vec<&FileReceipt>,
+) -> R<String> {
     // Normalize order and omit diagnostic wording. Decisions/candidate IDs,
     // map lineage, accepted bytes, and exact unresolved slots still matter.
-    let entries: BTreeSet<_> = plan
-        .entries
+    let entries: BTreeSet<_> = entries
         .iter()
         .map(serde_json::to_string)
         .collect::<Result<_, _>>()
         .map_err(err)?;
-    let waiting: BTreeSet<_> = plan.waiting.iter().map(|w| (w.item_id, &w.role)).collect();
-    let files: Vec<_> = plan.files.values().map(|f| &f.receipt).collect();
-    let bytes = serde_json::to_vec(&(entries, waiting, &plan.sheet_map, files)).map_err(err)?;
+    let waiting: BTreeSet<_> = waiting.iter().map(|w| (w.item_id, &w.role)).collect();
+    let bytes = serde_json::to_vec(&(entries, waiting, sheet_map, files)).map_err(err)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -149,6 +163,15 @@ fn checked_names(absolute: &Path) -> R<BTreeSet<std::ffi::OsString>> {
         .map_err(err)?
         .map(|e| Ok(e.map_err(err)?.file_name()))
         .collect()
+}
+
+/// Discovery only. A damaged/missing detached receipt must not make the job
+/// itself unreadable. Never recover an operation ID by scanning export folders.
+pub(crate) fn recorded_id(root: &Path, project: &str, draft: &Draft) -> Option<Uuid> {
+    read_anchor(root, project, draft)
+        .ok()
+        .flatten()
+        .map(|a| a.export_id)
 }
 
 fn verify_package(root: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
@@ -253,6 +276,31 @@ pub(super) fn latest_draft(
     shown_id: Option<Uuid>,
     plan: Option<Plan>,
 ) -> R<Option<Outcome>> {
+    let Some((anchor, directory, manifest)) = checked_latest(root, project, draft, shown_id)?
+    else {
+        return Ok(None);
+    };
+    let current =
+        plan.as_ref().and_then(|p| plan_digest(p).ok()).as_ref() == Some(&anchor.plan_sha256);
+    Ok(Some(Outcome {
+        directory: Some(directory),
+        files: manifest.files.len(),
+        waiting: if current {
+            manifest.waiting
+        } else {
+            plan.map_or(manifest.waiting, |p| p.waiting)
+        },
+        id: Some(anchor.export_id),
+        current,
+    }))
+}
+
+fn checked_latest(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    shown_id: Option<Uuid>,
+) -> R<Option<(Anchor, PathBuf, Manifest)>> {
     let Some(anchor) = read_anchor(root, project, draft)? else {
         return if shown_id.is_some() {
             Err("The saved photo export receipt is missing.".into())
@@ -265,8 +313,6 @@ pub(super) fn latest_draft(
             "The last photo export changed. Reopen this job before opening the folder.".into(),
         );
     }
-    let current =
-        plan.as_ref().and_then(|p| plan_digest(p).ok()).as_ref() == Some(&anchor.plan_sha256);
     let (directory, manifest) = verify_package(root, &anchor)?;
     if read_anchor(root, project, draft)?.as_ref() != Some(&anchor) {
         return Err("The saved photo export receipt changed during verification.".into());
@@ -277,15 +323,85 @@ pub(super) fn latest_draft(
             "The selected Geometry job changed. Reopen it before opening the export.".into(),
         );
     }
-    Ok(Some(Outcome {
-        directory: Some(directory),
-        files: manifest.files.len(),
-        waiting: if current {
-            manifest.waiting
-        } else {
-            plan.map_or(manifest.waiting, |p| p.waiting)
-        },
-        id: Some(anchor.export_id),
-        current,
+    Ok(Some((anchor, directory, manifest)))
+}
+
+/// Project MCP: the physical export and the current job are independent
+/// snapshots. Another export can replace the anchor without changing a single
+/// byte of the job, so neither the revision nor the operation alone suffices.
+pub(crate) fn read(
+    root: &Path,
+    project: &str,
+    id: &str,
+    expected_revision: u64,
+    operation_id: &str,
+) -> R<Value> {
+    let operation = Uuid::try_parse(operation_id)
+        .ok()
+        .filter(|op| !op.is_nil() && op.to_string() == operation_id)
+        .ok_or("Use the exact photo operationId from asset_job_get.")?;
+    let draft = open_drafts(root, project)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(&draft, project, b"workflow") != expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before reading its photo export.".into());
+    }
+    if recorded_id(root, project, &draft) != Some(operation) {
+        return Err(
+            "Not the registered photo export for this job. Read asset_job_get again.".into(),
+        );
+    }
+
+    // No lease: even a missing project lock file must stay absent on a read.
+    // Recheck the detached anchor, project marker and exact draft after I/O.
+    let plan = make_plan(root, project, &draft)
+        .map_err(|_| "Cannot verify the current photo inputs. Check the source and catalog.")?;
+    let (anchor, _, manifest) = checked_latest(root, project, &draft, Some(operation))
+        .ok()
+        .flatten()
+        .ok_or("Photo export verification failed. Check the registered export in Geometry.")?;
+    if digest(
+        &manifest.entries,
+        &manifest.waiting,
+        &manifest.sheet_map,
+        manifest.files.iter().collect(),
+    )? != anchor.plan_sha256
+    {
+        return Err("The photo export mapping does not match its saved receipt.".into());
+    }
+    let current = plan_digest(&plan)? == anchor.plan_sha256;
+    // Never forward paths, diagnostics (which may include local paths),
+    // arbitrary manifest fields, source images, or the user's saved prompts.
+    let slots = |rows: &[Waiting]| {
+        rows.iter()
+            .map(|w| json!({"itemId":w.item_id, "role":w.role}))
+            .collect::<Vec<_>>()
+    };
+    let entries: Vec<_> = manifest
+        .entries
+        .iter()
+        .map(|e| {
+            json!({
+                "itemId":e.item_id, "role":e.role, "purpose":e.purpose,
+                "candidateId":e.candidate_id, "sha256":e.sha256,
+                "pairedColorSha256":e.paired_color_sha256,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "projectId":project, "jobId":id, "workflowId":draft.workflow_id,
+        "workflowRevision":expected_revision, "operationId":operation,
+        "current":current, "status":if current { &manifest.status } else { "outdated" },
+        "waiting":slots(&plan.waiting),
+        "receipt":{
+            "verified":true, "manifestSha256":anchor.manifest_sha256,
+            "status":manifest.status, "fileCount":manifest.files.len(),
+            "entries":entries, "waiting":slots(&manifest.waiting),
+            "sheetMapSha256":manifest.sheet_map.map(|sheet| sheet.sha256),
+        }
     }))
 }

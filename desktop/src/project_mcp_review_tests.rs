@@ -120,7 +120,10 @@ fn rpc(scope: &Scope, method: &str, params: J) -> J {
 fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
     let result = rpc(scope, "tools/call", json!({"name":name,"arguments":args}));
     let text = result["content"][0]["text"].as_str().unwrap();
-    if matches!(name, "review_list_versions" | "review_get_manifest") {
+    if matches!(
+        name,
+        "review_list_versions" | "review_get_manifest" | "asset_job_photos_read"
+    ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
     }
@@ -130,6 +133,162 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         assert!(text.contains(error), "{text}");
     }
     payload["data"].clone()
+}
+
+#[test]
+fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_export() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::image_roles::{candidate, photo_export, readiness},
+    };
+    const TOOL: &str = "asset_job_photos_read";
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, _) = readiness::module_fixture(temp.path());
+    let s = Scope {
+        root: project.root,
+        id: project.info.id,
+    };
+    let tools = rpc(&s, "tools/list", json!({}));
+    let spec = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == TOOL)
+        .unwrap();
+    assert_eq!(spec["annotations"]["readOnlyHint"], true);
+    assert_eq!(spec["annotations"]["idempotentHint"], true);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        spec["inputSchema"]["required"],
+        json!(["projectId", "id", "expectedRevision", "operationId"])
+    );
+    let get = || {
+        call(
+            &s,
+            "asset_job_get",
+            json!({"projectId":s.id,"id":draft.id}),
+            None,
+        )
+    };
+    let before = get();
+    assert_eq!(before["workflow"]["photoExport"], J::Null);
+    let revision = &before["workflow"]["revision"];
+    let mut args = json!({"projectId":s.id, "id":draft.id, "expectedRevision":revision});
+    call(
+        &s,
+        TOOL,
+        args.clone(),
+        Some("Missing argument: operationId"),
+    );
+    let first = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    let job = get();
+    assert_eq!(job["workflow"]["revision"], *revision);
+    assert_eq!(
+        job["workflow"]["photoExport"],
+        json!({"operationId":first.id,"verified":false})
+    );
+    args["operationId"] = job["workflow"]["photoExport"]["operationId"].clone();
+    // Not even a new lease file should appear while reading, including errors.
+    fs::remove_file(s.root.join(".asset-studio-jobs.lock")).unwrap();
+    let baseline = hashes(&s.root);
+    let report = call(&s, TOOL, args.clone(), None);
+    assert_eq!(report["status"], "ready");
+    assert_eq!(report["current"], true);
+    assert_eq!(report["operationId"], args["operationId"]);
+    assert_eq!(report["receipt"]["verified"], true);
+    assert_eq!(report["receipt"]["fileCount"], 2);
+    let manifest = fs::read(first.directory.unwrap().join("photos.json")).unwrap();
+    assert_eq!(
+        report["receipt"]["manifestSha256"],
+        format!("{:x}", Sha256::digest(&manifest))
+    );
+    let saved: J = serde_json::from_slice(&manifest).unwrap();
+    let entries = report["receipt"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4); // 2 physical views, each for color and geometry
+    for (row, exported) in entries.iter().zip(saved["entries"].as_array().unwrap()) {
+        for key in [
+            "itemId",
+            "role",
+            "purpose",
+            "candidateId",
+            "sha256",
+            "pairedColorSha256",
+        ] {
+            assert_eq!(row[key], exported[key]);
+        }
+        assert!(row.get("path").is_none());
+    }
+    assert!(!report.to_string().contains("colored/"));
+    for (key, wrong, why) in [
+        ("projectId", json!("project-OtherProject"), "does not match"),
+        ("id", json!("asset-studio-job-otherJob1234"), "not found"),
+        (
+            "expectedRevision",
+            json!(revision.as_u64().unwrap() ^ 1),
+            "workflow changed",
+        ),
+        (
+            "operationId",
+            json!("../photos.json"),
+            "exact photo operationId",
+        ),
+        (
+            "operationId",
+            json!(uuid::Uuid::new_v4()),
+            "Not the registered",
+        ),
+        ("directory", json!("not-allowed"), "Unknown argument"),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = wrong;
+        call(&s, TOOL, bad, Some(why));
+    }
+    assert_eq!(hashes(&s.root), baseline);
+
+    // A changed source invalidates currentness, not the integrity of the
+    // already exported files. Don't mistake historical slots for today's gaps.
+    let side = jobs::backup_files(&s.root)
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| p.starts_with(candidate::STORE) && p.parent().unwrap().ends_with("image-side"))
+        .unwrap();
+    fs::write(s.root.join(side), b"changed side").unwrap();
+    let old = call(&s, TOOL, args.clone(), None);
+    assert_eq!(old["status"], "outdated");
+    assert_eq!(old["current"], false);
+    assert_eq!(old["receipt"], report["receipt"]);
+    assert_eq!(old["waiting"][0]["role"], "image:side");
+    assert_eq!(old["receipt"]["waiting"], json!([]));
+    let second = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    call(&s, TOOL, args.clone(), Some("Not the registered"));
+    args["operationId"] = json!(second.id);
+    let partial = call(&s, TOOL, args.clone(), None);
+    assert_eq!(partial["status"], "partial");
+    assert_eq!(partial["current"], true);
+    assert_eq!(partial["waiting"], old["waiting"]);
+    assert_eq!(partial["receipt"]["waiting"], old["waiting"]);
+    let export = second.directory.unwrap();
+    let member = fs::read_dir(export.join("colored"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let original = fs::read(&member).unwrap();
+    fs::write(&member, vec![0; original.len()]).unwrap();
+    call(&s, TOOL, args.clone(), Some("verification failed"));
+    fs::write(&member, original).unwrap();
+    fs::write(export.join("photos.json"), b"{}").unwrap();
+    call(&s, TOOL, args.clone(), Some("verification failed"));
+    fs::remove_file(
+        s.root
+            .join("asset-studio-photo-export-receipts")
+            .join(format!("{}.json", draft.id)),
+    )
+    .unwrap();
+    assert_eq!(get()["workflow"]["photoExport"], J::Null);
+    call(&s, TOOL, args, Some("Not the registered"));
 }
 
 #[test]

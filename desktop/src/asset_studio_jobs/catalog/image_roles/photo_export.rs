@@ -2,7 +2,7 @@
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
 mod receipt;
-pub(crate) use receipt::latest;
+pub(crate) use receipt::{latest, read, recorded_id};
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -43,13 +43,13 @@ struct File {
     receipt: FileReceipt,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     item_id: Uuid,
     item_name: String,
     role: String,
-    purpose: &'static str,
+    purpose: String,
     path: PathBuf,
     sha256: String,
     candidate_id: Uuid,
@@ -64,7 +64,7 @@ struct Plan {
     sheet_map: Option<SheetMap>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetMap {
     path: PathBuf,
@@ -111,7 +111,7 @@ impl Plan {
             item_id: owner.id,
             item_name: owner.name.into(),
             role: role.into(),
-            purpose,
+            purpose: purpose.into(),
             path: file.receipt.path.clone(),
             sha256: file.receipt.sha256.clone(),
             candidate_id: file.receipt.candidate_id,

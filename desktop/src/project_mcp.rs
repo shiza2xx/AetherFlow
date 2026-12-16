@@ -266,6 +266,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_photos_read",
+            "Verify the last registered native Geometry photo export, not an arbitrary folder. Use workflow.revision and workflow.photoExport.operationId from asset_job_get. Returns the saved role hashes and waiting slots, current waiting slots, and ready/partial/outdated status. No paths or writes.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "operationId":{"type":"string","format":"uuid"}}),
+                &["projectId", "id", "expectedRevision", "operationId"],
+            ),
+        ),
+        tool(
             "asset_job_catalog_submit",
             "Save a pending Composition catalog proposal in this project. Use expectedRevision from workflow.revision in asset_job_get and optionally expectedJobRevision from job.revision. Placement confidence requires evidence. Empty or omitted placements never make a composite ready to build. Does not accept the proposal, add live items, advance stages or start generation.",
             false,
@@ -922,6 +933,18 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "asset_job_photos_read" {
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            return crate::asset_studio_jobs::catalog::image_roles::photo_export::read(
+                &self.root,
+                &self.id,
+                required(args, "id")?,
+                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
+                required(args, "operationId")?,
+            );
+        }
         if name == "task_prepare_character" {
             return self.prepare_character(args).map_err(|error| {
                 // Storage errors may include a manifest's path. Expose only its
@@ -2178,7 +2201,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

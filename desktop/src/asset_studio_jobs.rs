@@ -958,8 +958,16 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
         }
         reference_plan::verify_current(root, draft)?;
     }
+    let mut detail = draft.detail(project);
+    if draft.stage == Stage::Geometry {
+        detail["workflow"]["photoExport"] =
+            catalog::image_roles::photo_export::recorded_id(root, project, draft).map_or(
+                Value::Null,
+                |id| json!({"operationId":id, "verified":false}),
+            );
+    }
     check_project(root, project)?;
-    Ok(draft.detail(project))
+    Ok(detail)
 }
 
 pub(crate) fn list(
