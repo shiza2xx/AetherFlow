@@ -133,6 +133,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_return_submit"
             | "guided_handoff_inspect"
             | "guided_handoff_prepare"
+            | "plan_update"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -143,6 +144,320 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         assert!(text.contains(error), "{text}");
     }
     payload["data"].clone()
+}
+
+fn planner_fixture(t: &Path, name: &str) -> Scope {
+    use crate::plan::{Board, Milestone, Plan, Priority, Task};
+    let project = projects::Library::at(t.to_path_buf()).create(name).unwrap();
+    let s = Scope {
+        root: project.root,
+        id: project.info.id,
+    };
+    Board::load(&s.root)
+        .unwrap()
+        .update(&s.root, |b| {
+            let p = b.new_id()?;
+            let gate = b.new_id()?;
+            let target = b.new_id()?;
+            let other = b.new_id()?;
+            let decoy = b.new_id()?;
+            let task = b.new_id()?;
+            let sibling = b.new_id()?;
+            b.plans.extend([
+                Plan {
+                    id: p,
+                    name: "Launch".into(),
+                    description: "Keep the plan narrative.".into(),
+                    milestones: vec![
+                        Milestone {
+                            id: gate,
+                            name: "Complete the prototype".into(),
+                            progress: 25,
+                            ..Milestone::default()
+                        },
+                        Milestone {
+                            id: target,
+                            name: "Ship".into(),
+                            due: "2027-01-15".into(),
+                            priority: Priority::High,
+                            dependencies: vec![gate],
+                            ..Milestone::default()
+                        },
+                    ],
+                },
+                Plan {
+                    id: other,
+                    name: "Side project".into(),
+                    description: "No changes.".into(),
+                    milestones: vec![Milestone {
+                        id: decoy,
+                        name: "Ship".into(),
+                        progress: 7,
+                        ..Milestone::default()
+                    }],
+                },
+            ]);
+            b.tasks.extend([
+                Task {
+                    id: task,
+                    name: "Linked task".into(),
+                    plan_id: Some(p),
+                    milestone_id: Some(target),
+                    progress: 29,
+                    ..Task::default()
+                },
+                Task {
+                    id: sibling,
+                    name: "Sibling task".into(),
+                    plan_id: Some(p),
+                    milestone_id: Some(gate),
+                    dependencies: vec![task],
+                    ..Task::default()
+                },
+            ]);
+            Ok(())
+        })
+        .unwrap();
+    s
+}
+
+fn milestone_update(plan: &J, milestone: &J, progress: J) -> J {
+    json!({"id":plan["id"],"expectedRevision":plan["revision"],"data":{"milestones":[{"id":milestone,"progress":progress}]}})
+}
+
+fn read_launch(s: &Scope) -> J {
+    call(s, "plan_list", json!({}), None)[0].clone()
+}
+
+#[test]
+fn scoped_plan_milestone_progress_over_stdio_persists_and_reopens_without_touching_related_records()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let s = planner_fixture(temp.path(), "Production");
+    let file = s.root.join(plan::FILE_NAME);
+    let before = hashes(&s.root);
+    let mut expected: J = projects::read_json(&file).unwrap();
+    let saved_rev = expected["revision"].as_u64().unwrap();
+    let initial = read_launch(&s);
+    let target = &initial["data"]["milestones"][1]["id"];
+    let gate = &initial["data"]["milestones"][0]["id"];
+    assert_eq!(
+        initial["data"]["milestones"][1]["dependencies"],
+        json!([gate])
+    );
+    let spec = rpc(&s, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "plan_update")
+        .unwrap()
+        .clone();
+    let milestones = &spec["inputSchema"]["properties"]["data"]["properties"]["milestones"];
+    assert_eq!(milestones["minItems"], 1);
+    assert_eq!(milestones["maxItems"], 1);
+    assert_eq!(milestones["items"]["required"], json!(["id", "progress"]));
+    assert_eq!(milestones["items"]["additionalProperties"], false);
+    assert_eq!(
+        milestones["items"]["properties"]["progress"]["maximum"],
+        100
+    );
+
+    let request = milestone_update(&initial, target, json!(40));
+    let result = call(&s, "plan_update", request.clone(), None);
+    assert_eq!(result["data"]["milestones"][1]["progress"], 40);
+    assert_eq!(result["revision"], saved_rev + 1);
+    // Every rpc starts a fresh MCP process when using the real QA binary.
+    assert_eq!(read_launch(&s), result);
+    let context = call(&s, "plan_get_context", json!({"id":result["id"]}), None);
+    assert_eq!(context["target"], result);
+    assert_eq!(context["tasks"][0]["data"]["milestoneId"], *target);
+    assert_eq!(context["tasks"][0]["data"]["progress"], 29);
+    assert_eq!(
+        context["tasks"][1]["data"]["dependencies"],
+        json!([context["tasks"][0]["id"]])
+    );
+    expected["revision"] = json!(saved_rev + 1);
+    expected["plans"][0]["milestones"][1]["progress"] = 40.into();
+    assert_eq!(projects::read_json::<J>(&file).unwrap(), expected);
+    let after = hashes(&s.root);
+    assert_eq!(after.len(), before.len());
+    assert!(
+        before
+            .iter()
+            .filter(|(p, _)| p.as_path() != Path::new(plan::FILE_NAME))
+            .all(|(p, h)| after.get(p) == Some(h))
+    );
+    let stamp = fs::metadata(&file).unwrap();
+
+    call(&s, "plan_update", request, Some("Plan changed"));
+    assert_eq!(
+        call(
+            &s,
+            "plan_update",
+            milestone_update(&result, target, json!(40)),
+            None
+        ),
+        result
+    );
+    call(
+        &s,
+        "plan_update",
+        milestone_update(&result, target, json!(100)),
+        Some("Complete the milestone first: Complete the prototype"),
+    );
+    assert!(crate::viewer_inspect::same_object(
+        &stamp,
+        &fs::metadata(&file).unwrap()
+    ));
+    assert_eq!(hashes(&s.root), after);
+
+    let gate_done = call(
+        &s,
+        "plan_update",
+        milestone_update(&result, gate, json!(100)),
+        None,
+    );
+    let completed = call(
+        &s,
+        "plan_update",
+        milestone_update(&gate_done, target, json!(100)),
+        None,
+    );
+    assert_eq!(completed["data"]["milestones"][1]["progress"], 100);
+    assert!(completed["data"]["milestones"][1].get("status").is_none());
+    assert_eq!(read_launch(&s), completed);
+    let reopened = call(
+        &s,
+        "plan_update",
+        milestone_update(&completed, target, json!(0)),
+        None,
+    );
+    assert_eq!(read_launch(&s), reopened);
+    expected["revision"] = json!(saved_rev + 4);
+    expected["plans"][0]["milestones"][0]["progress"] = 100.into();
+    expected["plans"][0]["milestones"][1]["progress"] = 0.into();
+    assert_eq!(projects::read_json::<J>(&file).unwrap(), expected);
+}
+
+#[test]
+fn scoped_plan_milestone_progress_over_stdio_rejects_other_scopes_and_mixed_patches() {
+    let temp = tempfile::tempdir().unwrap();
+    let s = planner_fixture(temp.path(), "Production");
+    let other = planner_fixture(temp.path(), "Different project");
+    let plans = call(&s, "plan_list", json!({}), None);
+    let launch = &plans[0];
+    let target = &launch["data"]["milestones"][1]["id"];
+    let foreign = &read_launch(&other)["data"]["milestones"][1]["id"];
+    let decoy = &plans[1]["data"]["milestones"][0]["id"];
+    assert_ne!(foreign, target);
+    let args = milestone_update(launch, target, json!(40));
+    let baseline = hashes(&s.root);
+    let other_files = hashes(&other.root);
+    let check = |bad, why| {
+        call(&s, "plan_update", bad, Some(why));
+        assert_eq!(hashes(&s.root), baseline);
+        assert_eq!(hashes(&other.root), other_files);
+    };
+    for wrong in [foreign.clone(), decoy.clone(), json!("Ship"), json!("4")] {
+        check(
+            milestone_update(launch, &wrong, json!(40)),
+            "Milestone not found under this plan",
+        );
+    }
+    call(
+        &other,
+        "plan_update",
+        args.clone(),
+        Some("Plan not found in this project"),
+    );
+    for wrong in [
+        json!(101),
+        json!(256),
+        json!(-1),
+        json!(40.5),
+        json!("40"),
+        json!(false),
+        J::Null,
+    ] {
+        check(milestone_update(launch, target, wrong), "progress must be");
+    }
+    for (data, reason) in [
+        (json!({"milestones":[]}), "exactly one existing milestone"),
+        (json!({"milestones":null}), "exactly one existing milestone"),
+        (
+            json!({"milestones":args["data"]["milestones"][0]}),
+            "exactly one existing milestone",
+        ),
+        (
+            json!({"milestones":[args["data"]["milestones"][0],{"id":decoy,"progress":0}]}),
+            "exactly one existing milestone",
+        ),
+        (
+            json!({"milestones":[{"id":target}]}),
+            "only id and progress",
+        ),
+        (
+            json!({"milestones":[{"progress":40}]}),
+            "only id and progress",
+        ),
+        (
+            json!({"milestones":[{"id":target,"progress":40,"status":"Done"}]}),
+            "only id and progress",
+        ),
+        (
+            json!({"milestones":[{"id":target,"progress":40,"name":"Renamed"}]}),
+            "only id and progress",
+        ),
+        (
+            json!({"milestones":args["data"]["milestones"],"description":"Changed"}),
+            "progress separately",
+        ),
+        (
+            json!({"milestones":args["data"]["milestones"],"delete":true}),
+            "does not support data.delete",
+        ),
+    ] {
+        let mut bad = args.clone();
+        bad["data"] = data;
+        check(bad, reason);
+    }
+    let mut mixed = args.clone();
+    mixed["name"] = json!("Also rename");
+    check(mixed, "progress separately");
+    call(
+        &s,
+        "plan_create",
+        json!({"name":"Must not create","data":args["data"]}),
+        Some("does not support data.milestones"),
+    );
+    assert_eq!(hashes(&s.root), baseline);
+    assert_eq!(hashes(&other.root), other_files);
+
+    let description = call(
+        &s,
+        "plan_update",
+        json!({"id":launch["id"],"expectedRevision":launch["revision"],"data":{"description":"Edited as before."}}),
+        None,
+    );
+    assert_eq!(description["name"], launch["name"]);
+    assert_eq!(description["data"]["description"], "Edited as before.");
+    assert_eq!(
+        description["data"]["milestones"],
+        launch["data"]["milestones"]
+    );
+    let renamed = call(
+        &s,
+        "plan_update",
+        json!({"id":launch["id"],"expectedRevision":description["revision"],"name":"Renamed","data":{"description":"Both fields together are still allowed."}}),
+        None,
+    );
+    assert_eq!(renamed["name"], "Renamed");
+    assert_eq!(
+        renamed["data"]["description"],
+        "Both fields together are still allowed."
+    );
+    assert_eq!(renamed["data"]["milestones"], launch["data"]["milestones"]);
+    assert_eq!(hashes(&other.root), other_files);
 }
 
 const HANDOFF_PREPARE: &str = "guided_handoff_prepare";

@@ -779,9 +779,22 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_update",
-            "Update native plan name/description using its latest revision.",
+            "Update native plan name/description, or set one existing milestone's integer progress (0–100) in data.milestones. Copy the exact milestone ID from this plan. Use the current board revision; send milestone progress separately from name/description. Completion dependencies still apply. Cannot add, remove or reorder milestones.",
             false,
-            edit(),
+            schema(
+                json!({"id":{"type":"string"},"name":{"type":"string","maxLength":240},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "data":schema(json!({
+                        "description":{"type":"string","maxLength":4000},
+                        "milestones":{"type":"array","minItems":1,"maxItems":1,
+                            "items":schema(json!({
+                                "id":{"type":"string","format":"uuid"},
+                                "progress":{"type":"integer","minimum":0,"maximum":100}
+                            }),&["id","progress"])}
+                    }),&[]),
+                }),
+                &["id", "expectedRevision"],
+            ),
         ),
         tool(
             "task_create",
@@ -1042,7 +1055,7 @@ impl Scope {
         json!({"id":self.id("plan",p.id),"kind":"plan","name":p.name,"revision":b.revision(),"data":{
             "description":p.description,"status":"active","milestones":p.milestones.iter().map(|m|json!({
                 "id":self.id("milestone",m.id),"name":m.name,"dueDate":m.due,"priority":m.priority.label(),
-                "progress":m.progress,"dependencies":m.dependencies.iter().map(|x|self.id("task",*x)).collect::<Vec<_>>()
+                "progress":m.progress,"dependencies":m.dependencies.iter().map(|x|self.id("milestone",*x)).collect::<Vec<_>>()
             })).collect::<Vec<_>>()
         }})
     }
@@ -2019,8 +2032,24 @@ impl Scope {
         }
     }
     fn edit_plan(&self, b: &plan::Board, name: &str, args: &Map<String, J>) -> R<J> {
-        let data = payload(args, &["description"])?;
         let add = name == "plan_create";
+        let data = payload(
+            args,
+            if add {
+                &["description"]
+            } else {
+                &["description", "milestones"]
+            },
+        )?;
+        if let Some(updates) = data.get("milestones") {
+            if args.contains_key("name") || data.contains_key("description") {
+                return Err(
+                    "Update milestone progress separately from the plan name or description."
+                        .into(),
+                );
+            }
+            return self.update_plan_milestone(b, args, updates);
+        }
         let key = if add {
             creation_key(args, "plan")?
         } else {
@@ -2065,6 +2094,45 @@ impl Scope {
                 dst.mcp_creates.insert(key, id);
             }
             Ok(id)
+        })?;
+        Ok(self.plan(
+            &next,
+            next.plan(id).ok_or("Plan could not be read after save.")?,
+        ))
+    }
+    fn update_plan_milestone(&self, b: &plan::Board, args: &Map<String, J>, updates: &J) -> R<J> {
+        Self::revision(b, args)?;
+        let id = self.plan_id(b, required(args, "id")?)?;
+        let Some([row]) = updates.as_array().map(Vec::as_slice) else {
+            return Err("Supply exactly one existing milestone in data.milestones.".into());
+        };
+        let row = row
+            .as_object()
+            .filter(|r| r.len() == 2 && r.contains_key("id") && r.contains_key("progress"))
+            .ok_or("A milestone patch must contain only id and progress.")?;
+        let milestone = required(row, "id")?;
+        let progress = int_arg(row, "progress")?
+            .filter(|p| *p <= 100)
+            .ok_or("Milestone progress must be an integer from 0 to 100.")?
+            as u8;
+        let milestone = b
+            .plan(id)
+            .and_then(|plan| {
+                plan.milestones
+                    .iter()
+                    .find(|m| self.id("milestone", m.id) == milestone)
+            })
+            .ok_or("Milestone not found under this plan.")?
+            .id;
+        // Same completion gates and atomic save as the Planner inspector.
+        let (next, ()) = b.update(&self.root, |dst| {
+            let (real, info) = projects::inspect_project(&self.root)
+                .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
+            if real != self.root || info.id != self.id {
+                return Err("The MCP project has changed. Reconnect.".into());
+            }
+            dst.milestone_mut(id, milestone)?.progress = progress;
+            Ok(())
         })?;
         Ok(self.plan(
             &next,

@@ -13,7 +13,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   project and open that card’s saved Production route. Closed, archived, or
   blocked tasks and unfinished prerequisites prevent the handoff. No new card,
   stage change, or agent session is started. Plan-level and asset-job
-  orchestration remain separate open items.
+  orchestration remain separate open items. For one existing milestone, call
+  `plan_update` with the scoped plan `id`, current board `expectedRevision`,
+  and `data.milestones: [{id, progress}]`. Get both IDs and the revision from
+  `plan_list` or `plan_get_context`. Progress is an integer from 0 to 100;
+  completion uses the existing milestone prerequisite guard. Milestone
+  dependency IDs also refer to the milestones in that plan. With a current
+  revision, unchanged progress returns the same revision without resaving
+  the board; stale requests still fail. Send this separately from plan name
+  or description edits. It does not replace the milestone list, create or
+  reorder milestones, update tasks, or start production.
 - **Unity Activity:** project-local drafts and verification reports,
   before/after evidence, image/video checks, evidence revision history,
   native previews and portable HTML. Test against local fixtures; this does
@@ -1292,7 +1301,7 @@ copies never overwrite an existing folder. No provider is started.
 | `reference_update` | Native endpoint (see scope below) |
 | `plan_create` | Native endpoint (see scope below) |
 | `plan_list` | Native endpoint (see scope below) |
-| `plan_update` | Native endpoint (see scope below) |
+| `plan_update` | Native plan name/description or revision-guarded progress of one existing milestone; no full-list replacement |
 | `task_create` | Native endpoint (see scope below) |
 | `task_list` | Native endpoint (see scope below) |
 | `task_update` | Native endpoint (see scope below) |
