@@ -1,5 +1,5 @@
 //! Native Asset Studio Assembly, separate from manual Prop jobs and the frozen
-//! Asset Sets layout. Composite builds only a checked local Pending candidate.
+//! Asset Sets layout. Builds stay Pending until exact local human review.
 use super::*;
 use crate::{
     characters::valid_digest,
@@ -176,6 +176,25 @@ impl Authority {
 #[serde(rename_all = "lowercase")]
 enum ReviewState {
     Pending,
+    Accepted,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HumanReview {
+    reviewed_by: Reviewer,
+    reviewed_at_unix_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reviewer {
+    Human,
+}
+
+fn inactive(active: &bool) -> bool {
+    !active
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +204,12 @@ struct Record {
     operation_id: Uuid,
     dependency_fingerprint: String,
     status: ReviewState,
+    // V1 records from the native Assemble-only build have neither field;
+    // their immutable three-file receipts remain exactly the same.
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
     evidence: AssemblyEvidence,
     receipt_bytes: u64,
     receipt_sha256: String,
@@ -214,6 +239,17 @@ impl Record {
             && self.evidence.valid()
             && (1..=MAX_RECEIPT).contains(&self.receipt_bytes)
             && valid_digest(&self.receipt_sha256)
+            && match self.status {
+                ReviewState::Pending => !self.active && self.review.is_none(),
+                ReviewState::Rejected => !self.active && self.has_human_review(),
+                ReviewState::Accepted => self.has_human_review(),
+            }
+    }
+
+    fn has_human_review(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|r| r.reviewed_at_unix_ms > 0)
     }
 
     fn folder(&self, draft: &Draft) -> PathBuf {
@@ -272,15 +308,34 @@ impl Scenes {
         self.0.is_empty()
     }
     pub(super) fn valid(&self) -> bool {
-        let (mut ids, mut operations, mut fingerprints) =
+        let (mut ids, mut operations, mut pending_bindings) =
             (HashSet::new(), HashSet::new(), HashSet::new());
+        let accepted = self.0.iter().any(|r| r.status == ReviewState::Accepted);
         self.0.len() <= MAX_SCENES
+            && self.0.iter().filter(|r| r.active).count() == usize::from(accepted)
             && self.0.iter().all(|r| {
                 r.valid()
                     && ids.insert(r.id)
                     && operations.insert(r.operation_id)
-                    && fingerprints.insert(&r.dependency_fingerprint)
+                    && (r.status != ReviewState::Pending
+                        || pending_bindings.insert(&r.dependency_fingerprint))
             })
+    }
+
+    fn pending(&self, fingerprint: &str) -> Option<&Record> {
+        self.0
+            .iter()
+            .find(|r| r.status == ReviewState::Pending && r.dependency_fingerprint == fingerprint)
+    }
+
+    fn active(&self) -> Option<&Record> {
+        self.0
+            .iter()
+            .find(|r| r.active && r.status == ReviewState::Accepted)
+    }
+
+    pub(super) fn accepted_id(&self) -> Option<Uuid> {
+        self.active().map(|r| r.id)
     }
     pub(super) fn summary(&self) -> Value {
         json!(self.0)
@@ -315,7 +370,63 @@ pub(crate) struct Readiness {
     pub(crate) warnings: Vec<String>,
     pub(crate) scene_status: &'static str,
     pub(crate) scene_candidate: Option<Uuid>,
+    pub(crate) pending_scene: Option<SceneSlot>,
+    pub(crate) accepted_scene: Option<SceneSlot>,
     dependency_fingerprint: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SceneSlot {
+    pub(crate) candidate_id: Uuid,
+    pub(crate) status: &'static str,
+    #[serde(skip)]
+    pub(crate) key: Option<SceneReviewKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SceneReviewKey {
+    pub(crate) id: Uuid,
+    pub(crate) instance_count: usize,
+    pub(crate) triangle_count: usize,
+    project_id: String,
+    job_id: String,
+    workflow_id: String,
+    workflow_revision: u64,
+    operation_id: Uuid,
+    state: ReviewState,
+    active: bool,
+    dependency_fingerprint: String,
+    receipt_sha256: String,
+    blend_sha256: String,
+    glb_sha256: String,
+}
+
+impl SceneReviewKey {
+    pub(crate) fn pending(&self) -> bool {
+        self.state == ReviewState::Pending
+    }
+}
+
+impl Record {
+    fn review_key(&self, project: &str, draft: &Draft, revision: u64) -> SceneReviewKey {
+        SceneReviewKey {
+            id: self.id,
+            instance_count: self.evidence.instance_count,
+            triangle_count: self.evidence.triangle_count,
+            project_id: project.into(),
+            job_id: draft.id.clone(),
+            workflow_id: draft.workflow_id.clone(),
+            workflow_revision: revision,
+            operation_id: self.operation_id,
+            state: self.status,
+            active: self.active,
+            dependency_fingerprint: self.dependency_fingerprint.clone(),
+            receipt_sha256: self.receipt_sha256.clone(),
+            blend_sha256: self.evidence.blend.sha256.clone(),
+            glb_sha256: self.evidence.glb.sha256.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -362,25 +473,68 @@ fn validate_scoped(root: &Path, project: &str, id: &str, shown: Option<&Draft>) 
 fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readiness> {
     let inputs = catalog::assembly::resolve(root, project, book, draft)?;
     let ready = inputs.ready();
-    let fingerprint = inputs
-        .authority(draft)
-        .map(|a| a.fingerprint())
-        .transpose()?;
-    let current = draft
-        .scenes
-        .0
-        .iter()
-        .find(|r| Some(&r.dependency_fingerprint) == fingerprint.as_ref());
-    let scene_status = match current {
-        Some(row) if row.read(root, &row.folder(draft), draft).is_ok() => "pending",
-        Some(_) => "unverified",
-        None if !draft.scenes.is_empty() => "stale",
-        None => "missing",
+    let authority = inputs.authority(draft);
+    let fingerprint = authority.as_ref().map(Authority::fingerprint).transpose()?;
+    let workflow_revision = catalog::revision(draft, project, b"workflow");
+    let pending = fingerprint
+        .as_deref()
+        .and_then(|sha| draft.scenes.pending(sha));
+    let check = |row: &Record, state| {
+        if Some(&row.dependency_fingerprint) != fingerprint.as_ref() {
+            return SceneSlot {
+                candidate_id: row.id,
+                status: "stale",
+                key: None,
+            };
+        }
+        let ok = row
+            .read(root, &row.folder(draft), draft)
+            .ok()
+            .is_some_and(|receipt| Some(&receipt.authority) == authority.as_ref());
+        SceneSlot {
+            candidate_id: row.id,
+            status: if ok { state } else { "unverified" },
+            key: (ok && draft.stage == Stage::Assembly)
+                .then(|| row.review_key(project, draft, workflow_revision)),
+        }
     };
+    let pending_scene = pending
+        .or_else(|| {
+            draft
+                .scenes
+                .0
+                .iter()
+                .rev()
+                .find(|r| r.status == ReviewState::Pending)
+        })
+        .map(|row| check(row, "pending"));
+    let accepted_scene = draft.scenes.active().map(|row| check(row, "accepted"));
+    // Legacy primary fields describe the exact current Pending first. In
+    // particular, a broken replacement cannot masquerade as its accepted A.
+    let current = pending_scene
+        .iter()
+        .chain(&accepted_scene)
+        .find(|r| r.status != "stale");
+    let scene_status = if let Some(current) = current {
+        current.status
+    } else if draft.scenes.is_empty() {
+        "missing"
+    } else if fingerprint.as_ref().is_some_and(|sha| {
+        draft
+            .scenes
+            .0
+            .iter()
+            .any(|r| r.status == ReviewState::Rejected && &r.dependency_fingerprint == sha)
+    }) {
+        "rejected"
+    } else {
+        "stale"
+    };
+    let scene_candidate = current.map(|r| r.candidate_id);
     let mut issues = inputs.issues;
     let can_build_scene = draft.stage == Stage::Assembly
         && fingerprint.is_some()
-        && current.is_none()
+        && pending.is_none()
         && draft.scenes.0.len() < MAX_SCENES;
     if draft.stage == Stage::Assembly && fingerprint.is_some() && draft.scenes.0.len() >= MAX_SCENES
     {
@@ -388,14 +542,16 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
     }
     Ok(Readiness {
         id: draft.id.clone(),
-        workflow_revision: catalog::revision(draft, project, b"workflow"),
+        workflow_revision,
         mode: draft.mode,
         stage: draft.stage,
         ready,
         can_build_scene,
         placement_count: inputs.placements.len(),
         scene_status,
-        scene_candidate: current.map(|r| r.id),
+        scene_candidate,
+        pending_scene,
+        accepted_scene,
         dependency_fingerprint: fingerprint,
         issues,
         warnings: inputs.warnings,
@@ -414,6 +570,156 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
             })
             .collect(),
     })
+}
+
+fn review_target<'a>(
+    book: &'a Book,
+    project: &str,
+    shown: &Draft,
+    key: &SceneReviewKey,
+) -> R<(&'a Draft, usize)> {
+    let draft = current_job(book, &shown.id)?;
+    if draft != shown
+        || draft.stage != Stage::Assembly
+        || draft.mode != Mode::Composite
+        || catalog::revision(draft, project, b"workflow") != key.workflow_revision
+    {
+        return Err(CHANGED.into());
+    }
+    let index = draft
+        .scenes
+        .0
+        .iter()
+        .position(|r| {
+            (r.status == ReviewState::Pending || (r.status == ReviewState::Accepted && r.active))
+                && r.id == key.id
+                && r.review_key(project, draft, key.workflow_revision) == *key
+        })
+        .ok_or(CHANGED)?;
+    Ok((draft, index))
+}
+
+fn verify_review_authority(
+    root: &Path,
+    project: &str,
+    book: &Book,
+    draft: &Draft,
+    row: &Record,
+) -> R<()> {
+    let now = catalog::assembly::resolve(root, project, book, draft)?
+        .authority(draft)
+        .ok_or(CHANGED)?;
+    if now.fingerprint()? != row.dependency_fingerprint {
+        return Err(CHANGED.into());
+    }
+    // Resolve potentially large masters first. Recheck the receipt and both
+    // exact output byte streams at the end, not before that lengthy work.
+    let receipt = row.read(root, &row.folder(draft), draft)?;
+    if now != receipt.authority {
+        return Err(CHANGED.into());
+    }
+    check_project(root, project)?;
+    if Book::load(root)? != *book {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn preview_scene(
+    root: &Path,
+    project: &str,
+    shown: &Draft,
+    key: &SceneReviewKey,
+) -> R<(String, crate::glb::Scene)> {
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let (draft, index) = review_target(&book, project, shown, key)?;
+    let row = &draft.scenes.0[index];
+    let file = projects::open_regular_member(root, &row.folder(draft).join(SCENE_GLB))
+        .map_err(|_| "The exact assembled GLB could not be opened.")?;
+    let scene = crate::glb::load_sized_verified_stream(
+        SCENE_GLB.into(),
+        file,
+        row.evidence.glb.bytes,
+        &key.glb_sha256,
+    )
+    .map_err(|_| "The exact assembled GLB failed preview verification.")?;
+    verify_review_authority(root, project, &book, draft, row)?;
+    if scene.nodes.len() != row.evidence.mesh_count
+        || scene.triangles != row.evidence.triangle_count
+    {
+        return Err("The saved scene preview does not match the assembled mesh evidence.".into());
+    }
+    Ok((draft.name.clone(), scene))
+}
+
+/// The only writer for a scene decision. This is a native UI action, never
+/// exposed through project MCP. The UI separately validates the actual paint
+/// of its exact selected surface before it can dispatch Accept.
+pub(crate) fn review_scene(
+    root: &Path,
+    project: &str,
+    shown: &Draft,
+    key: &SceneReviewKey,
+    decision: catalog::Decision,
+) -> R<Draft> {
+    check_project(root, project)?;
+    if !key.pending() {
+        return Err("Only a current Pending scene can be reviewed.".into());
+    }
+    {
+        let before = Book::load(root)?;
+        review_target(&before, project, shown, key)?;
+    }
+    let _lease = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let (saved, index) = review_target(&book, project, shown, key)?;
+    let row = &saved.scenes.0[index];
+    if row.status != ReviewState::Pending {
+        return Err(CHANGED.into());
+    }
+    verify_review_authority(root, project, &book, saved, row)?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Cannot record the local scene review time.")?;
+    let reviewed_at_unix_ms = u64::try_from(at.as_millis())
+        .ok()
+        .filter(|ms| *ms > 0)
+        .ok_or("Cannot record the local scene review time.")?;
+    let draft = book
+        .drafts
+        .iter_mut()
+        .find(|d| *d == shown)
+        .ok_or(CHANGED)?;
+    let accepted = matches!(decision, catalog::Decision::Accept);
+    if accepted {
+        // A decision on another scene can never be inferred from its file
+        // name, bytes or previous status. Exactly this old active pointer
+        // moves, while both versions' recorded human decisions are retained.
+        for old in &mut draft.scenes.0 {
+            old.active = false;
+        }
+    }
+    let row = &mut draft.scenes.0[index];
+    row.status = if accepted {
+        ReviewState::Accepted
+    } else {
+        ReviewState::Rejected
+    };
+    row.active = accepted;
+    row.review = Some(HumanReview {
+        reviewed_by: Reviewer::Human,
+        reviewed_at_unix_ms,
+    });
+    if !draft.scenes.valid() {
+        return Err("Invalid human scene review history.".into());
+    }
+    let result = draft.clone();
+    check_project(root, project)?;
+    book.save(root)?;
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -494,12 +800,7 @@ fn assemble(root: &Path, project: &str, job: &str, revision: u64) -> R<Built> {
         .authority(draft)
         .ok_or_else(|| inputs.first_issue())?;
     let fingerprint = authority.fingerprint()?;
-    if draft
-        .scenes
-        .0
-        .iter()
-        .any(|r| r.dependency_fingerprint == fingerprint)
-    {
+    if draft.scenes.pending(&fingerprint).is_some() {
         return Err(OCCUPIED.into());
     }
     let needed: BTreeSet<_> = authority
@@ -596,6 +897,8 @@ fn publish(
         id: receipt.candidate_id,
         operation_id: receipt.operation_id,
         status: ReviewState::Pending,
+        active: false,
+        review: None,
         dependency_fingerprint: fingerprint.into(),
         evidence,
         receipt_bytes: bytes.len() as u64,
@@ -713,4 +1016,70 @@ fn publish(
         draft: after.drafts.remove(index),
         row,
     })
+}
+
+#[cfg(test)]
+mod review_records {
+    use super::*;
+
+    fn v1(id: u128, source: &str) -> Value {
+        json!({
+            "id":Uuid::from_u128(id), "operationId":Uuid::from_u128(id + 100),
+            "dependencyFingerprint":source.repeat(64), "status":"pending",
+            "evidence":{
+                "blend":{"bytes":42,"sha256":"b".repeat(64)},
+                "glb":{"bytes":43,"sha256":"c".repeat(64)},
+                "reportSha256":"d".repeat(64),"instanceCount":3,"meshCount":5,"triangleCount":52
+            },
+            "receiptBytes":128, "receiptSha256":"e".repeat(64)
+        })
+    }
+
+    fn check(values: Vec<Value>) -> bool {
+        serde_json::from_value::<Scenes>(json!(values)).is_ok_and(|scenes| scenes.valid())
+    }
+
+    fn reviewed(row: &Value, status: &str, active: bool) -> Value {
+        let mut next = row.clone();
+        next["status"] = json!(status);
+        next["active"] = json!(active);
+        next["review"] = json!({"reviewedBy":"human","reviewedAtUnixMs":100});
+        next
+    }
+
+    #[test]
+    fn native_assembly_review_reads_v1_pending_and_refuses_invalid_human_state() {
+        let (a, b, c) = (v1(1, "a"), v1(2, "a"), v1(3, "f"));
+        let saved = serde_json::from_value::<Record>(a.clone()).unwrap();
+        assert!(saved.valid());
+        assert_eq!(serde_json::to_value(saved).unwrap(), a);
+        assert!(!check(vec![a.clone(), b.clone()]));
+        assert!(check(vec![a.clone(), c.clone()]));
+
+        let accepted = reviewed(&a, "accepted", true);
+        let rejected = reviewed(&b, "rejected", false);
+        assert!(check(vec![accepted.clone(), rejected, v1(4, "a")]));
+        assert!(check(vec![accepted.clone(), b.clone()]));
+        assert!(check(vec![
+            reviewed(&a, "accepted", false),
+            reviewed(&b, "accepted", true),
+            c.clone()
+        ]));
+        assert!(!check(vec![reviewed(&a, "accepted", false)]));
+        assert!(!check(vec![
+            accepted.clone(),
+            reviewed(&c, "accepted", true)
+        ]));
+        assert!(!check(vec![reviewed(&a, "pending", false)]));
+        assert!(!check(vec![reviewed(&a, "rejected", true)]));
+        for invalid in [
+            json!({"reviewedBy":"human","reviewedAtUnixMs":0}),
+            json!({"reviewedBy":"mcp","reviewedAtUnixMs":100}),
+            json!(null),
+        ] {
+            let mut row = accepted.clone();
+            row["review"] = invalid;
+            assert!(!check(vec![row]));
+        }
+    }
 }

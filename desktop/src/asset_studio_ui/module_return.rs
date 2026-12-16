@@ -2,6 +2,7 @@ use super::*;
 use crate::{model_surface::ModelSurface, raster};
 use asset_studio_jobs::{
     Stage,
+    assembly::{SceneReviewKey, preview_scene},
     catalog::{
         Decision,
         image_roles::{
@@ -42,6 +43,7 @@ enum ReviewTarget {
     Shared(SharedReviewKey),
     PartitionProp(PartitionReviewKey),
     PartitionMaterial(MaterialReviewKey),
+    Scene(SceneReviewKey),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ enum ReviewKind {
     Shared,
     PartitionProp,
     PartitionMaterial,
+    Scene,
 }
 
 impl ReviewTarget {
@@ -59,6 +62,7 @@ impl ReviewTarget {
             Self::Shared(_) => ReviewKind::Shared,
             Self::PartitionProp(_) => ReviewKind::PartitionProp,
             Self::PartitionMaterial(_) => ReviewKind::PartitionMaterial,
+            Self::Scene(_) => ReviewKind::Scene,
         }
     }
 
@@ -68,6 +72,7 @@ impl ReviewTarget {
             Self::Shared(key) => key.status == ReturnStatus::Pending,
             Self::PartitionProp(key) => key.status == ReturnStatus::Pending,
             Self::PartitionMaterial(key) => key.status == ReturnStatus::Pending,
+            Self::Scene(key) => key.pending(),
         }
     }
 }
@@ -81,6 +86,33 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|p| p.root == root && p.info.id == pid)
             && self.asset_studio_ui.selected.as_ref() == Some(draft)
+    }
+
+    fn review_surface_matches(
+        &self,
+        root: &Path,
+        pid: &str,
+        draft: &Draft,
+        kind: ReviewKind,
+    ) -> bool {
+        if kind == ReviewKind::Scene {
+            self.assembly_matches(root, pid, draft)
+        } else {
+            self.scope_matches(root, pid, draft)
+        }
+    }
+
+    pub(super) fn open_assembly_scene_preview(
+        &mut self,
+        key: SceneReviewKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_geometry_preview(ReviewTarget::Scene(key), cx);
+    }
+
+    pub(super) fn studio_assembly_scene_surface(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let preview = self.asset_studio_ui.module_preview.as_ref()?;
+        (preview.key.kind() == ReviewKind::Scene).then(|| self.studio_geometry_preview(preview, cx))
     }
 
     fn pick_module_glb(&mut self, shown: Binding, cx: &mut Context<Self>) {
@@ -244,7 +276,7 @@ impl Studio {
         if self.import_busy
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
-            || !self.scope_matches(&root, &pid, &expected)
+            || !self.review_surface_matches(&root, &pid, &expected, shown.kind())
         {
             return;
         }
@@ -256,6 +288,7 @@ impl Studio {
                 ReviewKind::Shared => "Verifying the shared model for 3D review…",
                 ReviewKind::PartitionProp => "Verifying this separated prop for 3D review…",
                 ReviewKind::PartitionMaterial => "Verifying this textured return for 3D review…",
+                ReviewKind::Scene => "Verifying this exact assembled scene…",
             }
             .into(),
         );
@@ -285,6 +318,8 @@ impl Studio {
                     };
                     (loaded.name, loaded.scene, Some(info))
                 }),
+                ReviewTarget::Scene(key) => preview_scene(&root, &pid, &expected, &key)
+                    .map(|(name, scene)| (name, scene, None)),
             }
         });
         cx.spawn(async move |entity, cx| {
@@ -292,7 +327,9 @@ impl Studio {
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
-                if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
+                if s.asset_studio_ui.open
+                    && s.review_surface_matches(&target.0, &target.1, &target.2, key.kind())
+                {
                     match result {
                         Ok((name, loaded, material)) => {
                             let model_name = match &key {
@@ -305,6 +342,12 @@ impl Studio {
                                     "Version {} · {} audited faces",
                                     &prop.id.to_string()[..8],
                                     prop.faces
+                                ),
+                                ReviewTarget::Scene(scene) => format!(
+                                    "Scene {} · {} placements · {} triangles",
+                                    &scene.id.to_string()[..8],
+                                    scene.instance_count,
+                                    scene.triangle_count
                                 ),
                                 _ => loaded.name.clone(),
                             };
@@ -344,6 +387,7 @@ impl Studio {
                                     ReviewKind::Module => "Pending module",
                                     ReviewKind::PartitionProp => "Separated prop",
                                     ReviewKind::PartitionMaterial => "Textured return",
+                                    ReviewKind::Scene => "Assembly scene",
                                 }
                             ))
                         }
@@ -374,7 +418,7 @@ impl Studio {
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
             || !self.asset_studio_ui.open
-            || !self.scope_matches(&root, &pid, &expected)
+            || !self.review_surface_matches(&root, &pid, &expected, key.kind())
             || preview.key != key
             || !key.can_decide()
             || preview.surface.entity_id() != surface
@@ -383,21 +427,22 @@ impl Studio {
         {
             return;
         }
-        self.import_busy = true;
+        if let ReviewTarget::Scene(shown) = key {
+            self.apply_assembly_scene_decision(root, pid, expected, shown, decision, cx);
+            return;
+        }
         let kind = key.kind();
-        self.status = Some(
-            match kind {
-                ReviewKind::Shared => "Verifying this shared model before saving the decision…",
-                ReviewKind::Module => "Verifying this module before saving the decision…",
-                ReviewKind::PartitionProp => {
-                    "Verifying this separated prop before saving the decision…"
-                }
-                ReviewKind::PartitionMaterial => {
-                    "Verifying this material before saving the decision…"
-                }
+        let saving = match kind {
+            ReviewKind::Shared => "Verifying this shared model before saving the decision…",
+            ReviewKind::Module => "Verifying this module before saving the decision…",
+            ReviewKind::PartitionProp => {
+                "Verifying this separated prop before saving the decision…"
             }
-            .into(),
-        );
+            ReviewKind::PartitionMaterial => "Verifying this material before saving the decision…",
+            ReviewKind::Scene => return,
+        };
+        self.import_busy = true;
+        self.status = Some(saving.into());
         cx.notify();
         let target = (root.clone(), pid.clone(), expected.clone());
         let task = cx.background_executor().spawn(async move {
@@ -414,6 +459,7 @@ impl Studio {
                 ReviewTarget::PartitionMaterial(key) => {
                     shared_sheet::review_prop_material(&root, &pid, &expected, &key, decision)?
                 }
+                ReviewTarget::Scene(_) => return Err("Use the exact Assembly scene review.".into()),
             };
             let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
@@ -451,6 +497,7 @@ impl Studio {
                                 (ReviewKind::PartitionProp, Decision::Reject) => "Separated prop rejected. Its previously accepted version was not changed.",
                                 (ReviewKind::PartitionMaterial, Decision::Accept) => "Material accepted. The separated model was not changed.",
                                 (ReviewKind::PartitionMaterial, Decision::Reject) => "Material rejected. Its previously accepted version was not changed.",
+                                (ReviewKind::Scene, _) => "Use the exact Assembly scene review.",
                             }.into());
                         }
                         Err(error) => s.status = Some(error),
@@ -511,6 +558,14 @@ impl Studio {
                     "material-review-surface",
                     "Accept material",
                 ),
+                ReviewKind::Scene => (
+                    "scene-view",
+                    "scene-preview-close",
+                    "scene-review-accept",
+                    "scene-review-reject",
+                    "scene-review-surface",
+                    "Accept scene",
+                ),
             };
         let mut controls = div().flex().flex_wrap().gap_1();
         for (i, (label, yaw)) in [("Front", 0.), ("Side", FRAC_PI_2), ("Back", PI)]
@@ -565,18 +620,27 @@ impl Studio {
                 );
             }
             let key = preview.key.clone();
-            decisions = decisions.child(button(reject_id, "Reject", false, cx, move |s, cx| {
-                s.decide_geometry_model(key.clone(), surface_id, Decision::Reject, cx)
-            }));
+            let reject_label = if preview.key.kind() == ReviewKind::Scene {
+                "Reject scene"
+            } else {
+                "Reject"
+            };
+            decisions =
+                decisions.child(button(reject_id, reject_label, false, cx, move |s, cx| {
+                    s.decide_geometry_model(key.clone(), surface_id, Decision::Reject, cx)
+                }));
         }
         let is_material = preview.key.kind() == ReviewKind::PartitionMaterial;
+        let is_scene = preview.key.kind() == ReviewKind::Scene;
         let mut body = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title(format!(
                 "{} · {}",
-                if is_material {
+                if is_scene {
+                    "Scene review"
+                } else if is_material {
                     "Material review"
                 } else {
                     "Model review"
@@ -588,6 +652,8 @@ impl Studio {
                 preview.model_name,
                 if reviewing {
                     "Pending review"
+                } else if is_scene {
+                    "Accepted scene · View only"
                 } else if is_material {
                     "Accepted material · View only"
                 } else if preview.key.kind() == ReviewKind::PartitionProp {
@@ -597,6 +663,8 @@ impl Studio {
                 },
                 if seen || !reviewing {
                     ""
+                } else if is_scene {
+                    " · Bring the scene into view to accept"
                 } else {
                     " · Bring the model into view to accept"
                 }

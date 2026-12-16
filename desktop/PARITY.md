@@ -1196,7 +1196,7 @@ processing. Other formats, shared returns, and later stages remain separate.
 A damaged pending GLB cannot be reviewed or backed up. There is no in-app
 repair action for that file yet.
 
-### Asset Studio Assembly: verify inputs and build one Pending scene
+### Asset Studio Assembly: build and review a Composite scene
 
 In **Geometry → Continue to Assembly**, Asset Studio opens the saved
 **05 ASSEMBLY** stage for that job. **Check inputs again** refreshes the
@@ -1239,26 +1239,56 @@ a build that passed the input checks.
 A successful build saves one **Pending** scene at
 `asset-studio-scenes/<job>/<candidate>/`: packed `scene.blend`, full
 `scene.glb` and checked `receipt.json`. Inputs are checked again before
-publishing; an existing scene for the exact same inputs is not replaced.
-A previous scene with different inputs is kept as history. Checked
-backup/restore includes the three indexed files by exact size and SHA-256;
-it does not make an earlier scene current. There is no scene viewer,
-Accept/Reject, final export, or Unity or Tripo launch in this slice.
-This is separate from **Asset Sets** and its frozen layout export.
+publishing. A current Pending blocks another build for those exact inputs,
+even if its files cannot be verified. After rejection, or when a current
+Accepted scene has no current Pending, **Build another scene** can use the
+same inputs. It creates a new operation, candidate and folder. It does not
+replace or reopen a previous candidate.
+
+**Inspect scene** opens the exact current Pending's full GLB. **Accept scene**
+requires a visibly painted model in that viewer; a blank or clipped strip
+does not count. Closing or switching previews resets the check. **Reject
+scene** does not require a visible frame. Both decisions and preview
+opening verify the project, job, stage, workflow revision, accepted
+masters and placements, and the immutable receipt, BLEND and GLB. Unlike
+the old Electron Reject API, the native decision also refuses stale or
+damaged custody. It does not run Blender or change any individual model,
+placement or stage. **View accepted scene** is read-only and can remain
+available beside a replacement that is still Pending or unverified.
+
+Reject keeps the previous acceptance. Accept moves only this job's active
+scene to the reviewed candidate. Earlier decisions and all three files
+stay in history and verified backup. An old Pending V1 scene opens without
+rewriting its files or inventing a human decision; new decisions update only
+the saved scene index, not its receipt or model files. No final scene or
+independent Prop Set export, Unity or Tripo launch, or placement editing
+is included. This is separate from **Asset Sets** and its frozen layout.
 
 **Over Project MCP:** `asset_job_validate({projectId, id})` reads native
 readiness without a manual Prop `assetId`, Blender or writes. It reports
 `ready` (inputs), `canBuildScene` (current stage/mode and slot),
-`placementCount`, exact per-master issues and identifiers, workflow
-revision and scene status: `missing`, `pending`, `stale` or `unverified`.
+`placementCount`, exact per-master issues and identifiers, and workflow
+revision. `pendingScene` and `acceptedScene` are separate nullable
+`{candidateId, status}` fields. Each slot is `pending` or `accepted`
+when current and verified, `unverified` if current but its files fail
+verification, or `stale` when the inputs no longer match. The primary
+`sceneStatus`/`sceneCandidate` prefer the current Pending even if it is
+unverified. With no current slot, status is `missing`, `stale`, or
+`rejected` for a matching historical rejection; the latter is not a
+file check and has no primary candidate ID.
 The existing manual Prop validation signature is unchanged. Call
 `asset_job_surface_run({projectId, id, expectedRevision, mode: "assemble"})`
 with the current `workflow.revision` from `asset_job_get`. It accepts
 no paths, manual assignments or inventory arguments. The response gives
 the new operation/candidate IDs, revision, fingerprint, counts, and
 project-relative output/receipt paths with byte counts and digests.
-`asset_job_get.workflow.sceneCandidates` is saved metadata, not a current
-file check; run `asset_job_validate` for verified scene status.
+There is no approval call over MCP. `asset_job_get.workflow.sceneCandidates`
+lists the saved `pending`, `accepted` or `rejected` versions, with
+`review: {reviewedBy: "human", reviewedAtUnixMs}` after a decision and
+`active: true` only on the selected accepted row. The workflow's
+`sceneAcceptedCandidateId` is its saved pointer (or `null`), not proof of
+freshness. These reads of saved metadata do not expose file paths or bytes;
+use `asset_job_validate` for verified current scene status.
 
 Eight independent Linux checks exercised the native and MCP paths with stock
 Blender 5.3.1. Both saved only Pending scenes. Reopening the mixed Module
@@ -1271,6 +1301,17 @@ make it stale; a transform change did. Tampering with the GLB, BLEND or receipt
 failed verification. A stage change after Blender wrote its temporary BLEND
 prevented publication. A missing unplaced Module and Foliage both blocked
 Build; Prop Set with zero placements had no Build. Windows and Unity were not tested.
+
+Four independent Linux GPUI checks covered reading an old V1 Pending without
+rewriting it. A thin clipped or blank view at 1040×650 did not enable Accept.
+Changes to the GLB, BLEND, receipt or accepted inputs blocked the exact
+review, even after paint. A separate check changed the managed BLEND during
+the live Module read; the final check refused to save a decision. Same-input
+rebuilds produced distinct scene IDs and decisions even with identical GLB
+bytes. A damaged or rejected replacement did not hide the prior acceptance;
+a later verified human Accept switched it. Backup/restore kept that later
+acceptance, history and read-only View. View and review ran without Blender.
+Windows and Unity were not tested.
 
 ## Native character production, stages 1–16
 
@@ -1997,7 +2038,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
-| `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers and verified scene state; read-only. |
+| `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers and separate Pending / Accepted scene checks; read-only. |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
 | `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; Pending only. No inferred mapping, approval or stage edit. |
@@ -2010,7 +2051,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene candidate summaries. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

@@ -437,6 +437,7 @@ impl Draft {
             && self.shared_sheets.valid()
             && self.module_returns.valid()
             && self.scenes.valid()
+            && (self.mode == Mode::Composite || self.scenes.is_empty())
             && (self.stage.is_source() || self.source.is_some())
             && self.source.as_ref().is_none_or(Source::valid)
             && self.crop.as_ref().is_none_or(|crop| {
@@ -476,6 +477,7 @@ impl Draft {
         }
         if self.stage == Stage::Assembly || !self.scenes.is_empty() {
             detail["workflow"]["sceneCandidates"] = self.scenes.summary();
+            detail["workflow"]["sceneAcceptedCandidateId"] = json!(self.scenes.accepted_id());
         }
         detail
     }

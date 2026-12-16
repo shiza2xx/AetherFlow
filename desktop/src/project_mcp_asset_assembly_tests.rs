@@ -402,3 +402,341 @@ fn native_assembly_real_blender_pins_all_masters_places_exact_glb_and_restores()
     );
     assert_eq!(fs::read(model).unwrap(), raw_model);
 }
+
+#[test]
+#[ignore = "uses stock Blender 5.3 to build genuine Assembly history, never to review it"]
+fn native_assembly_scene_review_keeps_exact_active_retries_and_protected_custody() {
+    use crate::asset_studio_jobs::assembly::{
+        SceneReviewKey, preview_scene, review_scene, validate_shown,
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (project, scope, draft, _) = job(t.path(), Mode::Composite, false, false, false);
+    let job = &draft.id;
+    let source = t.path().join("native-source.glb");
+    fs::write(&source, planar_partition_source()).unwrap();
+    approve_module(&scope, job, "Placed Wall", &source);
+    let d = live(&scope, job);
+    jobs::set_stage(&scope.root, &scope.id, &d, Stage::Assembly).unwrap();
+    let build = || call(&scope, RUN, args(&scope, job), None);
+    let dto = || validate(&scope, job);
+    let pending = |d: &jobs::Draft| -> SceneReviewKey {
+        validate_shown(&scope.root, &scope.id, d)
+            .unwrap()
+            .pending_scene
+            .unwrap()
+            .key
+            .unwrap()
+    };
+    let active = |d: &jobs::Draft| -> SceneReviewKey {
+        validate_shown(&scope.root, &scope.id, d)
+            .unwrap()
+            .accepted_scene
+            .unwrap()
+            .key
+            .unwrap()
+    };
+    let decide = |d: &jobs::Draft, key: &SceneReviewKey, status| {
+        let before = hashes(&scope.root);
+        let saved = review_scene(&scope.root, &scope.id, d, key, status).unwrap();
+        let after = hashes(&scope.root);
+        assert_eq!(before.len(), after.len());
+        assert_eq!(
+            before
+                .iter()
+                .filter(|(p, value)| after.get(*p) != Some(*value))
+                .map(|(p, _)| p.as_path())
+                .collect::<Vec<_>>(),
+            vec![Path::new(jobs::INDEX)]
+        );
+        assert_eq!(saved.stage, Stage::Assembly);
+        saved
+    };
+    let refusal = |d: &jobs::Draft, key: &SceneReviewKey, how: Decision| {
+        let before = hashes(&scope.root);
+        assert!(review_scene(&scope.root, &scope.id, d, key, how).is_err());
+        assert_eq!(hashes(&scope.root), before);
+    };
+
+    let a = build();
+    let first = live(&scope, job);
+    let ka = pending(&first);
+    assert_eq!(dto()["pendingScene"]["candidateId"], json!(ka.id));
+    assert_eq!(dto()["acceptedScene"], J::Null);
+    let clean = hashes(&scope.root);
+    let shown = preview_scene(&scope.root, &scope.id, &first, &ka)
+        .unwrap()
+        .1;
+    assert_eq!((shown.triangles, shown.nodes.len()), (6, 4));
+    assert_eq!(
+        *shown.bytes,
+        fs::read(file(&scope, &a["outputs"][1])).unwrap()
+    );
+    assert_eq!(hashes(&scope.root), clean);
+    for attachment in [&a["outputs"][0], &a["outputs"][1], &a["receipt"]] {
+        let p = file(&scope, attachment);
+        let raw = fs::read(&p).unwrap();
+        let mut damaged = raw.clone();
+        damaged[12] ^= 1;
+        fs::write(&p, &damaged).unwrap();
+        assert!(preview_scene(&scope.root, &scope.id, &first, &ka).is_err());
+        refusal(&first, &ka, Decision::Accept);
+        refusal(&first, &ka, Decision::Reject);
+        assert_eq!(dto()["pendingScene"]["status"], "unverified");
+        assert_eq!(dto()["canBuildScene"], false);
+        fs::write(&p, raw).unwrap();
+    }
+    let item_dir = fs::read_dir(scope.root.join(module_return::STORE).join(job))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let authoritative = fs::read_dir(item_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let raw = fs::read(&authoritative).unwrap();
+    let mut damaged = raw.clone();
+    damaged[12] ^= 1;
+    fs::write(&authoritative, &damaged).unwrap();
+    assert!(preview_scene(&scope.root, &scope.id, &first, &ka).is_err());
+    refusal(&first, &ka, Decision::Reject);
+    assert_eq!(dto()["pendingScene"]["status"], "stale");
+    fs::write(&authoritative, raw).unwrap();
+
+    let back = jobs::set_stage(&scope.root, &scope.id, &first, Stage::Geometry).unwrap();
+    refusal(&first, &ka, Decision::Accept);
+    let first = jobs::set_stage(&scope.root, &scope.id, &back, Stage::Assembly).unwrap();
+    decide(&first, &pending(&first), Decision::Reject);
+    assert_eq!(dto()["sceneStatus"], "rejected");
+    assert_eq!(dto()["canBuildScene"], true);
+
+    let b = build();
+    assert_ne!(a["candidateId"], b["candidateId"]);
+    assert_ne!(a["operationId"], b["operationId"]);
+    assert_eq!(a["dependencyFingerprint"], b["dependencyFingerprint"]);
+    let d = live(&scope, job);
+    let kb = pending(&d);
+    let old = decide(&d, &kb, Decision::Accept);
+    assert_eq!(dto()["sceneStatus"], "accepted");
+    assert_eq!(dto()["canBuildScene"], true);
+    let key = active(&old);
+    assert!(!key.pending());
+    assert!(preview_scene(&scope.root, &scope.id, &old, &key).is_ok());
+    refusal(&old, &key, Decision::Reject);
+    refusal(&old, &kb, Decision::Accept);
+
+    let c = build();
+    let d = live(&scope, job);
+    let kc = pending(&d);
+    let slots = dto();
+    assert_eq!(slots["pendingScene"]["candidateId"], c["candidateId"]);
+    assert_eq!(slots["acceptedScene"]["candidateId"], b["candidateId"]);
+    assert_eq!(slots["sceneCandidate"], c["candidateId"]);
+    assert_eq!(
+        job_get(&scope, job)["workflow"]["sceneAcceptedCandidateId"],
+        b["candidateId"]
+    );
+    refuse(&scope, args(&scope, job), "already pending");
+    let p = file(&scope, &c["outputs"][0]);
+    let raw = fs::read(&p).unwrap();
+    let mut damaged = raw.clone();
+    damaged[14] ^= 1;
+    fs::write(&p, &damaged).unwrap();
+    let slots = dto();
+    assert_eq!(slots["sceneStatus"], "unverified");
+    assert_eq!(slots["pendingScene"]["candidateId"], c["candidateId"]);
+    assert_eq!(slots["pendingScene"]["status"], "unverified");
+    assert_eq!(slots["acceptedScene"]["candidateId"], b["candidateId"]);
+    assert_eq!(slots["acceptedScene"]["status"], "accepted");
+    assert_eq!(slots["canBuildScene"], false);
+    assert!(preview_scene(&scope.root, &scope.id, &d, &active(&d)).is_ok());
+    refusal(&d, &kc, Decision::Reject);
+    fs::write(p, raw).unwrap();
+    decide(&d, &kc, Decision::Reject);
+    assert_eq!(dto()["acceptedScene"]["candidateId"], b["candidateId"]);
+
+    let replacement = build();
+    assert_ne!(replacement["candidateId"], c["candidateId"]);
+    assert_eq!(dto()["acceptedScene"]["status"], "accepted");
+    let d = live(&scope, job);
+    let key = pending(&d);
+    assert!(preview_scene(&scope.root, &scope.id, &d, &key).is_ok());
+    let final_draft = decide(&d, &key, Decision::Accept);
+    assert_eq!(
+        dto()["acceptedScene"]["candidateId"],
+        replacement["candidateId"]
+    );
+    let history = job_get(&scope, job)["workflow"]["sceneCandidates"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| r["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["rejected", "accepted", "rejected", "accepted"]
+    );
+    assert!(history.iter().all(|r| {
+        r["review"]["reviewedBy"] == "human"
+            && r["review"]["reviewedAtUnixMs"]
+                .as_u64()
+                .is_some_and(|i| i > 0)
+    }));
+    assert_eq!(history.iter().filter(|r| r["active"] == true).count(), 1);
+    assert_eq!(history[1]["active"], J::Null);
+    assert_eq!(history[1]["id"], b["candidateId"]);
+    let tool_list = rpc(&scope, "tools/list", json!({}));
+    assert!(
+        !tool_list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"].as_str().unwrap().contains("scene_review"))
+    );
+    let mut malformed = args(&scope, job);
+    malformed["decision"] = json!("accept");
+    refuse(&scope, malformed, "Unknown argument");
+    let backup = t.path().join("backup");
+    fs::create_dir(&backup).unwrap();
+    let destination = project.backup(&backup).unwrap();
+    let restored = projects::Library::at(t.path().join("restore"))
+        .restore(&destination)
+        .unwrap();
+    let other = Scope {
+        root: restored.root.clone(),
+        id: restored.info.id.clone(),
+    };
+    assert_eq!(
+        validate(&other, job)["acceptedScene"]["candidateId"],
+        replacement["candidateId"]
+    );
+    assert_eq!(
+        job_get(&other, job)["workflow"]["sceneCandidates"],
+        json!(history)
+    );
+    let d = live(&other, job);
+    let before = hashes(&other.root);
+    assert!(preview_scene(&other.root, &other.id, &d, &active(&final_draft)).is_err());
+    let k = validate_shown(&other.root, &other.id, &d)
+        .unwrap()
+        .accepted_scene
+        .unwrap()
+        .key
+        .unwrap();
+    assert!(preview_scene(&other.root, &other.id, &d, &k).is_ok());
+    assert_eq!(hashes(&other.root), before);
+    for scene in [&a, &b, &c, &replacement] {
+        for entry in [
+            &scene["outputs"][0],
+            &scene["outputs"][1],
+            &scene["receipt"],
+        ] {
+            file(&scope, entry);
+            file(&other, entry);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires stock Blender 5.3 and Linux file events to check late scene-digest verification"]
+fn native_assembly_scene_review_refuses_a_blend_changed_during_live_master_verification() {
+    use crate::asset_studio_jobs::assembly::{preview_scene, review_scene, validate_shown};
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (_, scope, draft, _) = job(t.path(), Mode::Composite, false, false, false);
+    let job = &draft.id;
+    let raw = planar_partition_source();
+    let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
+    let mut doc: J = serde_json::from_slice(&glb.json).unwrap();
+    // Legitimate unused buffer capacity gives the independent file-event
+    // observer a real hash window without sleeper/hooks in production.
+    let mut bin = glb.bin.take().unwrap().into_owned();
+    bin.resize(64 * 1024 * 1024, 0);
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    glb.json = serde_json::to_vec(&doc).unwrap().into();
+    glb.bin = Some(bin.into());
+    let source = t.path().join("large-valid-source.glb");
+    fs::write(&source, glb.to_vec().unwrap()).unwrap();
+    drop(glb);
+    approve_module(&scope, job, "Placed Wall", &source);
+    let draft =
+        jobs::set_stage(&scope.root, &scope.id, &live(&scope, job), Stage::Assembly).unwrap();
+    let built = call(&scope, RUN, args(&scope, job), None);
+    let fresh = live(&scope, job);
+    assert_ne!(draft, fresh);
+    let key = validate_shown(&scope.root, &scope.id, &fresh)
+        .unwrap()
+        .pending_scene
+        .unwrap()
+        .key
+        .unwrap();
+    assert!(preview_scene(&scope.root, &scope.id, &fresh, &key).is_ok());
+    let blend = file(&scope, &built["outputs"][0]);
+    let pristine = fs::read(&blend).unwrap();
+    let the_only_change = pristine[17] ^ 1;
+    let mut writable = fs::OpenOptions::new().write(true).open(&blend).unwrap();
+    let dir = fs::read_dir(scope.root.join(module_return::STORE).join(job))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let master = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    let watched = std::ffi::CString::new(master.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the Linux watch is read-only, attached to this test-owned file;
+    // take ownership of the valid descriptor exactly once.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    assert!(fd >= 0);
+    let watch = unsafe { OwnedFd::from_raw_fd(fd) };
+    assert!(
+        unsafe { libc::inotify_add_watch(watch.as_raw_fd(), watched.as_ptr(), libc::IN_OPEN) } >= 0
+    );
+    let before = hashes(&scope.root);
+    // The reference hash above opened the watched source. Drain that event
+    // before arming the worker to observe the review's own authoritative open.
+    let mut events = [0u8; 128];
+    assert!(unsafe { libc::read(watch.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0);
+    let result = std::thread::scope(|threads| {
+        let changer = threads.spawn(move || {
+            let mut poll = libc::pollfd {
+                fd: watch.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(
+                unsafe { libc::poll(&mut poll, 1, 10_000) },
+                1,
+                "review never opened the current accepted master"
+            );
+            let mut data = [0u8; 128];
+            let n = unsafe { libc::read(watch.as_raw_fd(), data.as_mut_ptr().cast(), data.len()) };
+            assert!(
+                n >= 16 && u32::from_ne_bytes(data[4..8].try_into().unwrap()) & libc::IN_OPEN != 0
+            );
+            writable.seek(SeekFrom::Start(17)).unwrap();
+            writable.write_all(&[the_only_change]).unwrap();
+            writable.sync_all().unwrap();
+        });
+        let outcome = review_scene(&scope.root, &scope.id, &fresh, &key, Decision::Accept);
+        changer.join().unwrap();
+        outcome
+    });
+    assert!(result.unwrap_err().contains("SHA-256 verification"));
+    let mut changed = pristine.clone();
+    changed[17] = the_only_change;
+    assert_eq!(fs::read(&blend).unwrap(), changed);
+    fs::write(&blend, pristine).unwrap();
+    assert_eq!(hashes(&scope.root), before);
+    assert_eq!(validate(&scope, job)["sceneStatus"], "pending");
+}

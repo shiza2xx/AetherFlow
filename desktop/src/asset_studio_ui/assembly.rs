@@ -1,5 +1,9 @@
 use super::*;
-use crate::asset_studio_jobs::assembly::{desktop_build, validate_shown};
+use crate::asset_studio_jobs::{
+    assembly::{SceneReviewKey, desktop_build, review_scene, validate_shown},
+    catalog::Decision,
+};
+use std::path::Path;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -8,6 +12,19 @@ enum Action {
 }
 
 impl Studio {
+    pub(super) fn assembly_matches(&self, root: &Path, pid: &str, draft: &Draft) -> bool {
+        self.page == Page::Assets
+            && self.asset_studio_ui.open
+            && self.asset_studio_ui.new_job.is_none()
+            && self.entry.is_none()
+            && draft.stage == Stage::Assembly
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| p.root == root && p.info.id == pid)
+            && self.asset_studio_ui.selected.as_ref() == Some(draft)
+    }
+
     pub(super) fn reload_studio_assembly(&mut self, cx: &mut Context<Self>) {
         self.studio_assembly_action(Action::Check, cx);
     }
@@ -16,10 +33,7 @@ impl Studio {
         let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
             return;
         };
-        if self.page != Page::Assets
-            || !self.asset_studio_ui.open
-            || draft.stage != Stage::Assembly
-            || self.asset_studio_ui.new_job.is_some()
+        if !self.assembly_matches(&project.root, &project.info.id, draft)
             || self.asset_studio_ui.picker.is_some()
             || self.import_busy
             || self.chat.busy()
@@ -37,6 +51,7 @@ impl Studio {
             .into(),
         );
         self.asset_studio_ui.assembly = None;
+        self.asset_studio_ui.module_preview = None;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let saved = match action {
@@ -56,14 +71,7 @@ impl Studio {
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
-                if s.page == Page::Assets
-                    && s.asset_studio_ui.open
-                    && s.asset_studio_ui.new_job.is_none()
-                    && s.project
-                        .as_ref()
-                        .is_some_and(|p| p.root == context.0 && p.info.id == context.1)
-                    && s.asset_studio_ui.selected.as_ref() == Some(&context.2)
-                {
+                if s.assembly_matches(&context.0, &context.1, &context.2) {
                     match result {
                         Ok((saved, state)) => {
                             if let Some(row) =
@@ -75,8 +83,7 @@ impl Studio {
                             s.asset_studio_ui.assembly = Some(state);
                             if matches!(action, Action::Build) {
                                 s.status = Some(
-                                    "Scene saved for review. Nothing was accepted or exported."
-                                        .into(),
+                                    "Scene saved as Pending. Inspect it before accepting.".into(),
                                 );
                             }
                         }
@@ -87,6 +94,53 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    pub(super) fn apply_assembly_scene_decision(
+        &mut self,
+        root: PathBuf,
+        pid: String,
+        shown: Draft,
+        key: SceneReviewKey,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) {
+        // Called only after the shared viewer has verified the identity of
+        // the selected surface, and actual paint for an Accept.
+        self.import_busy = true;
+        self.status = Some("Checking this scene and its accepted inputs before saving…".into());
+        cx.notify();
+        let context = (root.clone(), pid.clone(), shown.clone());
+        let task = cx.background_executor().spawn(async move {
+            let result = review_scene(&root, &pid, &shown, &key, decision);
+            let state = validate_shown(&root, &pid, result.as_ref().unwrap_or(&shown));
+            (result, state)
+        });
+        cx.spawn(async move |entity, cx| {
+            let (result, state) = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.assembly_matches(&context.0, &context.1, &context.2) {
+                    s.asset_studio_ui.module_preview = None;
+                    s.asset_studio_ui.assembly = Some(state);
+                    match result {
+                        Ok(saved) => {
+                            if let Some(row) = s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id) {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                            s.status = Some(match decision {
+                                Decision::Accept => "Scene accepted. Individual accepted models were not changed.",
+                                Decision::Reject => "Scene rejected. Any previously accepted scene was kept.",
+                            }.into());
+                        }
+                        Err(why) => s.status = Some(why),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(super) fn studio_assembly(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
@@ -157,22 +211,77 @@ impl Studio {
             body = body.child(small(issue.clone()));
         }
         if state.mode == Mode::Composite {
-            match state.scene_status {
-                "pending" => {
-                    let caption = state.scene_candidate.map_or_else(|| "Pending scene".to_owned(),
-                        |id| format!("Pending scene · {}", &id.to_string()[..8]));
-                    body = body.child(title(caption)).child(small(
-                        "Packed BLEND and full GLB saved. Manual scene review and export are not available here yet.",
-                    ));
+            if let Some(pending) = &state.pending_scene {
+                let id = pending.candidate_id.to_string();
+                match pending.status {
+                    "pending" => {
+                        body = body.child(title(format!("Pending scene · {}", &id[..8])))
+                            .child(small("Inspect and decide on this scene before building another."));
+                        if let Some(key) = pending.key.clone()
+                            && !self.import_busy && !self.chat.busy()
+                        {
+                            body = body.child(button(
+                                SharedString::from(format!("studio-review-scene-{id}")),
+                                "Inspect scene", true, cx,
+                                move |s, cx| s.open_assembly_scene_preview(key.clone(), cx),
+                            ));
+                        }
+                    }
+                    "unverified" => body = body.child(small(format!(
+                        "Pending scene {} could not be verified. Restore intact scene files before reviewing it.", &id[..8]
+                    ))),
+                    "stale" => body = body.child(small(format!(
+                        "Earlier pending scene {} is out of date. Its files were kept.", &id[..8]
+                    ))),
+                    _ => (),
                 }
-                "stale" => body = body.child(small("A previous scene is no longer current. Its files were kept.")),
-                "unverified" => body = body.child(small("Saved scene files could not be verified. Restore an intact backup before using them.")),
-                _ => (),
+            }
+            if let Some(accepted) = &state.accepted_scene {
+                let id = accepted.candidate_id.to_string();
+                match accepted.status {
+                    "accepted" => {
+                        body = body.child(title(format!("Accepted scene · {}", &id[..8])))
+                            .child(small("Scene export is not available here yet."));
+                        if let Some(key) = accepted.key.clone()
+                            && !self.import_busy && !self.chat.busy()
+                        {
+                            body = body.child(button(
+                                SharedString::from(format!("studio-view-scene-{id}")),
+                                "View accepted scene", false, cx,
+                                move |s, cx| s.open_assembly_scene_preview(key.clone(), cx),
+                            ));
+                        }
+                    }
+                    "unverified" => body = body.child(small(format!(
+                        "Accepted scene {} could not be verified. Its prior decision was kept.", &id[..8]
+                    ))),
+                    "stale" => body = body.child(small(format!(
+                        "Previously accepted scene {} is out of date. Build and inspect a current scene.", &id[..8]
+                    ))),
+                    _ => (),
+                }
+            }
+            if state.scene_status == "rejected" {
+                body = body.child(small(
+                    "The previous scene was rejected. You can build a new version.",
+                ));
+            } else if state.scene_status == "stale"
+                && state.pending_scene.is_none()
+                && state.accepted_scene.is_none()
+            {
+                body = body.child(small("Earlier scenes remain in history."));
+            }
+            if let Some(surface) = self.studio_assembly_scene_surface(cx) {
+                body = body.child(surface);
             }
             if state.can_build_scene && !self.import_busy && !self.chat.busy() {
                 body = body.child(button(
                     "studio-assembly-build",
-                    "Build scene from current placements",
+                    if state.scene_status == "accepted" || state.scene_status == "rejected" {
+                        "Build another scene"
+                    } else {
+                        "Build scene from current placements"
+                    },
                     true,
                     cx,
                     |s, cx| s.studio_assembly_action(Action::Build, cx),
