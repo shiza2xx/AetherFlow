@@ -10,8 +10,11 @@ pub(crate) use preview_status::{PreviewStatusRequest, read_preview_status};
 mod workbench;
 use workbench::Corrections;
 pub(crate) use workbench::{
-    BeginCharacterCorrection, begin_character_correction, character_workbench_context,
+    BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
+    begin_character_correction, character_workbench_context,
 };
+#[cfg(test)]
+pub(crate) use workbench::TestEditorRequest;
 
 const TEXTURE: &str = include_str!("stage14_texture.py");
 const RIG_AUDIT: &str = include_str!("stage13_verify.py");

@@ -1,0 +1,402 @@
+use super::*;
+use crate::production::Route;
+
+const EDIT_PACKED_MAP: &str = r#"
+import bpy, json, struct, sys, zlib
+from pathlib import Path
+
+model, mode, folder, hue = sys.argv[sys.argv.index('--') + 1:]
+model, folder, hue = Path(model), Path(folder), int(hue)
+assert 'FINISHED' in bpy.ops.wm.open_mainfile(filepath=str(model), load_ui=False, use_scripts=False)
+materials = {m.name: m for o in bpy.context.scene.objects if o.type == 'MESH' for m in o.data.materials if m}
+targets = []
+for name, material in sorted(materials.items()):
+    if not material.use_nodes:
+        continue
+    for shader in material.node_tree.nodes:
+        if shader.type != 'BSDF_PRINCIPLED':
+            continue
+        base = shader.inputs.get('Base Color')
+        if not base or len(base.links) != 1:
+            continue
+        node = base.links[0].from_node
+        if node.type != 'TEX_IMAGE' or not node.image or not node.image.packed_file or node.image.source != 'FILE':
+            continue
+        if sum(len(output.links) for output in node.outputs) != 1:
+            continue
+        targets.append((name, node))
+assert targets, 'Need a genuine connected packed Base Color to exercise.'
+name, node = targets[0]
+src = node.image
+w, h = src.size
+assert 1 <= w <= 32 and 1 <= h <= 32, (w, h)
+alpha = list(src.pixels)[3::4]
+def chunk(kind, payload):
+    return struct.pack('>I',len(payload)) + kind + payload + struct.pack('>I',zlib.crc32(kind+payload)&0xffffffff)
+
+if mode == 'edit':
+    # Preserve every source alpha sample. Only the selected packed color map
+    # changes; no UV, geometry, rig, other material, texture node or socket edit.
+    rows = b''.join(b'\0' + b''.join(bytes((hue, 217 - hue, 47, round(255*alpha[y*w+x])))
+                                    for x in range(w)) for y in reversed(range(h)))
+    path = folder / ('edit-' + str(hue) + '.png')
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+
+                     chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b''))
+    replacement = bpy.data.images.load(str(path), check_existing=False)
+    replacement.colorspace_settings.name = src.colorspace_settings.name
+    replacement.name = 'Local_QA_Color_' + str(hue)
+    replacement.pack()
+    assert replacement.packed_file and bytes(replacement.packed_file.data) == path.read_bytes()
+    node.image = replacement
+elif mode == 'geometry':
+    mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
+    mesh.data.vertices[0].co.x += 1.125
+else:
+    assert mode == 'read', mode
+if mode != 'read':
+    assert 'FINISHED' in bpy.ops.wm.save_as_mainfile(filepath=str(model), check_existing=False)
+else:
+    image = node.image
+    (folder/'reopened.png').write_bytes(bytes(image.packed_file.data))
+    print(json.dumps({'material':name,'size':list(image.size),'alphaRange':[min(alpha),max(alpha)],'blender':bpy.app.version_string},sort_keys=True))
+"#;
+
+fn clone_fixture(source: &Path, target: &Path) {
+    fs::create_dir(target).unwrap();
+    for entry in fs::read_dir(source).unwrap().map(Result::unwrap) {
+        let kind = entry.file_type().unwrap();
+        let to = target.join(entry.file_name());
+        if kind.is_dir() {
+            clone_fixture(&entry.path(), &to);
+        } else {
+            assert!(
+                kind.is_file(),
+                "Use a sealed disposable fixture without links."
+            );
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+fn stock_edit(mode: &str, model: &Path, root: &Path, hue: u8) -> Option<Vec<u8>> {
+    let blender =
+        PathBuf::from(std::env::var_os("AETHERFLOW_BLENDER").expect("Use stock Blender 5.3.1"));
+    assert!(blender.is_absolute() && blender.is_file());
+    let scratch = tempfile::Builder::new()
+        .prefix("stock-texture-")
+        .tempdir_in(root)
+        .unwrap();
+    let script = scratch.path().join("independent-edit.py");
+    fs::write(&script, EDIT_PACKED_MAP).unwrap();
+    let out = Command::new(blender)
+        .current_dir(scratch.path())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--threads",
+            "1",
+            "--python-exit-code",
+            "2",
+            "--python",
+        ])
+        .arg(script)
+        .arg("--")
+        .arg(model)
+        .arg(mode)
+        .arg(scratch.path())
+        .arg(hue.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    match mode {
+        "edit" => Some(fs::read(scratch.path().join(format!("edit-{hue}.png"))).unwrap()),
+        "read" => Some(fs::read(scratch.path().join("reopened.png")).unwrap()),
+        _ => None,
+    }
+}
+
+fn read_scope(root: &Path) -> Scope {
+    let (path, info) = projects::inspect_project(root).unwrap();
+    Scope {
+        root: path,
+        id: info.id,
+    }
+}
+
+#[test]
+fn native_character_workbench_folder_apis_do_not_create_a_copy_outside_texture_repair() {
+    let t = tempfile::tempdir().unwrap();
+    let scope = fixture(&t.path().join("fresh-project"), "project-AABBCCDDEEFF");
+    let dir = scope.root.join("characters").join(CHAR);
+    fs::create_dir_all(&dir).unwrap();
+    let out = t.path().join("exports");
+    fs::create_dir(&out).unwrap();
+    let initial = Route::open(&dir).unwrap();
+    assert!(
+        initial
+            .prepare_character_correction(&dir, &out)
+            .err()
+            .unwrap()
+            .contains("Open Texture repair")
+    );
+    assert!(initial.submit_character_correction(&dir, &out).is_err());
+    assert!(initial.character_correction_review().is_none());
+    assert!(fs::read_dir(out).unwrap().next().is_none());
+    assert!(!dir.join("production.json").exists());
+}
+
+#[test]
+#[ignore = "uses a frozen genuinely approved Stage 14 fixture and stock Blender 5.3.1 for the disposable local edit and audit"]
+fn native_character_workbench_real_edit_reopens_audits_and_keeps_exact_versions() {
+    let seed = PathBuf::from(
+        std::env::var_os("AETHERFLOW_STAGE14_FIXTURE")
+            .expect("Use a sealed genuine Stage 14 project"),
+    );
+    let cid = std::env::var("AETHERFLOW_STAGE14_CARD").expect("Use its exact Character ID");
+    let t = tempfile::tempdir().unwrap();
+    clone_fixture(&seed, &t.path().join("primary"));
+    let s = read_scope(&t.path().join("primary"));
+    let dir = s.root.join("characters").join(&cid);
+    let initial = Route::open(&dir).unwrap();
+    assert_eq!(initial.completed, 13);
+    let source = initial.character_workbench_source_id().unwrap().to_owned();
+    let original = dir.join("production-files").join(format!("{source}.blend"));
+    let baseline = fs::read(&original).unwrap();
+    let before = hashes(&s.root);
+    let outside = t.path().join("external working folders Юки");
+    fs::create_dir(&outside).unwrap();
+
+    assert!(initial.prepare_character_correction(&dir, &s.root).is_err());
+    let copy = initial
+        .prepare_character_correction(&dir, &outside)
+        .unwrap();
+    assert!(copy.current_for(&s.root, &s.id, &cid, initial.revision));
+    assert!(!copy.current_for(&s.root, &s.id, &cid, initial.revision + 1));
+    assert!(!copy.current_for(&s.root, "project-NOTTHISOWNER", &cid, initial.revision));
+    let model = copy.directory.join("working.blend");
+    assert_eq!(fs::read(&model).unwrap(), baseline);
+    assert_eq!(fs::read_dir(&copy.directory).unwrap().count(), 2);
+    assert_eq!(hashes(&s.root), before);
+    assert!(
+        initial
+            .submit_character_correction(&dir, &copy.directory)
+            .err()
+            .unwrap()
+            .contains("Save a texture change")
+    );
+    assert!(initial.submit_character_correction(&dir, &outside).is_err());
+
+    let action = copy.check_editor(&initial).unwrap().test_handoff().unwrap();
+    let expected_exe = PathBuf::from(std::env::var_os("AETHERFLOW_BLENDER").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert_eq!(action.executable, expected_exe);
+    assert_eq!(action.directory, copy.directory);
+    assert_eq!(
+        action.args,
+        vec![
+            "--disable-autoexec".into(),
+            "--threads".into(),
+            "1".into(),
+            model.clone().into_os_string()
+        ]
+    );
+    assert_eq!(hashes(&s.root), before);
+    let verified = copy.check_editor(&initial).unwrap();
+    fs::write(
+        copy.directory.join("unexpected-sibling"),
+        b"only in this disposable copy",
+    )
+    .unwrap();
+    assert!(verified.test_handoff().is_err());
+    assert!(copy.check_editor(&initial).is_err());
+
+    let wrong = initial
+        .prepare_character_correction(&dir, &outside)
+        .unwrap();
+    let manifest = wrong.directory.join("character-workbench.json");
+    let mut value: J = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value["character"] = json!("character-WRONGS");
+    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(wrong.check_editor(&initial).is_err());
+    assert!(
+        initial
+            .submit_character_correction(&dir, &wrong.directory)
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let wrong = initial
+            .prepare_character_correction(&dir, &outside)
+            .unwrap();
+        let editable = wrong.directory.join("working.blend");
+        fs::remove_file(&editable).unwrap();
+        symlink(&original, &editable).unwrap();
+        assert!(wrong.check_editor(&initial).is_err());
+        assert!(
+            initial
+                .submit_character_correction(&dir, &wrong.directory)
+                .is_err()
+        );
+        fs::remove_file(&editable).unwrap();
+        fs::hard_link(&original, &editable).unwrap();
+        assert!(
+            initial
+                .submit_character_correction(&dir, &wrong.directory)
+                .is_err()
+        );
+        fs::remove_file(&editable).unwrap();
+        let link = outside.join("directory-link");
+        symlink(&wrong.directory, &link).unwrap();
+        assert!(initial.submit_character_correction(&dir, &link).is_err());
+    }
+
+    let geometry = initial
+        .prepare_character_correction(&dir, &outside)
+        .unwrap();
+    stock_edit(
+        "geometry",
+        &geometry.directory.join("working.blend"),
+        &outside,
+        0,
+    );
+    let error = initial
+        .submit_character_correction(&dir, &geometry.directory)
+        .err()
+        .unwrap();
+    assert!(error.contains("changed geometry"), "{error}");
+    assert_eq!(hashes(&s.root), before);
+
+    let submit = |route: &Route, hue| {
+        let copy = route.prepare_character_correction(&dir, &outside).unwrap();
+        let edited = copy.directory.join("working.blend");
+        let png = stock_edit("edit", &edited, &outside, hue).unwrap();
+        assert!(
+            copy.check_editor(route).is_err(),
+            "only fresh prepared bytes can initiate an editor"
+        );
+        let actual = route
+            .submit_character_correction(&dir, &copy.directory)
+            .unwrap();
+        let pending = actual.pending_character_correction().unwrap();
+        assert_eq!(actual.revision, route.revision + 1);
+        assert_eq!(actual.completed, 13);
+        // Audit output is the exact manually saved BLEND, not the preview.
+        let storage = pending.model.path(&dir);
+        assert_eq!(fs::read(&storage).unwrap(), fs::read(&edited).unwrap());
+        assert_ne!(pending.model.sha256, pending.preview.sha256);
+        assert_eq!(stock_edit("read", &storage, &outside, 0).unwrap(), png);
+        let state = actual.character_correction_review().unwrap();
+        let preview = actual.preview_character_correction(&dir, &state).unwrap();
+        assert!(preview.triangles > 0);
+        assert_eq!(fs::read(&original).unwrap(), baseline);
+        (actual, state, storage)
+    };
+    let (a, a_review, a_path) = submit(&initial, 47);
+    assert!(a.accepted_character_correction().is_none());
+    let a_bytes = fs::read(&a_path).unwrap();
+    let reject = a
+        .decide_character_correction(&dir, &a_review, false)
+        .unwrap();
+    assert!(reject.pending_character_correction().is_none());
+    assert!(reject.accepted_character_correction().is_none());
+    assert_eq!(fs::read(&a_path).unwrap(), a_bytes);
+
+    let (b, b_review, b_path) = submit(&reject, 139);
+    assert_ne!(a_review, b_review);
+    let before_approval = hashes(&s.root);
+    assert!(
+        b.decide_character_correction(&dir, &a_review, true)
+            .is_err()
+    );
+    assert_eq!(hashes(&s.root), before_approval);
+    let b_bytes = fs::read(&b_path).unwrap();
+    let mut corrupt = b_bytes.clone();
+    corrupt[24] ^= 1;
+    fs::write(&b_path, &corrupt).unwrap();
+    let damaged = hashes(&s.root);
+    assert!(
+        b.decide_character_correction(&dir, &b_review, true)
+            .is_err()
+    );
+    assert!(b.preview_character_correction(&dir, &b_review).is_err());
+    assert_eq!(hashes(&s.root), damaged);
+    fs::write(&b_path, &b_bytes).unwrap();
+    let b = b
+        .decide_character_correction(&dir, &b_review, true)
+        .unwrap();
+    assert!(b.pending_character_correction().is_none());
+    assert_eq!(
+        b.accepted_character_correction().unwrap().model.sha256,
+        b_review.model_sha256
+    );
+    assert_eq!(b.completed, 13);
+    assert!(b.texture_candidate().is_none());
+    assert_eq!(fs::read(&a_path).unwrap(), a_bytes);
+    assert_eq!(fs::read(&b_path).unwrap(), b_bytes);
+    assert_eq!(fs::read(&original).unwrap(), baseline);
+    let saved = Route::open(&dir).unwrap();
+    assert_eq!(saved, b);
+
+    let (c, c_review, c_path) = submit(&b, 204);
+    assert_eq!(
+        c.accepted_character_correction().unwrap().model.sha256,
+        b_review.model_sha256
+    );
+    let c_bytes = fs::read(&c_path).unwrap();
+    let retained = c
+        .decide_character_correction(&dir, &c_review, false)
+        .unwrap();
+    assert!(retained.pending_character_correction().is_none());
+    assert_eq!(
+        retained
+            .accepted_character_correction()
+            .unwrap()
+            .model
+            .sha256,
+        b_review.model_sha256
+    );
+    assert_eq!(retained.completed, 13);
+    assert!(retained.texture_candidate().is_none());
+
+    let backup_dir = t.path().join("backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup = projects::Project::open(&s.root)
+        .unwrap()
+        .backup(&backup_dir)
+        .unwrap();
+    let restored = projects::Library::at(t.path().join("portable"))
+        .restore(&backup)
+        .unwrap();
+    assert_ne!(restored.info.id, s.id);
+    let restored_dir = restored.root.join("characters").join(&cid);
+    let restored_route = Route::open(&restored_dir).unwrap();
+    assert_eq!(restored_route.completed, 13);
+    assert_eq!(
+        restored_route
+            .accepted_character_correction()
+            .unwrap()
+            .model
+            .sha256,
+        b_review.model_sha256
+    );
+    for (file, expected) in [
+        (&a_path, &a_bytes),
+        (&b_path, &b_bytes),
+        (&c_path, &c_bytes),
+        (&original, &baseline),
+    ] {
+        assert_eq!(
+            &fs::read(restored_dir.join(file.strip_prefix(&dir).unwrap())).unwrap(),
+            expected
+        );
+    }
+}

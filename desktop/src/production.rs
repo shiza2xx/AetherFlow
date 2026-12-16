@@ -164,10 +164,12 @@ mod final_fbx;
 mod final_obj;
 mod polish;
 pub(crate) use polish::{
-    BeginCharacterCorrection, MaterialEvidenceRequest, PreviewStatusRequest,
-    begin_character_correction, character_workbench_context, read_material_evidence,
-    read_preview_status,
+    BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
+    MaterialEvidenceRequest, PreviewStatusRequest, begin_character_correction,
+    character_workbench_context, read_material_evidence, read_preview_status,
 };
+#[cfg(test)]
+pub(crate) use polish::TestEditorRequest;
 mod rig;
 pub(crate) use rig::{
     audit_rig_return, file_rig_return, restore_rig_return, verify_saved_handoff,

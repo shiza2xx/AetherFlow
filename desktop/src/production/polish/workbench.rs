@@ -1,7 +1,11 @@
 //! Managed texture-only Workbench corrections for the approved returned rig.
 use super::*;
 mod begin;
+mod local;
 pub(crate) use begin::{BeginCharacterCorrection, begin_character_correction};
+pub(crate) use local::{CharacterWorkingCopy, EditorOpen};
+#[cfg(test)]
+pub(crate) use local::TestEditorRequest;
 
 const MANIFEST: &str = "character-workbench.json";
 const COPY: &str = "working.blend";
@@ -27,7 +31,7 @@ pub(crate) struct Correction {
     accepted: bool,
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
     format: u8,
@@ -38,6 +42,17 @@ struct Binding {
     rig_proof: String,
     source: String,
     source_proof: String,
+}
+
+/// Identifies one Pending revision even if its preview bytes match an earlier
+/// correction. Page state does not confer any authority on this key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CharacterCorrectionReview {
+    revision: u64,
+    version: usize,
+    pub(crate) model_sha256: String,
+    preview_sha256: String,
+    proof_sha256: String,
 }
 
 impl Correction {
@@ -149,8 +164,8 @@ impl Route {
             .or_else(|| self.returned_rig().map(|r| (&r.model, &r.preview)))
     }
 
-    fn workbench_binding(&self, dir: &Path) -> R<Binding> {
-        if self.completed != 13 || self.pending_character_correction().is_some() {
+    fn correction_binding(&self, dir: &Path, reviewing: bool) -> R<(PathBuf, Binding)> {
+        if self.completed != 13 || self.pending_character_correction().is_some() != reviewing {
             return Err(
                 "Open Texture repair and finish reviewing the pending Workbench correction first."
                     .into(),
@@ -170,11 +185,9 @@ impl Route {
         if root.join("characters").join(card) != dir {
             return Err("Character folder changed.".into());
         }
-        self.verify_returned(dir)?;
-        self.verify_character_correction(dir)?;
         let rig = self.returned_rig().ok_or("Missing approved rig.")?;
         let (model, _) = self.texture_base().ok_or("Missing Workbench source.")?;
-        Ok(Binding {
+        let pin = Binding {
             format: 1,
             project: project.id,
             character: card.to_owned(),
@@ -187,44 +200,70 @@ impl Route {
                 .map_or(&rig.proof, |c| &c.proof)
                 .sha256
                 .clone(),
-        })
+        };
+        Ok((root, pin))
+    }
+
+    fn workbench_binding(&self, dir: &Path) -> R<Binding> {
+        let (_, pin) = self.correction_binding(dir, false)?;
+        self.verify_returned(dir)?;
+        self.verify_character_correction(dir)?;
+        Ok(pin)
+    }
+
+    fn pin_local_workbench(
+        &self,
+        root: &Path,
+        pin: &Binding,
+        reviewing: bool,
+    ) -> R<crate::projects::DeliveryReads> {
+        use crate::production::rig::RigMcpScope;
+        let scope = RigMcpScope::new(root, &pin.project, &pin.character, pin.revision)?;
+        crate::projects::capture_project_reads(root, || {
+            let (_, live) = scope.load()?;
+            let dir = root.join("characters").join(&pin.character);
+            if live != *self || live.correction_binding(&dir, reviewing)?.1 != *pin {
+                return Err("The character or Workbench source changed. Reload Texture repair.".into());
+            }
+            verified_character_workbench_context(
+                root, &pin.project, &pin.character, pin.revision, &pin.source, reviewing,
+            )?;
+            Ok(())
+        }).map(|(_, stamps)| stamps)
     }
 
     pub(crate) fn prepare_character_correction(
         &self,
         dir: &Path,
         destination: &Path,
-    ) -> R<PathBuf> {
+    ) -> R<CharacterWorkingCopy> {
         let _lock = self.guard(dir)?;
-        let pin = self.workbench_binding(dir)?;
+        let (root, pin) = self.correction_binding(dir, false)?;
+        let proof = self.pin_local_workbench(&root, &pin, false)?;
         let (model, _) = self.texture_base().ok_or("Missing Workbench source.")?;
-        let target = dir_for_export(destination)?;
+        let target = local::outside_folder(destination, &root)?;
         let folder = tempfile::Builder::new()
             .prefix("Character-Workbench-")
             .tempdir_in(&target)
             .map_err(err)?;
         copy_checked(&model.path(dir), &folder.path().join(COPY), model)?;
         write_json(&folder.path().join(MANIFEST), &json!(pin))?;
+        let packet = CharacterWorkingCopy::capture(root.clone(), folder.path(), pin, model.bytes)?;
+        proof.recheck(&root).map_err(|_| "The character or Workbench source changed while saving.")?;
         sync_dir(folder.path());
-        let p = folder.keep();
+        let _ = folder.keep();
         sync_dir(&target);
-        Ok(p)
+        Ok(packet)
     }
 
     pub(crate) fn submit_character_correction(&self, dir: &Path, picked: &Path) -> R<Self> {
         if self.polish.corrections.versions.len() >= MAX_CANDIDATES {
             return Err("Character Workbench revision history is full.".into());
         }
-        let pin = self.workbench_binding(dir)?;
-        let folder = picked.canonicalize().map_err(err)?;
-        let saved: Binding =
-            serde_json::from_value(json_read(&folder.join(MANIFEST), 8192)?).map_err(err)?;
-        if pin != saved {
-            return Err(
-                "This Workbench copy belongs to another project, character or source revision."
-                    .into(),
-            );
-        }
+        let (project_root, pin) = self.correction_binding(dir, false)?;
+        let folder = local::outside_folder(picked, &project_root)?;
+        let phase = local::EditableSeal::inspect(&folder, &pin)?;
+        let authority = self.pin_local_workbench(&project_root, &pin, false)?;
         let rig = self.returned_rig().ok_or("Missing approved rig.")?;
         let (source, _) = self.texture_base().ok_or("Missing Workbench source.")?;
         let scratch = tempfile::Builder::new()
@@ -233,21 +272,12 @@ impl Route {
             .map_err(err)?;
         let work = scratch.path().canonicalize().map_err(err)?;
         let snapshot = work.join("snapshot.blend");
-        let mut item = marked(&folder.join(COPY))?;
-        let mut captured = OpenOptions::new()
+        let captured = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&snapshot)
             .map_err(err)?;
-        let bytes = io::copy(&mut (&mut item).take(MAX_MODEL + 1), &mut captured).map_err(err)?;
-        captured.sync_all().map_err(err)?;
-        drop(captured);
-        if bytes == 0 || bytes > MAX_MODEL {
-            return Err("Workbench BLEND is empty or too large.".into());
-        }
-        let mut sha = Sha256::new();
-        io::copy(&mut marked(&snapshot)?, &mut sha).map_err(err)?;
-        let hash = format!("{:x}", sha.finalize());
+        let hash = phase.snapshot(&folder, captured)?;
         if hash == pin.source || hash == pin.rig {
             return Err("Save a texture change in the Workbench copy before submitting it.".into());
         }
@@ -274,9 +304,8 @@ impl Route {
         }
         let (preview_file, scene) = checked_preview(preview, &proof, rig.triangles, rig.bones)?;
         let _lock = self.guard(dir)?;
-        if self.workbench_binding(dir)? != pin {
-            return Err("The character or Workbench source changed during the audit.".into());
-        }
+        authority.recheck(&project_root).map_err(|_| "The character or Workbench source changed during the audit.")?;
+        phase.recheck(&folder).map_err(|_| "The editable Workbench copy changed during the audit. Close Blender or finish saving, then submit it again.")?;
         self.publish_character_correction(dir, &work, output, pin, proof, preview_file, scene)
     }
 
@@ -318,29 +347,59 @@ impl Route {
         Ok(next)
     }
 
+    #[cfg(test)]
     pub(crate) fn review_character_correction(
         &self,
         dir: &Path,
         hash: &str,
         accept: bool,
     ) -> R<Self> {
-        let _lock = self.guard(dir)?;
-        self.verify_returned(dir)?;
-        self.verify_character_correction(dir)?;
-        let c = self
-            .pending_character_correction()
-            .filter(|c| c.model.sha256 == hash)
+        let review = self.character_correction_review()
+            .filter(|r| r.model_sha256 == hash)
             .ok_or("This Workbench correction is no longer pending.")?;
+        self.decide_character_correction(dir, &review, accept)
+    }
+
+    pub(crate) fn character_correction_review(&self) -> Option<CharacterCorrectionReview> {
+        let index = self.polish.corrections.pending?;
+        let row = self.pending_character_correction()?;
+        Some(CharacterCorrectionReview {
+            revision: self.revision,
+            version: index,
+            model_sha256: row.model.sha256.clone(),
+            preview_sha256: row.preview.sha256.clone(),
+            proof_sha256: row.proof.sha256.clone(),
+        })
+    }
+
+    fn expected_correction(&self, key: &CharacterCorrectionReview) -> R<&Correction> {
+        if self.character_correction_review().as_ref() != Some(key) {
+            return Err("This Workbench correction is no longer pending.".into());
+        }
+        self.pending_character_correction()
+            .ok_or_else(|| "This Workbench correction is no longer pending.".into())
+    }
+
+    pub(crate) fn decide_character_correction(
+        &self,
+        dir: &Path,
+        key: &CharacterCorrectionReview,
+        accept: bool,
+    ) -> R<Self> {
+        self.expected_correction(key)?;
+        let _lock = self.guard(dir)?;
+        let (root, pin) = self.correction_binding(dir, true)?;
+        let proof = self.pin_local_workbench(&root, &pin, true)?;
         let mut next = self.clone();
         if accept {
-            verify_correction(dir, c)?;
-            let i = self.polish.corrections.pending.unwrap();
+            let i = key.version;
             next.polish.corrections.versions[i].accepted = true;
             next.polish.corrections.current = Some(i);
             next.polish.current = None;
             next.polish.scan = None;
         }
         next.polish.corrections.pending = None;
+        proof.recheck(&root).map_err(|_| "The exact Workbench correction changed during review.")?;
         next.save(dir)?;
         Ok(next)
     }
@@ -384,17 +443,18 @@ impl Route {
             .flatten()
     }
 
-    pub(crate) fn preview_character_correction(&self, dir: &Path, hash: &str) -> R<glb::Scene> {
+    pub(crate) fn preview_character_correction(&self, dir: &Path, key: &CharacterCorrectionReview) -> R<glb::Scene> {
+        let candidate = self.expected_correction(key)?;
         let _lock = self.guard(dir)?;
-        let c = self
-            .pending_character_correction()
-            .filter(|c| c.model.sha256 == hash)
-            .ok_or("This Workbench correction is no longer pending.")?;
-        verify_correction(dir, c)?;
-        let scene = glb::load_reusing(&c.preview.path(dir), None)?;
-        if !c.preview.matches(&scene.bytes) {
-            return Err("Saved Workbench preview bytes changed.".into());
-        }
+        let (root, pin) = self.correction_binding(dir, true)?;
+        let proof = self.pin_local_workbench(&root, &pin, true)?;
+        let relative = Path::new("characters").join(&pin.character);
+        let file = crate::projects::open_regular_member(&root, &candidate.preview.path(&relative))
+            .map_err(|_| "Cannot open the exact Workbench preview.")?;
+        let scene = glb::load_sized_verified_stream("Workbench correction".into(), file,
+            candidate.preview.bytes, &key.preview_sha256)
+            .map_err(|_| "Saved Workbench preview bytes changed or cannot be decoded.")?;
+        proof.recheck(&root).map_err(|_| "The exact Workbench correction changed during preview.")?;
         Ok(scene)
     }
 }

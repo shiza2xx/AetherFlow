@@ -1,4 +1,6 @@
 use super::*;
+#[path = "project_mcp_character_workbench_local_tests.rs"]
+mod character_workbench_local_tests;
 #[path = "project_mcp_front_prompt_tests.rs"]
 mod front_prompt_tests;
 #[path = "project_mcp_shared_inspect_tests.rs"]

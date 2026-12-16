@@ -1792,8 +1792,67 @@ standalone Base Color or tangent Normal map, or an audited keep-original
 decision. A separate reopen audit checks the exact packed image, the other
 materials and geometry/UV/skin/action preservation. Before and after use
 separate rest-pose previews and human acceptance. Mask painting and
-procedural or shared-slot repair are not native here. Step 15 audits an
-unchanged four-influence-compliant source or produces a distinct capped
+procedural or shared-slot repair are not native here.
+
+**Manual Character Workbench correction (Stage 14 only).** In the selected
+character's active **Repair textures** stage, **Save Workbench copy**
+creates a new folder outside projects/backups with an editable
+`working.blend` and a `character-workbench.json` binding. The copy
+initially matches the exact approved returned rig or later accepted
+Workbench source. It does not overwrite the original or launch anything.
+**Open working copy in Blender** acts only on the fresh, unedited copy
+just saved for that character and revision. It checks the source, folder,
+files and executable again before requesting a local Blender 5.3 process
+with auto-execution disabled and private editor settings. Use an absolute
+`AETHERFLOW_BLENDER` path or an eligible Blender on the app's absolute
+PATH entries. This does not use a file association, open the managed
+original, or launch a second tracked process for that copy. The status
+reports process start, not a confirmed editor window. If the copy,
+selected character or revision changes before launch, the request is
+refused and the saved folder is kept.
+
+Save your texture edit to that copy, then choose **Submit edited copy**.
+The current folder can be prefilled; after reopening Production you can
+select the saved folder manually if its exact binding still matches.
+Only the pinned manifest and ordinary bounded `working.blend` are
+accepted for the same project, character, current revision and source.
+The independent Blender audit reads a private snapshot, accepts supported
+changes to packed Base Color or tangent Normal maps, and verifies the
+protected geometry, UVs, skin and material state. The copy and managed
+inputs are rechecked at publication. A successful audit stores the
+edited BLEND, a rest-pose GLB and its audit as one **Pending** correction,
+not an approved texture stage. Save and Submit are blocked while the
+correction awaits review.
+
+**Preview correction** checks and displays the exact saved GLB.
+**Accept Workbench correction** requires a visibly painted Material
+frame for that candidate, revision and viewer. A blank/clipped view
+does not count; closing or switching previews clears the gate.
+**Return correction for changes** does not require a painted frame.
+Both human decisions recheck the exact saved correction and its
+authority without running Blender. Reject keeps the previous parent and
+its history; Accept changes the approved Workbench source only. These
+actions do not approve **Repair textures** or enter Stage 15: its own
+audit and human approval are still separate. The external scratch copy
+is not a project backup; the indexed returns and audit history are.
+
+In 4 independent Linux GPUI checks, the verified Open
+request targeted only the saved local copy; late changes or navigation
+canceled dispatch. Stock Blender 5.3.1 edited and
+independently reopened the BLEND and GLB for two distinct 16×16 Base Color
+edits, preserving alpha, Normal, geometry, UVs, skin and weights.
+At 1040×650, a clipped or blank Material view did not enable Accept.
+Reject kept the first audited version; a fresh painted view was required
+to accept the second, which became the source of the next copy.
+A new-project restore retained both decisions and exact evidence.
+A same-titled character or project could not use the bound package.
+Geometry edits and damage to the BLEND, GLB or audit were refused.
+A later save to the editable copy, after a real audit had produced preview
+and proof, refused publication without managed writes. The route stayed in
+Stage 14. QA captured the checked editor request, not an external Blender
+window; Windows, Tripo and Unity were not tested.
+
+Step 15 audits an unchanged four-influence-compliant source or produces a distinct capped
 candidate. Independent reopening verifies every expected row and all
 unrelated mesh, PBR, rig and animation data. Approval is manual and the
 preview is rest-pose only. Step 16 creates a rigged, self-contained GLB
@@ -2530,8 +2589,8 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |
 | `model_workbench_prepare_request` | Not yet |
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
-| `model_workbench_submit_correction` | Not registered. Internal texture-only pipeline binds a saved operation to one audited pending candidate; tested with a synthetic Blender runner, not actual Blender 5.3. |
-| `model_workbench_open_blender` | Not yet |
+| `model_workbench_submit_correction` | Not registered. The internal scoped correction pipeline has synthetic-runner coverage; the human Stage 14 folder submission is a separate native UI action. |
+| `model_workbench_open_blender` | Not registered. Native Stage 14 can explicitly launch Blender for its freshly saved working copy only. |
 | `character_delete_preview` | Not yet |
 | `character_delete` | Not yet |
 | `character_restore` | Not yet |

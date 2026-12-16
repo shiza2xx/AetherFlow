@@ -190,6 +190,16 @@ pub(super) fn run_blender(
         Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
         None => "blender".into(),
     };
+    run_blender_executable(&exe, work, args, log, timeout)
+}
+
+fn run_blender_executable(
+    exe: &std::ffi::OsStr,
+    work: &Path,
+    args: &[&std::ffi::OsStr],
+    log: &str,
+    timeout: Duration,
+) -> R<()> {
     let log_file = File::create(work.join(log)).map_err(err)?;
     let mut command = Command::new(exe);
     command
@@ -228,6 +238,23 @@ pub(super) fn ok_version(v: &str) -> bool {
 pub(super) fn blender_version(work: &Path) -> R<()> {
     let version_args = ["--version".as_ref()];
     run_blender(work, &version_args, "version.log", Duration::from_secs(15))?;
+    read_blender_version(work)
+}
+
+/// Probe the same already-resolved executable that an explicit editor action
+/// will launch, not a second PATH lookup in the editable folder.
+pub(super) fn blender_version_at(exe: &Path, work: &Path) -> R<()> {
+    run_blender_executable(
+        exe.as_os_str(),
+        work,
+        &["--version".as_ref()],
+        "version.log",
+        Duration::from_secs(15),
+    )?;
+    read_blender_version(work)
+}
+
+fn read_blender_version(work: &Path) -> R<()> {
     let mut version = String::new();
     marked(&work.join("version.log"))?
         .take(4096)

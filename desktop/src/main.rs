@@ -481,6 +481,7 @@ impl Studio {
     }
 
     fn show_path(&mut self, action: PathAction, cx: &mut Context<Self>) {
+        self.production_ui.cancel_character_editor_open();
         if action != PathAction::ProductionFit {
             self.cancel_head_fit_draft(cx);
         }
@@ -1414,6 +1415,7 @@ impl Studio {
             self.production_ui.mesh_history = None;
             self.production_ui.clear_view_prompts();
             self.production_ui.clear_session_header();
+            self.production_ui.clear_character_workbench();
         }
         if self.page == Page::Assets && page != Page::Assets {
             if !self.can_leave_studio_color_prompt(cx) {
