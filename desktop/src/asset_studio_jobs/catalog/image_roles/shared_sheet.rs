@@ -9,6 +9,10 @@ pub(crate) use submission::INVENTORY_STORE;
 #[cfg(test)]
 pub(crate) use submission::check_texture_handoff_current;
 pub(crate) use submission::{
+    CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
+    desktop_texture_handoff_open, desktop_texture_handoff_prepare,
+};
+pub(crate) use submission::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
     InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest,
     MaterialReviewKey, MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE,
@@ -21,6 +25,7 @@ pub(crate) use submission::{
     review_source, run_inspection, run_inventory, run_partition, submit_prop_material,
     submit_shared, texture_handoff_asset_name,
 };
+pub(crate) use submission::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";
 const PNG: &str = "prop-sheet.png";

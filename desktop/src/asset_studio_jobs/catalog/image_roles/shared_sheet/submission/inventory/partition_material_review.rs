@@ -30,6 +30,8 @@ pub(crate) struct MaterialReviewRow {
     pub(crate) earlier: usize,
     pub(crate) rejected: usize,
     pub(crate) next: &'static str,
+    pub(crate) intake: Option<MaterialIntakeKey>,
+    pub(crate) ready_for_handoff: bool,
 }
 
 pub(crate) struct MaterialPreview {
@@ -68,7 +70,11 @@ pub(crate) fn material_review_rows(
     project: &str,
     expected: &Draft,
 ) -> R<Vec<MaterialReviewRow>> {
-    if expected.stage != Stage::Geometry || expected.shared_material_returns.is_empty() {
+    if expected.stage != Stage::Geometry
+        || !retained_items(expected)
+            .iter()
+            .any(|i| i.route == Route::SharedProp)
+    {
         return Ok(Vec::new());
     }
     check_project(root, project)?;
@@ -93,13 +99,18 @@ pub(crate) fn material_review_rows(
             .iter()
             .filter(|r| r.item_id == item_id)
             .collect();
-        if versions.is_empty() {
-            continue;
-        }
-        let group = live
-            .as_mut()
-            .and_then(|live| live.material_group(item_id).ok())
-            .map(|(g, _)| g);
+        let has_accepted = draft
+            .shared_geometry_returns
+            .0
+            .iter()
+            .any(|v| v.item_id == item_id && v.active);
+        let group = if has_accepted {
+            live.as_mut()
+                .and_then(|live| live.material_group(item_id).ok())
+                .map(|(g, _)| g)
+        } else {
+            None
+        };
         let mut row = MaterialReviewRow {
             item_id,
             name: item.name.clone(),
@@ -107,10 +118,12 @@ pub(crate) fn material_review_rows(
             accepted: None,
             earlier: 0,
             rejected: 0,
+            intake: None,
+            ready_for_handoff: group.is_some(),
             next: if group.is_some() {
-                "Stage a textured return for the current references."
+                "Choose or drop one textured GLB."
             } else {
-                "Check the accepted separated model and original Front first."
+                "Accept the separated model and original color Front first."
             },
         };
         for candidate in versions {
@@ -135,6 +148,16 @@ pub(crate) fn material_review_rows(
             } else {
                 row.earlier += 1;
             }
+        }
+        if row.pending.is_none()
+            && row.accepted.is_none()
+            && let Some(group) = group
+        {
+            row.intake = Some(MaterialIntakeKey {
+                item: item_id,
+                revision: rev,
+                lineage: group.fingerprint()?,
+            });
         }
         rows.push(row);
     }

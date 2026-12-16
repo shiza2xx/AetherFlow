@@ -854,9 +854,9 @@ Backup and restore include only indexed canonical packages whose receipts,
 historical input identities and file hashes verify. Keeping the historical
 bytes is not proof that those inputs are still current. The same internal
 current check compares the exported item/role bindings, not the saved
-revision number or the old waiting snapshot. No public MCP read or Open
-Folder action is added in this slice. The command does not launch Blender
-or Tripo, send files, change the job or approve/receive textures.
+revision number or the old waiting snapshot. Project MCP has no public
+handoff read or folder-open action. Preparation does not launch Blender
+or Tripo, send files, advance the job or approve/receive textures.
 
 Linux checks on the C and D partitions made by Blender 5.3.1 confirmed
 byte-exact FBX and original Front PNG copies, with the selected item's
@@ -869,6 +869,48 @@ a new project ID. Late source tampering during a 45 MiB copy blocked
 publication. Independent headless GPUI renders of Geometry were pixel
 identical before and after. Windows, live Tripo and material return were
 not exercised.
+
+**Take a shared prop through manual texturing from Geometry.** Under
+**Texture handoff**, **Prepare texture package** writes a new checked local
+package using the same FBX and original color inputs as the MCP command
+above. The package shows Ready or Partial, the counts and any waiting
+props. Reopening Geometry checks the selected job's latest saved package;
+it does not prepare another one. Click **Open texture folder** separately
+to ask the system to open that checked folder. The app checks the exact
+latest package, receipt, files and exported source lineage first. A stale,
+missing, changed, or unsafe package is not opened, and the app does not
+fall back to an older package. Preparation alone does not open a folder.
+
+Upload and download in Tripo Studio yourself. In **Shared prop textures**,
+use **Choose textured GLB** or **Drop one GLB here** on the exact prop's
+row, even for a prop with no material history. The row needs its current
+accepted separated model and original color Front. A current Pending or
+Accepted material blocks a new local return to that slot. One regular,
+self-contained GLB up to 384 MiB is accepted for checking. It does not
+need to be in the project inbox, and an earlier handoff is not required.
+
+The app keeps a checked managed copy of the original without changing
+the downloaded file or storing its outside path. The same local Blender
+verification as the MCP route below creates one Pending material, not an
+accepted material or a new workflow stage. Changed references or a stale
+selection are not rebound. If verification stops after registration, the
+original can remain saved without a Pending candidate; the app reports
+those as separate outcomes. No preview or review decision happens
+automatically. Use **Review textured return** to continue. This desktop
+route does not add any MCP tool or relax its inbox/SHA-256 checks.
+
+Eight independent headless Linux GPUI cases exercised both local paths.
+Choose with Front and Side, and Drop with Front only, each used actual
+Blender 5.3.1 to stage the exact prop as Pending. Only an explicit human
+decision changed its review state; accepted material reopened read-only
+after restore. Ready and Partial packages kept exact FBX and original
+color bytes, without opening automatically. A late unexpected nested
+entry, leaving Geometry and choosing a different job prevented dispatch.
+Changing an outside GLB during the actual read prevented registration.
+Unavailable Blender kept only the checked registered original, with no
+Pending. Chooser responses and OS-open calls were intercepted; actual
+system dialogs, file-manager behavior, Windows and live Tripo were not
+tested.
 
 **Stage a manually textured shared prop over project MCP.** Register one
 self-contained GLB (up to 384 MiB) with `asset_job_model_import` using
@@ -953,8 +995,9 @@ publication without a new Pending record or package. Geometry/Motion
 renders stayed unchanged in headless GPUI. No Windows, live Tripo or
 material approval was exercised.
 
-**Review a textured prop by hand.** Reopen the exact Geometry job after
-staging over MCP. Under **Shared prop textures**, **Review textured return**
+**Review a textured prop by hand.** A desktop-staged Pending material is
+shown on that prop's row. After staging over MCP, reopen the exact Geometry
+job. Under **Shared prop textures**, **Review textured return**
 opens one current Pending candidate. **View accepted material** opens the
 current active accepted version read-only. The viewer shows the original
 color Front's short ID and hash plus the saved compatibility warnings for
@@ -973,10 +1016,9 @@ refused. Review does not run Blender and there is no MCP decision.
 Accept makes only this item's material active, keeping earlier versions
 and decisions. Reject leaves its previous acceptance alone. The section
 shows earlier and rejected counts; they are not actionable current
-models. If material history exists but no current candidate qualifies,
-the row points back to the accepted split and original Front or to staging
-a new return. Geometry, other props and the stage do not change. The local
-file picker and a texture handoff Open Folder action remain separate work.
+models. If no current material qualifies, the row offers direct import
+for ready inputs or points back to the accepted split and original Front.
+Geometry, other props and the stage do not change.
 
 Ten independent headless Linux GPUI cases used Blender 5.3.1-generated
 fixtures. The painted preview showed the saved warnings; a 23-pixel strip

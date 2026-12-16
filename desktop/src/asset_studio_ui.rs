@@ -7,10 +7,12 @@ mod image_candidate;
 mod image_prompt;
 mod image_readiness;
 mod image_request;
+mod material_intake;
 mod module_return;
 mod reference_plan;
 mod shared_sheet;
 mod stage;
+mod texture_handoff;
 use crate::{
     Page, Studio,
     asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode, Stage},
@@ -65,6 +67,14 @@ pub(crate) struct Ui {
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
     material_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialReviewRow>,
+    material_action: Option<material_intake::MaterialAction>,
+    handoff_action: Option<texture_handoff::HandoffAction>,
+    texture_handoff: Option<
+        Result<
+            Option<asset_studio_jobs::catalog::image_roles::shared_sheet::TextureHandoffSummary>,
+            String,
+        >,
+    >,
     module_preview: Option<module_return::ModulePreviewUi>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
@@ -99,6 +109,7 @@ impl Ui {
     }
 
     pub(crate) fn leave_assets(&mut self) {
+        self.clear_texture_controls();
         self.crop_drag = None;
         self.image_readiness = None;
         self.shared_sheet = None;
@@ -116,6 +127,21 @@ impl Ui {
         self.depth_review = None;
         self.image_candidate_card = None;
         self.image_prompt_editor = None;
+    }
+
+    fn clear_texture_controls(&mut self) {
+        self.cancel_texture_actions();
+        self.texture_handoff = None;
+    }
+
+    fn cancel_texture_actions(&mut self) {
+        if let Some(action) = self.material_action.take()
+            && let Some(modal) = &action.modal
+            && self.picker.as_ref().is_some_and(|p| Arc::ptr_eq(p, modal))
+        {
+            self.picker = None;
+        }
+        self.handoff_action = None;
     }
 }
 
@@ -274,6 +300,7 @@ impl Studio {
         {
             return;
         }
+        self.asset_studio_ui.clear_texture_controls();
         self.entry = None;
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.image_readiness = None;
@@ -974,6 +1001,7 @@ impl Studio {
                             && s.asset_studio_ui.new_job.is_none()
                             && s.can_leave_studio_color_prompt(cx)
                         {
+                            s.asset_studio_ui.cancel_texture_actions();
                             s.asset_studio_ui.brief = None;
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;

@@ -12,6 +12,8 @@ use crate::asset_studio_jobs::{
 
 const RUN: &str = "asset_job_surface_run";
 const LIST: &str = "asset_job_components_list";
+#[path = "project_mcp_partition_desktop_texture_tests.rs"]
+mod desktop_texture_tests;
 #[path = "project_mcp_partition_material_return_tests.rs"]
 mod material_return_tests;
 #[path = "project_mcp_partition_material_review_tests.rs"]

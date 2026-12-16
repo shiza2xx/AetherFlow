@@ -25,6 +25,7 @@ impl Studio {
         let expected = draft.clone();
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone(), draft.id.clone());
+        self.asset_studio_ui.cancel_texture_actions();
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.error = None;
@@ -69,6 +70,7 @@ impl Studio {
                             s.asset_studio_ui.shared_rows.clear();
                             s.asset_studio_ui.partition_rows.clear();
                             s.asset_studio_ui.material_rows.clear();
+                            s.asset_studio_ui.clear_texture_controls();
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
                         }
@@ -189,6 +191,7 @@ impl Studio {
         if self.import_busy
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
+            || self.asset_studio_ui.handoff_action.is_some()
             || self.page != Page::Assets
         {
             return;
@@ -228,10 +231,11 @@ impl Studio {
                 shared_sheet::partition_review_rows(&root, &pid, &shown).unwrap_or_default();
             let material =
                 shared_sheet::material_review_rows(&root, &pid, &shown).unwrap_or_default();
-            (report, rows, shared, partition, material)
+            let handoff = shared_sheet::desktop_texture_handoff_latest(&root, &pid, &shown);
+            (report, rows, shared, partition, material, handoff)
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, partition, material) = task.await;
+            let (result, rows, shared, partition, material, handoff) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -245,6 +249,7 @@ impl Studio {
                     s.asset_studio_ui.shared_rows = shared;
                     s.asset_studio_ui.partition_rows = partition;
                     s.asset_studio_ui.material_rows = material;
+                    s.asset_studio_ui.texture_handoff = Some(handoff);
                     match result {
                         Ok(report) => {
                             if let PhotoAction::Open(_) = action
@@ -342,6 +347,7 @@ impl Studio {
             page = page.child(self.studio_partition_returns(cx));
         }
         if !self.asset_studio_ui.material_rows.is_empty() {
+            page = page.child(self.studio_texture_handoff(cx));
             page = page.child(self.studio_material_returns(cx));
         }
         page

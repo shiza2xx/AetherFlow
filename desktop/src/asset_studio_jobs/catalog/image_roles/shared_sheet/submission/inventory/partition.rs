@@ -12,6 +12,7 @@ mod material_return;
 mod prop_review;
 #[path = "partition_texture_handoff.rs"]
 mod texture_handoff;
+pub(crate) use material_return::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 pub(crate) use material_return::{
     MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialReviewKey,
     MaterialReviewRow, MaterialSubmitRequest, SharedMaterialReturns, SharedMaterialSources,
@@ -24,6 +25,10 @@ pub(crate) use prop_review::{
 };
 #[cfg(test)]
 pub(crate) use texture_handoff::check_texture_handoff_current;
+pub(crate) use texture_handoff::{
+    CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
+    desktop_texture_handoff_open, desktop_texture_handoff_prepare,
+};
 pub(crate) use texture_handoff::{
     TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest, prepare_texture_handoff,
     texture_handoff_asset_name,

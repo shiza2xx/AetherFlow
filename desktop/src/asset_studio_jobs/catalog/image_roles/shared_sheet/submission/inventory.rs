@@ -13,6 +13,11 @@ pub(crate) use inspection::{
 #[cfg(test)]
 pub(crate) use partition::check_texture_handoff_current;
 pub(crate) use partition::{
+    CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
+    desktop_texture_handoff_open, desktop_texture_handoff_prepare,
+};
+pub(crate) use partition::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
+pub(crate) use partition::{
     MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialReviewKey,
     MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE, PartitionOperations,
     PartitionRequest, PartitionReviewKey, PartitionReviewRow, SharedGeometryReturns,

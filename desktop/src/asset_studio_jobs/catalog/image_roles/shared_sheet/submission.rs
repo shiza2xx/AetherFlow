@@ -11,6 +11,10 @@ pub(crate) use inventory::STORE as INVENTORY_STORE;
 #[cfg(test)]
 pub(crate) use inventory::check_texture_handoff_current;
 pub(crate) use inventory::{
+    CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
+    desktop_texture_handoff_open, desktop_texture_handoff_prepare,
+};
+pub(crate) use inventory::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
     InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest,
     MaterialReviewKey, MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE,
@@ -21,6 +25,7 @@ pub(crate) use inventory::{
     register_prop_material, review_partition_prop, review_prop_material, run_inspection,
     run_inventory, run_partition, submit_prop_material, texture_handoff_asset_name,
 };
+pub(crate) use inventory::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 
 const MAX_SUBMISSIONS: usize = 1000;
 

@@ -73,7 +73,7 @@ impl ReviewTarget {
 }
 
 impl Studio {
-    fn scope_matches(&self, root: &Path, pid: &str, draft: &Draft) -> bool {
+    pub(super) fn scope_matches(&self, root: &Path, pid: &str, draft: &Draft) -> bool {
         self.page == Page::Assets
             && draft.stage == Stage::Geometry
             && self
@@ -940,6 +940,30 @@ impl Studio {
                 .child(small(row.name.clone()));
             if row.pending.is_none() && row.accepted.is_none() {
                 section = section.child(small(row.next));
+            }
+            if let Some(key) = &row.intake {
+                let picker = key.clone();
+                let drop_key = key.clone();
+                section = section
+                    .child(div().flex().child(button(
+                        SharedString::from(format!("studio-choose-material-{}", row.item_id)),
+                        "Choose textured GLB",
+                        false,
+                        cx,
+                        move |s, cx| s.pick_studio_material(picker.clone(), cx),
+                    )))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "studio-material-drop-{}",
+                                row.item_id
+                            )))
+                            .child(small("Drop one GLB here"))
+                            .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {
+                                cx.stop_propagation();
+                                s.drop_studio_material(drop_key.clone(), paths, cx);
+                            })),
+                    );
             }
             for key in row.pending.iter().chain(row.accepted.iter()) {
                 let id = key.id.to_string();

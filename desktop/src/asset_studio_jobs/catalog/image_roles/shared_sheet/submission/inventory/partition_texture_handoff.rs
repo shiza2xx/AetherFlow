@@ -3,6 +3,7 @@
 use super::*;
 use crate::asset_studio_jobs::catalog::View as CatalogView;
 use std::collections::{BTreeMap, hash_map::Entry as CacheEntry};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const TEXTURE_HANDOFF_STORE: &str = "asset-studio-shared-texture-handoffs";
 const MANIFEST: &str = "handoff.json";
@@ -288,6 +289,27 @@ struct Handoff {
 }
 
 impl Handoff {
+    fn desktop_summary(&self) -> TextureHandoffSummary {
+        TextureHandoffSummary {
+            operation_id: self.operation_id,
+            props: self.groups.len(),
+            files: self.files().count(),
+            waiting: self
+                .waiting
+                .iter()
+                .map(|w| {
+                    (
+                        w.item_name.clone(),
+                        match w.reason {
+                            WaitReason::Geometry => "Accept a current separated model.",
+                            WaitReason::Front => "Accept the current original color Front.",
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
     fn valid(&self, book: &Book, draft: &Draft) -> bool {
         let mut items = HashSet::new();
         self.schema_version == 1
@@ -343,7 +365,7 @@ impl Handoff {
     }
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HandoffRecord {
     job_id: String,
@@ -428,8 +450,20 @@ impl HandoffRecord {
     }
 
     fn read_package(&self, root: &Path, folder: &Path, book: &Book, draft: &Draft) -> R<Handoff> {
-        let manifest =
-            projects::open_regular_member(root, &folder.join(MANIFEST)).map_err(|_| UNSAFE)?;
+        self.read_package_observed(root, folder, book, draft, &mut |_, _| {})
+    }
+
+    fn read_package_observed(
+        &self,
+        root: &Path,
+        folder: &Path,
+        book: &Book,
+        draft: &Draft,
+        observe: &mut dyn FnMut(PathBuf, fs::Metadata),
+    ) -> R<Handoff> {
+        let member = folder.join(MANIFEST);
+        let manifest = projects::open_regular_member(root, &member).map_err(|_| UNSAFE)?;
+        let stamp = manifest.metadata().map_err(|_| UNSAFE)?;
         let mut raw = Vec::new();
         if !(1..=MAX_MANIFEST).contains(&self.bytes)
             || projects::stream(manifest, &mut raw, self.bytes)
@@ -439,6 +473,7 @@ impl HandoffRecord {
         {
             return Err("The texture handoff receipt failed verification.".into());
         }
+        observe(member, stamp);
         let handoff: Handoff =
             serde_json::from_slice(&raw).map_err(|_| "Malformed texture handoff receipt.")?;
         if self.job_id != draft.id
@@ -457,16 +492,24 @@ impl HandoffRecord {
                 .collect(),
         )?;
         for group in &handoff.groups {
+            let dir = folder.join(group.item_id.to_string());
+            let stamp = projects::checked(root, &dir)
+                .map_err(|_| UNSAFE)?
+                .filter(|m| m.is_dir())
+                .ok_or(UNSAFE)?;
             exact_level(
-                &root.join(folder).join(group.item_id.to_string()),
+                &root.join(&dir),
                 group
                     .deliverables()
                     .map(|(leaf, _, _, _)| (leaf, true))
                     .collect(),
             )?;
+            observe(dir, stamp);
         }
         for (file, pin) in handoff.files() {
-            stream_exact(root, &folder.join(file), std::io::sink(), pin)?;
+            let member = folder.join(file);
+            let stamp = stream_exact(root, &member, std::io::sink(), pin)?;
+            observe(member, stamp);
         }
         Ok(handoff)
     }
@@ -482,7 +525,19 @@ impl HandoffRecord {
         draft: &Draft,
         folder: &Path,
     ) -> R<Handoff> {
-        let saved = self.read_package(root, folder, book, draft)?;
+        self.read_current_observed(root, project, book, draft, folder, &mut |_, _| {})
+    }
+
+    fn read_current_observed(
+        &self,
+        root: &Path,
+        project: &str,
+        book: &Book,
+        draft: &Draft,
+        folder: &Path,
+        observe: &mut dyn FnMut(PathBuf, fs::Metadata),
+    ) -> R<Handoff> {
+        let saved = self.read_package_observed(root, folder, book, draft, observe)?;
         let mut live = Live::new(root, project, book, draft)?;
         for old in &saved.groups {
             let roles: Vec<_> = old.colors.iter().map(|c| c.role).collect();
@@ -712,9 +767,10 @@ impl<'a> Live<'a> {
     }
 }
 
-fn stream_exact(root: &Path, source: &Path, sink: impl Write, pin: &FilePin) -> R<()> {
+fn stream_exact(root: &Path, source: &Path, sink: impl Write, pin: &FilePin) -> R<fs::Metadata> {
     let file = projects::open_regular_member(root, source)
         .map_err(|_| "A checked texture handoff file is missing or unsafe.")?;
+    let stamp = file.metadata().map_err(|_| UNSAFE)?;
     if projects::stream(file, sink, pin.bytes)
         .map_err(|_| "A checked texture handoff file failed verification.")?
         .1
@@ -722,7 +778,7 @@ fn stream_exact(root: &Path, source: &Path, sink: impl Write, pin: &FilePin) -> 
     {
         return Err("A checked texture handoff file failed verification.".into());
     }
-    Ok(())
+    Ok(stamp)
 }
 
 pub(crate) fn prepare_texture_handoff(
@@ -730,12 +786,27 @@ pub(crate) fn prepare_texture_handoff(
     project: &str,
     req: TextureHandoffRequest,
 ) -> R<Value> {
+    let (handoff, record) = prepare_texture_handoff_files(root, project, req, None, || Ok(()))?;
+    Ok(handoff.reply(project, &record))
+}
+
+fn prepare_texture_handoff_files(
+    root: &Path,
+    project: &str,
+    req: TextureHandoffRequest,
+    expected: Option<&Draft>,
+    running: impl Fn() -> R<()>,
+) -> R<(Handoff, HandoffRecord)> {
+    running()?;
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
     check_project(root, project)?;
     let book = Book::load(root)?;
     let draft = geometry(&book, project, &req.id, req.expected_revision)?;
+    if expected.is_some_and(|e| e != draft) {
+        return Err(HANDOFF_CHANGED.into());
+    }
     let mut live = Live::new(root, project, &book, draft)?;
     let mut picks = Vec::new();
     let mut waiting = Vec::new();
@@ -815,7 +886,9 @@ pub(crate) fn prepare_texture_handoff(
         .0
         .last()
         .ok_or("The texture handoff was not staged.")?;
-    let publish = || -> R<Value> {
+    let saved_record = saved.clone();
+    let publish = || -> R<(Handoff, HandoffRecord)> {
+        running()?;
         ensure_dir(root, home).map_err(|_| UNSAFE)?;
         ensure_dir(root, &parent).map_err(|_| UNSAFE)?;
         let stage = tempfile::Builder::new()
@@ -859,10 +932,11 @@ pub(crate) fn prepare_texture_handoff(
         {
             return Err("The texture handoff inputs or folder changed before publication.".into());
         }
+        running()?;
         crate::production::publish_reference_folder(stage.path(), &final_folder)
             .map_err(|_| "Cannot publish the checked texture handoff.")?;
         projects::sync_dir(&folder);
-        if let Err(error) = current.save(root) {
+        if let Err(error) = running().and_then(|()| current.save(root)) {
             for (file, _) in handoff.files() {
                 let _ = fs::remove_file(final_folder.join(file));
             }
@@ -874,7 +948,7 @@ pub(crate) fn prepare_texture_handoff(
             projects::sync_dir(&folder);
             return Err(error);
         }
-        Ok(checked.reply(project, saved))
+        Ok((checked, saved_record))
     };
     let result = publish();
     if result.is_err() {
@@ -886,6 +960,186 @@ pub(crate) fn prepare_texture_handoff(
         }
     }
     result
+}
+
+const HANDOFF_CHANGED: &str =
+    "The texture handoff changed. Reopen Geometry or prepare a new package.";
+
+#[derive(Clone)]
+pub(crate) struct TextureHandoffSummary {
+    pub(crate) operation_id: Uuid,
+    pub(crate) props: usize,
+    pub(crate) files: usize,
+    pub(crate) waiting: Vec<(String, &'static str)>,
+}
+
+/// A desktop-only, exact local folder result. The final dispatch guard uses
+/// metadata from each hash-verified FD, not a path supplied by the UI/MCP.
+pub(crate) struct CheckedTextureFolder {
+    record: HandoffRecord,
+    directory: fs::Metadata,
+    members: Vec<(PathBuf, fs::Metadata)>,
+    pub(crate) summary: TextureHandoffSummary,
+}
+
+impl CheckedTextureFolder {
+    pub(crate) fn path_for_dispatch(
+        &self,
+        root: &Path,
+        project: &str,
+        expected: &Draft,
+    ) -> R<PathBuf> {
+        let (book, draft) = desktop_scope(root, project, expected)?;
+        if latest_for(&book, &draft.id) != Some(&self.record) {
+            return Err(HANDOFF_CHANGED.into());
+        }
+        let path = root.join(self.record.folder());
+        if !crate::viewer_inspect::same_object(&self.directory, &folder_stamp(root, &self.record)?)
+        {
+            return Err(HANDOFF_CHANGED.into());
+        }
+        // Recheck bounded exact memberships, not file contents, on dispatch.
+        // An extra nested entry must not hide behind intact known files or a
+        // root folder whose own metadata did not change.
+        let expected_level = |parent: &Path| {
+            self.members
+                .iter()
+                .filter(|(member, _)| member.parent() == Some(parent))
+                .filter_map(|(member, stamp)| {
+                    Some((member.file_name()?.to_str()?.to_owned(), stamp.is_file()))
+                })
+                .collect()
+        };
+        exact_level(&path, expected_level(&self.record.folder()))?;
+        for (member, stamp) in &self.members {
+            let current = if stamp.is_dir() {
+                let current = projects::checked(root, member)
+                    .map_err(|_| UNSAFE)?
+                    .filter(|m| m.is_dir())
+                    .ok_or(UNSAFE)?;
+                exact_level(&root.join(member), expected_level(member))?;
+                current
+            } else {
+                projects::open_regular_member(root, member)
+                    .map_err(|_| UNSAFE)?
+                    .metadata()
+                    .map_err(|_| UNSAFE)?
+            };
+            if !crate::viewer_inspect::same_object(stamp, &current) {
+                return Err(HANDOFF_CHANGED.into());
+            }
+        }
+        check_project(root, project)?;
+        Ok(path)
+    }
+}
+
+fn desktop_scope(root: &Path, project: &str, expected: &Draft) -> R<(Book, Draft)> {
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = geometry(
+        &book,
+        project,
+        &expected.id,
+        revision(expected, project, b"workflow"),
+    )
+    .map_err(|_| HANDOFF_CHANGED)?
+    .clone();
+    if &draft != expected {
+        return Err(HANDOFF_CHANGED.into());
+    }
+    Ok((book, draft))
+}
+
+fn latest_for<'a>(book: &'a Book, job: &str) -> Option<&'a HandoffRecord> {
+    book.shared_texture_handoffs
+        .0
+        .iter()
+        .rev()
+        .find(|r| r.job_id == job)
+}
+
+fn folder_stamp(root: &Path, record: &HandoffRecord) -> R<fs::Metadata> {
+    let rel = record.folder();
+    let full = root.join(&rel);
+    let meta = projects::checked(root, &rel)
+        .map_err(|_| UNSAFE)?
+        .filter(|m| m.is_dir())
+        .ok_or(UNSAFE)?;
+    if projects::directory(&full).ok().as_deref() != Some(full.as_path()) {
+        return Err(UNSAFE.into());
+    }
+    Ok(meta)
+}
+
+pub(crate) fn desktop_texture_handoff_latest(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+) -> R<Option<TextureHandoffSummary>> {
+    let (book, draft) = desktop_scope(root, project, expected)?;
+    let Some(record) = latest_for(&book, &draft.id) else {
+        return Ok(None);
+    };
+    let actual = record.read_current(root, project, &book, &draft, &record.folder())?;
+    check_project(root, project)?;
+    if Book::load(root)? != book {
+        return Err(HANDOFF_CHANGED.into());
+    }
+    Ok(Some(actual.desktop_summary()))
+}
+
+pub(crate) fn desktop_texture_handoff_prepare(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    active: &AtomicBool,
+) -> R<TextureHandoffSummary> {
+    let request = TextureHandoffRequest {
+        project_id: project.to_owned(),
+        id: expected.id.clone(),
+        expected_revision: revision(expected, project, b"workflow"),
+        kind: TextureKind::Texture,
+    };
+    let (handoff, _) =
+        prepare_texture_handoff_files(root, project, request, Some(expected), || {
+            if active.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(HANDOFF_CHANGED.into())
+            }
+        })?;
+    Ok(handoff.desktop_summary())
+}
+
+pub(crate) fn desktop_texture_handoff_open(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    id: Uuid,
+) -> R<CheckedTextureFolder> {
+    let (book, draft) = desktop_scope(root, project, expected)?;
+    let record = latest_for(&book, &draft.id)
+        .filter(|r| r.operation_id == id)
+        .ok_or(HANDOFF_CHANGED)?;
+    let directory = folder_stamp(root, record)?;
+    let mut members = Vec::new();
+    let handoff = record.read_current_observed(
+        root,
+        project,
+        &book,
+        &draft,
+        &record.folder(),
+        &mut |member, stamp| members.push((member, stamp)),
+    )?;
+    let checked = CheckedTextureFolder {
+        record: record.clone(),
+        directory,
+        members,
+        summary: handoff.desktop_summary(),
+    };
+    checked.path_for_dispatch(root, project, expected)?;
+    Ok(checked)
 }
 
 #[cfg(test)]

@@ -9,6 +9,10 @@ use crate::{
     glb,
     production::{MaterialAudit, MaterialBaseline, MaterialSummary, verify_material_return},
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(crate) const MATERIAL_SOURCES_STORE: &str = "asset-studio-shared-material-sources";
 pub(crate) const MATERIAL_RETURNS_STORE: &str = "asset-studio-shared-material-returns";
@@ -19,12 +23,55 @@ const MAX_ROWS: usize = 1000;
 const MAX_RECEIPT: u64 = 1024 * 1024;
 const UNSAFE: &str = "Unsafe shared prop material project storage.";
 const CHANGED: &str = "The shared prop material inputs changed. Read asset_job_get again.";
+const LEFT: &str = "The selection changed. Reopen Geometry and choose the file again.";
 #[path = "partition_material_review.rs"]
 mod material_review;
 pub(crate) use material_review::{
     MaterialReviewKey, MaterialReviewRow, material_review_rows, preview_prop_material,
     review_prop_material,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MaterialIntakeKey {
+    pub(crate) item: Uuid,
+    revision: u64,
+    lineage: String,
+}
+
+pub(crate) enum LocalMaterialResult {
+    Pending {
+        draft: Draft,
+        candidate: Uuid,
+        reused: bool,
+    },
+    RegisteredOnly {
+        error: String,
+    },
+}
+
+struct Target<'a> {
+    job: &'a str,
+    revision: u64,
+    item: Uuid,
+}
+
+struct InputGlb {
+    name: String,
+    sha256: String,
+    stamp: fs::Metadata,
+    bytes: Arc<Vec<u8>>,
+}
+
+struct Registered {
+    row: SourceRecord,
+    created: bool,
+}
+
+struct Submitted {
+    draft: Draft,
+    candidate: Uuid,
+    reused: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -447,33 +494,62 @@ pub(crate) fn register_prop_material(
     }
     let item = exact_uuid(&req.item_id)?;
     let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
+    let target = Target {
+        job: &req.id,
+        revision: req.expected_revision,
+        item,
+    };
     check_project(root, project)?;
     let snapshot = Book::load(root)?;
-    let draft = geometry(&snapshot, project, &req.id, req.expected_revision)?;
+    let draft = geometry(&snapshot, project, target.job, target.revision)?;
     let (binding, _) = material_inputs(root, project, &snapshot, draft, item)?;
-    let lineage = binding.fingerprint()?;
     let (stamp, bytes) = inbox.read(root)?;
-    let (_lease, mut book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
-    if book != snapshot
+    let Registered { row, created } = register_snapshot(
+        root,
+        project,
+        target,
+        &snapshot,
+        binding,
+        InputGlb {
+            name: inbox.name.to_owned(),
+            sha256: req.expected_sha256.clone(),
+            stamp,
+            bytes,
+        },
+        |stamp| inbox.unchanged(root, stamp),
+        || Ok(()),
+    )?;
+    let (baseline_id, _, baseline_sha) = row.binding.baseline();
+    Ok(
+        json!({"projectId":project,"jobId":row.job_id,"itemId":item,"stage":req.stage,
+        "workflowRevision":req.expected_revision,"status":"registered","created":created,"pending":false,
+        "source":{"id":row.id,"parentId":item,"sha256":row.original.sha256,
+            "bytes":row.original.bytes,"lineageSha256":row.lineage_sha256,
+            "baselineCandidateId":baseline_id,"baselineSha256":baseline_sha}}),
+    )
+}
+
+fn register_snapshot(
+    root: &Path,
+    project: &str,
+    target: Target<'_>,
+    snapshot: &Book,
+    binding: Group,
+    input: InputGlb,
+    unchanged: impl Fn(&fs::Metadata) -> R<bool>,
+    running: impl Fn() -> R<()>,
+) -> R<Registered> {
+    running()?;
+    let item = target.item;
+    let lineage = binding.fingerprint()?;
+    let (_lease, mut book, draft) = lock_geometry(root, project, target.job, target.revision)?;
+    if &book != snapshot
         || material_inputs(root, project, &book, &draft, item)?.0 != binding
-        || !inbox.unchanged(root, &stamp)?
+        || !unchanged(&input.stamp)?
     {
         return Err(CHANGED.into());
     }
-    let key = (
-        req.id.as_str(),
-        item,
-        lineage.as_str(),
-        req.expected_sha256.as_str(),
-    );
-    let reply = |source: &SourceRecord, created: bool| {
-        let (baseline_id, _, baseline_sha) = source.binding.baseline();
-        json!({"projectId":project,"jobId":source.job_id,"itemId":item,"stage":req.stage,
-            "workflowRevision":req.expected_revision,"status":"registered","created":created,"pending":false,
-            "source":{"id":source.id,"parentId":item,"sha256":source.original.sha256,
-                "bytes":source.original.bytes,"lineageSha256":source.lineage_sha256,
-                "baselineCandidateId":baseline_id,"baselineSha256":baseline_sha}})
-    };
+    let key = (target.job, item, lineage.as_str(), input.sha256.as_str());
     if let Some(old) = book
         .shared_material_sources
         .0
@@ -484,24 +560,27 @@ pub(crate) fn register_prop_material(
         if Book::load(root)? != book {
             return Err(CHANGED.into());
         }
-        return Ok(reply(old, false));
+        running()?;
+        return Ok(Registered {
+            row: old.clone(),
+            created: false,
+        });
     }
     if book.shared_material_sources.0.len() >= MAX_ROWS {
         return Err("The shared material source history is full.".into());
     }
     let source = SourceRecord {
         id: Uuid::new_v4(),
-        job_id: req.id.clone(),
+        job_id: target.job.to_owned(),
         item_id: item,
-        original_name: inbox.name.to_owned(),
+        original_name: input.name,
         original: FilePin {
-            bytes: stamp.len(),
-            sha256: req.expected_sha256.clone(),
+            bytes: input.stamp.len(),
+            sha256: input.sha256,
         },
         lineage_sha256: lineage,
         binding,
     };
-    let planned = reply(&source, true);
     let rel = source.folder();
     let pre = serde_json::to_vec(&book).map_err(|_| "Cannot pin the source registry.")?;
     book.shared_material_sources.0.push(source.clone());
@@ -512,7 +591,7 @@ pub(crate) fn register_prop_material(
     publish(
         root,
         &rel,
-        &[(SOURCE, bytes.as_slice())],
+        &[(SOURCE, input.bytes.as_slice())],
         |stage| {
             exact_files(root, stage, &[SOURCE])?;
             source
@@ -521,15 +600,20 @@ pub(crate) fn register_prop_material(
             let latest = Book::load(root)?;
             if serde_json::to_vec(&latest).map_err(|_| CHANGED)? != pre
                 || material_inputs(root, project, &latest, &draft, item)?.0 != source.binding
-                || !inbox.unchanged(root, &stamp)?
+                || !unchanged(&input.stamp)?
             {
                 return Err(CHANGED.into());
             }
-            check_project(root, project)
+            check_project(root, project)?;
+            running()
         },
         || {
+            running()?;
             book.save(root)?;
-            Ok(planned)
+            Ok(Registered {
+                row: source.clone(),
+                created: true,
+            })
         },
     )
 }
@@ -566,18 +650,45 @@ pub(crate) fn submit_prop_material(
     }
     let [a] = req.assignments;
     let (item, artifact) = (exact_uuid(&a.item_id)?, exact_uuid(&a.artifact_id)?);
+    let submitted = submit_bound_material(
+        root,
+        project,
+        Target {
+            job: &req.id,
+            revision: req.expected_revision,
+            item,
+        },
+        artifact,
+        || Ok(()),
+    )?;
+    let (ids, duplicates) = if submitted.reused {
+        (
+            json!([]),
+            json!([{"artifactId":artifact,"itemId":item,"candidateId":submitted.candidate}]),
+        )
+    } else {
+        (json!([submitted.candidate]), json!([]))
+    };
+    Ok(json!({"projectId":project,"jobId":req.id,"stage":req.stage,
+        "workflowRevision":revision(&submitted.draft,project,b"workflow"),"candidateIds":ids,"duplicates":duplicates}))
+}
+
+fn submit_bound_material(
+    root: &Path,
+    project: &str,
+    target: Target<'_>,
+    artifact: Uuid,
+    running: impl Fn() -> R<()>,
+) -> R<Submitted> {
+    running()?;
+    let item = target.item;
     check_project(root, project)?;
     let snapshot = Book::load(root)?;
-    let draft = geometry(&snapshot, project, &req.id, req.expected_revision)?;
+    let draft = geometry(&snapshot, project, target.job, target.revision)?;
     let (source, fbx) = scoped(root, project, &snapshot, draft, item, artifact)?;
     let current = draft.shared_material_returns.0.iter().find(|r| {
         r.item_id == item && r.lineage_sha256 == source.lineage_sha256 && r.reviewable_or_current()
     });
-    let reply = |draft: &Draft, ids: Value, duplicates: Value| {
-        json!({"projectId":project,
-        "jobId":req.id,"stage":req.stage,"workflowRevision":revision(draft,project,b"workflow"),
-        "candidateIds":ids,"duplicates":duplicates})
-    };
     if let Some(old) = current {
         if old.source_sha256 != source.original.sha256 {
             return Err(if old.status == ReturnStatus::Pending {
@@ -592,17 +703,19 @@ pub(crate) fn submit_prop_material(
         if Book::load(root)? != snapshot {
             return Err(CHANGED.into());
         }
-        return Ok(reply(
-            draft,
-            json!([]),
-            json!([{"artifactId":artifact,"itemId":item,"candidateId":old.id}]),
-        ));
+        running()?;
+        return Ok(Submitted {
+            draft: draft.clone(),
+            candidate: old.id,
+            reused: true,
+        });
     }
     if draft.shared_material_returns.0.len() >= MAX_ROWS {
         return Err("The shared prop material history is full.".into());
     }
     let (baseline_id, baseline_size, baseline_sha) = source.binding.baseline();
     // Real Blender runs outside the lease, on independent verified copies.
+    running()?;
     let verified = verify_material_return(
         source.original.open(root, &source.original())?,
         source.original.bytes,
@@ -613,8 +726,8 @@ pub(crate) fn submit_prop_material(
             sha256: baseline_sha,
         },
     )?;
-    let (_lease, mut latest, selected) =
-        lock_geometry(root, project, &req.id, req.expected_revision)?;
+    running()?;
+    let (_lease, mut latest, selected) = lock_geometry(root, project, target.job, target.revision)?;
     if latest != snapshot || selected != *draft {
         return Err(CHANGED.into());
     }
@@ -629,7 +742,7 @@ pub(crate) fn submit_prop_material(
         schema_version: 1,
         job_id: draft.id.clone(),
         workflow_id: draft.workflow_id.clone(),
-        role: req.stage,
+        role: MaterialRole::Material,
         candidate_id: candidate,
         source_id: source.id,
         binding: source.binding.clone(),
@@ -641,7 +754,7 @@ pub(crate) fn submit_prop_material(
         .map_err(|_| "Cannot save the material verification receipt.")?;
     let record = MaterialReturn {
         id: candidate,
-        role: req.stage,
+        role: MaterialRole::Material,
         item_id: item,
         source_id: source.id,
         source_sha256: source.original.sha256.clone(),
@@ -665,7 +778,7 @@ pub(crate) fn submit_prop_material(
         .find(|d| d.id == selected.id)
         .ok_or(CHANGED)?;
     saved.shared_material_returns.0.push(record.clone());
-    let output = reply(saved, json!([candidate]), json!([]));
+    let saved = saved.clone();
     if !latest.shared_material_sources.valid(&latest) {
         return Err("The Pending material does not match the saved source and evidence.".into());
     }
@@ -679,14 +792,138 @@ pub(crate) fn submit_prop_material(
             if fresh != snapshot {
                 return Err(CHANGED.into());
             }
-            let actual = geometry(&fresh, project, &req.id, req.expected_revision)?;
+            let actual = geometry(&fresh, project, target.job, target.revision)?;
             let (registered, _) = scoped(root, project, &fresh, actual, item, artifact)?;
             record.read(root, stage, actual, registered)?;
-            check_project(root, project)
+            check_project(root, project)?;
+            running()
         },
         || {
+            running()?;
             latest.save(root)?;
-            Ok(output)
+            Ok(Submitted {
+                draft: saved,
+                candidate,
+                reused: false,
+            })
         },
     )
+}
+
+fn local_note(error: String) -> String {
+    error.replace(
+        "Read asset_job_get again.",
+        "Reopen Geometry before retrying.",
+    )
+}
+
+/// Desktop-only entry. The path is the single deliberate chooser/drop result;
+/// it never becomes a wire request or goes through the project inbox.
+pub(crate) fn intake_local_material(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &MaterialIntakeKey,
+    path: &Path,
+    active: &AtomicBool,
+) -> R<LocalMaterialResult> {
+    let run = || {
+        if active.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(LEFT.to_owned())
+        }
+    };
+    let target = || Target {
+        job: &expected.id,
+        revision: shown.revision,
+        item: shown.item,
+    };
+    let register = || -> R<Registered> {
+        run()?;
+        check_project(root, project)?;
+        let book = Book::load(root)?;
+        let draft = geometry(&book, project, &expected.id, shown.revision)?;
+        if draft != expected {
+            return Err(LEFT.into());
+        }
+        let (binding, _) = material_inputs(root, project, &book, draft, shown.item)?;
+        if binding.fingerprint()? != shown.lineage {
+            return Err(LEFT.into());
+        }
+        if draft.shared_material_returns.0.iter().any(|r| {
+            r.item_id == shown.item
+                && r.lineage_sha256 == shown.lineage
+                && r.reviewable_or_current()
+        }) {
+            return Err(
+                "This prop already has a current material. Reopen Geometry to review it.".into(),
+            );
+        }
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("Choose one local GLB file.")?;
+        // This validates the managed basename grammar only; do not open or
+        // create anything in production-model-inbox for a chooser/drop.
+        crate::production::inbox_glb_path(&format!("production-model-inbox/{name}"))
+            .map_err(|_| "Choose one self-contained GLB with a valid filename.")?;
+        let parent = path.parent().ok_or("Choose one local GLB file.")?;
+        let home =
+            projects::directory(parent).map_err(|_| "Cannot verify the local GLB folder.")?;
+        let open = || {
+            projects::open_regular_member(&home, Path::new(name))
+                .map_err(|_| "Choose a regular local GLB file, not a link.".to_owned())
+        };
+        let file = open()?;
+        let stamp = file
+            .metadata()
+            .map_err(|_| "Cannot inspect the selected GLB file.")?;
+        if !(1..=glb::MAX_FILE).contains(&stamp.len()) {
+            return Err("Choose a nonempty GLB under 384 MiB.".into());
+        }
+        let mut bytes = Vec::new();
+        let (_, sha256) = projects::stream(file, &mut bytes, stamp.len())
+            .map_err(|_| "The selected GLB could not be read unchanged.")?;
+        let scene = glb::parse_staged_bytes(name.into(), bytes)
+            .map_err(|_| "Choose a valid self-contained GLB file.")?;
+        if scene.triangles == 0 {
+            return Err("The selected GLB has no visible triangles.".into());
+        }
+        let unchanged = |meta: &fs::Metadata| {
+            if projects::directory(parent).ok().as_deref() != Some(home.as_path()) {
+                return Ok(false);
+            }
+            let current = open()?
+                .metadata()
+                .map_err(|_| "Cannot recheck the selected GLB file.")?;
+            Ok(crate::viewer_inspect::same_object(meta, &current))
+        };
+        register_snapshot(
+            root,
+            project,
+            target(),
+            &book,
+            binding,
+            InputGlb {
+                name: name.to_owned(),
+                sha256,
+                stamp,
+                bytes: scene.bytes,
+            },
+            unchanged,
+            run,
+        )
+    };
+    let original = register().map_err(local_note)?;
+    match submit_bound_material(root, project, target(), original.row.id, run) {
+        Ok(outcome) => Ok(LocalMaterialResult::Pending {
+            draft: outcome.draft,
+            candidate: outcome.candidate,
+            reused: outcome.reused,
+        }),
+        Err(error) => Ok(LocalMaterialResult::RegisteredOnly {
+            error: local_note(error),
+        }),
+    }
 }
