@@ -1143,8 +1143,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 61 tools, including two
-native Review queries. Of these, 46 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 62 tools, including two
+native Review queries. Of these, 47 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1243,6 +1243,23 @@ opening. Unchanged packages can be reopened after a restart. A changed
 approved pair gets a different folder, never an overwrite. This does not
 port the legacy internal ZIP/artifact registry or advance the route; the
 existing all-group handoff remains separate.
+
+**Prepare one texture group over project MCP.** At **Prepare texture
+references** (Stage 9), read `textureHandoffInspection` in
+`guided_workflow_get(id)`. Use its `commonArguments` (project, character,
+revision and partition SHA-256) plus an exact `group` from `groupKeys` with
+`guided_handoff_prepare`. It uses the same local writer as **Prepare group
+package**. The selected group needs its saved FBX and both accepted paint
+references; other groups need not be ready.
+
+The verified result reports `localPackage.directory` relative to the project
+and each file's role, name, hash, size and format. Repeating with unchanged
+inputs verifies and reuses the same package without replacing its files.
+`guided_handoff_inspect` only checks inputs and the existing package; it
+does not create a folder. This writes only a derived local package, not
+workflow or review changes. Backups retain the inputs and approvals, not
+the package folder. It does not launch Blender, send anything to Tripo,
+make a ZIP, advance the stage, or verify any external delivery.
 
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
@@ -1349,7 +1366,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_export_directory` | Not yet |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
-| `guided_handoff_prepare` | Not yet |
+| `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
 | `guided_source_add` | Not yet |
 | `guided_output_submit` | Narrow native paths `guided_color_view_stage` and `guided_mesh_slot_stage` for one explicit local file in an eligible empty color/mesh slot; not the legacy artifact contract |
 | `guided_context_get` | Not yet |

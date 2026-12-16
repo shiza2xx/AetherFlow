@@ -56,7 +56,8 @@ def run(binary, character, index_path, temp):
         assert spec["annotations"] == dict(readOnlyHint=True, destructiveHint=False,
                                            openWorldHint=False, idempotentHint=True)
         desc = cli.call("guided_workflow_get", {"id": CHAR})["textureHandoffInspection"]
-        assert desc == dict(tool=TOOL, byteVerification="notChecked", groupKeys=[g["id"] for g in part["groups"]],
+        assert desc == dict(tool=TOOL, prepareTool="guided_handoff_prepare", byteVerification="notChecked",
+            groupKeys=[g["id"] for g in part["groups"]],
             commonArguments=dict(projectId=aid, id=CHAR, expectedRevision=state["revision"], expectedPartitionSha256=expected))
         args = desc["commonArguments"] | {"group": "head"}
 

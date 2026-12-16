@@ -465,6 +465,24 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_handoff_prepare",
+            "Prepare or reverify one project-local texture reference package at the active character texture stage. Use guided_workflow_get for the revision, group and partition SHA-256. Copies the saved FBX and two accepted paint references only. No external destination, Blender, review, stage change or delivery.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "group":{"type":"string","minLength":1,"maxLength":48},
+                    "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "group",
+                    "expectedPartitionSha256",
+                ],
+            ),
+        ),
+        tool(
             "guided_components_list",
             "Read the saved native component inventory and current texture groups. Use guided_workflow_get for the exact project, character and revision. Filter by text, group or head/body and page compact metadata. Does not run Blender or change the workflow.",
             true,
@@ -1139,6 +1157,13 @@ impl Scope {
                     .map_err(|_| "Invalid component inventory arguments.")?;
             return crate::production::list_components(&self.root, &self.id, request);
         }
+        if name == "guided_handoff_prepare" {
+            let request: crate::production::HandoffPreparation =
+                serde_json::from_value(J::Object(args.clone())).map_err(
+                    |_| "Supply an exact texture handoff group, partition and workflow revision.",
+                )?;
+            return crate::production::prepare_handoff(&self.root, &self.id, request);
+        }
         if name == "guided_asset_preview_status" {
             let request: crate::production::PreviewStatusRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -1493,7 +1518,8 @@ impl Scope {
                     && let Some(run) = route.group_run()
                 {
                     out["textureHandoffInspection"] = json!({
-                        "tool":"guided_handoff_inspect","byteVerification":"notChecked",
+                        "tool":"guided_handoff_inspect","prepareTool":"guided_handoff_prepare",
+                        "byteVerification":"notChecked",
                         "groupKeys":run.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
                         "commonArguments":{"projectId":self.id,"id":ch.id,
                             "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256},
@@ -2351,7 +2377,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2530,6 +2556,7 @@ mod tests {
         assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_components_list"));
         assert!(names.contains(&"guided_handoff_inspect"));
+        assert!(names.contains(&"guided_handoff_prepare"));
         assert!(names.contains(&"guided_material_audit"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));

@@ -1,4 +1,4 @@
-//! Read-only inspection of current handoff inputs and managed texture packages.
+//! Inspect current handoff inputs or materialize one exact texture group.
 use super::*;
 use crate::production::{manual_view_prompts::ViewPromptScope, rig::RigMcpScope};
 
@@ -10,6 +10,118 @@ pub(crate) struct HandoffInspection {
     expected_revision: u64,
     group: Option<String>,
     expected_partition_sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HandoffPreparation {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    group: String,
+    expected_partition_sha256: String,
+}
+
+fn exact_texture_group<'a>(
+    route: &'a Route,
+    group: &str,
+    partition: &str,
+) -> R<(u8, &'a GroupRun, &'a Group)> {
+    if !group_id(group) || !valid_digest(partition) {
+        return Err(
+            "Use an exact group key and partition SHA-256 from guided_workflow_get.".into(),
+        );
+    }
+    let run = route
+        .group_run()
+        .filter(|run| run.manifest.sha256 == partition)
+        .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
+    let (i, group) = run
+        .groups
+        .iter()
+        .enumerate()
+        .find(|(_, g)| g.id == group)
+        .ok_or("Choose an exact group in the active texture partition.")?;
+    Ok((i as u8, run, group))
+}
+
+fn texture_binding<'a>(
+    scope: &RigMcpScope<'_>,
+    route: &'a Route,
+    run: &'a GroupRun,
+) -> R<Vec<(&'a Artifact, fs::Metadata)>> {
+    let mut stamps = list::verify_partition_receipts(scope, route, run)?.to_vec();
+    for a in route.group_sources()? {
+        stamps.push((a, scope.verify(a, io::sink(), "segmented source GLB")?));
+    }
+    Ok(stamps)
+}
+
+pub(crate) fn prepare_handoff(root: &Path, project: &str, req: HandoffPreparation) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
+    let (references, route) = scope.load()?;
+    if route.completed != 8 {
+        return Err(
+            "This handoff preparation requires the active Prepare texture references stage.".into(),
+        );
+    }
+    let (index, run, group) =
+        exact_texture_group(&route, &req.group, &req.expected_partition_sha256)?;
+    let approved = |face| {
+        let slot = Slot::Texture(index, face);
+        route
+            .get(slot)
+            .filter(|_| route.texture_accepted(slot))
+            .ok_or_else(|| {
+                format!(
+                    "Accept {} before preparing the group package.",
+                    route.slot_label(slot)
+                )
+            })
+    };
+    let members = [
+        ("group-model", &group.model),
+        ("front-paint", approved(Face::Front)?),
+        ("back-paint", approved(Face::Back)?),
+    ];
+    let stamps = texture_binding(&scope, &route, run)?;
+    let prompts = ViewPromptScope {
+        root: root.to_owned(),
+        project: project.to_owned(),
+        card: req.id.clone(),
+        revision: route.revision,
+        source: references.clone(),
+        texture_group: Some(group.id.clone()),
+    };
+    // The desktop's existing writer holds the same catalog and route guards
+    // as direct review. Recheck the saved binding before publishing or reusing
+    // a package, not just before taking those guards.
+    let (package, _guards) = prompts
+        .prepare_texture_group_package_with(index, &run.manifest.sha256, None, || {
+            scope.recheck(&references, &route, &stamps)
+        })
+        .map_err(|_| "Could not verify or prepare the local texture package. Use guided_handoff_inspect to check its inputs and package. No package was replaced.")?;
+    let directory = package
+        .directory
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or("The verified package directory is not project-relative.")?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let files = members.into_iter().zip(&package.files)
+        .map(|((role, a), (name, _))| {
+            json!({"role":role,"name":name,"sha256":a.sha256,"bytes":a.bytes,"format":a.extension})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+        "currentStepKey":STEPS[8].0,"group":group.id,"partitionSha256":run.manifest.sha256,
+        "localPackage":{"status":"verified","directory":directory,"lineage":package.lineage,"files":files},
+        "deliveryVerification":"notChecked","stageAdvanced":false,
+    }))
 }
 
 pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection) -> R<Value> {
@@ -89,29 +201,12 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
             "Use an exact group key and partition SHA-256 from guided_workflow_get.".into(),
         );
     };
-    if !group_id(group_key) || !valid_digest(partition_sha) {
-        return Err(
-            "Use an exact group key and partition SHA-256 from guided_workflow_get.".into(),
-        );
-    }
-    let run = route
-        .group_run()
-        .filter(|run| run.manifest.sha256 == partition_sha)
-        .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
-    let (i, group) = run
-        .groups
-        .iter()
-        .enumerate()
-        .find(|(_, g)| g.id == group_key)
-        .ok_or("Choose an exact group in the active texture partition.")?;
-    let mut stamps = list::verify_partition_receipts(&scope, &route, run)?.to_vec();
-    for a in route.group_sources()? {
-        stamps.push((a, scope.verify(a, io::sink(), "segmented source GLB")?));
-    }
+    let (i, run, group) = exact_texture_group(&route, group_key, partition_sha)?;
+    let mut stamps = texture_binding(&scope, &route, run)?;
     let mut blockers = Vec::new();
     let mut files = Vec::new();
     let paint = |role, face| {
-        let slot = Slot::Texture(i as u8, face);
+        let slot = Slot::Texture(i, face);
         let candidate = route.get(slot);
         let (state, why) = if route.texture_accepted(slot) {
             ("accepted", "")
@@ -166,7 +261,7 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
             source: references.clone(),
             texture_group: Some(group.id.clone()),
         };
-        match prompts.inspect_texture_package(&route, i as u8, &group.id, &run.manifest.sha256) {
+        match prompts.inspect_texture_package(&route, i, &group.id, &run.manifest.sha256) {
             Ok(package) => local_package = serde_json::to_value(package).map_err(err)?,
             Err(_) => blockers.push(json!({"role":"context","code":"unverified",
                 "message":"The source artwork, accepted same-part views or group projection guides could not be verified."})),

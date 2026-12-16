@@ -997,6 +997,16 @@ impl ViewPromptScope {
         partition: &str,
         expected_lineage: Option<&str>,
     ) -> R<(LocalReferenceFiles, (File, File))> {
+        self.prepare_texture_group_package_with(index, partition, expected_lineage, || Ok(()))
+    }
+
+    pub(super) fn prepare_texture_group_package_with(
+        &self,
+        index: u8,
+        partition: &str,
+        expected_lineage: Option<&str>,
+        recheck_binding: impl Fn() -> R<()>,
+    ) -> R<(LocalReferenceFiles, (File, File))> {
         let group_id = self
             .texture_group
             .as_deref()
@@ -1012,6 +1022,7 @@ impl ViewPromptScope {
             partition,
             expected_lineage,
             expected_lineage.is_some(),
+            recheck_binding,
         )?;
         Ok((files, guards))
     }
@@ -1088,6 +1099,7 @@ impl ViewPromptScope {
         partition: &str,
         expected_lineage: Option<&str>,
         verify_only: bool,
+        recheck_binding: impl Fn() -> R<()>,
     ) -> R<LocalReferenceFiles> {
         let TexturePackageSpec {
             directory,
@@ -1109,7 +1121,7 @@ impl ViewPromptScope {
             for (_, a) in &members {
                 check(&a.path(&scope.folder), a)?;
             }
-            Ok(())
+            recheck_binding()
         };
         let verify_directory =
             |directory: &Path| verify_texture_directory(scope.root, directory, &members);
@@ -1117,6 +1129,7 @@ impl ViewPromptScope {
         for (_, a) in &members {
             check(&a.path(&scope.folder), a)?;
         }
+        recheck_binding()?;
         let parent = directory.parent().ok_or("Missing group package parent.")?;
         let rel = directory.strip_prefix(scope.root).map_err(err)?;
         if projects::checked(scope.root, rel)?.is_some() {
@@ -1234,6 +1247,7 @@ impl ViewPromptScope {
                     &run.manifest.sha256,
                     None,
                     true,
+                    || Ok(()),
                 )
                 .map_err(|err| format!("{}: {err}", group.name))
             })
@@ -1860,6 +1874,9 @@ pub(crate) fn save_manual_view_prompts(
 }
 
 #[cfg(test)]
+pub(crate) use tests::texture_handoff_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1968,34 +1985,39 @@ mod tests {
         out
     }
 
-    #[test]
-    fn texture_history_pins_face_group_partition_and_ancestry_floor() {
-        let (_temp, mut view, dir, _, _) = fixture();
+    fn fixture_blob(dir: &Path, name: &str, bytes: &[u8], triangles: Option<usize>) -> Artifact {
+        let a = Artifact {
+            sha256: digest(bytes),
+            bytes: bytes.len() as u64,
+            extension: name.rsplit_once('.').unwrap().1.into(),
+            original: name.into(),
+            triangles,
+        };
+        store_bytes(dir, &a, bytes).unwrap();
+        a
+    }
+
+    fn fixture_image(dir: &Path, name: &str, red: u8) -> Artifact {
+        let mut bytes = io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 24, image::Rgb([red, 51, 62]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        fixture_blob(dir, name, &bytes.into_inner(), None)
+    }
+
+    fn texture_group_fixture() -> (tempfile::TempDir, ViewPromptScope, PathBuf, Route) {
+        let (temp, mut view, dir, _, _) = fixture();
         let mut route = Route::open(&dir).unwrap();
-        let stored = |name: &str, bytes: &[u8], triangles| {
-            let a = Artifact {
-                sha256: digest(bytes),
-                bytes: bytes.len() as u64,
-                extension: name.rsplit_once('.').unwrap().1.into(),
-                original: name.into(),
-                triangles,
-            };
-            store_bytes(&dir, &a, bytes).unwrap();
-            a
-        };
-        let image = |name: &str, red: u8| {
-            let mut bytes = io::Cursor::new(Vec::new());
-            image::RgbImage::from_pixel(32, 24, image::Rgb([red, 51, 62]))
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            stored(name, &bytes.into_inner(), None)
-        };
+        let stored =
+            |name: &str, bytes: &[u8], triangles| fixture_blob(&dir, name, bytes, triangles);
+        let image = |name: &str, red| fixture_image(&dir, name, red);
         for (part, red) in [(Part::Head, 71), (Part::Body, 102)] {
             for (prefix, segment) in [("mesh", false), ("segmented", true)] {
                 let name = format!("{prefix}-{}.glb", part.key());
+                let n = 1 + usize::from(segment) + 2 * usize::from(part == Part::Body);
                 route.items.insert(
                     Slot::Mesh(part, segment).key(),
-                    vec![stored(&name, name.as_bytes(), Some(1))],
+                    vec![stored(&name, &super::super::tests::triangles(n), Some(n))],
                 );
             }
             for (i, face) in [Face::Front, Face::Back, Face::Left, Face::Right]
@@ -2021,16 +2043,48 @@ mod tests {
                 "back":image(&format!("{name}-back.png"), 11+2*index as u8)})
         }).collect();
         let baseline = stored("partition.blend", b"synthetic partition", None);
-        let manifest = stored("groups.json", br#"{"run":1}"#, None);
-        let mut group_state = json!({
-            "inventory":[{"sources":[route.get(Slot::Mesh(Part::Head,true)).unwrap().sha256,
-                route.get(Slot::Mesh(Part::Body,true)).unwrap().sha256],
-                "count":3,"model":baseline,"report":stored("inventory.json",br#"{"count":3}"#,None)}],
-            "runs":[{"inventory":0,"manifest":manifest,"baseline":baseline,"groups":groups,
-                "overview":vec![groups[0]["front"].clone();4]}],
+        let sources = [Part::Head, Part::Body]
+            .map(|p| route.get(Slot::Mesh(p, true)).unwrap().sha256.clone());
+        let component = |i: usize| format!("{:024x}", i + 1);
+        let components = groups.iter().enumerate().map(|(i,g)| {
+            json!({"componentId":component(i),"source":g["source"],"sourceHash":sources[usize::from(i > 0)],
+                "object":g["name"],"vertexCount":3,"faceCount":1,
+                "bounds":{"min":[0,0,0],"max":[1,1,1]},"materials":[]})
+        }).collect::<Vec<_>>();
+        let receipt = |mut value: Value| {
+            value["format"] = 1.into();
+            value["sourceHashes"] = json!(sources);
+            value["autoexec"] = "disabled".into();
+            value["blenderVersion"] = "5.3.0".into();
+            serde_json::to_vec(&value).unwrap()
+        };
+        let inventory = stored(
+            "inventory.json",
+            &receipt(json!({
+                "modelHash":baseline.sha256,"inventory":components,
+            })),
+            None,
+        );
+        let members = groups.iter().enumerate().map(|(i,g)| {
+            json!({"id":g["id"],"name":g["name"],"source":g["source"],"componentIds":[component(i)],
+                "modelHash":g["model"]["sha256"],"frontHash":g["front"]["sha256"],"backHash":g["back"]["sha256"],
+                "surfaceSignature":"c".repeat(64),"preservation":{"worldSurfacePreserved":true}})
+        }).collect::<Vec<_>>();
+        let overview = vec![groups[0]["front"].clone(); 4];
+        let manifest = stored(
+            "groups.json",
+            &receipt(json!({
+                "inventoryHash":inventory.sha256,"baselineHash":baseline.sha256,
+                "overviewHashes":overview.iter().map(|a| &a["sha256"]).collect::<Vec<_>>(),"groups":members,
+            })),
+            None,
+        );
+        let group_state = json!({
+            "inventory":[{"sources":sources,"count":components.len(),"model":baseline,"report":inventory}],
+            "runs":[{"inventory":0,"manifest":manifest,"baseline":baseline,"groups":groups,"overview":overview}],
             "inventory_current":0,"run_current":0
         });
-        route.groups = serde_json::from_value(group_state.clone()).unwrap();
+        route.groups = serde_json::from_value(group_state).unwrap();
         route.completed = 8;
         let front = Slot::Texture(0, Face::Front);
         let back = Slot::Texture(0, Face::Back);
@@ -2057,6 +2111,39 @@ mod tests {
         route.save(&dir).unwrap();
         view.revision = route.revision;
         view.texture_group = Some("head".into());
+        (temp, view, dir, route)
+    }
+
+    /// Saved native metadata and byte fixtures, not the output of a Blender run.
+    pub(crate) fn texture_handoff_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {
+        let (temp, mut view, _, mut route) = texture_group_fixture();
+        let partition = route.group_run().unwrap().manifest.sha256.clone();
+        for face in [Face::Front, Face::Back] {
+            let slot = Slot::Texture(0, face);
+            let (i, a) = route.pending_texture(slot).unwrap();
+            route = view
+                .accept_texture_version(slot, i, &a.sha256, &partition)
+                .unwrap();
+            view.revision = route.revision;
+        }
+        (temp, view, route)
+    }
+
+    #[test]
+    fn texture_history_pins_face_group_partition_and_ancestry_floor() {
+        let (_temp, mut view, dir, route) = texture_group_fixture();
+        let run = route.group_run().unwrap();
+        let manifest = run.manifest.clone();
+        let baseline = run.baseline.clone();
+        let mut group_state = serde_json::to_value(&route.groups).unwrap();
+        let stored =
+            |name: &str, bytes: &[u8], triangles| fixture_blob(&dir, name, bytes, triangles);
+        let image = |name: &str, red| fixture_image(&dir, name, red);
+        let front = Slot::Texture(0, Face::Front);
+        let back = Slot::Texture(0, Face::Back);
+        let body = Slot::Texture(1, Face::Front);
+        let older = route.items[&front.key()][0].clone();
+        let latest = route.items[&front.key()][1].clone();
         let front_pin = view.texture_history_lineage(front).unwrap();
         assert_ne!(front_pin, view.texture_history_lineage(back).unwrap());
         assert!(view.texture_history_lineage(body).is_err());
@@ -2100,7 +2187,7 @@ mod tests {
                 .0,
             [30, 51, 62, 255]
         );
-        let guide: Artifact = serde_json::from_value(groups[0]["front"].clone()).unwrap();
+        let guide = run.groups[0].front.clone();
         for file in [&manifest, &guide, &older, &latest] {
             let path = file.path(&dir);
             let original = fs::read(&path).unwrap();

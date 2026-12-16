@@ -3,7 +3,9 @@
 //! scripts, package installs, or approval are provided by the runner.
 use super::*;
 mod handoff_inspect;
-pub(crate) use handoff_inspect::{HandoffInspection, inspect_handoff};
+pub(crate) use handoff_inspect::{
+    HandoffInspection, HandoffPreparation, inspect_handoff, prepare_handoff,
+};
 mod list;
 pub(crate) use list::{ComponentList, list_components};
 use serde_json::{Value, json};

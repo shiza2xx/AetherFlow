@@ -131,6 +131,8 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_model_import"
             | "asset_job_return_map"
             | "asset_job_return_submit"
+            | "guided_handoff_inspect"
+            | "guided_handoff_prepare"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -141,6 +143,311 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         assert!(text.contains(error), "{text}");
     }
     payload["data"].clone()
+}
+
+const HANDOFF_PREPARE: &str = "guided_handoff_prepare";
+const HANDOFF_INSPECT: &str = "guided_handoff_inspect";
+
+fn texture_handoff_args(s: &Scope, card: &str) -> J {
+    let context = call(s, "guided_workflow_get", json!({"id":card}), None);
+    let texture = &context["textureHandoffInspection"];
+    assert_eq!(texture["tool"], HANDOFF_INSPECT);
+    assert_eq!(texture["prepareTool"], HANDOFF_PREPARE);
+    assert_eq!(texture["byteVerification"], "notChecked");
+    assert_eq!(
+        texture["groupKeys"],
+        json!(["head", "upper_body", "lower_body"])
+    );
+    let mut args = texture["commonArguments"].clone();
+    args["group"] = json!("head");
+    args
+}
+
+#[test]
+fn scoped_texture_handoff_prepare_over_stdio_materializes_one_group_and_reuses_it() {
+    use crate::production::{self as p, Face, Slot, texture_handoff_fixture};
+    let (_temp, view, route) = texture_handoff_fixture();
+    let s = Scope {
+        root: view.root.clone(),
+        id: view.project.clone(),
+    };
+    let character = s.root.join("characters").join(&view.card);
+    let run = route.group_run().unwrap();
+    let spec = rpc(&s, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == HANDOFF_PREPARE)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        spec["annotations"],
+        json!({"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true})
+    );
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        spec["inputSchema"]["required"],
+        json!([
+            "projectId",
+            "id",
+            "expectedRevision",
+            "group",
+            "expectedPartitionSha256"
+        ])
+    );
+    let args = texture_handoff_args(&s, &view.card);
+    assert_eq!(args["expectedPartitionSha256"], run.manifest.sha256);
+    let before = hashes(&s.root);
+    let inspect = call(&s, HANDOFF_INSPECT, args.clone(), None);
+    assert!(inspect["inputsReady"].as_bool().unwrap());
+    assert_eq!(inspect["localPackage"]["status"], "missing");
+    assert_eq!(hashes(&s.root), before);
+    let prepared = call(&s, HANDOFF_PREPARE, args.clone(), None);
+    assert_eq!(prepared["projectId"], s.id);
+    assert_eq!(prepared["characterId"], view.card);
+    assert_eq!(prepared["group"], "head");
+    assert_eq!(prepared["currentStepKey"], "texture-references");
+    assert_eq!(prepared["partitionSha256"], run.manifest.sha256);
+    assert_eq!(prepared["workflowRevision"], route.revision);
+    assert_eq!(prepared["deliveryVerification"], "notChecked");
+    assert_eq!(prepared["stageAdvanced"], false);
+    let package = &prepared["localPackage"];
+    let lineage = inspect["localPackage"]["lineage"].as_str().unwrap();
+    assert_eq!(package["status"], "verified");
+    assert_eq!(package["lineage"], lineage);
+    let directory = format!("characters/{}/texture-handoffs/head-{lineage}", view.card);
+    assert_eq!(package["directory"], directory);
+    let path = s.root.join(&directory);
+    let front = route.get(Slot::Texture(0, Face::Front)).unwrap();
+    let back = route.get(Slot::Texture(0, Face::Back)).unwrap();
+    let files_expected = [
+        ("group-model", "head.fbx".into(), &run.groups[0].model),
+        (
+            "front-paint",
+            format!("front-paint-reference.{}", front.extension),
+            front,
+        ),
+        (
+            "back-paint",
+            format!("back-paint-reference.{}", back.extension),
+            back,
+        ),
+    ];
+    let after = hashes(&s.root);
+    assert_eq!(after.len(), before.len() + 5); // parent, package, three files
+    assert!(
+        before
+            .iter()
+            .all(|(path, stamp)| after.get(path) == Some(stamp))
+    );
+    let returned = package["files"].as_array().unwrap();
+    assert_eq!(returned.len(), 3);
+    for (row, (role, name, a)) in returned.iter().zip(files_expected) {
+        assert_eq!(
+            *row,
+            json!({"role":role,"name":name,"sha256":a.sha256,"bytes":a.bytes,"format":a.extension})
+        );
+        assert_eq!(
+            fs::read(path.join(&name)).unwrap(),
+            fs::read(a.path(&character)).unwrap()
+        );
+    }
+    assert_eq!(p::Route::open(&character).unwrap(), route);
+    let mut sibling = args.clone();
+    sibling["group"] = json!("upper_body");
+    let pending = call(&s, HANDOFF_INSPECT, sibling.clone(), None);
+    assert_eq!(pending["files"][1]["reviewStatus"], "pending");
+    assert_eq!(pending["files"][2]["reviewStatus"], "pending");
+    call(&s, HANDOFF_PREPARE, sibling, Some("Accept upper_body"));
+    // rpc starts a new --project-mcp process each time when using the real
+    // QA binary. The same native UI Open operation sees the identical package.
+    let stamp = fs::metadata(path.join("head.fbx")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(call(&s, HANDOFF_PREPARE, args.clone(), None), prepared);
+        let current = fs::metadata(path.join("head.fbx")).unwrap();
+        assert!(crate::viewer_inspect::same_object(&stamp, &current));
+    }
+    let (ui, guards) = view
+        .prepare_texture_group_package(0, &run.manifest.sha256, Some(lineage))
+        .unwrap();
+    assert_eq!(ui.directory, path);
+    assert_eq!(ui.lineage, lineage);
+    drop(guards);
+    assert_eq!(hashes(&s.root), after);
+    let verified = call(&s, HANDOFF_INSPECT, args.clone(), None);
+    assert_eq!(
+        verified["localPackage"],
+        json!({"status":"verified","lineage":lineage})
+    );
+
+    // A separate human action increments the route revision without
+    // invalidating the accepted pair and lineage of this selected group.
+    let mut adjacent = view.clone();
+    adjacent.texture_group = Some("upper_body".into());
+    let slot = Slot::Texture(1, Face::Front);
+    let (i, a) = route.pending_texture(slot).unwrap();
+    let updated = adjacent
+        .accept_texture_version(slot, i, &a.sha256, &run.manifest.sha256)
+        .unwrap();
+    let current_tree = hashes(&s.root);
+    call(&s, HANDOFF_PREPARE, args, Some("revision changed"));
+    let fresh = texture_handoff_args(&s, &view.card);
+    assert_eq!(fresh["expectedRevision"], updated.revision);
+    assert_eq!(
+        call(&s, HANDOFF_PREPARE, fresh, None)["localPackage"],
+        *package
+    );
+    assert_eq!(hashes(&s.root), current_tree);
+}
+
+#[test]
+fn scoped_texture_handoff_prepare_over_stdio_refuses_stale_or_damaged_data_without_repair() {
+    use crate::production::{self as p, Face, Slot, texture_handoff_fixture};
+    let (_temp, mut view, route) = texture_handoff_fixture();
+    let s = Scope {
+        root: view.root.clone(),
+        id: view.project.clone(),
+    };
+    let args = texture_handoff_args(&s, &view.card);
+    let character = s.root.join("characters").join(&view.card);
+    let parent = character.join("texture-handoffs");
+    let run = route.group_run().unwrap();
+    let back = Slot::Texture(0, Face::Back);
+    let refuse = |request, why| {
+        let before = hashes(&s.root);
+        call(&s, HANDOFF_PREPARE, request, Some(why));
+        assert_eq!(hashes(&s.root), before);
+    };
+    for (key, value, why) in [
+        ("projectId", json!("project-Another"), "does not match"),
+        ("id", json!("character-DDEEFF"), "Character not found"),
+        ("id", json!("../cast"), "exact native character card"),
+        (
+            "expectedRevision",
+            json!(route.revision - 1),
+            "revision changed",
+        ),
+        (
+            "expectedPartitionSha256",
+            json!("0".repeat(64)),
+            "partition changed",
+        ),
+        (
+            "expectedPartitionSha256",
+            json!("F".repeat(64)),
+            "partition SHA-256",
+        ),
+        ("group", json!("../head"), "exact group key"),
+        ("group", json!("other_group"), "exact group in"),
+        ("group", json!("upper_body"), "Accept upper_body"),
+        ("path", json!(character), "Unknown argument"),
+        ("destination", json!("never/expose"), "Unknown argument"),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        refuse(invalid, why);
+    }
+    for key in ["group", "expectedPartitionSha256"] {
+        let mut missing = args.clone();
+        missing.as_object_mut().unwrap().remove(key).unwrap();
+        refuse(missing, "Missing argument");
+    }
+    let index = character.join(p::INDEX);
+    let initial = fs::read(&index).unwrap();
+    let mut wrong: J = serde_json::from_slice(&initial).unwrap();
+    wrong["completed"] = 7.into();
+    wrong["items"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|slot, _| !slot.starts_with("texture-reference"));
+    wrong.as_object_mut().unwrap().remove("texture_approvals");
+    fs::write(&index, serde_json::to_vec(&wrong).unwrap()).unwrap();
+    assert!(
+        call(&s, "guided_workflow_get", json!({"id":view.card}), None)
+            .get("textureHandoffInspection")
+            .is_none()
+    );
+    refuse(
+        args.clone(),
+        "requires the active Prepare texture references stage",
+    );
+    fs::write(&index, &initial).unwrap();
+
+    for (a, why) in [
+        (&run.manifest, "component partition failed its SHA-256"),
+        (&run.groups[0].model, "Could not verify or prepare"),
+        (&run.groups[0].front, "Could not verify or prepare"),
+        (route.get(back).unwrap(), "Could not verify or prepare"),
+    ] {
+        let path = a.path(&character);
+        let original = fs::read(&path).unwrap();
+        let mut corrupt = original.clone();
+        corrupt[0] ^= 1;
+        fs::write(&path, &corrupt).unwrap();
+        refuse(args.clone(), why);
+        assert!(!parent.exists());
+        fs::write(&path, original).unwrap();
+    }
+    let result = call(&s, HANDOFF_PREPARE, args.clone(), None);
+    let package = s
+        .root
+        .join(result["localPackage"]["directory"].as_str().unwrap());
+    let model_path = package.join("head.fbx");
+    let original = fs::read(&model_path).unwrap();
+    let mut corrupt = original.clone();
+    corrupt[0] ^= 1;
+    fs::write(&model_path, &corrupt).unwrap();
+    assert_eq!(
+        call(&s, HANDOFF_INSPECT, args.clone(), None)["localPackage"]["status"],
+        "unverified"
+    );
+    refuse(args.clone(), "No package was replaced");
+    assert_eq!(fs::read(&model_path).unwrap(), corrupt);
+    fs::write(&model_path, &original).unwrap();
+    let extra = package.join("extra");
+    fs::write(&extra, b"not a package member").unwrap();
+    refuse(args.clone(), "No package was replaced");
+    fs::remove_file(extra).unwrap();
+    #[cfg(unix)]
+    {
+        let external = tempfile::tempdir().unwrap();
+        let external = external.path().join("lookalike");
+        fs::rename(&package, &external).unwrap();
+        std::os::unix::fs::symlink(&external, &package).unwrap();
+        refuse(args.clone(), "No package was replaced");
+        fs::remove_file(&package).unwrap();
+        fs::rename(&external, &package).unwrap();
+    }
+    // Re-approval of a historical Back changes the exact lineage. It cannot
+    // overwrite the old package or silently accept a pending reference.
+    let older = serde_json::from_slice::<J>(&initial).unwrap()["items"][&back.key()][0]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pin = view.texture_history_lineage(back).unwrap();
+    let reopened = view
+        .restore_view_version(back, 0, &older, Some(&pin))
+        .unwrap();
+    view.revision = reopened.revision;
+    refuse(args, "revision changed");
+    let fresh = texture_handoff_args(&s, &view.card);
+    refuse(fresh, "Accept head");
+    let (i, a) = reopened.pending_texture(back).unwrap();
+    view.accept_texture_version(back, i, &a.sha256, &run.manifest.sha256)
+        .unwrap();
+    let newest = texture_handoff_args(&s, &view.card);
+    let result2 = call(&s, HANDOFF_PREPARE, newest, None);
+    assert_ne!(
+        result2["localPackage"]["directory"],
+        result["localPackage"]["directory"]
+    );
+    assert_ne!(
+        result2["localPackage"]["lineage"],
+        result["localPackage"]["lineage"]
+    );
+    assert_eq!(result2["localPackage"]["files"][2]["sha256"], older);
+    assert_eq!(fs::read(&model_path).unwrap(), original);
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 2);
 }
 
 const MODEL_IMPORT: &str = "asset_job_model_import";
