@@ -548,6 +548,23 @@ for intact but superseded inputs. A wrong revision or operation, damaged
 package or unreadable input plan fails the read. No historical lookup,
 file paths, image bytes, export or model submission through this call.
 
+**Register a module GLB over project MCP.** Call `asset_job_model_import`
+with `projectId`, the saved Geometry job `id`, exact module `itemId`,
+`expectedRevision` from `asset_job_get`'s `workflow.revision`, and the
+current verified photo export's `operationId`. The module needs its
+current Front and paired depth when enabled. Place one self-contained GLB
+(up to 384 MiB) directly in this project's `production-model-inbox`.
+Pass `paths: ["production-model-inbox/module.glb"]` and its lowercase
+SHA-256 as `expectedSha256`. Absolute paths and other formats are refused.
+
+The command copies the verified bytes into project storage and returns the
+registered `source.id`, byte count, SHA-256 and input lineage. The same job,
+module, photo operation, lineage and file hash return the same verified
+source ID with `created: false`. The job's revision does not change. This
+source is not a pending candidate: it does not change a review slot, approve
+the model, or advance the stage. MCP return mapping and submission are not
+available yet. Registration does not replace the manual GLB drop below.
+
 **Geometry → Individual geometry** can register one local self-contained
 GLB as a pending return for an exact module after a current verified photo
 export. Drop one local GLB on the eligible module row or use its file picker.
@@ -1051,8 +1068,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 56 tools, including two
-native Review queries. Of these, 41 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 57 tools, including two
+native Review queries. Of these, 42 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1229,7 +1246,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_handoff_prepare` | Not yet |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
-| `asset_job_model_import` | Not yet |
+| `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |
 | `asset_job_shared_sheets` | Not yet |
 | `asset_job_shared_import` | Not yet |
 | `asset_job_shared_submit` | Not yet |

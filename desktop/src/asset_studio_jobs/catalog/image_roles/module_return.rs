@@ -1,6 +1,8 @@
 //! One exact individual-module geometry return. Import never approves it.
 use super::{candidate, photo_export, request, *};
 use std::collections::BTreeMap;
+mod registration;
+pub(crate) use registration::{Sources, register};
 
 pub(crate) const STORE: &str = "asset-studio-module-returns";
 const MAX_BYTES: u64 = 384 * 1024 * 1024;
@@ -93,18 +95,26 @@ impl Record {
     }
 
     fn path(&self, job: &str) -> PathBuf {
-        Path::new(STORE)
-            .join(job)
-            .join(self.item_id.to_string())
-            .join(format!("{}.glb", self.id))
+        storage_path(job, self.item_id, self.id)
     }
     fn verify(&self, root: &Path, job: &str) -> R<()> {
-        let file = projects::open_regular_member(root, &self.path(job))?;
-        if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
-            return Err("Saved module model failed its SHA-256 check.".into());
-        }
-        Ok(())
+        verify_file(root, &self.path(job), self.bytes, &self.sha256)
     }
+}
+
+fn storage_path(job: &str, item: Uuid, id: Uuid) -> PathBuf {
+    Path::new(STORE)
+        .join(job)
+        .join(item.to_string())
+        .join(format!("{id}.glb"))
+}
+
+fn verify_file(root: &Path, path: &Path, bytes: u64, sha256: &str) -> R<()> {
+    let file = projects::open_regular_member(root, path)?;
+    if projects::stream(file, std::io::sink(), bytes)?.1 != sha256 {
+        return Err("Saved module model failed its SHA-256 check.".into());
+    }
+    Ok(())
 }
 
 fn digest(s: &str) -> bool {

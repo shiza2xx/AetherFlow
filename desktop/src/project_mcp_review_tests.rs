@@ -126,6 +126,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "review_get_manifest"
             | "asset_job_photos_read"
             | "asset_job_photos_export"
+            | "asset_job_model_import"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -136,6 +137,227 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         assert!(text.contains(error), "{text}");
     }
     payload["data"].clone()
+}
+
+const MODEL_IMPORT: &str = "asset_job_model_import";
+
+fn module_registration_fixture(
+    temp: &Path,
+) -> (
+    Scope,
+    projects::Project,
+    crate::asset_studio_jobs::Draft,
+    PathBuf,
+    J,
+) {
+    use crate::asset_studio_jobs::catalog::image_roles::readiness;
+    let (project, draft, model) = readiness::module_fixture(temp);
+    let s = Scope {
+        root: project.root.clone(),
+        id: project.info.id.clone(),
+    };
+    let get = call(
+        &s,
+        "asset_job_get",
+        json!({"projectId":s.id,"id":draft.id}),
+        None,
+    );
+    let mut args =
+        json!({"projectId":s.id,"id":draft.id,"expectedRevision":get["workflow"]["revision"]});
+    let export = call(&s, "asset_job_photos_export", args.clone(), None);
+    let path = "production-model-inbox/model.glb";
+    fs::create_dir(s.root.join("production-model-inbox")).unwrap();
+    fs::copy(&model, s.root.join(path)).unwrap();
+    args["itemId"] = export["entries"][0]["itemId"].clone();
+    args["operationId"] = export["operationId"].clone();
+    args["paths"] = json!([path]);
+    args["expectedSha256"] = json!(format!("{:x}", Sha256::digest(fs::read(&model).unwrap())));
+    (s, project, draft, model, args)
+}
+
+#[test]
+fn scoped_module_registration_over_stdio_preserves_manual_review_and_backup() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::{Decision, image_roles::module_return as m},
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (s, project, draft, model, mut args) = module_registration_fixture(t.path());
+    let spec = rpc(&s, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == MODEL_IMPORT)
+        .unwrap()
+        .clone();
+    assert_eq!(spec["annotations"]["readOnlyHint"], false);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(spec["inputSchema"]["properties"]["paths"]["maxItems"], 1);
+    let get = || {
+        call(
+            &s,
+            "asset_job_get",
+            json!({"projectId":s.id, "id":draft.id}),
+            None,
+        )
+    };
+    let index = || projects::read_json::<J>(&s.root.join(jobs::INDEX)).unwrap();
+    let current = || jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    let row = |d: &jobs::Draft| m::rows(&s.root, &s.id, d).unwrap().remove(0);
+    let selected = row(&draft).binding.unwrap();
+    let old = index();
+    assert!(old.get("moduleSources").is_none());
+    let before = get();
+    let reply = call(&s, MODEL_IMPORT, args.clone(), None);
+    assert_eq!(reply["created"], true);
+    assert_eq!(reply["status"], "registered");
+    for key in ["pending", "reviewApproved", "stageAdvanced"] {
+        assert_eq!(reply[key], false);
+    }
+    let source = &reply["source"];
+    assert_eq!(source["parentId"], args["itemId"]);
+    assert_eq!(source["sha256"], args["expectedSha256"]);
+    let file = Path::new(m::STORE)
+        .join(&draft.id)
+        .join(args["itemId"].as_str().unwrap())
+        .join(format!("{}.glb", source["id"].as_str().unwrap()));
+    assert_eq!(
+        fs::read(s.root.join(&file)).unwrap(),
+        fs::read(&model).unwrap()
+    );
+    assert_eq!(get(), before);
+    assert_eq!(index()["drafts"], old["drafts"]);
+    assert_eq!(current(), draft);
+    let shown = row(&draft);
+    assert_eq!(shown.binding.as_ref(), Some(&selected));
+    assert_eq!((shown.earlier, shown.rejected), (0, 0));
+    assert!(shown.review.is_none() && shown.accepted_name.is_none());
+    let snapshot = hashes(&s.root);
+    let retry = call(&s, MODEL_IMPORT, args.clone(), None);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["source"], *source);
+    assert_eq!(hashes(&s.root), snapshot);
+
+    let home = t.path().join("backups");
+    fs::create_dir(&home).unwrap();
+    let backup = project.backup(&home).unwrap();
+    let restored = projects::Library::at(t.path().join("restored"))
+        .restore(&backup)
+        .unwrap();
+    assert_eq!(
+        jobs::backup_files(&restored.root).unwrap(),
+        jobs::backup_files(&s.root).unwrap()
+    );
+    assert_eq!(
+        fs::read(restored.root.join(&file)).unwrap(),
+        fs::read(&model).unwrap()
+    );
+    assert!(!restored.root.join("production-model-inbox").exists());
+    assert_eq!(
+        jobs::open_drafts(&restored.root, &restored.info.id).unwrap(),
+        vec![draft.clone()]
+    );
+
+    // Only an explicit desktop import produces a candidate. Source registration
+    // cannot suppress the same-byte drop, review it, or change its history.
+    for decision in [Decision::Reject, Decision::Accept] {
+        let saved = current();
+        let (pending, added) = m::import(&s.root, &s.id, &saved, &selected, &model).unwrap();
+        assert!(added);
+        args["expectedRevision"] = get()["workflow"]["revision"].clone();
+        let key = row(&pending).review.unwrap();
+        let replay = call(&s, MODEL_IMPORT, args.clone(), None);
+        assert_eq!(replay["source"], *source);
+        assert_eq!(current(), pending);
+        let reviewed = m::review_pending(&s.root, &s.id, &pending, &key, decision).unwrap();
+        args["expectedRevision"] = get()["workflow"]["revision"].clone();
+        assert_eq!(call(&s, MODEL_IMPORT, args.clone(), None)["created"], false);
+        assert_eq!(current(), reviewed);
+    }
+    let shown = row(&current());
+    assert!(shown.review.is_none() && shown.accepted_name.is_some());
+    assert_eq!((shown.earlier, shown.rejected), (0, 1));
+    assert_eq!(index()["moduleSources"].as_array().unwrap().len(), 1);
+    fs::write(s.root.join(&file), b"damaged source").unwrap();
+    let snapshot = hashes(&s.root);
+    call(&s, MODEL_IMPORT, args, Some("failed verification"));
+    assert!(project.backup(&home).is_err());
+    assert_eq!(hashes(&s.root), snapshot);
+}
+
+#[test]
+fn scoped_module_registration_over_stdio_fails_closed_on_stale_inputs() {
+    use crate::asset_studio_jobs::{self as jobs, catalog::image_roles::photo_export};
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, draft, model, mut args) = module_registration_fixture(t.path());
+    let inbox = s.root.join("production-model-inbox");
+    fs::write(inbox.join("invalid.glb"), b"not a model").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&model, inbox.join("linked.glb")).unwrap();
+    let snapshot = hashes(&s.root);
+    for (field, value, why) in [
+        ("projectId", json!("project-OtherProject"), "does not match"),
+        ("id", json!("another"), "not found"),
+        ("itemId", json!(uuid::Uuid::new_v4()), "exact module"),
+        ("operationId", json!(uuid::Uuid::new_v4()), "operationId"),
+        (
+            "expectedRevision",
+            json!(args["expectedRevision"].as_u64().unwrap() ^ 1),
+            "workflow changed",
+        ),
+        ("expectedSha256", json!("0".repeat(64)), "SHA-256"),
+        ("paths", json!([]), "one inbox GLB"),
+        ("paths", json!([model]), "relative path"),
+        (
+            "paths",
+            json!(["production-model-inbox/../model.glb"]),
+            "relative path",
+        ),
+        (
+            "paths",
+            json!(["production-model-inbox/model.obj"]),
+            "self-contained GLB",
+        ),
+        (
+            "paths",
+            json!([
+                "production-model-inbox/model.glb",
+                "production-model-inbox/model.glb"
+            ]),
+            "one inbox GLB",
+        ),
+        #[cfg(unix)]
+        (
+            "paths",
+            json!(["production-model-inbox/linked.glb"]),
+            "regular GLB",
+        ),
+        ("accepted", json!(true), "Unknown argument"),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        call(&s, MODEL_IMPORT, bad, Some(why));
+    }
+    let mut malformed = args.clone();
+    malformed["paths"] = json!(["production-model-inbox/invalid.glb"]);
+    malformed["expectedSha256"] = json!(format!("{:x}", Sha256::digest(b"not a model")));
+    call(&s, MODEL_IMPORT, malformed, Some("self-contained model"));
+    assert_eq!(hashes(&s.root), snapshot);
+    let latest = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    let snapshot = hashes(&s.root);
+    call(&s, MODEL_IMPORT, args.clone(), Some("operationId"));
+    assert_eq!(hashes(&s.root), snapshot);
+    args["operationId"] = json!(latest.id);
+    fs::write(latest.directory.unwrap().join("photos.json"), b"tampered").unwrap();
+    let snapshot = hashes(&s.root);
+    call(&s, MODEL_IMPORT, args.clone(), Some("operationId"));
+    assert_eq!(hashes(&s.root), snapshot);
+    jobs::set_stage(&s.root, &s.id, &draft, jobs::Stage::Images).unwrap();
+    args["expectedRevision"] =
+        jobs::get(&s.root, &s.id, &draft.id).unwrap()["workflow"]["revision"].clone();
+    let snapshot = hashes(&s.root);
+    call(&s, MODEL_IMPORT, args, Some("Open Geometry"));
+    assert_eq!(hashes(&s.root), snapshot);
 }
 
 #[test]

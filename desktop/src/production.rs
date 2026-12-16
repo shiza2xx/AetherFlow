@@ -161,7 +161,9 @@ mod mesh_pair_return;
 mod mesh_zip_return;
 pub(crate) use mesh_pair_return::{MESH_PAIR_BYTES, stage_mesh_pair};
 mod mesh_slot_return;
-pub(crate) use mesh_slot_return::{mesh_slot_options, stage_mesh_slot};
+pub(crate) use mesh_slot_return::{
+    mesh_path as inbox_glb_path, mesh_slot_options, stage_mesh_slot,
+};
 pub(crate) use mesh_zip_return::{
     ASSET_ZIP_BYTES, AssetZipCheck, AssetZipSnapshot, asset_zip_model_format,
     asset_zip_obj_original,

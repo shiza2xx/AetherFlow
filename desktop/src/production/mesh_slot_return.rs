@@ -25,7 +25,7 @@ pub(crate) struct Request {
     expected_sha256: String,
 }
 
-fn mesh_path(path: &str) -> R<&Path> {
+pub(crate) fn mesh_path(path: &str) -> R<&Path> {
     let relative = Path::new(path);
     let prefix = "production-model-inbox/";
     let name = path

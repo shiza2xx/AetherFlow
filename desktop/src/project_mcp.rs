@@ -266,6 +266,29 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_model_import",
+            "Register one self-contained GLB (up to 384 MiB) from production-model-inbox/<name>.glb for an exact Geometry module. Supply workflow.revision from asset_job_get, current photo operationId, and the GLB SHA-256. Returns source.id only as a registered source, never a pending candidate, approval or stage change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "itemId":{"type":"string","format":"uuid"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "operationId":{"type":"string","format":"uuid"},
+                    "paths":{"type":"array","minItems":1,"maxItems":1,
+                        "items":{"type":"string","maxLength":183}},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "itemId",
+                    "expectedRevision",
+                    "operationId",
+                    "paths",
+                    "expectedSha256",
+                ],
+            ),
+        ),
+        tool(
             "asset_job_photos_export",
             "Export accepted Geometry photos into a new managed package. Use workflow.revision from asset_job_get. Returns project-relative directory, paths within that package, role hashes and waiting slots. Empty creates no operation. Each explicit export with files creates a new operation; use asset_job_photos_read to recheck the last one. No review, stage change, or external app.",
             false,
@@ -943,6 +966,13 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "asset_job_model_import" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply one inbox GLB and an exact module import scope.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::module_return::register(
+                &self.root, &self.id, req,
+            );
+        }
         if matches!(name, "asset_job_photos_read" | "asset_job_photos_export") {
             use crate::asset_studio_jobs::catalog::image_roles::photo_export;
             if required(args, "projectId")? != self.id {
