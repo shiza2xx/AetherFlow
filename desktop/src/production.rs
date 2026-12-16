@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) mod asset_foliage;
+pub(crate) mod production_session;
 
 fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
     let format = image::guess_format(bytes).map_err(err)?;

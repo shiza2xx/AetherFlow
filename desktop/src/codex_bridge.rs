@@ -1,6 +1,7 @@
 //! Stdio App Server adapter. Test probes never start a model turn.
 use crate::codex_test_binding::{self as test_binding, Binding};
 use crate::{chat_history::Scope, projects, workspace::Revision};
+pub(crate) mod production_metadata;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::{
@@ -119,8 +120,12 @@ impl Server {
                 }
             }
         }
+        Self::pipe(command, backend.offline())
+    }
+
+    fn pipe(mut command: Command, offline: bool) -> Result<Self, String> {
         let mut process = command.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && !backend.offline() {
+            if e.kind() == std::io::ErrorKind::NotFound && !offline {
                 "Codex CLI was not found. Install it or select its native binary with --codex-bin."
                     .into()
             } else {

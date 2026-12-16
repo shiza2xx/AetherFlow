@@ -286,8 +286,14 @@ or edits the fixture. The test notes `mock:fail`, `mock:no-file` and
 A job receives a copy called `input.glb`; the only imported output is a valid
 `candidate.glb` in that job. Approvals and shell network access are disabled
 for this slice. No automatic acceptance: the result is validated and staged
-in **Candidate** while **Current** remains unchanged. One job at a time; no
-persistent chat history or automatic project migration is wired here. No genuine model edit was performed during the offline test.
+in **Candidate** while **Current** remains unchanged. Saved review notes
+do not resume a real server thread. No genuine model edit was performed
+during the offline test.
+
+**Production chat** in a character's Production route is separate.
+It shows the state of a private session header. Real production session
+creation and reopening are not enabled in this build; use the manual
+prompts. Opening a character does not start Codex or send a message.
 
 ## Model Review MCP
 

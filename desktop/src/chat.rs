@@ -47,6 +47,12 @@ enum RunResult {
 }
 
 impl Chat {
+    pub(crate) fn production_metadata_adapter(
+        &self,
+    ) -> Option<bridge::production_metadata::Adapter> {
+        bridge::production_metadata::Adapter::selected(&self.backend)
+    }
+
     pub fn new(backend: Backend, cx: &mut Context<Studio>) -> Self {
         Self {
             backend,

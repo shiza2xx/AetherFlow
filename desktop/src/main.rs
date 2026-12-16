@@ -242,6 +242,11 @@ struct Studio {
     asset_reference_index: usize,
     asset_studio_ui: asset_studio_ui::Ui,
     shared_mapping_verify: Option<std::sync::Arc<()>>,
+    #[cfg(test)]
+    production_session_fixture: Option<(
+        production::production_session::Store,
+        codex_bridge::production_metadata::Adapter,
+    )>,
     asset_job_open: bool,
     asset_job_index: usize,
     asset_job_draft: Option<asset_ui::PropDraft>,
@@ -371,6 +376,8 @@ impl Studio {
             asset_reference_index: 0,
             asset_studio_ui: Default::default(),
             shared_mapping_verify: None,
+            #[cfg(test)]
+            production_session_fixture: None,
             asset_job_open: false,
             asset_job_index: usize::MAX,
             asset_job_draft: None,
@@ -1406,6 +1413,7 @@ impl Studio {
             self.production_ui.zip = None;
             self.production_ui.mesh_history = None;
             self.production_ui.clear_view_prompts();
+            self.production_ui.clear_session_header();
         }
         if self.page == Page::Assets && page != Page::Assets {
             if !self.can_leave_studio_color_prompt(cx) {

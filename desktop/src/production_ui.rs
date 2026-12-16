@@ -14,11 +14,13 @@ use gpui::{
     Subscription, div, img, prelude::*, px, rgb,
 };
 use std::{path::PathBuf, sync::Arc};
+mod session_header;
 
 #[derive(Default)]
 pub struct ProductionUi {
     root: Option<PathBuf>,
     route: Route,
+    session_header: session_header::State,
     chosen: usize,
     review: Option<Slot>,
     preview: Option<Entity<ModelSurface>>,
@@ -98,6 +100,10 @@ impl ViewPromptDraft {
 }
 
 impl ProductionUi {
+    pub(crate) fn clear_session_header(&mut self) {
+        self.session_header = Default::default();
+    }
+
     pub(crate) fn clear_view_prompts(&mut self) {
         self.view_prompt_job = Arc::new(());
         self.view_prompts = None;
@@ -246,6 +252,7 @@ impl Studio {
         }
 
         self.cancel_head_fit_draft(cx);
+        self.production_ui.clear_session_header();
         if let Some((root, _, _)) = self.production_scope() {
             if let Some(surface) = self.production_ui.preview.take() {
                 self.retired = Some(surface);
@@ -289,6 +296,7 @@ impl Studio {
                     ui.chosen = route.completed;
                     ui.route = route;
                     self.load_view_prompts(cx);
+                    self.refresh_session_header();
                 }
                 Err(e) => self.production_ui.note = Some(e),
             }
@@ -2441,7 +2449,8 @@ impl Studio {
                     .child(small(format!(
                         "{} of 16 stages complete · Local production files",
                         ui.route.completed
-                    ))),
+                    )))
+                    .children(self.production_session_header(cx)),
             )
             .child(
                 div()

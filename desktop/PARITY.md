@@ -2154,6 +2154,58 @@ and allocates a fresh test turn ID. Only a returned, exact fixture may become
 a Candidate; accepting it remains separate. Signed-in continuation is not
 enabled.
 
+### Character Production chat: metadata, not live continuation
+
+The **Production chat** line in a saved character's **Production route**
+is separate from disposable **Codex review**. Opening or switching a card
+reads only local header metadata. It does not start a process, create or
+resume a thread, or load a conversation. The normal build shows **No
+saved session** or **Saved · not checked** when the private header can
+be read. Real production session access is disabled: no verified
+start/open action is offered, even if the local CLI is installed or
+signed in. The existing manual prompts remain available.
+
+The private binding belongs to the exact project and card, not its name,
+and stays outside project backups. It does not store credentials, email
+or transcript. The metadata path checks the owned work and isolated
+profile folders, executable/version, exact non-ephemeral thread ID, and
+account fingerprint. It independently rechecks the live character,
+ordered source digests and production revision before publishing a
+result. Sources are bounded to 32 MiB per reference and 256 MiB total.
+It does not require a saved Current GLB, edit character data or advance
+production.
+
+The strict transport is injectable only in the compiled tests.
+For an explicit test creation it starts an empty non-ephemeral thread
+and checks the same identity in a fresh process before saving the
+header. The check asks for one exact unarchived indexed record by
+thread ID, account and working folder, then reads that same thread
+without turns. **Verified idle** requires idle in both responses;
+`notLoaded` is only **Identity verified · idle unconfirmed**. A running
+or mismatched thread is refused, and there is no fallback. This route
+does not use `thread/resume`, send a turn, sign in, import a Codex
+profile, or return a model. The separate one-shot Review route is
+unchanged.
+
+The installed stock Codex CLI 0.172.0-alpha.2 emitted the schema for
+these metadata methods. A separate signed-out stock probe in a clean
+profile returned no account or user ID and refused a fabricated
+thread ID. It did not list, start or resume a thread. Neither check
+establishes real account/workspace identity, empty-thread persistence
+or signed-in continuation. Those remain parity gates, not completed
+features.
+
+Seven independent Linux GPUI checks verified that the normal build
+showed manual prompts rather than session controls. With only the
+compiled-test transport, two separate app processes reopened the same
+private header and exact thread ID on a character with no Current
+GLB. The strict fixture used 33 isolated processes and exercised 21
+metadata refusals; a cold ephemeral thread was not adopted, and
+`notLoaded` was not shown as idle. Late card, route and source changes
+did not install an old result. A new project restored from backup did
+not inherit the header. No login, turn or real account session was used.
+The full native test run reported 235 passed, 0 failed and 71 ignored.
+
 ## MCP inventory
 
 The Electron registry currently lists 124 names. “Native endpoint” means
