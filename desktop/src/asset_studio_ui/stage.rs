@@ -29,6 +29,7 @@ impl Studio {
         self.asset_studio_ui.cancel_assembly_open();
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.module_preview = None;
+        self.asset_studio_ui.foliage_atlas = None;
         self.asset_studio_ui.error = None;
         self.import_busy = true;
         self.status = Some("Checking Asset Studio stage…".into());
@@ -71,6 +72,7 @@ impl Studio {
                             s.asset_studio_ui.shared_rows.clear();
                             s.asset_studio_ui.partition_rows.clear();
                             s.asset_studio_ui.material_rows.clear();
+                            s.asset_studio_ui.foliage_rows.clear();
                             s.asset_studio_ui.clear_texture_controls();
                             s.asset_studio_ui.assembly = None;
                             s.asset_studio_ui.clear_assembly_delivery();
@@ -214,7 +216,9 @@ impl Studio {
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.partition_rows.clear();
         self.asset_studio_ui.material_rows.clear();
+        self.asset_studio_ui.foliage_rows.clear();
         self.asset_studio_ui.module_preview = None;
+        self.asset_studio_ui.foliage_atlas = None;
         self.status = Some(
             match action {
                 PhotoAction::Export => "Verifying accepted references for export…",
@@ -235,11 +239,14 @@ impl Studio {
                 shared_sheet::partition_review_rows(&root, &pid, &shown).unwrap_or_default();
             let material =
                 shared_sheet::material_review_rows(&root, &pid, &shown).unwrap_or_default();
+            let foliage =
+                asset_studio_jobs::catalog::image_roles::foliage::views(&root, &pid, &shown)
+                    .unwrap_or_default();
             let handoff = shared_sheet::desktop_texture_handoff_latest(&root, &pid, &shown);
-            (report, rows, shared, partition, material, handoff)
+            (report, rows, shared, partition, material, foliage, handoff)
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, partition, material, handoff) = task.await;
+            let (result, rows, shared, partition, material, foliage, handoff) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -253,6 +260,7 @@ impl Studio {
                     s.asset_studio_ui.shared_rows = shared;
                     s.asset_studio_ui.partition_rows = partition;
                     s.asset_studio_ui.material_rows = material;
+                    s.asset_studio_ui.foliage_rows = foliage;
                     s.asset_studio_ui.texture_handoff = Some(handoff);
                     match result {
                         Ok(report) => {
@@ -361,6 +369,9 @@ impl Studio {
         if !self.asset_studio_ui.material_rows.is_empty() {
             page = page.child(self.studio_texture_handoff(cx));
             page = page.child(self.studio_material_returns(cx));
+        }
+        if !self.asset_studio_ui.foliage_rows.is_empty() {
+            page = page.child(self.studio_foliage(cx));
         }
         page
     }

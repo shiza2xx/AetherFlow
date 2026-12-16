@@ -250,6 +250,7 @@ fn basis(draft: &Draft) -> String {
     basis.shared_geometry_returns = Default::default();
     basis.shared_material_returns = Default::default();
     basis.module_returns = Default::default();
+    basis.foliage_cards = Default::default();
     basis.scenes = Default::default();
     format!(
         "{:x}",

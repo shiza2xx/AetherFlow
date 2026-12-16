@@ -145,6 +145,27 @@ pub(super) struct AcceptedColor {
 }
 
 impl AcceptedColor {
+    pub(super) fn verify_original_bytes(&self, root: &Path) -> R<()> {
+        let path = self
+            .path
+            .strip_prefix(root)
+            .map_err(|_| "Invalid accepted color path.")?;
+        let file = projects::open_regular_member(root, path)
+            .map_err(|_| "Cannot read the accepted color file.")?;
+        if file
+            .metadata()
+            .map_err(|_| "Cannot inspect the accepted color file.")?
+            .len()
+            != self.bytes
+            || projects::stream(file, std::io::sink(), self.bytes)
+                .map_err(|_| "Cannot verify the accepted color file.")?
+                .1
+                != self.sha256
+        {
+            return Err("The accepted color failed its SHA-256 or size check.".into());
+        }
+        Ok(())
+    }
     pub(super) fn verified_thumbnail(&self, root: &Path) -> R<image::RgbaImage> {
         Ok(self.verified_pixels(root)?.thumbnail(768, 768).to_rgba8())
     }
@@ -176,6 +197,18 @@ fn within_dimensions(width: u32, height: u32) -> bool {
 }
 
 impl Record {
+    fn accepted_color(&self, root: &Path, job: &str) -> AcceptedColor {
+        AcceptedColor {
+            id: self.id,
+            sha256: self.sha256.clone(),
+            context_sha256: self.context_sha256.clone(),
+            name: self.name.clone(),
+            path: root.join(self.path(job)),
+            bytes: self.bytes,
+            width: self.width,
+            height: self.height,
+        }
+    }
     fn path(&self, job: &str) -> PathBuf {
         Path::new(STORE)
             .join(job)
@@ -261,6 +294,42 @@ impl Record {
 }
 
 impl Records {
+    pub(super) fn settled_foliage_color(
+        &self,
+        root: &Path,
+        job: &str,
+        preview: &Preview,
+    ) -> R<AcceptedColor> {
+        let rows = || {
+            self.0.iter().filter(|r| {
+                r.target == preview.target && r.context_sha256 == preview.color_context_sha256
+            })
+        };
+        if rows().any(|r| r.status == Status::Pending) {
+            return Err("Review the pending replacement view first.".into());
+        }
+        rows()
+            .find(|r| r.status == Status::Accepted && r.active)
+            .map(|r| r.accepted_color(root, job))
+            .ok_or_else(|| "Accept the exact current original view first.".into())
+    }
+
+    pub(super) fn owns_foliage_color(
+        &self,
+        target: &Target,
+        pin: &super::foliage::ViewPin,
+    ) -> bool {
+        self.0.iter().any(|r| {
+            r.status == Status::Accepted
+                && r.target == *target
+                && r.id == pin.candidate_id
+                && r.sha256 == pin.sha256
+                && r.context_sha256 == pin.context_sha256
+                && r.bytes == pin.bytes
+                && r.width == pin.width
+                && r.height == pin.height
+        })
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -370,16 +439,7 @@ impl Records {
 
     fn verify_accepted(root: &Path, job: &str, record: &Record) -> R<AcceptedColor> {
         record.read_preview(root, job)?;
-        Ok(AcceptedColor {
-            id: record.id,
-            sha256: record.sha256.clone(),
-            context_sha256: record.context_sha256.clone(),
-            name: record.name.clone(),
-            path: root.join(record.path(job)),
-            bytes: record.bytes,
-            width: record.width,
-            height: record.height,
-        })
+        Ok(record.accepted_color(root, job))
     }
 
     pub(super) fn readiness(

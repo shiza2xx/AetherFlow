@@ -4,6 +4,7 @@ mod brief;
 mod crop;
 mod depth_request;
 mod depth_review;
+mod foliage;
 mod image_candidate;
 mod image_prompt;
 mod image_readiness;
@@ -68,6 +69,8 @@ pub(crate) struct Ui {
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
     material_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialReviewRow>,
+    foliage_rows: Vec<asset_studio_jobs::catalog::image_roles::foliage::View>,
+    foliage_atlas: Option<foliage::AtlasUi>,
     material_action: Option<material_intake::MaterialAction>,
     handoff_action: Option<texture_handoff::HandoffAction>,
     texture_handoff: Option<
@@ -122,6 +125,8 @@ impl Ui {
         self.shared_rows.clear();
         self.partition_rows.clear();
         self.material_rows.clear();
+        self.foliage_rows.clear();
+        self.foliage_atlas = None;
         self.module_preview = None;
         self.assembly = None;
         self.clear_assembly_delivery();
@@ -325,6 +330,8 @@ impl Studio {
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.partition_rows.clear();
         self.asset_studio_ui.material_rows.clear();
+        self.asset_studio_ui.foliage_rows.clear();
+        self.asset_studio_ui.foliage_atlas = None;
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.assembly = None;
         self.asset_studio_ui.clear_assembly_delivery();
@@ -1034,6 +1041,7 @@ impl Studio {
                             s.asset_studio_ui.image_candidate_card = None;
                             s.asset_studio_ui.image_prompt_editor = None;
                             s.asset_studio_ui.module_preview = None;
+                            s.asset_studio_ui.foliage_atlas = None;
                             s.asset_studio_ui.new_job = Some(NewJob::default());
                             s.asset_studio_ui.error = None;
                             cx.notify();

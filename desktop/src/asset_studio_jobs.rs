@@ -148,6 +148,11 @@ pub(crate) struct Draft {
         skip_serializing_if = "catalog::image_roles::module_return::Records::is_empty"
     )]
     module_returns: catalog::image_roles::module_return::Records,
+    #[serde(
+        default,
+        skip_serializing_if = "catalog::image_roles::foliage::Records::is_empty"
+    )]
+    foliage_cards: catalog::image_roles::foliage::Records,
     #[serde(default, skip_serializing_if = "assembly::Scenes::is_empty")]
     scenes: assembly::Scenes,
 }
@@ -442,6 +447,7 @@ impl Draft {
             && self.depth_candidates.valid()
             && self.shared_sheets.valid()
             && self.module_returns.valid()
+            && self.foliage_cards.valid(self)
             && self.scenes.valid()
             && (self.mode == Mode::Composite || self.scenes.is_empty())
             && (self.stage.is_source() || self.source.is_some())
@@ -480,6 +486,9 @@ impl Draft {
         });
         if !self.shared_material_returns.is_empty() {
             detail["workflow"]["sharedMaterialReturns"] = self.shared_material_returns.summary();
+        }
+        if !self.foliage_cards.is_empty() {
+            detail["workflow"]["foliageCards"] = self.foliage_cards.summary();
         }
         if self.stage == Stage::Assembly || !self.scenes.is_empty() {
             detail["workflow"]["sceneCandidates"] = self.scenes.summary();
@@ -586,6 +595,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     files.extend(book.assembly_exports.backup_files(root, &book.drafts)?);
     for draft in book.drafts {
         files.extend(draft.scenes.backup_files(root, &draft)?);
+        files.extend(draft.foliage_cards.backup_files(root)?);
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
         files.extend(draft.depth_candidates.backup_files(root, &draft.id)?);
@@ -1057,6 +1067,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         shared_geometry_returns: Default::default(),
         shared_material_returns: Default::default(),
         module_returns: Default::default(),
+        foliage_cards: Default::default(),
         scenes: Default::default(),
     };
     let id = draft.id.clone();

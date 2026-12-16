@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod asset_foliage;
+
 fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
     let format = image::guess_format(bytes).map_err(err)?;
     let ext = match format {

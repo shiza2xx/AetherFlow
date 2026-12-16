@@ -1196,6 +1196,63 @@ processing. Other formats, shared returns, and later stages remain separate.
 A damaged pending GLB cannot be reviewed or backed up. There is no in-app
 repair action for that file yet.
 
+### Asset Studio Geometry: build local foliage cards
+
+For one retained Foliage master in Geometry, **Build local foliage cards**
+requires current, human-accepted original Front, Back, Side and Top alpha
+images. Missing or unsettled roles block that master, not its neighbors.
+The build uses the original bytes, not thumbnails, and no depth, Tripo
+or other provider. Each original is limited to 16 million pixels and the
+four together to 32 million.
+
+The 2048 × 2048 RGBA atlas uses the legacy four-tile aspect fit and
+16-pixel RGB bleed without changing alpha. Each fitted tile must retain
+both transparent pixels and pixels visible at the 0.5 cutoff: alpha
+byte 127 is below it and byte 128 survives. A role that becomes invisible
+when fitted is named and refused before Blender. Local Blender 5.3 builds
+three planes with six directed faces (Front/Back, Side/Side, Top/Top).
+Native validation checks the full GLB's 12 triangles, directed positions
+and UVs, one-sided `MASK` material at 0.5, and decoded embedded atlas pixels.
+The fixed card profile has no vertex colors or Base Color tint that could
+alter the cutoff. BLEND and FBX are checked for file structure and SHA-256,
+not a Unity material import.
+
+A successful build stores **two linked Pending IDs** and six verified
+files in `asset-studio-foliage/<job>/<item>/<operation>/`:
+`foliage-atlas.png`, `atlas-map.json`, `foliage.blend`, `foliage.fbx`,
+`foliage.glb` and `receipt.json`. The receipt pins both IDs and the exact
+accepted image IDs, role context, dimensions and hashes. The job is
+checked again before publication. The package and history belong to
+project backup; they do not change existing decisions or advance the
+stage. **View pending atlas** and **View pending cards** check the exact
+current package. Both are view-only: no accept/reject action, Assembly
+or delivery of foliage is available here.
+
+**Over Project MCP:** call `asset_job_surface_run({projectId, id,
+expectedRevision, mode: "foliage", itemId})` with the exact Geometry job,
+current `workflow.revision` and Foliage UUID. No caller paths or other
+surface-mode arguments. The result gives the two Pending IDs, operation
+ID, resulting workflow revision, dependency fingerprint, relative
+directory/receipt and typed file hashes and sizes. Explicitly repeating
+the same verified inputs at the latest revision returns the same pair
+(`created: false`), without Blender or a new record; damaged saved output
+does not get replaced. Changed accepted input IDs produce a new pair
+and retain the earlier one. Optional `asset_job_get.workflow.foliageCards`
+is metadata only: `verification: "notChecked"` is not a check of files
+or currentness.
+
+**Verified on Linux.** Nine independent stock Blender 5.3.1 reopens of
+BLEND, FBX and GLB preserved packed atlas pixels and all six directed
+face UVs. The atlas matched the unchanged legacy output, including the
+alpha-128 case; alpha 127 and an alpha-128 pixel lost during fitting both
+refused before Blender. The native Material preview painted a real
+transparent hole. A newly accepted Front with the same decoded pixels
+produced a new pair without removing history. Portable restore retained
+the package; tampered or changed bindings refused without writes. Going
+back after Blender had written its private BLEND prevented either Pending
+artifact from publishing. Human decisions, foliage Assembly/delivery,
+Windows and Unity were not tested here.
+
 ### Asset Studio Assembly: build and review a Composite scene
 
 In **Geometry → Continue to Assembly**, Asset Studio opens the saved
@@ -1212,8 +1269,8 @@ separation, current original Front/selected Side and active human-accepted
 material. Assembly uses that registered original GLB, not the untextured
 partition or the reduced review proxy. Current pending views/returns or
 missing, outdated or damaged required evidence block the relevant master.
-Foliage is a blocker even when unplaced: accepted views are not a native
-foliage card and atlas. Prop Sets can check and export independent masters
+Foliage remains a blocker even when unplaced: the local atlas and cards
+are Pending only and not yet Assembly inputs. Prop Sets can check and export independent masters
 without a placement plan. They do not build a scene.
 
 For a ready Composite in Assembly, **Build scene from current placements**
@@ -1319,8 +1376,8 @@ In **Export files**, choose **Export accepted scene + models** for Composite
 or **Export independent models** for Prop Set. Every retained, verified master
 gets its own FBX and GLB in the desktop export, including unplaced masters.
 The source is the exact accepted Module GLB or the original human-accepted
-Shared Prop material GLB, not the smaller review proxy. Foliage cards and
-their finished atlas are not yet supported; a retained Foliage item blocks
+Shared Prop material GLB, not the smaller review proxy. Local Pending
+foliage packages are not export inputs; a retained Foliage item blocks
 the entire export in either mode.
 
 Composite requires an intact, current human-accepted scene. It copies that
@@ -2109,7 +2166,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
 | `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Only Composite additionally copies the exact current human-accepted scene. No Foliage, approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; Pending only. No inferred mapping, approval or stage edit. |
+| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. Pending only; no inferred mapping, approval or stage advance. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |

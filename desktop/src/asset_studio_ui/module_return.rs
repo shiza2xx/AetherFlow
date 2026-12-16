@@ -6,6 +6,7 @@ use asset_studio_jobs::{
     catalog::{
         Decision,
         image_roles::{
+            foliage,
             module_return::{self, Binding, ReviewKey as ModuleReviewKey},
             shared_sheet::{
                 self, MaterialReviewKey, PartitionReviewKey, ReturnStatus,
@@ -44,6 +45,7 @@ enum ReviewTarget {
     PartitionProp(PartitionReviewKey),
     PartitionMaterial(MaterialReviewKey),
     Scene(SceneReviewKey),
+    Foliage(foliage::Key),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,7 @@ enum ReviewKind {
     PartitionProp,
     PartitionMaterial,
     Scene,
+    Foliage,
 }
 
 impl ReviewTarget {
@@ -63,6 +66,7 @@ impl ReviewTarget {
             Self::PartitionProp(_) => ReviewKind::PartitionProp,
             Self::PartitionMaterial(_) => ReviewKind::PartitionMaterial,
             Self::Scene(_) => ReviewKind::Scene,
+            Self::Foliage(_) => ReviewKind::Foliage,
         }
     }
 
@@ -73,6 +77,7 @@ impl ReviewTarget {
             Self::PartitionProp(key) => key.status == ReturnStatus::Pending,
             Self::PartitionMaterial(key) => key.status == ReturnStatus::Pending,
             Self::Scene(key) => key.pending(),
+            Self::Foliage(_) => false,
         }
     }
 }
@@ -97,6 +102,8 @@ impl Studio {
     ) -> bool {
         if kind == ReviewKind::Scene {
             self.assembly_matches(root, pid, draft)
+        } else if kind == ReviewKind::Foliage {
+            self.asset_studio_ui.new_job.is_none() && self.scope_matches(root, pid, draft)
         } else {
             self.scope_matches(root, pid, draft)
         }
@@ -114,6 +121,16 @@ impl Studio {
     pub(super) fn studio_assembly_scene_surface(&self, cx: &mut Context<Self>) -> Option<Div> {
         let preview = self.asset_studio_ui.module_preview.as_ref()?;
         (preview.key.kind() == ReviewKind::Scene).then(|| self.studio_geometry_preview(preview, cx))
+    }
+
+    pub(super) fn open_foliage_card_preview(&mut self, key: foliage::Key, cx: &mut Context<Self>) {
+        self.open_geometry_preview(ReviewTarget::Foliage(key), cx);
+    }
+
+    pub(super) fn studio_foliage_card_surface(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let preview = self.asset_studio_ui.module_preview.as_ref()?;
+        (preview.key.kind() == ReviewKind::Foliage)
+            .then(|| self.studio_geometry_preview(preview, cx))
     }
 
     fn pick_module_glb(&mut self, shown: Binding, cx: &mut Context<Self>) {
@@ -290,9 +307,11 @@ impl Studio {
                 ReviewKind::PartitionProp => "Verifying this separated prop for 3D review…",
                 ReviewKind::PartitionMaterial => "Verifying this textured return for 3D review…",
                 ReviewKind::Scene => "Verifying this exact assembled scene…",
+                ReviewKind::Foliage => "Verifying the exact pending foliage cards…",
             }
             .into(),
         );
+        self.asset_studio_ui.foliage_atlas = None;
         cx.notify();
         let target = (root.clone(), pid.clone(), expected.clone());
         let key = shown.clone();
@@ -320,6 +339,8 @@ impl Studio {
                     (loaded.name, loaded.scene, Some(info))
                 }),
                 ReviewTarget::Scene(key) => preview_scene(&root, &pid, &expected, &key)
+                    .map(|(name, scene)| (name, scene, None)),
+                ReviewTarget::Foliage(key) => foliage::preview_cards(&root, &pid, &expected, &key)
                     .map(|(name, scene)| (name, scene, None)),
             }
         });
@@ -349,6 +370,10 @@ impl Studio {
                                     &scene.id.to_string()[..8],
                                     scene.instance_count,
                                     scene.triangle_count
+                                ),
+                                ReviewTarget::Foliage(k) => format!(
+                                    "Package {} · 12 triangles",
+                                    &k.operation_id.to_string()[..8]
                                 ),
                                 _ => loaded.name.clone(),
                             };
@@ -389,6 +414,7 @@ impl Studio {
                                     ReviewKind::PartitionProp => "Separated prop",
                                     ReviewKind::PartitionMaterial => "Textured return",
                                     ReviewKind::Scene => "Assembly scene",
+                                    ReviewKind::Foliage => "Pending foliage cards",
                                 }
                             ))
                         }
@@ -440,7 +466,7 @@ impl Studio {
                 "Verifying this separated prop before saving the decision…"
             }
             ReviewKind::PartitionMaterial => "Verifying this material before saving the decision…",
-            ReviewKind::Scene => return,
+            ReviewKind::Scene | ReviewKind::Foliage => return,
         };
         self.import_busy = true;
         self.status = Some(saving.into());
@@ -461,6 +487,7 @@ impl Studio {
                     shared_sheet::review_prop_material(&root, &pid, &expected, &key, decision)?
                 }
                 ReviewTarget::Scene(_) => return Err("Use the exact Assembly scene review.".into()),
+                ReviewTarget::Foliage(_) => return Err("Foliage previews are view only.".into()),
             };
             let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
@@ -499,6 +526,7 @@ impl Studio {
                                 (ReviewKind::PartitionMaterial, Decision::Accept) => "Material accepted. The separated model was not changed.",
                                 (ReviewKind::PartitionMaterial, Decision::Reject) => "Material rejected. Its previously accepted version was not changed.",
                                 (ReviewKind::Scene, _) => "Use the exact Assembly scene review.",
+                                (ReviewKind::Foliage, _) => "Foliage previews are view only.",
                             }.into());
                         }
                         Err(error) => s.status = Some(error),
@@ -567,6 +595,14 @@ impl Studio {
                     "scene-review-surface",
                     "Accept scene",
                 ),
+                ReviewKind::Foliage => (
+                    "foliage-view",
+                    "foliage-preview-close",
+                    "foliage-preview-no-accept",
+                    "foliage-preview-no-reject",
+                    "foliage-review-surface",
+                    "",
+                ),
             };
         let mut controls = div().flex().flex_wrap().gap_1();
         for (i, (label, yaw)) in [("Front", 0.), ("Side", FRAC_PI_2), ("Back", PI)]
@@ -633,6 +669,7 @@ impl Studio {
         }
         let is_material = preview.key.kind() == ReviewKind::PartitionMaterial;
         let is_scene = preview.key.kind() == ReviewKind::Scene;
+        let is_foliage = preview.key.kind() == ReviewKind::Foliage;
         let mut body = div()
             .flex()
             .flex_col()
@@ -643,6 +680,8 @@ impl Studio {
                     "Scene review"
                 } else if is_material {
                     "Material review"
+                } else if is_foliage {
+                    "Foliage card preview"
                 } else {
                     "Model review"
                 },
@@ -653,6 +692,8 @@ impl Studio {
                 preview.model_name,
                 if reviewing {
                     "Pending review"
+                } else if is_foliage {
+                    "Pending foliage cards · View only"
                 } else if is_scene {
                     "Accepted scene · View only"
                 } else if is_material {

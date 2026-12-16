@@ -71,7 +71,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert_eq!(tool(RUN)["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         tool(RUN)["inputSchema"]["properties"]["mode"]["enum"],
-        json!(["inventory", "inspect", "partition", "assemble"])
+        json!(["inventory", "inspect", "partition", "assemble", "foliage"])
     );
     assert_eq!(tool(RUN)["annotations"]["readOnlyHint"], false);
     assert_eq!(tool(LIST)["inputSchema"]["additionalProperties"], false);
@@ -94,7 +94,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
         (
             "itemId",
             sheet["members"][0]["itemId"].clone(),
-            "Unknown argument",
+            "inventory mode only",
         ),
         (
             "path",
@@ -110,6 +110,11 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
             "mode",
             json!("assemble"),
             "Supply only the exact project, job, workflow revision and assemble mode",
+        ),
+        (
+            "mode",
+            json!("foliage"),
+            "Supply only the exact project, Geometry job, workflow revision and foliage itemId",
         ),
         ("mode", json!("surface-edit"), "inventory mode only"),
     ] {

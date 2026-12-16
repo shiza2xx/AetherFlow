@@ -787,6 +787,9 @@ fn allowed_payload(path: &Path) -> bool {
             .is_some_and(characters::valid_digest)
     };
     match v.as_slice() {
+        [crate::asset_studio_jobs::catalog::image_roles::foliage::STORE, job, item, op, name] => {
+            crate::asset_studio_jobs::catalog::image_roles::foliage::allowed_backup(job, item, op, name)
+        }
         [
             "review.json"
             | "characters.json"
@@ -1451,6 +1454,47 @@ mod tests {
         assert!(
             capture_delivery_reads(one.path(), || open_regular_member(one.path(), path)).is_ok()
         );
+    }
+
+    #[test]
+    fn native_foliage_backup_accepts_only_its_canonical_sealed_members() {
+        let store = crate::asset_studio_jobs::catalog::image_roles::foliage::STORE;
+        let job = "asset-studio-job-AABBCCDDEEFF";
+        let item = "09397d78-c7bc-4cde-ad71-e312a206c8ca";
+        let operation = "bff97d78-c7bc-4cde-ad71-e312a206c8ca";
+        let path = Path::new(store).join(job).join(item).join(operation);
+        for name in [
+            "foliage-atlas.png",
+            "atlas-map.json",
+            "foliage.blend",
+            "foliage.fbx",
+            "foliage.glb",
+            "receipt.json",
+        ] {
+            assert!(allowed_payload(&path.join(name)), "{name}");
+        }
+        for invalid in [
+            path.join("report.json"),
+            path.join("foliage.blend1"),
+            path.join("user-note.txt"),
+            Path::new(store)
+                .join(job)
+                .join(item)
+                .join(item)
+                .join("receipt.json"),
+            Path::new(store)
+                .join(job)
+                .join(item)
+                .join(operation.to_uppercase())
+                .join("receipt.json"),
+            Path::new(store)
+                .join(job)
+                .join(uuid::Uuid::nil().to_string())
+                .join(operation)
+                .join("receipt.json"),
+        ] {
+            assert!(!allowed_payload(&invalid), "{invalid:?}");
+        }
     }
 
     #[test]

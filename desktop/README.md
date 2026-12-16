@@ -351,9 +351,14 @@ A new asset's initial Current needs explicit approval; accepting a candidate
 approves that revision. **Export current GLB** then appears next to Current
 in the card without any reference-image requirement. A pending candidate
 hides export on its own card only. Native assets are stored in `assets.json`
-and `assets/<id>/` under the selected workspace. There is no scene assembly,
-batch import, or pivot editing; exact-copy export retains the imported GLB's
-node transforms and pivots, rather than baking viewer framing into the mesh.
+and `assets/<id>/` under the selected workspace. This card gallery does
+not assemble scenes, import batches, or edit pivots; exact-copy export
+retains the GLB's original node transforms and pivots.
+
+Separate [Asset Studio jobs](PARITY.md#asset-studio-geometry-build-local-foliage-cards)
+can build and inspect local foliage from four accepted alpha views in
+Geometry. The atlas and cards are Pending only: foliage review decisions,
+Assembly and export of foliage are not included.
 
 ## Porting handoff
 
