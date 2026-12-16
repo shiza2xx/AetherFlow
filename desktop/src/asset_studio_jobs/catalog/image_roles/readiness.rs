@@ -177,7 +177,7 @@ pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
 }
 
 #[cfg(test)]
-pub(crate) use tests::module_fixture;
+pub(crate) use tests::{fixture as mixed_sheet_fixture, module_fixture, ready_geometry_fixture};
 
 #[cfg(test)]
 mod tests {
@@ -243,7 +243,7 @@ mod tests {
             .0
     }
 
-    fn fixture(temp: &Path) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
+    pub(crate) fn fixture(temp: &Path) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
         let project = projects::Library::at(temp.join("app"))
             .create("Shared inputs QA")
             .unwrap();
@@ -660,7 +660,7 @@ mod tests {
         );
     }
 
-    fn ready_geometry_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
+    pub(crate) fn ready_geometry_fixture(temp: &Path) -> (projects::Project, Draft, PathBuf) {
         let project = projects::Library::at(temp.join("app"))
             .create("Geometry gate QA")
             .unwrap();

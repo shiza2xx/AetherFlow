@@ -657,12 +657,14 @@ pub(super) struct ExportMember {
     pub bytes: u64,
 }
 
-pub(super) fn for_photo_export(
+// The exporter and MCP discovery must agree on the active record and its
+// exact, verified inputs. Neither may substitute a pending or historical sheet.
+fn verified_sheet<'a>(
     root: &Path,
     project: &str,
-    draft: &Draft,
+    draft: &'a Draft,
     plan: Option<&str>,
-) -> R<ExportSheet> {
+) -> R<(&'a Record, Vec<Input>)> {
     let inputs = gather_sources(root, project, draft, plan)?;
     let key = fingerprint(
         &draft.id,
@@ -675,8 +677,70 @@ pub(super) fn for_photo_export(
         .iter()
         .find(|r| r.active && r.source_fingerprint == key)
         .ok_or("Accept the current shared geometry sheet.")?;
+    record.load(root, &draft.id, &draft.workflow_id, &record.path(&draft.id))?;
+    Ok((record, inputs))
+}
+
+pub(crate) fn list_for_mcp(
+    root: &Path,
+    project: &str,
+    id: &str,
+    expected_revision: u64,
+) -> R<Value> {
+    let draft = open_drafts(root, project)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(&draft, project, b"workflow") != expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    // Like Electron, a pending catalog proposal doesn't hide a still-current
+    // accepted catalog. gather_sources reads only its accepted masters.
+    if !accepted_current(&draft) {
+        return Err("Accept the current catalog first.".into());
+    }
+    let mut sheets = Vec::new();
+    if draft.shared_sheets.0.iter().any(|r| r.active)
+        && let Ok(plan) = request::verified_inputs(root, &draft)
+        && let Ok((record, inputs)) = verified_sheet(root, project, &draft, plan.as_deref())
+    {
+        let members: Vec<_> = inputs
+            .into_iter()
+            .map(|input| {
+                let source = input.source;
+                let mut member = json!({
+                    "itemId":source.item_id, "sourceHash":source.source_hash,
+                    "sourceRole":source.source_role, "sourceType":source.source_type,
+                    "sourceArtifactId":source.candidate_id,
+                    "sourceInputFingerprint":source.input_fingerprint,
+                });
+                if let Some(pair) = source.paired_color {
+                    member["pairedColorHash"] = json!(pair.sha256);
+                }
+                member
+            })
+            .collect();
+        sheets.push(json!({
+            "artifactId":record.id, "hash":record.png.sha256,
+            "sheetInputFingerprint":record.source_fingerprint, "members":members,
+        }));
+    }
+    // Ineligible (including damaged) sheets are omitted, not reasons to
+    // expose internal diagnostics. A concurrent edit is a scope error instead.
+    if !open_drafts(root, project)?.contains(&draft) {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    Ok(Value::Array(sheets))
+}
+
+pub(super) fn for_photo_export(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    plan: Option<&str>,
+) -> R<ExportSheet> {
+    let (record, inputs) = verified_sheet(root, project, draft, plan)?;
     let directory = record.path(&draft.id);
-    record.load(root, &draft.id, &draft.workflow_id, &directory)?;
     let member = |name, receipt: &Receipt| ExportMember {
         path: directory.join(name),
         sha256: receipt.sha256.clone(),
@@ -684,7 +748,7 @@ pub(super) fn for_photo_export(
     };
     Ok(ExportSheet {
         id: record.id,
-        fingerprint: key,
+        fingerprint: record.source_fingerprint.clone(),
         png: member(PNG, &record.png),
         map: member(MAP, &record.map),
         members: inputs

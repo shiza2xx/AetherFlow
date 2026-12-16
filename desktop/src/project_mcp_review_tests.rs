@@ -124,6 +124,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         name,
         "review_list_versions"
             | "review_get_manifest"
+            | "asset_job_shared_sheets"
             | "asset_job_photos_read"
             | "asset_job_photos_export"
             | "asset_job_model_import"
@@ -992,6 +993,167 @@ fn scoped_photo_export_over_stdio_publishes_only_managed_accepted_files() {
         partial["operationId"]
     );
     assert_eq!(hashes(&s.root), before);
+}
+
+const SHEETS: &str = "asset_job_shared_sheets";
+
+fn sheet_args(s: &Scope, id: &str) -> J {
+    let job = call(s, "asset_job_get", json!({"projectId":s.id, "id":id}), None);
+    json!({"projectId":s.id, "id":id, "expectedRevision":job["workflow"]["revision"]})
+}
+
+fn check_sheet(s: &Scope, args: &J, error: Option<&str>) -> J {
+    let before = hashes(&s.root);
+    let data = call(s, SHEETS, args.clone(), error);
+    assert_eq!(hashes(&s.root), before);
+    data
+}
+
+#[test]
+fn scoped_shared_sheets_over_stdio_only_lists_verified_fronts_without_a_lease() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::{
+            Decision,
+            image_roles::{candidate, depth_candidate, readiness, shared_sheet},
+        },
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, other, _, _) = readiness::mixed_sheet_fixture(temp.path());
+    let s = Scope {
+        root: project.root,
+        id: project.info.id,
+    };
+    let tools = rpc(&s, "tools/list", json!({}));
+    let spec = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == SHEETS)
+        .unwrap();
+    assert_eq!(spec["annotations"]["readOnlyHint"], true);
+    assert_eq!(spec["annotations"]["idempotentHint"], true);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        spec["inputSchema"]["required"],
+        json!(["projectId", "id", "expectedRevision"])
+    );
+    for job in [&draft, &other] {
+        assert_eq!(check_sheet(&s, &sheet_args(&s, &job.id), None), json!([]));
+    }
+    let (pending, view, _) = shared_sheet::build(&s.root, &s.id, &draft).unwrap();
+    let first = sheet_args(&s, &draft.id);
+    assert_eq!(check_sheet(&s, &first, None), json!([]));
+    let (accepted, _) = shared_sheet::review_pending(
+        &s.root,
+        &s.id,
+        &pending,
+        &view.pending.unwrap().key,
+        Decision::Accept,
+    )
+    .unwrap();
+    let saved = serde_json::to_value(&accepted).unwrap();
+    let sheet = &saved["sharedSheets"][0];
+    let colors = &saved["colorCandidates"];
+    let depth = &saved["depthCandidates"][0];
+    let expected = json!([{
+        "artifactId":sheet["id"], "hash":sheet["png"]["sha256"],
+        "sheetInputFingerprint":sheet["sourceFingerprint"],"members":[
+            {"itemId":depth["target"]["itemId"],"sourceRole":"depth:front","sourceType":"depth",
+             "sourceArtifactId":depth["id"],"sourceHash":depth["sha256"],
+             "sourceInputFingerprint":depth["lineageSha256"],"pairedColorHash":colors[0]["sha256"]},
+            {"itemId":colors[1]["target"]["itemId"],"sourceRole":"image:front","sourceType":"color",
+             "sourceArtifactId":colors[1]["id"],"sourceHash":colors[1]["sha256"],
+             "sourceInputFingerprint":colors[1]["contextSha256"]}
+        ]
+    }]);
+    let args = sheet_args(&s, &draft.id);
+    fs::remove_file(s.root.join(".asset-studio-jobs.lock")).unwrap();
+    assert_eq!(check_sheet(&s, &args, None), expected);
+    check_sheet(&s, &first, Some("workflow changed"));
+    for (key, value, why) in [
+        ("projectId", json!("foreign"), "match this session"),
+        ("id", json!("asset-studio-job-AABBCCDDEEFF"), "not found"),
+        ("expectedRevision", json!(-1), "nonnegative"),
+        ("path", json!("sheet-map.json"), "Unknown argument"),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        check_sheet(&s, &bad, Some(why));
+    }
+
+    // A new pending sheet with identical bytes cannot stand in for a damaged
+    // accepted record. A broken paired color cannot fall back to color-only.
+    shared_sheet::build(&s.root, &s.id, &accepted).unwrap();
+    let query = sheet_args(&s, &draft.id);
+    fs::remove_file(s.root.join(".asset-studio-jobs.lock")).unwrap();
+    assert_eq!(check_sheet(&s, &query, None), expected);
+    let sheet_folder = Path::new(shared_sheet::STORE)
+        .join(&draft.id)
+        .join(sheet["id"].as_str().unwrap());
+    let paired = Path::new(candidate::STORE)
+        .join(&draft.id)
+        .join(depth["target"]["itemId"].as_str().unwrap());
+    let mut checked = 0;
+    for (file, _) in jobs::backup_files(&s.root).unwrap() {
+        if file.starts_with(&sheet_folder)
+            || file.starts_with(&paired)
+            || file.starts_with(depth_candidate::STORE)
+        {
+            let path = s.root.join(file);
+            let bytes = fs::read(&path).unwrap();
+            fs::write(&path, b"damaged").unwrap();
+            assert_eq!(check_sheet(&s, &query, None), json!([]));
+            fs::write(&path, bytes).unwrap();
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 4); // mapping, sheet PNG, depth PNG and its color
+    assert_eq!(check_sheet(&s, &query, None), expected);
+}
+
+#[test]
+fn scoped_shared_sheets_over_stdio_follows_current_inputs_and_accepted_catalog() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::{
+            Decision,
+            image_roles::{readiness, set_depth, shared_sheet},
+        },
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, _) = readiness::ready_geometry_fixture(temp.path());
+    let s = Scope {
+        root: project.root,
+        id: project.info.id,
+    };
+    let read = |error| check_sheet(&s, &sheet_args(&s, &draft.id), error);
+    let (pending, view, _) = shared_sheet::build(&s.root, &s.id, &draft).unwrap();
+    let (accepted, _) = shared_sheet::review_pending(
+        &s.root,
+        &s.id,
+        &pending,
+        &view.pending.unwrap().key,
+        Decision::Accept,
+    )
+    .unwrap();
+    let expected = read(None);
+    assert_eq!(expected.as_array().unwrap().len(), 1);
+    let geometry = jobs::set_stage(&s.root, &s.id, &accepted, Stage::Geometry).unwrap();
+    assert_eq!(read(None), expected); // no photo export required
+    let images = jobs::set_stage(&s.root, &s.id, &geometry, Stage::Images).unwrap();
+    let off = set_depth(&s.root, &s.id, &images, false).unwrap();
+    assert_eq!(read(None), json!([]));
+    let on = set_depth(&s.root, &s.id, &off, true).unwrap();
+    assert_eq!(read(None), expected);
+    let compose = jobs::set_stage(&s.root, &s.id, &on, Stage::Composition).unwrap();
+    let mut proposal = sheet_args(&s, &compose.id);
+    proposal["items"] = json!([{"name":"Different","route":"module"}]);
+    call(&s, "asset_job_catalog_submit", proposal, None);
+    assert_eq!(read(None), expected); // still-current catalog under a proposal
+    let current = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    jobs::set_stage(&s.root, &s.id, &current, Stage::Source).unwrap();
+    read(Some("Accept the current catalog first"));
 }
 
 #[test]

@@ -468,6 +468,23 @@ changes** retains the accepted version and allows preparing a fresh candidate
 from the same inputs. Rejected and replaced sheets are kept; none of these
 actions opens Geometry.
 
+**Read the accepted shared-prop sheet over project MCP.**
+`asset_job_shared_sheets(projectId, id, expectedRevision)` uses
+`workflow.revision` from `asset_job_get` and requires a current accepted
+catalog. No photo export is required. A pending proposal or replacement
+does not displace a still-current accepted sheet. The read verifies the
+sheet PNG, its exact mapping, and the accepted Front inputs.
+
+The array contains at most one native sheet: `artifactId` is its saved
+sheet UUID, `hash` is the PNG's SHA-256, and `sheetInputFingerprint` binds
+the ordered Front inputs to this job and workflow. Each member identifies
+its item, role, color or depth, source hash and input fingerprint.
+`sourceArtifactId` is the native accepted candidate UUID; depth also
+returns `pairedColorHash`. A missing, stale or damaged sheet yields `[]`.
+A wrong project/job, stale revision or missing current catalog is an error.
+The map file, tile coordinates, paths and image bytes are not returned.
+The read does not write files, import a shared model, or submit it for review.
+
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
 exact pairing. A current pending role blocks the transition even if the
@@ -1110,8 +1127,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 59 tools, including two
-native Review queries. Of these, 44 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 60 tools, including two
+native Review queries. Of these, 45 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1289,7 +1306,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
 | `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |
-| `asset_job_shared_sheets` | Not yet |
+| `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Not yet |
 | `asset_job_shared_submit` | Not yet |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |

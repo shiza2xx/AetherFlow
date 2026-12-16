@@ -334,6 +334,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_shared_sheets",
+            "List the current accepted shared-prop sheet and its verified color/depth members. Use workflow.revision from asset_job_get. Returns [] if no sheet qualifies, including stale or damaged sheets. No export, paths, writes, or model submission.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),
+                &["projectId", "id", "expectedRevision"],
+            ),
+        ),
+        tool(
             "asset_job_photos_export",
             "Export accepted Geometry photos into a new managed package. Use workflow.revision from asset_job_get. Returns project-relative directory, paths within that package, role hashes and waiting slots. Empty creates no operation. Each explicit export with files creates a new operation; use asset_job_photos_read to recheck the last one. No review, stage change, or external app.",
             false,
@@ -1032,14 +1042,20 @@ impl Scope {
                 &self.root, &self.id, req,
             );
         }
-        if matches!(name, "asset_job_photos_read" | "asset_job_photos_export") {
-            use crate::asset_studio_jobs::catalog::image_roles::photo_export;
+        if matches!(
+            name,
+            "asset_job_shared_sheets" | "asset_job_photos_read" | "asset_job_photos_export"
+        ) {
+            use crate::asset_studio_jobs::catalog::image_roles::{photo_export, shared_sheet};
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
             }
             let id = required(args, "id")?;
             let revision =
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?;
+            if name == "asset_job_shared_sheets" {
+                return shared_sheet::list_for_mcp(&self.root, &self.id, id, revision);
+            }
             if name == "asset_job_photos_export" {
                 return photo_export::export_for_mcp(&self.root, &self.id, id, revision);
             }
@@ -2307,7 +2323,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "asset_job_return_map" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
