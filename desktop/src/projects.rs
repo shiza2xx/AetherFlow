@@ -754,6 +754,29 @@ fn allowed_payload(path: &Path) -> bool {
                     || crate::production::PartitionFormat::safe_file_name(file))
         }
         [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::TEXTURE_HANDOFF_STORE,
+            id,
+            operation,
+            "handoff.json",
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(operation)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+        }
+        [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::TEXTURE_HANDOFF_STORE,
+            id,
+            operation,
+            item,
+            file,
+        ] => {
+            let uuid = |s: &str| {
+                uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s)
+            };
+            crate::asset_studio_jobs::valid_id(id) && uuid(operation) && uuid(item)
+                && crate::asset_studio_jobs::catalog::image_roles::shared_sheet::texture_handoff_asset_name(file)
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
             id,
             item,

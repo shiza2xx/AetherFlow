@@ -6,13 +6,16 @@ mod registration;
 pub(crate) use registration::{MODEL_STORE, Models, register_model};
 mod submission;
 pub(crate) use submission::INVENTORY_STORE;
+#[cfg(test)]
+pub(crate) use submission::check_texture_handoff_current;
 pub(crate) use submission::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
     InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey,
     PartitionReviewRow, PendingReturns, ReturnStatus, ReviewKey, ReviewRow, SharedGeometryReturns,
-    Submit, components_list, partition_review_rows, preview_partition_prop, preview_source,
+    Submit, TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest, components_list,
+    partition_review_rows, prepare_texture_handoff, preview_partition_prop, preview_source,
     review_partition_prop, review_rows, review_source, run_inspection, run_inventory,
-    run_partition, submit_shared,
+    run_partition, submit_shared, texture_handoff_asset_name,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";

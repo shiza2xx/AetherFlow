@@ -8,9 +8,17 @@ use crate::production::{
 use std::collections::HashMap;
 #[path = "partition_prop_review.rs"]
 mod prop_review;
+#[path = "partition_texture_handoff.rs"]
+mod texture_handoff;
 pub(crate) use prop_review::{
     PartitionReviewKey, PartitionReviewRow, partition_review_rows, preview_partition_prop,
     review_partition_prop,
+};
+#[cfg(test)]
+pub(crate) use texture_handoff::check_texture_handoff_current;
+pub(crate) use texture_handoff::{
+    TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest, prepare_texture_handoff,
+    texture_handoff_asset_name,
 };
 
 pub(crate) const PARTITION_STORE: &str = "asset-studio-shared-partitions";

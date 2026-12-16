@@ -178,8 +178,9 @@ pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
 
 #[cfg(test)]
 pub(crate) use tests::{
-    finish_shared_geometry, fixture as mixed_sheet_fixture, module_fixture, ready_geometry_fixture,
-    textured_fixture, three_prop_sheet_fixture,
+    finish_shared_geometry, fixture as mixed_sheet_fixture, import_color as import_fixture_color,
+    module_fixture, ready_geometry_fixture, textured_fixture, three_prop_sheet_fixture,
+    three_prop_texture_fixture,
 };
 
 #[cfg(test)]
@@ -211,7 +212,7 @@ mod tests {
         set_stage(root, pid, &accepted, Stage::Images).unwrap()
     }
 
-    fn import_color(
+    pub(crate) fn import_color(
         root: &Path,
         pid: &str,
         draft: &Draft,
@@ -247,18 +248,25 @@ mod tests {
     }
 
     pub(crate) fn fixture(temp: &Path) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
-        mixed_fixture(temp, false)
+        mixed_fixture(temp, false, true)
     }
 
     pub(crate) fn three_prop_sheet_fixture(
         temp: &Path,
     ) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
-        mixed_fixture(temp, true)
+        mixed_fixture(temp, true, true)
+    }
+
+    pub(crate) fn three_prop_texture_fixture(
+        temp: &Path,
+    ) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
+        mixed_fixture(temp, true, false)
     }
 
     fn mixed_fixture(
         temp: &Path,
         third_prop: bool,
+        ash_side: bool,
     ) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
         let project = projects::Library::at(temp.join("app"))
             .create("Shared inputs QA")
@@ -270,7 +278,7 @@ mod tests {
             .unwrap();
         let mut items = json!([
             {"name":"Zinc Lantern","route":"shared-prop","views":["front","side"],"depthEnabled":true},
-            {"name":"Ash Barrel","route":"shared-prop","views":["front","side"],"depthEnabled":false},
+            {"name":"Ash Barrel","route":"shared-prop","views":if ash_side {vec!["front","side"]} else {vec!["front"]},"depthEnabled":false},
             {"name":"Stone wall","route":"module","viewType":"wall"},
             {"name":"Fern","route":"foliage"}
         ]);

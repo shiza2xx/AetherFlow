@@ -10,10 +10,13 @@ mod partition;
 pub(crate) use inspection::{
     INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
 };
+#[cfg(test)]
+pub(crate) use partition::check_texture_handoff_current;
 pub(crate) use partition::{
     PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow,
-    SharedGeometryReturns, partition_review_rows, preview_partition_prop, review_partition_prop,
-    run_partition,
+    SharedGeometryReturns, TEXTURE_HANDOFF_STORE, TextureHandoffRecords, TextureHandoffRequest,
+    partition_review_rows, prepare_texture_handoff, preview_partition_prop, review_partition_prop,
+    run_partition, texture_handoff_asset_name,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-inventories";

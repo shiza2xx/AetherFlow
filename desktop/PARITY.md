@@ -797,8 +797,8 @@ metadata, not verification that an old acceptance is still current or that
 its files are intact. No MCP tool can record this decision. The checked
 project backup keeps the decisions with their exact partition packages.
 Review does not change the stage, other props, the whole-source review,
-or individual modules. Texture handoff and material return for these
-props remain separate, unported steps.
+or individual modules. Preparing a texture handoff is an explicit,
+separate operation; material return is still unported.
 
 Independent headless GPUI checks on Linux used partitions actually
 produced by Blender 5.3.1. In the 20/14-face case the reviewer accepted
@@ -812,6 +812,63 @@ Pending prop unchanged. A checked backup reopened the exact accepted
 model read-only without Blender. The omitted prop still showed Waiting,
 and the existing Motion behavior held. This was not a Windows, Unity,
 Tripo or texture-return test.
+
+**Prepare a local shared-prop texture handoff over project MCP.** Call
+`asset_job_handoff_prepare(projectId, id, expectedRevision, kind)` with
+`kind: "texture"` and the current `workflow.revision` from `asset_job_get`.
+The exact native job must be in Geometry with a current accepted catalog
+and no pending catalog proposal. Only shared props are considered;
+individual modules and foliage are excluded even from `waiting`.
+
+Each eligible item requires its exact active, human-accepted separated
+geometry tied to the current approved whole source, sheet, inventory and
+partition. The saved partition proof already establishes one joined mesh:
+the export copies that FBX unchanged and pairs it with the item's checked
+original accepted color Front. A configured, current accepted Side is
+included when available. Another view, depth map, sheet tile or thumbnail
+cannot substitute for Front. A missing qualifying geometry or Front
+leaves that item in `waiting`. Damaged claimed inputs, including a
+claimed current Side, fail the operation rather than silently disappearing.
+
+A nonempty package is `ready` when every shared prop qualifies and
+`partial` otherwise. With none eligible, the call fails without creating a
+handoff. Every successful explicit call creates a new `operationId` even
+on the same revision and never replaces a prior package. Besides the
+project/job IDs, `kind`, `scope: "separated-shared-props-v1"`, revision,
+status and the `receiptSha256`, the response returns the project-relative
+`directory`, its `entries` (`itemId`, `itemName`, `candidateId`, `role`,
+package-relative `path`, `bytes`, `sha256`), and `waiting` items with a
+reason. It does not return absolute paths.
+
+Checked files are staged and revalidated against current lineage before
+publication. The package under `asset-studio-shared-texture-handoffs/<job>/<operation>/`
+contains `handoff.json` and one `<item>/` directory per eligible prop with
+`model.fbx`, `color-front` and the optional `color-side` original.
+Image suffixes are `.png`, `.jpg` or `.webp`. The bounds are 64 shared
+items, 4 GiB of payload, 1 MiB per receipt and 1,000 saved handoff records
+per project. Keep these managed folders intact: the verifier and backup
+expect the exact announced files, not returned texture models mixed in
+with the inputs.
+
+Backup and restore include only indexed canonical packages whose receipts,
+historical input identities and file hashes verify. Keeping the historical
+bytes is not proof that those inputs are still current. The same internal
+current check compares the exported item/role bindings, not the saved
+revision number or the old waiting snapshot. No public MCP read or Open
+Folder action is added in this slice. The command does not launch Blender
+or Tripo, send files, change the job or approve/receive textures.
+
+Linux checks on the C and D partitions made by Blender 5.3.1 confirmed
+byte-exact FBX and original Front PNG copies, with the selected item's
+Side JPEG only where applicable. The actual handoff ran without Blender.
+Repeat produced new packages, and no package was created with no eligible
+prop. A newly accepted geometry or changed accepted Side made the old
+handoff noncurrent without changing its bytes; an unrelated rejection
+did not. Backup restored the current and earlier canonical packages under
+a new project ID. Late source tampering during a 45 MiB copy blocked
+publication. Independent headless GPUI renders of Geometry were pixel
+identical before and after. Windows, live Tripo and material return were
+not exercised.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1513,8 +1570,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 67 tools, including two
-native Review queries. Of these, 51 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 68 tools, including two
+native Review queries. Of these, 52 share a name with the Electron registry
 and 16 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1705,7 +1762,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
 | `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet GLB and its scoped evidence. Partition stages only assigned per-prop geometry as Pending. No inferred mapping, approval or stage edit. |
-| `asset_job_handoff_prepare` | Not yet |
+| `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
 | `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |

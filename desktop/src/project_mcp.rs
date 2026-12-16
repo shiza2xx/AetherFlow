@@ -484,6 +484,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_handoff_prepare",
+            "Prepare a new local texture handoff for current human-accepted separated shared props in Geometry. Use workflow.revision from asset_job_get and kind texture. Copies each eligible prop's sealed single-mesh FBX and its own original accepted color Front and optional accepted Side. Returns the managed project-relative directory, relative entry paths and waiting props. A successful repeat creates a new package. No Blender, uploads, external provider, approval or stage change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "kind":{"type":"string","const":"texture"}}),
+                &["projectId", "id", "expectedRevision", "kind"],
+            ),
+        ),
+        tool(
             "asset_job_photos_read",
             "Verify the last registered native Geometry photo export, not an arbitrary folder. Use workflow.revision and workflow.photoExport.operationId from asset_job_get. Returns the saved role hashes and waiting slots, current waiting slots, and ready/partial/outdated status. No paths or writes.",
             true,
@@ -1240,6 +1251,16 @@ impl Scope {
             return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::submit_shared(
                 &self.root, &self.id, req,
             );
+        }
+        if name == "asset_job_handoff_prepare" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                TextureHandoffRequest, prepare_texture_handoff,
+            };
+            let request: TextureHandoffRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(
+                    |_| "Supply exact project, job and workflow revision with kind texture.",
+                )?;
+            return prepare_texture_handoff(&self.root, &self.id, request);
         }
         if name == "asset_job_surface_run" {
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{

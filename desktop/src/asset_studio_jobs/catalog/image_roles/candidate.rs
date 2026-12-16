@@ -320,6 +320,54 @@ impl Records {
             .map_err(|why| format!("The accepted {role} could not be verified: {why}"))
     }
 
+    // Missing or earlier decisions are not errors for an optional handoff
+    // role. A current human-accepted record whose bytes are damaged is.
+    pub(super) fn checked_current_optional(
+        &self,
+        root: &Path,
+        job: &str,
+        preview: &Preview,
+    ) -> R<Option<AcceptedColor>> {
+        self.0
+            .iter()
+            .find(|r| {
+                r.target == preview.target
+                    && r.active
+                    && r.status == Status::Accepted
+                    && r.context_sha256 == preview.color_context_sha256
+            })
+            .map(|r| Self::verify_accepted(root, job, r))
+            .transpose()
+            .map_err(|_| {
+                format!(
+                    "The current accepted {} original could not be verified.",
+                    preview.target.role
+                )
+            })
+    }
+
+    pub(super) fn retained_accepted_original(
+        &self,
+        item: Uuid,
+        role: &str,
+        id: Uuid,
+        sha256: &str,
+        context: &str,
+        bytes: u64,
+        ext: &str,
+    ) -> bool {
+        self.0.iter().any(|r| {
+            r.id == id
+                && r.target.item_id == item
+                && r.target.role == role
+                && r.status == Status::Accepted
+                && r.sha256 == sha256
+                && r.context_sha256 == context
+                && r.bytes == bytes
+                && r.format.suffix() == ext
+        })
+    }
+
     fn verify_accepted(root: &Path, job: &str, record: &Record) -> R<AcceptedColor> {
         record.read_preview(root, job)?;
         Ok(AcceptedColor {

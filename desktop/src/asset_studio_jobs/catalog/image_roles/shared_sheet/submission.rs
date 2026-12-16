@@ -8,11 +8,15 @@ use super::{
 use crate::production::{SharedModelAudit, verify_shared_model};
 mod inventory;
 pub(crate) use inventory::STORE as INVENTORY_STORE;
+#[cfg(test)]
+pub(crate) use inventory::check_texture_handoff_current;
 pub(crate) use inventory::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
     InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey,
-    PartitionReviewRow, SharedGeometryReturns, components_list, partition_review_rows,
+    PartitionReviewRow, SharedGeometryReturns, TEXTURE_HANDOFF_STORE, TextureHandoffRecords,
+    TextureHandoffRequest, components_list, partition_review_rows, prepare_texture_handoff,
     preview_partition_prop, review_partition_prop, run_inspection, run_inventory, run_partition,
+    texture_handoff_asset_name,
 };
 
 const MAX_SUBMISSIONS: usize = 1000;
