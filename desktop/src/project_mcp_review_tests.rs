@@ -1,4 +1,6 @@
 use super::*;
+#[path = "project_mcp_front_prompt_tests.rs"]
+mod front_prompt_tests;
 use crate::workspace::{Review, Slot};
 use sha2::{Digest, Sha256};
 use std::{
@@ -131,12 +133,16 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_model_import"
             | "asset_job_return_map"
             | "asset_job_return_submit"
+            | "asset_job_get"
+            | "asset_job_manual_image_prompts_save"
             | "guided_handoff_inspect"
             | "guided_handoff_prepare"
             | "plan_update"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
+        assert!(!text.contains("private-prompt-canary"), "{text}");
+        assert!(!text.contains("PLAN_TEXT_NOT_MCP_OUTPUT"), "{text}");
     }
     let payload: J = serde_json::from_str(text).unwrap();
     assert_eq!(result["isError"], error.is_some(), "{payload}");

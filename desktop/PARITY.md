@@ -423,6 +423,35 @@ explicitly before **Copy image prompt**. Saved text and prior edits survive
 reopen; changing depth alone does not affect a color prompt. A changed card
 or damaged reference blocks the clipboard. Editing prompt text does not
 change approvals, generate images, or create candidates.
+
+**Save one manual Color Front prompt over Project MCP.** Read
+`asset_job_get({projectId,id,promptTarget:{itemId,role:"image:front"}})`
+for the exact module or shared-prop master in active Manual Images, without
+`assetId`. The optional `workflow.manualImagePrompt` reports only `itemId`,
+`role`, `lineageHash` and `status` (`empty`, `current` or `stale`). It does
+not return paths, preparation text or stored prompts. Invalid or unverified
+inputs fail without selecting another row.
+
+Call `asset_job_manual_image_prompts_save` with `projectId`, `id`, the exact
+`expectedJobRevision` and `expectedWorkflowRevision` from that read, and
+one `outputs: [{itemId, role:"image:front", lineageHash, prompt}]` entry.
+It checks the accepted catalog, original source, crop and enabled plan again
+before storing plain text. A `saved` result returns new `jobRevision` and
+`workflowRevision` tokens. With both revisions current, `already-saved`
+keeps the existing text and both tokens, even if the supplied text differs.
+An earlier prompt is retained in history when saving for a new lineage.
+Stale revisions fail even on a repeat. The UI's explicit **Save** and **Copy
+image prompt** still work. No bulk writes, other roles, image import,
+provider calls, review changes or stage advancement.
+
+Returning to **Assets** without an active prompt editor reloads the same
+selected Manual Images job if it is still at that stage, not an old preview
+or a different row. Unsaved color prompt edits block switching tabs/jobs,
+**Back to Assets** and **New Job**. **Discard changes** closes the local draft
+and reloads the saved job without writing. A stale save leaves the typed text
+in the editor. These UI behaviors were checked in isolated headless GPUI
+with Motion on and off; this is not Windows or a live provider run.
+
 **Choose image** or drop exactly one local PNG, JPEG or WebP in the
 opened view’s candidate area to save it to that color role as pending. The app preserves original bytes and displays the
 latest pending candidate; byte-identical replay under another name is a
@@ -1156,8 +1185,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 62 tools, including two
-native Review queries. Of these, 47 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 63 tools, including two
+native Review queries. Of these, 48 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1357,11 +1386,11 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Not yet |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Geometry exposes an unverified photo export pointer, not a package check. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; Geometry photo export pointer is unverified. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
-| `asset_job_manual_image_prompts_save` | Not yet |
+| `asset_job_manual_image_prompts_save` | Partial: save one verified Manual Images `image:front` text without overwriting its current lineage; no bulk or other roles. |
 | `asset_job_list_deleted` | Not yet |
 | `asset_job_delete_preview` | Not yet |
 | `asset_job_delete` | Not yet |

@@ -1406,6 +1406,9 @@ impl Studio {
             self.production_ui.clear_view_prompts();
         }
         if self.page == Page::Assets && page != Page::Assets {
+            if !self.can_leave_studio_color_prompt(cx) {
+                return;
+            }
             self.asset_studio_ui.leave_assets();
         }
         if self.page == Page::Review && page != Page::Review {

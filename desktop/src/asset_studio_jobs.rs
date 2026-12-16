@@ -962,6 +962,15 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
 }
 
 pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
+    get_detail(root, project, id, None)
+}
+
+pub(crate) fn get_detail(
+    root: &Path,
+    project: &str,
+    id: &str,
+    prompt_target: Option<catalog::image_roles::saved_prompt::FrontTarget>,
+) -> R<Value> {
     check_project(root, project)?;
     let book = Book::load(root)?;
     let draft = book
@@ -969,17 +978,23 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
         .iter()
         .find(|row| row.id == id)
         .ok_or("Asset Studio draft not found in this project.")?;
-    if draft.stage != Stage::Source {
+    let prompt_status = if let Some(target) = prompt_target {
+        Some(catalog::image_roles::saved_prompt::status_front_mcp(
+            root, project, draft, target,
+        )?)
+    } else if draft.stage != Stage::Source {
         if draft.stage == Stage::Images {
             catalog::require_images_catalog(draft)?;
         }
         draft.verify_composition_inputs(root)?;
+        None
     } else {
         if let Some(source) = &draft.source {
             source.verify(root, &draft.id)?;
         }
         reference_plan::verify_current(root, draft)?;
-    }
+        None
+    };
     let mut detail = draft.detail(project);
     if draft.stage == Stage::Geometry {
         detail["workflow"]["photoExport"] =
@@ -987,6 +1002,12 @@ pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {
                 Value::Null,
                 |id| json!({"operationId":id, "verified":false}),
             );
+    }
+    if let Some(status) = prompt_status {
+        if !Book::load(root)?.drafts.iter().any(|row| row == draft) {
+            return Err("The asset job or workflow changed. Read asset_job_get again.".into());
+        }
+        detail["workflow"]["manualImagePrompt"] = status;
     }
     check_project(root, project)?;
     Ok(detail)

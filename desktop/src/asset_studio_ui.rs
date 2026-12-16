@@ -79,6 +79,22 @@ impl Ui {
             .map(|draft| draft.id.clone())
     }
 
+    fn manual_images_resume_id(&self) -> Option<String> {
+        if !self.open
+            || self.new_job.is_some()
+            || self.picker.is_some()
+            || self.image_prompt_editor.is_some()
+        {
+            return None;
+        }
+        self.selected
+            .as_ref()
+            .filter(|draft| {
+                draft.stage == Stage::Images && draft.image_generation_mode == ImageMode::Manual
+            })
+            .map(|draft| draft.id.clone())
+    }
+
     pub(crate) fn leave_assets(&mut self) {
         self.crop_drag = None;
         self.image_readiness = None;
@@ -99,7 +115,7 @@ impl Ui {
 
 impl Studio {
     pub(crate) fn open_asset_studio(&mut self, cx: &mut Context<Self>) {
-        if self.import_busy || self.chat.busy() {
+        if self.import_busy || self.chat.busy() || !self.can_leave_studio_color_prompt(cx) {
             return;
         }
         let Some(project) = &self.project else {
@@ -206,8 +222,50 @@ impl Studio {
         }
     }
 
+    pub(crate) fn resume_studio_draft(&mut self, cx: &mut Context<Self>) {
+        if self.asset_studio_ui.geometry_resume_id().is_some() {
+            self.resume_studio_geometry(cx);
+        } else {
+            self.refresh_studio_manual_images(cx);
+        }
+    }
+
+    fn refresh_studio_manual_images(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(project)) = (
+            self.asset_studio_ui.manual_images_resume_id(),
+            &self.project,
+        ) else {
+            return;
+        };
+        let ui = &mut self.asset_studio_ui;
+        match asset_studio_jobs::open_drafts(&project.root, &project.info.id) {
+            Ok(rows) => {
+                ui.selected = rows
+                    .iter()
+                    .find(|draft| {
+                        draft.id == id
+                            && draft.stage == Stage::Images
+                            && draft.image_generation_mode == ImageMode::Manual
+                    })
+                    .cloned();
+                ui.rows = rows;
+                ui.error = ui.selected.is_none().then(|| {
+                    "This job is no longer open in Manual Images. Select the job again to see its current stage.".into()
+                });
+            }
+            Err(error) => {
+                ui.selected = None;
+                ui.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
     fn select_studio_draft(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.asset_studio_ui.picker.is_some() || self.import_busy {
+        if self.asset_studio_ui.picker.is_some()
+            || self.import_busy
+            || !self.can_leave_studio_color_prompt(cx)
+        {
             return;
         }
         self.entry = None;
@@ -701,7 +759,10 @@ impl Studio {
 
     pub(crate) fn asset_studio_page(&self, cx: &mut Context<Self>) -> Div {
         let back = button("asset-studio-back", "Back to Assets", false, cx, |s, cx| {
-            if s.asset_studio_ui.picker.is_some() || s.import_busy {
+            if s.asset_studio_ui.picker.is_some()
+                || s.import_busy
+                || !s.can_leave_studio_color_prompt(cx)
+            {
                 return;
             }
             s.asset_studio_ui = Ui::default();
@@ -900,7 +961,10 @@ impl Studio {
                     .child(back)
                     .child(title("Asset Studio"))
                     .child(button("studio-new", "New Job", false, cx, |s, cx| {
-                        if s.studio_form_editable() && s.asset_studio_ui.new_job.is_none() {
+                        if s.studio_form_editable()
+                            && s.asset_studio_ui.new_job.is_none()
+                            && s.can_leave_studio_color_prompt(cx)
+                        {
                             s.asset_studio_ui.brief = None;
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;
@@ -932,6 +996,30 @@ impl Studio {
 mod tests {
     use super::*;
     use asset_studio_jobs::catalog::image_roles::{module_return, photo_export, readiness};
+
+    #[test]
+    fn manual_images_resume_targets_only_the_selected_manual_images_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, current, other, _, _) = readiness::mixed_sheet_fixture(temp.path());
+        let mut ui = Ui {
+            open: true,
+            selected: Some(current.clone()),
+            rows: vec![other, current.clone()],
+            ..Default::default()
+        };
+        assert_eq!(ui.manual_images_resume_id().as_ref(), Some(&current.id));
+        assert!(ui.geometry_resume_id().is_none());
+        ui.new_job = Some(NewJob::default());
+        assert!(ui.manual_images_resume_id().is_none());
+        ui.new_job = None;
+        ui.picker = Some(Arc::new(()));
+        assert!(ui.manual_images_resume_id().is_none());
+        ui.picker = None;
+        ui.selected.as_mut().unwrap().image_generation_mode = ImageMode::Codex;
+        assert!(ui.manual_images_resume_id().is_none());
+        ui.selected = None;
+        assert!(ui.manual_images_resume_id().is_none());
+    }
 
     #[test]
     fn geometry_resume_keeps_only_the_selected_job_and_respects_new_job_and_picker() {

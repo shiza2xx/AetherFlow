@@ -1,11 +1,143 @@
 //! Separate saved external-generator text records for exact manual image slots.
 use super::{
+    model_inbox::exact_uuid,
     request::{self, Preview, Target},
     *,
 };
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_BYTES: usize = 20_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FrontTarget {
+    item_id: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FrontOutput {
+    item_id: String,
+    role: String,
+    lineage_hash: String,
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FrontSave {
+    project_id: String,
+    id: String,
+    expected_job_revision: u64,
+    expected_workflow_revision: u64,
+    outputs: [FrontOutput; 1],
+}
+
+fn front_preview(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    item_id: &str,
+    role: &str,
+) -> R<Preview> {
+    if role != "image:front" {
+        return Err("Only the exact image:front role is supported here.".into());
+    }
+    let item_id = exact_uuid(item_id)?;
+    request::require_manual_context(draft)?;
+    if !retained_items(draft)
+        .iter()
+        .any(|i| i.id == Some(item_id) && matches!(i.route, Route::Module | Route::SharedProp))
+    {
+        return Err(
+            "Choose an exact module or shared-prop master in this job's accepted catalog.".into(),
+        );
+    }
+    // Source/crop/plan readers are also used by the local UI. Do not forward
+    // OS or filesystem diagnostics from those readers into Project MCP.
+    let plan = request::verified_inputs(root, draft)
+        .map_err(|_| "Could not verify the saved source, crop or accepted reference plan.")?;
+    request::render_with_plan(
+        root,
+        project,
+        draft,
+        Target {
+            item_id,
+            role: role.into(),
+        },
+        plan.as_deref(),
+    )
+}
+
+/// Read the exact lineage from a checked snapshot, not the UI's prepare path
+/// that takes a lease. Never return the private preparation text or prompt.
+pub(crate) fn status_front_mcp(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    target: FrontTarget,
+) -> R<Value> {
+    let card = front_preview(root, project, draft, &target.item_id, &target.role)?;
+    let status = if card.saved_prompt.current.is_some() {
+        "current"
+    } else if card.saved_prompt.stale {
+        "stale"
+    } else {
+        "empty"
+    };
+    Ok(json!({"itemId":card.target.item_id,"role":card.target.role,
+        "lineageHash":card.saved_prompt.lineage_sha256,"status":status}))
+}
+
+pub(crate) fn save_front_mcp(root: &Path, project: &str, req: FrontSave) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !valid_id(&req.id) {
+        return Err("Choose an exact native Asset Studio draft ID.".into());
+    }
+    let [output] = req.outputs;
+    let text = validate(&output.prompt)?;
+    if !crate::characters::valid_digest(&output.lineage_hash) {
+        return Err(
+            "Supply the exact lineageHash from the current asset_job_get promptTarget.".into(),
+        );
+    }
+    let mut scoped = request::lock_job(root, project, &req.id)?;
+    let draft = scoped.draft_mut();
+    if revision(draft, project, b"job") != req.expected_job_revision
+        || revision(draft, project, b"workflow") != req.expected_workflow_revision
+    {
+        return Err("The asset job or workflow changed. Read asset_job_get again.".into());
+    }
+    let card = front_preview(root, project, draft, &output.item_id, &output.role)?;
+    if card.saved_prompt.lineage_sha256 != output.lineage_hash {
+        return Err("The image prompt lineage changed. Read the exact promptTarget again.".into());
+    }
+    // Only the manual UI may intentionally replace text in the same lineage.
+    // MCP replay sees existing verified text and must leave it unchanged.
+    let saved = card.saved_prompt.current.is_none();
+    if saved {
+        draft.manual_color_prompts.record(
+            card.target.item_id,
+            &card.target.role,
+            &output.lineage_hash,
+            text,
+        )?;
+    }
+    let result = json!({"projectId":project,"jobId":draft.id,"workflowId":draft.workflow_id,
+        "jobRevision":revision(draft,project,b"job"),"workflowRevision":revision(draft,project,b"workflow"),
+        "results":[{"itemId":card.target.item_id,"role":card.target.role,
+            "lineageHash":output.lineage_hash,"status":if saved {"saved"} else {"already-saved"}}],
+        "saved":usize::from(saved),"remaining":0});
+    if saved {
+        scoped.save(root, project)?;
+    } else {
+        check_project(root, project)?;
+    }
+    Ok(result)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]

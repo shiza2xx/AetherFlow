@@ -2,6 +2,8 @@
 mod markdown;
 use super::{Book, Draft, LOCK, R, Source, check_project, fs, json, projects};
 use crate::characters::valid_digest;
+#[cfg(test)]
+pub(crate) use import_tests::plan as fixture_reference_plan;
 pub(crate) use markdown::STORE;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -677,7 +679,7 @@ mod import_tests {
     use super::*;
     use crate::asset_studio_jobs::{self as jobs, BriefEdit, ImageMode, Mode};
 
-    fn plan(prop: &str) -> String {
+    pub(crate) fn plan(prop: &str) -> String {
         let sections = SECTIONS
             .iter()
             .map(|name| {

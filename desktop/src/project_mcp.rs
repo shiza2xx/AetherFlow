@@ -258,11 +258,37 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_get",
-            "Read an exact Asset Studio job draft within its project (omit assetId), or a native manual Prop job by project, assetId and id. Read only; does not run generation.",
+            "Read an exact Asset Studio draft within its project (omit assetId), or a native manual Prop job by project, assetId and id. Draft promptTarget optionally checks an exact Manual Images module/shared-prop image:front lineage. Its status never includes the prompt, preparation text or paths. Read only.",
             true,
             schema(
-                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"}}),
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"},
+                    "promptTarget":schema(json!({"itemId":{"type":"string","format":"uuid"},
+                        "role":{"enum":["image:front"]}}),&["itemId","role"])}),
                 &["projectId", "id"],
+            ),
+        ),
+        tool(
+            "asset_job_manual_image_prompts_save",
+            "Save plain prompt text for one exact Manual Images module/shared-prop image:front. Use current job/workflow revisions and workflow.manualImagePrompt.lineageHash from asset_job_get with promptTarget. Retains an already-saved prompt in the same verified lineage. No generation, image import, review or stage change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedJobRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "expectedWorkflowRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "outputs":{"type":"array","minItems":1,"maxItems":1,"items":schema(json!({
+                        "itemId":{"type":"string","format":"uuid"},
+                        "role":{"enum":["image:front"]},
+                        "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "prompt":{"type":"string","maxLength":20000}
+                    }),&["itemId","role","lineageHash","prompt"])}
+                }),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedJobRevision",
+                    "expectedWorkflowRevision",
+                    "outputs",
+                ],
             ),
         ),
         tool(
@@ -1073,6 +1099,14 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "asset_job_manual_image_prompts_save" {
+            let req = serde_json::from_value(J::Object(args.clone())).map_err(
+                |_| "Supply exact job/workflow revisions and one image:front prompt output.",
+            )?;
+            return crate::asset_studio_jobs::catalog::image_roles::saved_prompt::save_front_mcp(
+                &self.root, &self.id, req,
+            );
+        }
         if name == "asset_job_return_submit" {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one exact artifactId and itemId assignment for Geometry.")?;
@@ -1326,6 +1360,22 @@ impl Scope {
                     );
                 }
                 let id = required(args, "id")?;
+                if name == "asset_job_get"
+                    && let Some(target) = args.get("promptTarget")
+                {
+                    if asset_id.is_some() || !crate::asset_studio_jobs::valid_id(id) {
+                        return Err("promptTarget needs an exact native Asset Studio draft, without assetId.".into());
+                    }
+                    let target = serde_json::from_value(target.clone()).map_err(
+                        |_| "Supply an exact itemId and image:front role for promptTarget.",
+                    )?;
+                    return crate::asset_studio_jobs::get_detail(
+                        &self.root,
+                        &self.id,
+                        id,
+                        Some(target),
+                    );
+                }
                 if name == "asset_job_get" && crate::asset_studio_jobs::valid_id(id) {
                     if asset_id.is_some() {
                         return Err(

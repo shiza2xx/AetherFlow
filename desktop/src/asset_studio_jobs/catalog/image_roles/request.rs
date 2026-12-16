@@ -46,16 +46,35 @@ impl Scope {
 }
 
 pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<Scope> {
+    lock_matching(
+        root,
+        project,
+        |row| row == expected,
+        "The selected Asset Studio job changed. Reopen it before retrying.",
+    )
+}
+
+pub(super) fn lock_job(root: &Path, project: &str, id: &str) -> R<Scope> {
+    lock_matching(
+        root,
+        project,
+        |row| row.id == id,
+        "Asset Studio draft not found in this project.",
+    )
+}
+
+fn lock_matching(
+    root: &Path,
+    project: &str,
+    select: impl FnMut(&Draft) -> bool,
+    not_found: &str,
+) -> R<Scope> {
     check_project(root, project)?;
     let lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let index = book
-        .drafts
-        .iter()
-        .position(|row| row == expected)
-        .ok_or("The selected Asset Studio job changed. Reopen it before retrying.")?;
+    let index = book.drafts.iter().position(select).ok_or(not_found)?;
     Ok(Scope {
         index,
         book,
@@ -63,14 +82,18 @@ pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<S
     })
 }
 
-pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Preview> {
+pub(super) fn require_manual_context(draft: &Draft) -> R<()> {
     if draft.stage != Stage::Images {
         return Err("Open the Images stage before preparing a color-view request.".into());
     }
     if draft.image_generation_mode != ImageMode::Manual {
         return Err("Manual color-view preparation is available only in manual image mode.".into());
     }
-    require_images_catalog(draft)?;
+    require_images_catalog(draft)
+}
+
+pub(super) fn render(root: &Path, project: &str, draft: &Draft, target: Target) -> R<Preview> {
+    require_manual_context(draft)?;
     let plan = verified_inputs(root, draft)?;
     render_with_plan(root, project, draft, target, plan.as_deref())
 }

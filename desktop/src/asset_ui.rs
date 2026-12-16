@@ -48,7 +48,7 @@ impl Studio {
             self.activate_asset(&id, cx);
         }
         if returning {
-            self.resume_studio_geometry(cx);
+            self.resume_studio_draft(cx);
         }
         cx.notify();
     }

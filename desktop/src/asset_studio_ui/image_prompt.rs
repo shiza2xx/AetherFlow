@@ -37,6 +37,32 @@ enum Outcome {
 }
 
 impl Studio {
+    fn studio_color_prompt_dirty(&self, cx: &Context<Self>) -> bool {
+        let ui = &self.asset_studio_ui;
+        let Some((form, preview)) = ui
+            .image_prompt_editor
+            .as_ref()
+            .zip(ui.image_request_preview.as_ref())
+        else {
+            return false;
+        };
+        let editor = form.field.read(cx);
+        editor.is_composing()
+            || editor.text.trim() != preview.saved_prompt.current.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn can_leave_studio_color_prompt(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.page == Page::Assets && self.studio_color_prompt_dirty(cx) {
+            self.status = Some(
+                "Unsaved color prompt. Save it, or copy your text before choosing Discard changes."
+                    .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn shown_prompt(&self) -> Option<Shown> {
         match (
             &self.asset_studio_ui.image_request_preview,
@@ -213,7 +239,10 @@ impl Studio {
         let editor = form.field.read(cx);
         let focus = editor.focus.clone();
         let same = preview.state().current.as_deref() == Some(editor.text.trim());
-        let prompt_status = if same {
+        let discard = self.studio_color_prompt_dirty(cx);
+        let prompt_status = if discard {
+            "Unsaved changes"
+        } else if same {
             "Saved"
         } else if !editor.text.trim().is_empty() {
             "Unsaved changes"
@@ -263,15 +292,24 @@ impl Studio {
         }
         layout.child(actions.child(button(
             "studio-color-prompt-back",
-            "Back to request",
+            if discard {
+                "Discard changes"
+            } else {
+                "Back to request"
+            },
             false,
             cx,
-            |s, cx| {
-                if !s.import_busy {
-                    s.asset_studio_ui.image_prompt_editor = None;
-                    s.status = None;
-                    cx.notify();
+            move |s, cx| {
+                if s.import_busy || (!discard && !s.can_leave_studio_color_prompt(cx)) {
+                    return;
                 }
+                s.asset_studio_ui.image_prompt_editor = None;
+                s.status = None;
+                if discard {
+                    s.asset_studio_ui.image_request_preview = None;
+                    s.refresh_studio_manual_images(cx);
+                }
+                cx.notify();
             },
         )))
     }
