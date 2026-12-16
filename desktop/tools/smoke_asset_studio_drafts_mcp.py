@@ -46,8 +46,8 @@ def run(binary, temp):
         assert tools["asset_job_get"]["readOnlyHint"] and tools["asset_job_list"]["readOnlyHint"]
         assert not tools["asset_job_create"]["readOnlyHint"]
         assert not tools["asset_job_catalog_submit"]["readOnlyHint"]
-        for name in ("asset_job_model_import", "asset_job_export"):
-            assert name not in tools
+        assert not tools["asset_job_model_import"]["readOnlyHint"]
+        assert "asset_job_export" not in tools
         assert a.call("asset_job_list", options(pa, "composite"))["jobs"] == []
         assert not (alpha / INDEX).exists()
         manual_list = a.call("asset_job_list", {"projectId": pa})

@@ -47,7 +47,8 @@ def run(binary, fixture, root):
         advertised = {t["name"]: t["annotations"] for t in x.rpc("tools/list")["tools"]}
         for name in ("asset_job_list", "asset_job_get", "asset_job_validate"):
             assert advertised[name]["readOnlyHint"]
-        assert not advertised["asset_job_create"]["readOnlyHint"] and "asset_job_model_import" not in advertised
+        assert not advertised["asset_job_create"]["readOnlyHint"]
+        assert not advertised["asset_job_model_import"]["readOnlyHint"]
         first = x.call("asset_job_list", dict(projectId=project_a, query="trim", limit=1))
         assert first["pagination"]["nextOffset"] == 1 and len(first["jobs"]) == 1
         exact = x.call("asset_job_list", dict(projectId=project_a, assetId=asset_id, limit=1, offset=1))
