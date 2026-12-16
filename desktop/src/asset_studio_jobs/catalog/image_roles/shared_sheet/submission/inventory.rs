@@ -6,10 +6,12 @@ use crate::production::{
     component_id_valid, inventory_shared_model,
 };
 mod inspection;
+mod mapping_request;
 mod partition;
 pub(crate) use inspection::{
     INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
 };
+pub(crate) use mapping_request::{MappingRequest, desktop_mapping_request};
 pub(in crate::asset_studio_jobs) use partition::assembly_materials;
 #[cfg(test)]
 pub(crate) use partition::check_texture_handoff_current;

@@ -665,6 +665,56 @@ source. A changed GLB and stale sheet were refused without writes. The
 13-photo export and the Stone Wall module stayed unchanged, and all three
 source states survived backup and restore.
 
+**Prepare a mapping request for one accepted shared model.** In
+**Geometry → Shared prop model**, use **Prepare component mapping** on
+the exact human-accepted version. Pending rows do not have this action.
+If the selected source already has an indexed split, the row directs
+you to **Separated prop models** instead of preparing another split.
+That message reports a saved operation, not that all outputs have passed
+review or reverified.
+
+The preview gives the short shared submission ID, the accepted sheet ID
+and the number of references. **Copy mapping request** repeats the
+checks before placing the same text on the clipboard. Prepare and Copy
+verify the exact workflow revision, accepted decision, original GLB
+digest, current sheet PNG, map and source references. The final clipboard
+dispatch rechecks the visible job and source row, the request token and
+the verified files' identities without rehashing large files on the UI
+thread. A changed or damaged input, a newly indexed split, or closing
+the request or leaving its scope prevents the old copy.
+
+The local text is capped at 36 KiB. Its versioned JSON contains
+`projectId`, job `id`, `expectedRevision`, `sharedSourceId` (reviewed
+submission), `registeredArtifactId`, `sourceSha256`, `sheetArtifactId`,
+`sheetSha256`, `sheetMapSha256`, `sheetInputFingerprint` and up to 64
+ordered `members` with the same role, source IDs and hashes as
+`asset_job_shared_sheets`. It omits names, local paths and image bytes.
+The text explains how to inventory, page faces, optionally inspect and
+submit explicit assignments using existing Project MCP tools. The reader
+must use actual sheet/map and geometry evidence, and stop rather than
+guess if any match is unclear. A current Photo handoff can supply the
+visual files; metadata alone cannot. Copy does not save an operation,
+run Blender, launch Codex, assign faces or submit anything.
+
+Five independent headless GPUI checks on Linux exercised Prepare and
+Copy at 1040×650. A same-name Pending model had no action; same-title
+projects and a backup restored under a new project ID copied only their
+own exact IDs. Neither Prepare nor Copy changed project files. The
+standard empty photo-status lock created on first Geometry open was
+checked separately. Six damaged inputs and three edits after the
+background check left the clipboard and saved state untouched, as did
+a late result after Close, navigation or a same-pixel sheet replacement.
+
+A separate deterministic local stdio driver used the copied IDs and
+actual sheet/map to inventory 34 faces with Blender 5.3.1, render two
+512×512 Workbench guides, and submit explicit assignments for Pending
+props with 20 and 14 faces. The third prop stayed Waiting. In another
+job, two visually identical reference crops were intentionally
+ambiguous; the driver stopped without calling partition. Neither case
+used an agent to infer the mapping. Clipboard delivery was observed
+at the GPUI toolkit boundary, not the desktop clipboard. Windows and
+live provider use were not tested.
+
 **Inventory an accepted shared model over project MCP.** In Geometry,
 call `asset_job_surface_run` with `projectId`, job `id`, the current
 `expectedRevision` from `workflow.revision`, `mode: "inventory"`, and

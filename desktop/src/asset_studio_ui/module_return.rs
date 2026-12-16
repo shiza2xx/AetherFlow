@@ -298,6 +298,7 @@ impl Studio {
         {
             return;
         }
+        self.asset_studio_ui.shared_mapping = None;
         self.asset_studio_ui.module_preview = None;
         self.import_busy = true;
         self.status = Some(
@@ -1026,7 +1027,7 @@ impl Studio {
                         row.members,
                         &id[..8],
                     )))
-                    .child(div().flex().child(button(
+                    .child(div().flex().flex_wrap().gap_2().child(button(
                         SharedString::from(format!("studio-review-shared-{id}")),
                         if accepted {
                             "View shared model"
@@ -1036,7 +1037,8 @@ impl Studio {
                         false,
                         cx,
                         move |s, cx| s.open_geometry_preview(ReviewTarget::Shared(key.clone()), cx),
-                    ))),
+                    )).children(self.studio_shared_mapping_action(row, cx)))
+                    .children(self.studio_shared_mapping_preview(row, cx)),
             );
         }
         if let Some(preview) = &self.asset_studio_ui.module_preview

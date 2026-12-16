@@ -12,6 +12,7 @@ mod image_request;
 mod material_intake;
 mod module_return;
 mod reference_plan;
+mod shared_mapping;
 mod shared_model_intake;
 mod shared_sheet;
 mod stage;
@@ -68,6 +69,7 @@ pub(crate) struct Ui {
     photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
+    shared_mapping: Option<shared_mapping::MappingUi>,
     shared_model_intake: Option<Result<asset_studio_jobs::catalog::image_roles::shared_sheet::SharedIntakeKey, String>>,
     shared_model_action: Option<material_intake::MaterialAction>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
@@ -159,6 +161,7 @@ impl Ui {
     }
 
     fn cancel_texture_actions(&mut self) {
+        self.shared_mapping = None;
         for action in [self.material_action.take(), self.shared_model_action.take()].into_iter().flatten() {
             if let Some(modal) = &action.modal
                 && self.picker.as_ref().is_some_and(|p| Arc::ptr_eq(p, modal))

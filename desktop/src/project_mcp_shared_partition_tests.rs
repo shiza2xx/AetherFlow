@@ -274,6 +274,11 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
         .into_iter()
         .find(|r| r.key.id == candidate)
         .unwrap();
+    let before = hashes(&scope.root);
+    let pending_error = shared_sheet::desktop_mapping_request(&scope.root, &scope.id, &live(), &pending.key)
+        .err().unwrap();
+    assert!(pending_error.contains("Accept this exact shared model"));
+    assert_eq!(hashes(&scope.root), before);
     shared_sheet::review_source(
         &scope.root,
         &scope.id,
@@ -282,9 +287,62 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
         Decision::Accept,
     )
     .unwrap();
-    let mut inventory = sheet_args(&scope, &first.id);
+    let shown = live();
+    let accepted = shared_sheet::review_rows(&scope.root, &scope.id, &shown)
+        .unwrap().into_iter().find(|row| row.key.id == candidate).unwrap();
+    assert!(!accepted.partitioned);
+    let prepare = || shared_sheet::desktop_mapping_request(&scope.root, &scope.id, &shown, &accepted.key);
+    let before = hashes(&scope.root);
+    let prepared = prepare().unwrap();
+    let checked_again = prepare().unwrap();
+    prepared.recheck(&scope.root).unwrap();
+    checked_again.recheck(&scope.root).unwrap();
+    assert_eq!(prepared.request, checked_again.request);
+    assert_eq!(hashes(&scope.root), before);
+
+    let (_, payload) = prepared.request.text.split_once("Verified source data (JSON):\n").unwrap();
+    let data: J = serde_json::from_str(payload).unwrap();
+    assert_eq!(data["projectId"], scope.id);
+    assert_eq!(data["id"], first.id);
+    assert_eq!(data["expectedRevision"], sheet_args(&scope, &first.id)["expectedRevision"]);
+    assert_eq!(data["sharedSourceId"], source);
+    assert_eq!(data["registeredArtifactId"], reg["source"]["id"]);
+    assert_eq!(data["sourceSha256"], reg["source"]["sha256"]);
+    assert_eq!(data["sheetArtifactId"], sheet["artifactId"]);
+    assert_eq!(data["sheetSha256"], sheet["hash"]);
+    assert_eq!(data["sheetInputFingerprint"], sheet["sheetInputFingerprint"]);
+    assert_eq!(data["members"], sheet["members"]);
+    assert!(!prepared.request.text.contains(scope.root.to_str().unwrap()));
+    let map = scope.root.join(shared_sheet::STORE).join(&first.id)
+        .join(sheet["artifactId"].as_str().unwrap()).join("sheet-map.json");
+    let map_sha = format!("{:x}", Sha256::digest(fs::read(&map).unwrap()));
+    assert_eq!(data["sheetMapSha256"], map_sha);
+    let verify_paths = [
+        (map, "accepted shared sheet"),
+        (managed_source(&scope, &reg), "original shared GLB"),
+        (scope.root.join("aetherflow-project.json"), "inputs changed"),
+    ];
+    for (path, message) in verify_paths {
+        let current = prepare().unwrap();
+        let exact = fs::read(&path).unwrap();
+        let mut bad = exact.clone();
+        bad[0] ^= 0x40;
+        fs::write(&path, bad).unwrap();
+        let tampered = hashes(&scope.root);
+        assert!(current.recheck(&scope.root).unwrap_err().contains("Mapping inputs changed"));
+        let error = prepare().err().unwrap();
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains(scope.root.to_str().unwrap()));
+        assert_eq!(hashes(&scope.root), tampered);
+        fs::write(path, exact).unwrap();
+    }
+    assert_eq!(hashes(&scope.root), before);
+    let pinned = prepare().unwrap();
+    let mut inventory = json!({
+        "projectId": data["projectId"], "id": data["id"], "expectedRevision": data["expectedRevision"],
+    });
     inventory["mode"] = json!("inventory");
-    inventory["sharedSourceId"] = source.clone();
+    inventory["sharedSourceId"] = data["sharedSourceId"].clone();
     let inventory = call(&scope, RUN, inventory, None);
     assert_eq!(inventory["faceCount"], 3);
     let page = |component: Option<&J>| {
@@ -446,6 +504,16 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
     refuse(&scope, req, "workflow changed");
     let repeat = artifacts(requested);
     refuse(&scope, repeat.clone(), "already been partitioned");
+    assert!(pinned.recheck(&scope.root).is_err());
+    let latest = live();
+    let completed = shared_sheet::review_rows(&scope.root, &scope.id, &latest)
+        .unwrap().into_iter().find(|row| row.key.id == candidate).unwrap();
+    assert!(completed.partitioned);
+    let before = hashes(&scope.root);
+    let error = shared_sheet::desktop_mapping_request(&scope.root, &scope.id, &latest, &completed.key)
+        .err().unwrap();
+    assert!(error.contains("already separated"), "{error}");
+    assert_eq!(hashes(&scope.root), before);
 
     let glb = scope.root.join(outputs[3]["path"].as_str().unwrap());
     let bytes = fs::read(&glb).unwrap();

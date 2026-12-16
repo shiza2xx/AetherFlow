@@ -30,6 +30,7 @@ pub(crate) use submission::{LocalMaterialResult, MaterialIntakeKey, intake_local
 pub(crate) use submission::{
     LocalSharedResult, SharedIntakeKey, desktop_shared_model_intake, intake_local_shared_model,
 };
+pub(crate) use submission::{MappingRequest, desktop_mapping_request};
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";
 const PNG: &str = "prop-sheet.png";

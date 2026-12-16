@@ -28,6 +28,7 @@ pub(crate) use inventory::{
     run_inventory, run_partition, submit_prop_material, texture_handoff_asset_name,
 };
 pub(crate) use inventory::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
+pub(crate) use inventory::{MappingRequest, desktop_mapping_request};
 
 const MAX_SUBMISSIONS: usize = 1000;
 
@@ -74,6 +75,7 @@ pub(crate) struct ReviewRow {
     pub(crate) key: ReviewKey,
     pub(crate) name: String,
     pub(crate) members: usize,
+    pub(crate) partitioned: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +357,7 @@ pub(crate) fn review_rows(root: &Path, project: &str, expected: &Draft) -> R<Vec
                 key: row.key(expected_revision),
                 name: model.name().to_owned(),
                 members: row.sheet.members.len(),
+                partitioned: book.shared_partitions.has_source(&draft.id, row.id),
             })
         })
         .collect();

@@ -359,7 +359,9 @@ In [Asset Studio](PARITY.md#asset-studio-job-drafts-and-local-creation),
 open **Geometry → Shared prop model** after accepting the current grouped
 sheet. **Choose shared GLB** or drop one local GLB to queue a whole model
 for manual review. The same local Blender 5.3 check applies; no inbox or MCP
-step is needed in the desktop. Review and separation remain separate.
+step is needed in the desktop. After Accept, **Prepare component
+mapping** previews a checked request for that source. **Copy mapping
+request** copies text only; review and separation remain separate.
 
 Separate [Asset Studio jobs](PARITY.md#asset-studio-geometry-build-local-foliage-cards)
 can build local foliage from four accepted alpha views in Geometry.

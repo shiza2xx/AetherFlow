@@ -214,6 +214,7 @@ impl Studio {
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
+        self.asset_studio_ui.shared_mapping = None;
         self.asset_studio_ui.shared_model_intake = None;
         self.asset_studio_ui.partition_rows.clear();
         self.asset_studio_ui.material_rows.clear();

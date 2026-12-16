@@ -143,8 +143,8 @@ pub(crate) fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
     Err("Empty project path.".into())
 }
 
-// Only the synchronous, off-thread native delivery proof installs a scope.
-// Record the identities of the files it actually verified, not extra paths
+// Only synchronous, bounded off-thread native proofs install a scope.
+// Record the identities of the files actually verified, not extra paths
 // from a second (and potentially divergent) walk of the project or receipts.
 thread_local! {
     static DELIVERY_READS: RefCell<Option<DeliveryReads>> = const { RefCell::new(None) };
@@ -247,6 +247,18 @@ pub(crate) fn capture_delivery_reads<T>(
     let result = result?;
     stamps.recheck(root)?;
     Ok((result, stamps))
+}
+
+/// In addition to the verified inputs, pin the exact project marker for a
+/// delayed native dispatch that carries the project's identity.
+pub(crate) fn capture_project_reads<T>(
+    root: &Path,
+    prove: impl FnOnce() -> Result<T>,
+) -> Result<(T, DeliveryReads)> {
+    capture_delivery_reads(root, || {
+        open_regular_member(root, Path::new(PROJECT))?;
+        prove()
+    })
 }
 
 /// Open a regular project member for read-only inspection. The kernel anchors

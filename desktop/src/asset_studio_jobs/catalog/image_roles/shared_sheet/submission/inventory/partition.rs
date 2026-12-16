@@ -162,6 +162,14 @@ impl PartitionOperations {
         self.0.iter().find(|op| op.shared_source_id == id)
     }
 
+    pub(in crate::asset_studio_jobs::catalog::image_roles::shared_sheet::submission) fn has_source(
+        &self,
+        job: &str,
+        id: Uuid,
+    ) -> bool {
+        self.for_source(id).is_some_and(|op| op.job_id == job)
+    }
+
     pub(crate) fn valid(&self, drafts: &[Draft], inventories: &InventoryOperations) -> bool {
         let mut candidates = HashMap::<Uuid, Vec<(&Draft, &GeometryReturn)>>::new();
         let mut all_ids = HashSet::new();
