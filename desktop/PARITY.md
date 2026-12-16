@@ -910,28 +910,34 @@ the input and preview GLBs, and 1 MiB each for the report and receipt.
 The response gives `candidateIds`, `duplicates` and the `workflowRevision`.
 One successful new candidate changes the saved draft revisions and is
 Pending, without replacing geometry, other props or the stage. With a
-fresh revision, an exact checked replay reports the original candidate
-in `duplicates` without rerunning Blender; a different current Pending
-is not overwritten. There is no material branch of `asset_job_return_map`.
+fresh revision, exact replays of a checked current Pending or active
+Accepted material report its candidate in `duplicates` without running
+Blender again. A different current result is not overwritten. A rejected
+or superseded version does not block a new eligible submission; the
+new candidate still goes through preflight. There is no material branch
+of `asset_job_return_map`.
 
 `asset_job_get.workflow.sharedMaterialReturns` is absent until a return is
-staged. It lists saved Pending IDs, item/source and baseline IDs and
-hashes, lineage, receipt/preview hashes and byte counts, and the bounded
+staged. It lists saved candidate IDs with `pending`, `accepted` or
+`rejected` status, item/source and baseline IDs and hashes, lineage,
+receipt/preview hashes and byte counts, and the bounded
 `summary` (`meshCount`, `faceCount`, `geometryCompatible`, `uvCompatible`,
 `warnings`). `uvCompatible: null` means there was no UV comparison.
 Warnings can be `geometry-differs`, `uv-layout-differs`,
 `uv-comparison-unavailable`, `missing-uv-layers`, `missing-materials`, or
-`missing-texture-files`. These are saved results, not a live check of
-whether the lineage is still current; no paths or bytes are exposed.
+`missing-texture-files`. Human decisions also include
+`review: {reviewedBy: "human", reviewedAtUnixMs}`. Only the active
+acceptance for an item has `active: true`. These are saved results, not
+a live check of whether the lineage is current or its bytes intact. No
+paths or file bytes are exposed.
 
 Checked backup/restore retains the indexed exact original `source.glb`
 in `asset-studio-shared-material-sources/<job>/<item>/<source>/` and the
 separate receipt and preview in
 `asset-studio-shared-material-returns/<job>/<item>/<candidate>/`. Restoring
-the bytes does not re-approve or reverify the current material. This
-slice provides MCP staging only. There is no material preview or human
-approval in the Geometry UI yet, no Tripo upload, and no use in final
-assembly or export.
+the bytes does not re-approve or reverify the current material. MCP only
+stages candidates; human decisions are separate. There is no Tripo
+upload and no use in final assembly or export.
 
 Independent Linux checks with Blender 5.3.1 matched four derived GLB
 previews byte for byte to the unchanged Electron worker, including the
@@ -946,6 +952,43 @@ human geometry acceptance after the worker wrote the proxy blocked
 publication without a new Pending record or package. Geometry/Motion
 renders stayed unchanged in headless GPUI. No Windows, live Tripo or
 material approval was exercised.
+
+**Review a textured prop by hand.** Reopen the exact Geometry job after
+staging over MCP. Under **Shared prop textures**, **Review textured return**
+opens one current Pending candidate. **View accepted material** opens the
+current active accepted version read-only. The viewer shows the original
+color Front's short ID and hash plus the saved compatibility warnings for
+this candidate. It renders the verified derived GLB, not the original;
+preview texture reduction does not alter the saved source. A warning
+calls for human review and does not alone prevent acceptance.
+
+**Accept material** requires a visibly painted model in that exact
+preview. Closing it or opening another candidate resets the gate; a blank
+frame or thin clipped strip is insufficient. **Reject** can be used before
+that frame is visible. Opening and both decisions recheck the exact
+current prop, revision and accepted geometry/color lineage along with the
+original GLB, saved receipt and preview. Stale or damaged inputs are
+refused. Review does not run Blender and there is no MCP decision.
+
+Accept makes only this item's material active, keeping earlier versions
+and decisions. Reject leaves its previous acceptance alone. The section
+shows earlier and rejected counts; they are not actionable current
+models. If material history exists but no current candidate qualifies,
+the row points back to the accepted split and original Front or to staging
+a new return. Geometry, other props and the stage do not change. The local
+file picker and a texture handoff Open Folder action remain separate work.
+
+Ten independent headless Linux GPUI cases used Blender 5.3.1-generated
+fixtures. The painted preview showed the saved warnings; a 23-pixel strip
+and a full blank frame could not enable acceptance. New accepted Side or
+sheet candidates with identical pixels still invalidated the open review.
+Tampered original, proxy, receipt or sealed partition files were refused
+both on open and after paint without recording a decision. Rejection kept
+the earlier acceptance; only the next verified Accept moved that prop's
+active material. Motion, read-only reopen and backup/restore were checked.
+Equal original/proxy bytes did not merge their identities. Review and an
+exact replay needed no Blender. Windows, Unity and live Tripo were not
+tested.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1848,7 +1891,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions and Pending material summaries. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions and material review summaries. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

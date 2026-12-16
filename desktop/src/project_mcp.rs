@@ -385,7 +385,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_return_submit",
-            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings; this is material staging only, with no native material decision yet. Exact replays report duplicates. Neither branch approves or changes stages.",
+            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
             false,
             return_submit_schema(),
         ),

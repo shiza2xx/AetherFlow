@@ -68,6 +68,7 @@ impl Studio {
                             s.asset_studio_ui.module_rows.clear();
                             s.asset_studio_ui.shared_rows.clear();
                             s.asset_studio_ui.partition_rows.clear();
+                            s.asset_studio_ui.material_rows.clear();
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
                         }
@@ -205,6 +206,7 @@ impl Studio {
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.partition_rows.clear();
+        self.asset_studio_ui.material_rows.clear();
         self.asset_studio_ui.module_preview = None;
         self.status = Some(
             match action {
@@ -224,10 +226,12 @@ impl Studio {
             let shared = shared_sheet::review_rows(&root, &pid, &shown).unwrap_or_default();
             let partition =
                 shared_sheet::partition_review_rows(&root, &pid, &shown).unwrap_or_default();
-            (report, rows, shared, partition)
+            let material =
+                shared_sheet::material_review_rows(&root, &pid, &shown).unwrap_or_default();
+            (report, rows, shared, partition, material)
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, partition) = task.await;
+            let (result, rows, shared, partition, material) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -240,6 +244,7 @@ impl Studio {
                     s.asset_studio_ui.module_rows = rows;
                     s.asset_studio_ui.shared_rows = shared;
                     s.asset_studio_ui.partition_rows = partition;
+                    s.asset_studio_ui.material_rows = material;
                     match result {
                         Ok(report) => {
                             if let PhotoAction::Open(_) = action
@@ -335,6 +340,9 @@ impl Studio {
         }
         if !self.asset_studio_ui.partition_rows.is_empty() {
             page = page.child(self.studio_partition_returns(cx));
+        }
+        if !self.asset_studio_ui.material_rows.is_empty() {
+            page = page.child(self.studio_material_returns(cx));
         }
         page
     }

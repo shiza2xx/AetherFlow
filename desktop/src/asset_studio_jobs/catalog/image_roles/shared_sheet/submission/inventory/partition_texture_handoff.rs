@@ -147,6 +147,19 @@ pub(super) struct Group {
 }
 
 impl Group {
+    pub(super) fn material_reference(&self) -> Option<(&str, Uuid, &str)> {
+        self.colors
+            .first()
+            .filter(|p| p.role == Role::Front)
+            .map(|p| {
+                (
+                    self.item_name.as_str(),
+                    p.candidate_id,
+                    p.file.sha256.as_str(),
+                )
+            })
+    }
+
     fn deliverables(&self) -> impl Iterator<Item = (String, &'static str, Uuid, &FilePin)> {
         std::iter::once((
             MODEL.to_owned(),
@@ -482,7 +495,7 @@ impl HandoffRecord {
     }
 }
 
-struct Live<'a> {
+pub(super) struct Live<'a> {
     root: &'a Path,
     project: &'a str,
     book: &'a Book,
@@ -506,26 +519,16 @@ pub(super) fn material_inputs(
     draft: &Draft,
     item: Uuid,
 ) -> R<(Group, PathBuf)> {
-    let pick = Live::new(root, project, book, draft)?
-        .group(item, None)?
-        .map_err(|reason| match reason {
-            WaitReason::Geometry => {
-                "Choose an exact shared prop with a current human-accepted separated model."
-            }
-            WaitReason::Front => {
-                "Accept the exact current original color Front before returning a material."
-            }
-        })?;
-    let baseline = pick
-        .sources
-        .into_iter()
-        .next()
-        .ok_or("The exact accepted FBX baseline is missing.")?;
-    Ok((pick.manifest, baseline))
+    Live::new(root, project, book, draft)?.material_group(item)
 }
 
 impl<'a> Live<'a> {
-    fn new(root: &'a Path, project: &'a str, book: &'a Book, draft: &'a Draft) -> R<Self> {
+    pub(super) fn new(
+        root: &'a Path,
+        project: &'a str,
+        book: &'a Book,
+        draft: &'a Draft,
+    ) -> R<Self> {
         if draft.stage != Stage::Geometry {
             return Err("Open Geometry before checking this texture handoff.".into());
         }
@@ -546,6 +549,23 @@ impl<'a> Live<'a> {
             reference_plan,
             partitions: HashMap::new(),
         })
+    }
+
+    pub(super) fn material_group(&mut self, item: Uuid) -> R<(Group, PathBuf)> {
+        let pick = self.group(item, None)?.map_err(|reason| match reason {
+            WaitReason::Geometry => {
+                "Choose an exact shared prop with a current human-accepted separated model."
+            }
+            WaitReason::Front => {
+                "Accept the exact current original color Front before returning a material."
+            }
+        })?;
+        let baseline = pick
+            .sources
+            .into_iter()
+            .next()
+            .ok_or("The exact accepted FBX baseline is missing.")?;
+        Ok((pick.manifest, baseline))
     }
 
     fn group(&mut self, item_id: Uuid, recorded: Option<&[Role]>) -> R<Result<Pick, WaitReason>> {

@@ -64,6 +64,7 @@ pub(crate) struct Ui {
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
+    material_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialReviewRow>,
     module_preview: Option<module_return::ModulePreviewUi>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
@@ -105,6 +106,7 @@ impl Ui {
         self.module_rows.clear();
         self.shared_rows.clear();
         self.partition_rows.clear();
+        self.material_rows.clear();
         self.module_preview = None;
         self.brief = None;
         self.reference_preview = None;
@@ -280,6 +282,7 @@ impl Studio {
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.partition_rows.clear();
+        self.asset_studio_ui.material_rows.clear();
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;

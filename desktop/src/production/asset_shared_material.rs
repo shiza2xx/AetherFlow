@@ -123,6 +123,34 @@ pub(crate) struct MaterialSummary {
 }
 
 impl MaterialSummary {
+    pub(crate) fn faces(&self) -> u64 {
+        self.face_count
+    }
+
+    pub(crate) fn review_warnings(&self) -> Vec<&'static str> {
+        self.warnings
+            .iter()
+            .map(|flag| match flag {
+                MaterialWarning::MissingUvLayers => {
+                    "The returned model has meshes without UV layers."
+                }
+                MaterialWarning::MissingMaterials => "Some returned meshes have no material.",
+                MaterialWarning::MissingTextureFiles => {
+                    "The saved audit reported missing texture files."
+                }
+                MaterialWarning::GeometryDiffers => {
+                    "Imported geometry differs from the accepted FBX."
+                }
+                MaterialWarning::UvLayoutDiffers => {
+                    "Imported UV layout differs from the accepted FBX."
+                }
+                MaterialWarning::UvComparisonUnavailable => {
+                    "The saved audit could not compare UV layouts."
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn valid(&self) -> bool {
         let flags: HashSet<_> = self.warnings.iter().copied().collect();
         let (mesh, faces) = (self.mesh_count, self.face_count);

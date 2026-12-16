@@ -6,7 +6,10 @@ use asset_studio_jobs::{
         Decision,
         image_roles::{
             module_return::{self, Binding, ReviewKey as ModuleReviewKey},
-            shared_sheet::{self, PartitionReviewKey, ReturnStatus, ReviewKey as SharedReviewKey},
+            shared_sheet::{
+                self, MaterialReviewKey, PartitionReviewKey, ReturnStatus,
+                ReviewKey as SharedReviewKey,
+            },
         },
     },
 };
@@ -24,6 +27,13 @@ pub(super) struct ModulePreviewUi {
     _frame_observer: Subscription,
     view: raster::View,
     drag: Option<Point<Pixels>>,
+    material: Option<MaterialPreviewInfo>,
+}
+
+struct MaterialPreviewInfo {
+    front_id: String,
+    front_sha256: String,
+    warnings: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +41,7 @@ enum ReviewTarget {
     Module(ModuleReviewKey),
     Shared(SharedReviewKey),
     PartitionProp(PartitionReviewKey),
+    PartitionMaterial(MaterialReviewKey),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +49,7 @@ enum ReviewKind {
     Module,
     Shared,
     PartitionProp,
+    PartitionMaterial,
 }
 
 impl ReviewTarget {
@@ -46,6 +58,7 @@ impl ReviewTarget {
             Self::Module(_) => ReviewKind::Module,
             Self::Shared(_) => ReviewKind::Shared,
             Self::PartitionProp(_) => ReviewKind::PartitionProp,
+            Self::PartitionMaterial(_) => ReviewKind::PartitionMaterial,
         }
     }
 
@@ -54,6 +67,7 @@ impl ReviewTarget {
             Self::Module(_) => true,
             Self::Shared(key) => key.status == ReturnStatus::Pending,
             Self::PartitionProp(key) => key.status == ReturnStatus::Pending,
+            Self::PartitionMaterial(key) => key.status == ReturnStatus::Pending,
         }
     }
 }
@@ -179,7 +193,9 @@ impl Studio {
             let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
             let partition =
                 shared_sheet::partition_review_rows(&root, &pid, &saved).unwrap_or_default();
-            Ok::<_, String>((saved, added, rows, shared, partition))
+            let material =
+                shared_sheet::material_review_rows(&root, &pid, &saved).unwrap_or_default();
+            Ok::<_, String>((saved, added, rows, shared, partition, material))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -188,7 +204,7 @@ impl Studio {
                 s.status = None;
                 if s.scope_matches(&target.0, &target.1, &target.2) {
                     match result {
-                        Ok((saved, added, rows, shared, partition)) => {
+                        Ok((saved, added, rows, shared, partition, material)) => {
                             if let Some(row) =
                                 s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
                             {
@@ -198,6 +214,7 @@ impl Studio {
                             s.asset_studio_ui.module_rows = rows;
                             s.asset_studio_ui.shared_rows = shared;
                             s.asset_studio_ui.partition_rows = partition;
+                            s.asset_studio_ui.material_rows = material;
                             if s.asset_studio_ui.module_preview.as_ref().is_some_and(|p| p.key.kind() != ReviewKind::Module) {
                                 s.asset_studio_ui.module_preview = None;
                             }
@@ -238,6 +255,7 @@ impl Studio {
                 ReviewKind::Module => "Verifying the pending module for 3D review…",
                 ReviewKind::Shared => "Verifying the shared model for 3D review…",
                 ReviewKind::PartitionProp => "Verifying this separated prop for 3D review…",
+                ReviewKind::PartitionMaterial => "Verifying this textured return for 3D review…",
             }
             .into(),
         );
@@ -247,13 +265,26 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             match shown {
                 ReviewTarget::Module(key) => module_return::preview(&root, &pid, &expected, &key)
-                    .map(|loaded| (loaded.name, loaded.model)),
+                    .map(|loaded| (loaded.name, loaded.model, None)),
                 ReviewTarget::Shared(key) => {
                     shared_sheet::preview_source(&root, &pid, &expected, &key)
+                        .map(|(name, scene)| (name, scene, None))
                 }
                 ReviewTarget::PartitionProp(key) => {
                     shared_sheet::preview_partition_prop(&root, &pid, &expected, &key)
+                        .map(|(name, scene)| (name, scene, None))
                 }
+                ReviewTarget::PartitionMaterial(key) => shared_sheet::preview_prop_material(
+                    &root, &pid, &expected, &key,
+                )
+                .map(|loaded| {
+                    let info = MaterialPreviewInfo {
+                        front_id: loaded.front_id.to_string(),
+                        front_sha256: loaded.front_sha256,
+                        warnings: loaded.warnings,
+                    };
+                    (loaded.name, loaded.scene, Some(info))
+                }),
             }
         });
         cx.spawn(async move |entity, cx| {
@@ -263,15 +294,19 @@ impl Studio {
                 s.status = None;
                 if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
                     match result {
-                        Ok((name, loaded)) => {
-                            let model_name = if let ReviewTarget::PartitionProp(prop) = &key {
-                                format!(
+                        Ok((name, loaded, material)) => {
+                            let model_name = match &key {
+                                ReviewTarget::PartitionProp(prop) => format!(
                                     "Version {} · {} faces",
                                     &prop.id.to_string()[..8],
                                     prop.faces
-                                )
-                            } else {
-                                loaded.name.clone()
+                                ),
+                                ReviewTarget::PartitionMaterial(prop) => format!(
+                                    "Version {} · {} audited faces",
+                                    &prop.id.to_string()[..8],
+                                    prop.faces
+                                ),
+                                _ => loaded.name.clone(),
                             };
                             let surface_model = Arc::new(loaded);
                             let view = module_view(0., 0.);
@@ -298,6 +333,7 @@ impl Studio {
                                 _frame_observer: frame_observer,
                                 view,
                                 drag: None,
+                                material,
                             });
                         }
                         Err(why) => {
@@ -307,6 +343,7 @@ impl Studio {
                                     ReviewKind::Shared => "Shared model",
                                     ReviewKind::Module => "Pending module",
                                     ReviewKind::PartitionProp => "Separated prop",
+                                    ReviewKind::PartitionMaterial => "Textured return",
                                 }
                             ))
                         }
@@ -355,6 +392,9 @@ impl Studio {
                 ReviewKind::PartitionProp => {
                     "Verifying this separated prop before saving the decision…"
                 }
+                ReviewKind::PartitionMaterial => {
+                    "Verifying this material before saving the decision…"
+                }
             }
             .into(),
         );
@@ -371,12 +411,17 @@ impl Studio {
                 ReviewTarget::PartitionProp(key) => {
                     shared_sheet::review_partition_prop(&root, &pid, &expected, &key, decision)?
                 }
+                ReviewTarget::PartitionMaterial(key) => {
+                    shared_sheet::review_prop_material(&root, &pid, &expected, &key, decision)?
+                }
             };
             let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
             let partition =
                 shared_sheet::partition_review_rows(&root, &pid, &saved).unwrap_or_default();
-            Ok::<_, String>((saved, rows, shared, partition))
+            let material =
+                shared_sheet::material_review_rows(&root, &pid, &saved).unwrap_or_default();
+            Ok::<_, String>((saved, rows, shared, partition, material))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -386,7 +431,7 @@ impl Studio {
                 if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
                     s.asset_studio_ui.module_preview = None;
                     match result {
-                        Ok((saved, rows, shared, partition)) => {
+                        Ok((saved, rows, shared, partition, material)) => {
                             if let Some(row) =
                                 s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
                             {
@@ -396,6 +441,7 @@ impl Studio {
                             s.asset_studio_ui.module_rows = rows;
                             s.asset_studio_ui.shared_rows = shared;
                             s.asset_studio_ui.partition_rows = partition;
+                            s.asset_studio_ui.material_rows = material;
                             s.status = Some(match (kind, decision) {
                                 (ReviewKind::Module, Decision::Accept) => "Module candidate accepted.",
                                 (ReviewKind::Module, Decision::Reject) => "Module candidate rejected. Existing accepted models were not changed.",
@@ -403,6 +449,8 @@ impl Studio {
                                 (ReviewKind::Shared, Decision::Reject) => "Shared model rejected. Other versions were not changed.",
                                 (ReviewKind::PartitionProp, Decision::Accept) => "Separated prop accepted. Other props were not changed.",
                                 (ReviewKind::PartitionProp, Decision::Reject) => "Separated prop rejected. Its previously accepted version was not changed.",
+                                (ReviewKind::PartitionMaterial, Decision::Accept) => "Material accepted. The separated model was not changed.",
+                                (ReviewKind::PartitionMaterial, Decision::Reject) => "Material rejected. Its previously accepted version was not changed.",
                             }.into());
                         }
                         Err(error) => s.status = Some(error),
@@ -454,6 +502,14 @@ impl Studio {
                     "partition-review-reject",
                     "partition-review-surface",
                     "Accept candidate",
+                ),
+                ReviewKind::PartitionMaterial => (
+                    "material-view",
+                    "material-preview-close",
+                    "material-review-accept",
+                    "material-review-reject",
+                    "material-review-surface",
+                    "Accept material",
                 ),
             };
         let mut controls = div().flex().flex_wrap().gap_1();
@@ -513,16 +569,27 @@ impl Studio {
                 s.decide_geometry_model(key.clone(), surface_id, Decision::Reject, cx)
             }));
         }
-        div()
+        let is_material = preview.key.kind() == ReviewKind::PartitionMaterial;
+        let mut body = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(title(format!("Model review · {}", preview.name)))
+            .child(title(format!(
+                "{} · {}",
+                if is_material {
+                    "Material review"
+                } else {
+                    "Model review"
+                },
+                preview.name
+            )))
             .child(small(format!(
                 "{} · {}{}",
                 preview.model_name,
                 if reviewing {
                     "Pending review"
+                } else if is_material {
+                    "Accepted material · View only"
                 } else if preview.key.kind() == ReviewKind::PartitionProp {
                     "Accepted prop model"
                 } else {
@@ -533,8 +600,31 @@ impl Studio {
                 } else {
                     " · Bring the model into view to accept"
                 }
-            )))
-            .child(controls)
+            )));
+        if let Some(info) = &preview.material {
+            body = body
+                .child(small(format!(
+                    "Original color Front · Reference {} · SHA {}",
+                    &info.front_id[..8],
+                    &info.front_sha256[..8]
+                )))
+                .child(small(
+                    "Derived preview. Large textures may be reduced; the original is unchanged.",
+                ));
+            if !info.warnings.is_empty() {
+                let mut list = div()
+                    .id("material-review-warnings")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(small("Compatibility warnings · Review before accepting"));
+                for warning in &info.warnings {
+                    list = list.child(small(*warning));
+                }
+                body = body.child(list);
+            }
+        }
+        body.child(controls)
             .child(decisions)
             .child(
                 div()
@@ -826,6 +916,78 @@ impl Studio {
         }
         if let Some(preview) = &self.asset_studio_ui.module_preview
             && preview.key.kind() == ReviewKind::PartitionProp
+        {
+            panel = panel.child(self.studio_geometry_preview(preview, cx));
+        }
+        panel
+    }
+
+    pub(super) fn studio_material_returns(&self, cx: &mut Context<Self>) -> Div {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("Shared prop textures"));
+        for row in &self.asset_studio_ui.material_rows {
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .id(SharedString::from(format!(
+                    "studio-material-item-{}",
+                    row.item_id
+                )))
+                .child(small(row.name.clone()));
+            if row.pending.is_none() && row.accepted.is_none() {
+                section = section.child(small(row.next));
+            }
+            for key in row.pending.iter().chain(row.accepted.iter()) {
+                let id = key.id.to_string();
+                let shown = key.clone();
+                let pending = key.status == ReturnStatus::Pending;
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(small(format!(
+                            "{} · Version {}",
+                            if pending {
+                                "Awaiting material review"
+                            } else {
+                                "Accepted material"
+                            },
+                            &id[..8]
+                        )))
+                        .child(button(
+                            SharedString::from(format!("studio-review-material-{id}")),
+                            if pending {
+                                "Review textured return"
+                            } else {
+                                "View accepted material"
+                            },
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.open_geometry_preview(
+                                    ReviewTarget::PartitionMaterial(shown.clone()),
+                                    cx,
+                                )
+                            },
+                        )),
+                );
+            }
+            if row.earlier > 0 || row.rejected > 0 {
+                section = section.child(small(format!(
+                    "History: {} earlier · {} rejected",
+                    row.earlier, row.rejected
+                )));
+            }
+            panel = panel.child(section);
+        }
+        if let Some(preview) = &self.asset_studio_ui.module_preview
+            && preview.key.kind() == ReviewKind::PartitionMaterial
         {
             panel = panel.child(self.studio_geometry_preview(preview, cx));
         }

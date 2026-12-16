@@ -13,8 +13,10 @@ mod prop_review;
 #[path = "partition_texture_handoff.rs"]
 mod texture_handoff;
 pub(crate) use material_return::{
-    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialSubmitRequest,
-    SharedMaterialReturns, SharedMaterialSources, register_prop_material, submit_prop_material,
+    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialReviewKey,
+    MaterialReviewRow, MaterialSubmitRequest, SharedMaterialReturns, SharedMaterialSources,
+    material_review_rows, preview_prop_material, register_prop_material, review_prop_material,
+    submit_prop_material,
 };
 pub(crate) use prop_review::{
     PartitionReviewKey, PartitionReviewRow, partition_review_rows, preview_partition_prop,

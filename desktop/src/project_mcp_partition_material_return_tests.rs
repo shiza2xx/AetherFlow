@@ -7,7 +7,7 @@ use crate::asset_studio_jobs::Stage;
 const REGISTER: &str = "asset_job_model_import";
 const SUBMIT: &str = "asset_job_return_submit";
 
-fn register(scope: &Scope, job: &str, item: &J, name: &str, bytes: &[u8]) -> J {
+pub(super) fn register(scope: &Scope, job: &str, item: &J, name: &str, bytes: &[u8]) -> J {
     let mut args = sheet_args(scope, job);
     let path = format!("production-model-inbox/{name}");
     fs::write(scope.root.join(&path), bytes).unwrap();
@@ -18,7 +18,7 @@ fn register(scope: &Scope, job: &str, item: &J, name: &str, bytes: &[u8]) -> J {
     args
 }
 
-fn submit(scope: &Scope, job: &str, art: &J, item: &J) -> J {
+pub(super) fn submit(scope: &Scope, job: &str, art: &J, item: &J) -> J {
     let mut args = sheet_args(scope, job);
     args["stage"] = json!("material");
     args["assignments"] = json!([{"artifactId":art,"itemId":item}]);
@@ -113,7 +113,7 @@ fn scoped_material_return_contract_refuses_mixed_and_unaccepted_scope_without_wr
     );
 }
 
-fn pkg(scope: &Scope, store: &str, job: &str, item: &J, id: &J) -> PathBuf {
+pub(super) fn pkg(scope: &Scope, store: &str, job: &str, item: &J, id: &J) -> PathBuf {
     scope
         .root
         .join(store)

@@ -1,5 +1,5 @@
 //! Register a closed return and stage its own material Pending only after
-//! a guarded Legacy verify-preview. This cannot approve geometry or material.
+//! a guarded Legacy verify-preview. MCP cannot approve geometry or material.
 use super::{
     texture_handoff::{Group, material_inputs},
     *,
@@ -19,6 +19,12 @@ const MAX_ROWS: usize = 1000;
 const MAX_RECEIPT: u64 = 1024 * 1024;
 const UNSAFE: &str = "Unsafe shared prop material project storage.";
 const CHANGED: &str = "The shared prop material inputs changed. Read asset_job_get again.";
+#[path = "partition_material_review.rs"]
+mod material_review;
+pub(crate) use material_review::{
+    MaterialReviewKey, MaterialReviewRow, material_review_rows, preview_prop_material,
+    review_prop_material,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,13 +173,12 @@ impl SharedMaterialSources {
                         .is_some_and(|d| s.binding.historical_binding(book, d))
             })
             && book.drafts.iter().all(|d| {
-                let mut pending = HashSet::new();
                 d.shared_material_returns.0.len() <= MAX_ROWS
+                    && d.shared_material_returns.valid_review_state()
                     && d.shared_material_returns.0.iter().all(|c| {
                         !c.id.is_nil()
                             && candidates.insert(c.id)
                             && !ids.contains(&c.id)
-                            && pending.insert((c.item_id, &c.lineage_sha256))
                             && c.receipt.valid(MAX_RECEIPT)
                             && c.preview.valid(glb::MAX_FILE)
                             && c.summary.valid()
@@ -217,12 +222,6 @@ impl SharedMaterialSources {
 #[serde(transparent)]
 pub(crate) struct SharedMaterialReturns(Vec<MaterialReturn>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Status {
-    Pending,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MaterialReturn {
@@ -234,7 +233,11 @@ struct MaterialReturn {
     baseline_candidate_id: Uuid,
     baseline_sha256: String,
     lineage_sha256: String,
-    status: Status,
+    status: ReturnStatus,
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
     receipt: FilePin,
     preview: FilePin,
     summary: MaterialSummary,
@@ -262,9 +265,36 @@ impl SharedMaterialReturns {
     pub(crate) fn summary(&self) -> Value {
         json!(self.0)
     }
+
+    fn valid_review_state(&self) -> bool {
+        let (mut current_lineages, mut active, mut accepted) =
+            (HashSet::new(), HashSet::new(), HashSet::new());
+        self.0.iter().all(|r| {
+            let human = r.review.as_ref().is_some_and(|d| d.reviewed_at_unix_ms > 0);
+            match r.status {
+                ReturnStatus::Pending => {
+                    !r.active
+                        && r.review.is_none()
+                        && current_lineages.insert((r.item_id, &r.lineage_sha256))
+                }
+                ReturnStatus::Rejected => !r.active && human,
+                ReturnStatus::Accepted => {
+                    accepted.insert(r.item_id);
+                    human
+                        && (!r.active
+                            || (active.insert(r.item_id)
+                                && current_lineages.insert((r.item_id, &r.lineage_sha256))))
+                }
+            }
+        }) && accepted == active
+    }
 }
 
 impl MaterialReturn {
+    fn reviewable_or_current(&self) -> bool {
+        self.status == ReturnStatus::Pending
+            || (self.active && self.status == ReturnStatus::Accepted)
+    }
     fn folder(&self, job: &str) -> PathBuf {
         folder(MATERIAL_RETURNS_STORE, job, self.item_id, self.id)
     }
@@ -540,11 +570,9 @@ pub(crate) fn submit_prop_material(
     let snapshot = Book::load(root)?;
     let draft = geometry(&snapshot, project, &req.id, req.expected_revision)?;
     let (source, fbx) = scoped(root, project, &snapshot, draft, item, artifact)?;
-    let current = draft
-        .shared_material_returns
-        .0
-        .iter()
-        .find(|r| r.item_id == item && r.lineage_sha256 == source.lineage_sha256);
+    let current = draft.shared_material_returns.0.iter().find(|r| {
+        r.item_id == item && r.lineage_sha256 == source.lineage_sha256 && r.reviewable_or_current()
+    });
     let reply = |draft: &Draft, ids: Value, duplicates: Value| {
         json!({"projectId":project,
         "jobId":req.id,"stage":req.stage,"workflowRevision":revision(draft,project,b"workflow"),
@@ -552,9 +580,12 @@ pub(crate) fn submit_prop_material(
     };
     if let Some(old) = current {
         if old.source_sha256 != source.original.sha256 {
-            return Err(
-                "This shared prop already has a different current Pending material.".into(),
-            );
+            return Err(if old.status == ReturnStatus::Pending {
+                "This shared prop already has a different current Pending material."
+            } else {
+                "This shared prop already has a different current accepted material."
+            }
+            .into());
         }
         old.read(root, &old.folder(&draft.id), draft, source)?;
         check_project(root, project)?;
@@ -617,7 +648,9 @@ pub(crate) fn submit_prop_material(
         baseline_candidate_id: baseline_id,
         baseline_sha256: baseline_sha.to_owned(),
         lineage_sha256: source.lineage_sha256.clone(),
-        status: Status::Pending,
+        status: ReturnStatus::Pending,
+        active: false,
+        review: None,
         receipt: FilePin::from_bytes(&raw),
         preview,
         summary,

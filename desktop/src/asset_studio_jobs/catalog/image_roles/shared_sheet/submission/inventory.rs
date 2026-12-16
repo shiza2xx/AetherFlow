@@ -13,12 +13,13 @@ pub(crate) use inspection::{
 #[cfg(test)]
 pub(crate) use partition::check_texture_handoff_current;
 pub(crate) use partition::{
-    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialSubmitRequest,
-    PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow,
-    SharedGeometryReturns, SharedMaterialReturns, SharedMaterialSources, TEXTURE_HANDOFF_STORE,
-    TextureHandoffRecords, TextureHandoffRequest, partition_review_rows, prepare_texture_handoff,
-    preview_partition_prop, register_prop_material, review_partition_prop, run_partition,
-    submit_prop_material, texture_handoff_asset_name,
+    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialReviewKey,
+    MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE, PartitionOperations,
+    PartitionRequest, PartitionReviewKey, PartitionReviewRow, SharedGeometryReturns,
+    SharedMaterialReturns, SharedMaterialSources, TEXTURE_HANDOFF_STORE, TextureHandoffRecords,
+    TextureHandoffRequest, material_review_rows, partition_review_rows, prepare_texture_handoff,
+    preview_partition_prop, preview_prop_material, register_prop_material, review_partition_prop,
+    review_prop_material, run_partition, submit_prop_material, texture_handoff_asset_name,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-inventories";
