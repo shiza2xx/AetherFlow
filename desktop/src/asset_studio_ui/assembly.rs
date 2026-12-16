@@ -5,9 +5,10 @@ use crate::asset_studio_jobs::{
         delivery::{Latest, desktop_export, desktop_latest, desktop_open},
         desktop_build, review_scene, validate_shown,
     },
-    catalog::Decision,
+    catalog::{Decision, placement},
 };
 use std::path::Path;
+use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -57,6 +58,7 @@ impl Studio {
             .into(),
         );
         self.asset_studio_ui.assembly = None;
+        self.asset_studio_ui.assembly_placement_page = None;
         self.asset_studio_ui.clear_assembly_delivery();
         self.asset_studio_ui.module_preview = None;
         cx.notify();
@@ -161,6 +163,177 @@ impl Studio {
         }).detach();
     }
 
+    fn assembly_placement(&self) -> Option<&placement::Review> {
+        self.asset_studio_ui.assembly.as_ref()?.as_ref().ok()?.placement_proposal.as_ref()
+    }
+
+    fn open_placement_review(&mut self, id: Uuid, page: usize, cx: &mut Context<Self>) {
+        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+            return;
+        };
+        if self.assembly_matches(&project.root, &project.info.id, draft)
+            && placement::pending_id(draft) == Some(id)
+            && !self.import_busy
+            && !self.chat.busy()
+            && self.assembly_placement().is_some_and(|p| {
+                p.proposal_id == id && page < p.changes.len().div_ceil(PLACEMENTS_PER_PAGE)
+            })
+        {
+            self.asset_studio_ui.assembly_placement_page = Some((id, page));
+            cx.notify();
+        }
+    }
+
+    fn decide_placement(&mut self, id: Uuid, decision: Decision, cx: &mut Context<Self>) {
+        let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
+            return;
+        };
+        if !self.assembly_matches(&project.root, &project.info.id, draft)
+            || placement::pending_id(draft) != Some(id)
+            || !self.asset_studio_ui.assembly_placement_page.is_some_and(|(p, _)| p == id)
+            || self.import_busy
+            || self.chat.busy()
+            || self.asset_studio_ui.picker.is_some()
+            || !self.assembly_placement().is_some_and(|p| {
+                p.proposal_id == id && (!matches!(decision, Decision::Accept) || p.inputs_verified)
+            })
+        {
+            return;
+        }
+        let context = (project.root.clone(), project.info.id.clone(), draft.clone());
+        let (root, pid, shown) = context.clone();
+        self.import_busy = true;
+        self.asset_studio_ui.clear_assembly_delivery();
+        self.asset_studio_ui.module_preview = None;
+        self.status = Some("Checking this placement proposal before saving…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let result = placement::review(&root, &pid, &shown, id, decision);
+            let now = result.as_ref().unwrap_or(&shown);
+            let state = validate_shown(&root, &pid, now);
+            let delivery = desktop_latest(&root, &pid, now);
+            (result, state, delivery)
+        });
+        cx.spawn(async move |entity, cx| {
+            let (result, state, delivery) = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.assembly_matches(&context.0, &context.1, &context.2) {
+                    s.asset_studio_ui.assembly = Some(state);
+                    s.asset_studio_ui.assembly_delivery = Some(delivery);
+                    match result {
+                        Ok(saved) => {
+                            if let Some(row) = s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id) {
+                                *row = saved.clone();
+                            }
+                            s.asset_studio_ui.selected = Some(saved);
+                            s.asset_studio_ui.assembly_placement_page = None;
+                            s.status = Some(match decision {
+                                Decision::Accept => "Placements accepted. Build a new scene to use them. Earlier files were kept.",
+                                Decision::Reject => "Placement proposal rejected. Accepted placements and files were kept.",
+                            }.into());
+                        }
+                        Err(why) => s.status = Some(why),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn studio_placement_review(
+        &self,
+        review: &placement::Review,
+        cx: &mut Context<Self>,
+    ) -> impl gpui::IntoElement {
+        let id = review.proposal_id;
+        let mut panel = div()
+            .id("studio-assembly-placement-proposal")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("Proposed placements"))
+            .child(small(format!("{} changed · Proposal {id}", review.changes.len())))
+            .child(small(
+                "Review these changes before building or exporting. Any existing scene still uses the accepted placements.",
+            ));
+        if !review.inputs_verified {
+            panel = panel.child(small(
+                "The accepted inputs changed or could not be verified. Refresh Assembly or reject this proposal.",
+            ));
+        }
+        let busy = self.import_busy || self.chat.busy();
+        let Some((_, index)) = self.asset_studio_ui.assembly_placement_page.filter(|(p, _)| *p == id) else {
+            if !busy {
+                panel = panel.child(button(
+                    SharedString::from(format!("studio-review-assembly-placement-{id}")),
+                    "Review proposed placements", true, cx,
+                    move |s, cx| s.open_placement_review(id, 0, cx),
+                ));
+            }
+            return panel;
+        };
+        let pages = review.changes.len().div_ceil(PLACEMENTS_PER_PAGE);
+        for row in review.changes.iter().skip(index * PLACEMENTS_PER_PAGE).take(PLACEMENTS_PER_PAGE) {
+            let mut detail = div()
+                .id(SharedString::from(format!("studio-assembly-placement-{}", row.instance_id)))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(title(row.master_name.clone()))
+                .child(small(format!("Instance {}", row.instance_id)))
+                .child(small(format!("Master {}", row.master_id)))
+                .child(small(format!("Position XYZ: {:?} → {:?}", row.position[0], row.position[1])))
+                .child(small(format!("Rotation XYZ (rad): {:?} → {:?}", row.rotation[0], row.rotation[1])))
+                .child(small(format!("Scale XYZ: {:?} → {:?}", row.scale[0], row.scale[1])))
+                .child(small(format!("Proposed confidence: {}", row.confidence)));
+            if let Some(text) = &row.earlier_evidence {
+                detail = detail.child(small(format!("Earlier evidence: {text}")));
+            }
+            if let Some(text) = &row.evidence {
+                detail = detail.child(small(format!("Proposed evidence: {text}")));
+            }
+            panel = panel.child(detail);
+        }
+        if pages > 1 {
+            let mut pager = div().flex().gap_2().child(small(format!("Page {}/{pages}", index + 1)));
+            if index > 0 && !busy {
+                pager = pager.child(button(
+                    "studio-assembly-placement-previous", "Previous changes", false, cx,
+                    move |s, cx| s.open_placement_review(id, index - 1, cx),
+                ));
+            }
+            if index + 1 < pages && !busy {
+                pager = pager.child(button(
+                    "studio-assembly-placement-next", "Next changes", false, cx,
+                    move |s, cx| s.open_placement_review(id, index + 1, cx),
+                ));
+            }
+            panel = panel.child(pager);
+        }
+        if !busy {
+            let mut actions = div().flex().flex_wrap().gap_2();
+            if review.inputs_verified {
+                actions = actions.child(button(
+                    "studio-assembly-placement-accept", "Accept placements", true, cx,
+                    move |s, cx| s.decide_placement(id, Decision::Accept, cx),
+                ));
+            }
+            actions = actions.child(button(
+                "studio-assembly-placement-reject", "Reject proposal", false, cx,
+                move |s, cx| s.decide_placement(id, Decision::Reject, cx),
+            )).child(button(
+                "studio-assembly-placement-close", "Close placement review", false, cx, |s, cx| {
+                    s.asset_studio_ui.assembly_placement_page = None;
+                    cx.notify();
+                },
+            ));
+            panel = panel.child(actions);
+        }
+        panel
+    }
+
     fn studio_open_export_folder(&mut self, operation: uuid::Uuid, cx: &mut Context<Self>) {
         let (Some(project), Some(shown)) = (&self.project, &self.asset_studio_ui.selected) else {
             return;
@@ -236,7 +409,7 @@ impl Studio {
                     ))
                     .child(button(
                         "studio-assembly-check",
-                        "Check inputs again",
+                        "Refresh Assembly",
                         false,
                         cx,
                         |s, cx| s.studio_assembly_action(Action::Check, cx),
@@ -283,12 +456,19 @@ impl Studio {
             body = body.child(small(issue.clone()));
         }
         if state.mode == Mode::Composite {
+            if let Some(proposal) = &state.placement_proposal {
+                body = body.child(self.studio_placement_review(proposal, cx));
+            }
             if let Some(pending) = &state.pending_scene {
                 let id = pending.candidate_id.to_string();
                 match pending.status {
                     "pending" => {
                         body = body.child(title(format!("Pending scene · {}", &id[..8])))
-                            .child(small("Inspect and decide on this scene before building another."));
+                            .child(small(if state.placement_proposal.is_some() {
+                                "This scene uses the accepted placements. Finish placement review before deciding on it."
+                            } else {
+                                "Inspect and decide on this scene before building another."
+                            }));
                         if let Some(key) = pending.key.clone()
                             && !self.import_busy && !self.chat.busy()
                         {
@@ -313,7 +493,11 @@ impl Studio {
                 match accepted.status {
                     "accepted" => {
                         body = body.child(title(format!("Accepted scene · {}", &id[..8])))
-                            .child(small("Export uses this accepted version until another scene is accepted."));
+                            .child(small(if state.placement_proposal.is_some() {
+                                "The accepted scene is still current. New exports wait for placement review."
+                            } else {
+                                "Export uses this accepted version until another scene is accepted."
+                            }));
                         if let Some(key) = accepted.key.clone()
                             && !self.import_busy && !self.chat.busy()
                         {
@@ -448,3 +632,5 @@ impl Studio {
         page
     }
 }
+
+const PLACEMENTS_PER_PAGE: usize = 8;

@@ -1398,10 +1398,10 @@ Unity were not part of this review check.
 ### Asset Studio Assembly: build and review a Composite scene
 
 In **Geometry → Continue to Assembly**, Asset Studio opens the saved
-**05 ASSEMBLY** stage for that job. **Check inputs again** refreshes the
-saved catalog, placements, master-specific blockers and scene status. Use
-**Back to Geometry** to repair returns; navigation does not approve a
-model or start Blender.
+**05 ASSEMBLY** stage for that job. **Refresh Assembly** rereads the saved
+catalog, placements, master-specific blockers and scene status. Use
+**Back to Geometry** to repair returns once any placement proposal is
+resolved; navigation does not approve a model or start Blender.
 
 Readiness checks every retained accepted master, even if it is not placed.
 A Module needs the exact active accepted GLB and current required color
@@ -1420,8 +1420,9 @@ not displace a still-current active pair. Prop Sets can check and export
 independent masters without a placement plan. They do not build a scene.
 
 For a ready Composite in Assembly, **Build scene from current placements**
-uses the accepted, nonempty Composition plan, not a second layout editor.
-Only placed masters are loaded into Blender. The port uses the legacy
+uses the accepted nonempty plan, including any placements later reviewed
+in Assembly. There is no second layout editor. Only placed masters are
+loaded into Blender. The port uses the legacy
 Blender XYZ Euler rotations in radians, translations and nonuniform scale.
 The scene fingerprint pins every verified master’s candidate/artifact
 identity, lineage and file digest, plus each instance's ID, exact master
@@ -1523,6 +1524,73 @@ a later verified human Accept switched it. Backup/restore kept that later
 acceptance, history and read-only View. View and review ran without Blender.
 Windows and Unity were not tested.
 
+### Asset Studio Assembly: review proposed placement changes
+
+Composite Assembly accepts one Pending transform-only correction to the
+verified accepted plan. On the exact job, choose **Refresh Assembly**,
+then **Review proposed placements**. Compare the changed instances'
+before/after position, XYZ Euler rotation in radians, scale, and any
+confidence/evidence. The panel identifies each instance and master by ID
+and shows up to eight changed rows per page.
+
+Until the proposal is decided, any still-current accepted scene can
+be viewed and its existing verified export folder opened. An intact
+Pending scene for the accepted plan can be inspected read-only. Scene
+decisions, new builds and new exports wait for the placement decision,
+as does **Back to Geometry**. **Reject proposal** discards only the
+selected proposal; this keeps the earlier placements, scene decisions
+and export current if their inputs and files still verify. If inputs
+can no longer be verified, Accept is unavailable; the same identified
+proposal can still be rejected.
+
+**Accept placements** rechecks the exact proposal, accepted plan and
+verified input files. It updates only the accepted placement rows, not
+the masters, images, materials, scene files or delivery history. Previous
+scenes and deliveries tied to the changed placements are now out of
+date, not deleted; their old decisions are retained. Use **Build scene
+from current placements** explicitly, then inspect and decide on the
+new Pending scene separately before exporting. Neither placement
+decision launches Blender, approves a scene, or advances the stage.
+
+**Over Project MCP:** Use the existing `asset_job_catalog_submit` with
+`projectId`, job `id`, both current `expectedRevision`
+(`workflow.revision`) and `expectedJobRevision` (`job.revision`),
+`items: []` and a full nonempty `instances` table. Omit `assumptions`
+entirely. Supply each existing instance ID exactly once with its
+original `masterItemId` and explicit three-axis transform. Scale must
+be positive and transforms representable in Blender. At least one
+transform must change; confidence requires evidence, and unchanged rows
+retain their metadata. Omitted, empty, duplicate or re-bound instances
+do not repair the plan. Existing Composition semantics are unchanged;
+Prop Set, adding/removing placements, Make instance unique and free-form
+editing are outside this branch. No new tool or MCP approval is exposed.
+
+`asset_job_get.workflow.instances` remains the accepted table;
+`workflow.catalogProposal` holds the proposal and
+`workflow.placementProposal` reports `{proposalId, status: "pending",
+changedCount}` without checking the live files. The separate
+`catalogProposalCurrent` flag checks the recorded base, not live
+inputs. `asset_job_validate` reports
+`placementProposal: {proposalId, inputsVerified, changedCount}` while
+a proposal is present, without writing or running Blender.
+
+Five independent Linux GPUI checks exercised the proposal and its
+boundaries. Existing Accepted/Pending scenes with identical GLB bytes
+and an earlier verified export stayed intact while decisions were paused;
+the checked Open request was captured at the toolkit boundary. Reject
+kept the accepted plan, while changed Accept staled both old scene slots
+and the export without rewriting their files. Backup restored the exact
+history in a new project. Twenty invalid or no-op requests wrote nothing;
+an old panel could not decide an identical-value successor, and a
+same-pixel reference replacement during verification was refused.
+An explicit rebuild made a new Pending scene. Reopening its BLEND and
+GLB in stock Blender 5.3.1 confirmed four placements and 32 triangles,
+the unchanged repeated instance, zero UV difference and the exact
+2048×2048 foliage atlas. The moved instance's corner error was at most
+3.09×10⁻⁷. Prop Set still delivered three independent FBX files with no
+scene. No Windows, actual file-manager launch, or Unity import was tested.
+The full native test run reported 237 passed, 0 failed and 72 ignored.
+
 ### Asset Studio Assembly: export accepted files
 
 In **Export files**, choose **Export accepted scene + models** for Composite
@@ -1536,8 +1604,9 @@ approved foliage blocks the export in either mode, not just that row.
 Composite requires an intact, current human-accepted scene. It copies that
 scene's packed `scene.blend` and linked full `scene.glb` exactly; it does
 not rebuild the scene. The accepted version can still be exported while a
-separate replacement is Pending, even if that replacement is unverified.
-A Pending scene alone is not exportable. Prop Set has no scene or required
+separate scene replacement is Pending, even if that replacement is unverified.
+A Pending placement proposal is different: it pauses new exports until
+review; a Pending scene alone is not exportable. Prop Set has no scene or required
 placement; any saved placements are manifest metadata, not applied to the
 standalone models.
 
@@ -2416,7 +2485,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
 | `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. |
 | `asset_job_update` | Not yet |
-| `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
+| `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
 | `asset_job_manual_image_prompts_save` | Partial: save one verified Manual Images `image:front` text without overwriting its current lineage; no bulk or other roles. |
 | `asset_job_list_deleted` | Not yet |

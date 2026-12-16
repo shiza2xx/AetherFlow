@@ -484,6 +484,9 @@ impl Draft {
                         "catalogProposalCurrent":self.catalog.as_ref().is_some_and(|c| c.current(self))},
             "sourceReady":self.source.is_some(),"startsGeneration":false
         });
+        if let Some(placement) = catalog::placement::summary(self) {
+            detail["workflow"]["placementProposal"] = placement;
+        }
         if !self.shared_material_returns.is_empty() {
             detail["workflow"]["sharedMaterialReturns"] = self.shared_material_returns.summary();
         }
@@ -643,6 +646,12 @@ pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Sta
         .iter_mut()
         .find(|row| *row == expected)
         .ok_or("The selected draft changed while switching stages. Reopen it.")?;
+    if draft.stage == Stage::Assembly
+        && stage != Stage::Assembly
+        && catalog::placement::pending_id(draft).is_some()
+    {
+        return Err("Review or reject the proposed placements before going back to Geometry.".into());
+    }
     match (draft.stage, stage) {
         (Stage::Images, Stage::Geometry) => {
             catalog::image_roles::readiness::require_geometry(root, project, draft)?;

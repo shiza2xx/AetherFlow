@@ -86,6 +86,7 @@ pub(crate) struct Ui {
     >,
     module_preview: Option<module_return::ModulePreviewUi>,
     assembly: Option<Result<asset_studio_jobs::assembly::Readiness, String>>,
+    assembly_placement_page: Option<(uuid::Uuid, usize)>,
     assembly_delivery: Option<Result<asset_studio_jobs::assembly::delivery::Latest, String>>,
     assembly_open: Option<Arc<()>>,
     depth_review: Option<depth_review::Card>,
@@ -134,6 +135,7 @@ impl Ui {
         self.foliage_atlas = None;
         self.module_preview = None;
         self.assembly = None;
+        self.assembly_placement_page = None;
         self.clear_assembly_delivery();
         self.brief = None;
         self.reference_preview = None;

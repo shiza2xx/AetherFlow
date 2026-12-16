@@ -76,7 +76,7 @@ impl ReviewTarget {
             Self::Shared(key) => key.status == ReturnStatus::Pending,
             Self::PartitionProp(key) => key.status == ReturnStatus::Pending,
             Self::PartitionMaterial(key) => key.status == ReturnStatus::Pending,
-            Self::Scene(key) => key.pending(),
+            Self::Scene(key) => key.can_decide(),
             Self::Foliage(key) => key.can_decide(foliage::ReviewRole::Cards),
         }
     }
@@ -776,6 +776,8 @@ impl Studio {
                     label
                 } else if reviewing {
                     "Pending review"
+                } else if matches!(&preview.key, ReviewTarget::Scene(key) if key.pending()) {
+                    "Pending scene · Placement review first · View only"
                 } else if is_scene {
                     "Accepted scene · View only"
                 } else if is_material {

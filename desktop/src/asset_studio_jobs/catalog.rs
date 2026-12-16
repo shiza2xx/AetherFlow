@@ -1,6 +1,7 @@
 //! The Electron catalog submission boundary: save a proposal, never accept.
 pub(super) mod assembly;
 pub(crate) mod image_roles;
+pub(crate) mod placement;
 use super::*;
 use uuid::Uuid;
 
@@ -217,6 +218,8 @@ pub(super) struct Pending {
     pub(super) proposal: Proposal,
     basis: String,
     sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement: Option<placement::Scope>,
 }
 
 impl Pending {
@@ -226,7 +229,11 @@ impl Pending {
             && self.proposal.validate(retained).is_ok()
     }
     pub(super) fn current(&self, draft: &Draft) -> bool {
-        draft.stage == Stage::Composition && self.basis == basis(draft)
+        self.basis == basis(draft)
+            && match &self.placement {
+                Some(scope) => placement::base_matches(draft, scope),
+                None => draft.stage == Stage::Composition,
+            }
     }
 }
 
@@ -324,11 +331,14 @@ pub(crate) fn require_images_catalog(draft: &Draft) -> R<()> {
 }
 
 pub(super) fn valid(draft: &Draft) -> bool {
-    draft.accepted_catalog.as_ref().is_none_or(|p| p.valid(&[]))
+    draft
+        .accepted_catalog
+        .as_ref()
+        .is_none_or(|p| p.placement.is_none() && p.valid(&[]))
         && draft
             .catalog
             .as_ref()
-            .is_none_or(|p| p.valid(retained_items(draft)))
+            .is_none_or(|p| p.valid(retained_items(draft)) && placement::valid(draft, p))
         && draft.catalog_review_sequence.is_none_or(|s| s > 0)
 }
 
@@ -511,6 +521,7 @@ pub(crate) fn review(root: &Path, project: &str, expected: &Draft, decision: Dec
             proposal,
             basis: pending.basis.clone(),
             sequence: pending.sequence,
+            placement: None,
         });
     }
     draft.catalog_review_sequence = Some(pending.sequence);
@@ -552,8 +563,16 @@ pub(crate) struct Submit {
     items: Vec<Item>,
     #[serde(default)]
     instances: Option<Vec<Instance>>,
-    #[serde(default)]
-    assumptions: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_assumptions")]
+    assumptions: Option<Option<Vec<String>>>,
+}
+
+fn present_assumptions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    // Composition historically treats omitted and null alike. The closed
+    // Assembly request must not include this member at all.
+    Option::<Vec<String>>::deserialize(d).map(Some)
 }
 
 pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
@@ -569,11 +588,15 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
     check_project(root, project)?;
     let mut book = Book::load(root)?;
     let other_ids = foreign_ids(&book, &input.id);
-    let draft = book
+    let index = book
         .drafts
-        .iter_mut()
-        .find(|row| row.id == input.id)
+        .iter()
+        .position(|row| row.id == input.id)
         .ok_or("Asset Studio draft not found.")?;
+    if book.drafts[index].stage == Stage::Assembly {
+        return placement::submit_locked(root, project, &book, index, input, &other_ids);
+    }
+    let draft = &mut book.drafts[index];
     if draft.stage != Stage::Composition {
         return Err("Continue to Composition before submitting a catalog proposal.".into());
     }
@@ -618,6 +641,7 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
     }
     let assumptions = input
         .assumptions
+        .flatten()
         .map(|rows| rows.into_iter().map(|s| s.trim().to_owned()).collect())
         .or_else(|| {
             draft
@@ -648,6 +672,7 @@ pub(crate) fn submit(root: &Path, project: &str, input: Submit) -> R<Value> {
         proposal,
         basis: basis(draft),
         sequence,
+        placement: None,
     });
     let result = draft.detail(project);
     check_project(root, project)?;

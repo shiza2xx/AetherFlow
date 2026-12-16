@@ -32,6 +32,9 @@ pub(super) fn blocker(
     if draft.stage != Stage::Assembly {
         return Some("Open Assembly before exporting.".into());
     }
+    if catalog::placement::pending_id(draft).is_some() {
+        return Some(catalog::placement::REVIEW_FIRST.into());
+    }
     if !inputs.ready() {
         return Some(inputs.first_issue());
     }
@@ -853,6 +856,7 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
     let book = Book::load(root)?;
     let draft = current_job(&book, job)?;
     workflow_is(draft, project, revision)?;
+    require_no_placement_proposal(draft)?;
     if book.assembly_exports.at_capacity() {
         return Err("The Asset Studio export history limit has been reached.".into());
     }
@@ -992,6 +996,13 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
     Ok(Exported { record, manifest })
 }
 
+fn require_no_placement_proposal(draft: &Draft) -> R<()> {
+    if catalog::placement::pending_id(draft).is_some() {
+        return Err(catalog::placement::REVIEW_FIRST.into());
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish_delivery(
     root: &Path,
@@ -1012,6 +1023,7 @@ fn publish_delivery(
     let before = Book::load(root)?;
     let current = current_job(&before, &draft.id)?;
     workflow_is(current, project, revision)?;
+    require_no_placement_proposal(current)?;
     if current != draft
         || current_inputs(root, project, &before, current)?.binding != manifest.authority
     {

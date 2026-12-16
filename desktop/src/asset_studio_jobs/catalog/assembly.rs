@@ -21,6 +21,23 @@ pub(in crate::asset_studio_jobs) fn resolve(
     book: &Book,
     draft: &Draft,
 ) -> R<Inputs> {
+    // This resolver is read-only. An Assembly correction is a separate
+    // proposal: verify the accepted plan and its existing files without
+    // applying proposed transforms or disturbing other stage gates.
+    if placement::pending_id(draft).is_some() {
+        let mut base = draft.clone();
+        base.catalog = None;
+        return resolve_accepted(root, project, book, &base);
+    }
+    resolve_accepted(root, project, book, draft)
+}
+
+fn resolve_accepted(
+    root: &Path,
+    project: &str,
+    book: &Book,
+    draft: &Draft,
+) -> R<Inputs> {
     let mut result = Inputs::default();
     for entry in retained_items(draft) {
         let id = entry

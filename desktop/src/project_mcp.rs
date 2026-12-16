@@ -537,7 +537,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_catalog_submit",
-            "Save a pending Composition catalog proposal in this project. Use expectedRevision from workflow.revision in asset_job_get and optionally expectedJobRevision from job.revision. Placement confidence requires evidence. Empty or omitted placements never make a composite ready to build. Does not accept the proposal, add live items, advance stages or start generation.",
+            "Save a pending catalog proposal. In Composition use workflow.revision from asset_job_get and optionally job.revision; existing catalog rules apply. In Composite Assembly supply both revisions, items:[], omit assumptions, and return every current instance ID with its existing masterItemId and explicit XYZ transform (rotation in radians, positive scale). Only changes to existing transforms are allowed; review the proposal in the native Assembly stage. Placement confidence requires evidence. Never accepts, advances stages or starts generation.",
             false,
             catalog_submit_schema(),
         ),

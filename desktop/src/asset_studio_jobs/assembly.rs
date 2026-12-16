@@ -110,6 +110,10 @@ impl Inputs {
     }
 }
 
+pub(super) fn placement_authority(inputs: &Inputs, draft: &Draft) -> R<String> {
+    inputs.authority(draft).ok_or_else(|| inputs.first_issue())?.fingerprint()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MasterPin {
@@ -416,6 +420,8 @@ pub(crate) struct Readiness {
     pub(crate) scene_candidate: Option<Uuid>,
     pub(crate) pending_scene: Option<SceneSlot>,
     pub(crate) accepted_scene: Option<SceneSlot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) placement_proposal: Option<catalog::placement::Review>,
     dependency_fingerprint: Option<String>,
 }
 
@@ -440,6 +446,7 @@ pub(crate) struct SceneReviewKey {
     operation_id: Uuid,
     state: ReviewState,
     active: bool,
+    decision_paused: bool,
     dependency_fingerprint: String,
     receipt_sha256: String,
     blend_sha256: String,
@@ -449,6 +456,10 @@ pub(crate) struct SceneReviewKey {
 impl SceneReviewKey {
     pub(crate) fn pending(&self) -> bool {
         self.state == ReviewState::Pending
+    }
+
+    pub(crate) fn can_decide(&self) -> bool {
+        self.pending() && !self.decision_paused
     }
 }
 
@@ -465,6 +476,7 @@ impl Record {
             operation_id: self.operation_id,
             state: self.status,
             active: self.active,
+            decision_paused: catalog::placement::pending_id(draft).is_some(),
             dependency_fingerprint: self.dependency_fingerprint.clone(),
             receipt_sha256: self.receipt_sha256.clone(),
             blend_sha256: self.evidence.blend.sha256.clone(),
@@ -519,6 +531,7 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
     let ready = inputs.ready();
     let authority = inputs.authority(draft);
     let fingerprint = authority.as_ref().map(Authority::fingerprint).transpose()?;
+    let placement_proposal = catalog::placement::inspection(draft, fingerprint.as_deref());
     let workflow_revision = catalog::revision(draft, project, b"workflow");
     let pending = fingerprint
         .as_deref()
@@ -586,6 +599,7 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
     let mut issues = inputs.issues;
     let can_build_scene = draft.stage == Stage::Assembly
         && fingerprint.is_some()
+        && placement_proposal.is_none()
         && pending.is_none()
         && draft.scenes.0.len() < MAX_SCENES;
     if draft.stage == Stage::Assembly && fingerprint.is_some() && draft.scenes.0.len() >= MAX_SCENES
@@ -606,6 +620,7 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
         scene_candidate,
         pending_scene,
         accepted_scene,
+        placement_proposal,
         dependency_fingerprint: fingerprint,
         issues,
         warnings: inputs.warnings,
@@ -729,7 +744,7 @@ pub(crate) fn review_scene(
     decision: catalog::Decision,
 ) -> R<Draft> {
     check_project(root, project)?;
-    if !key.pending() {
+    if !key.can_decide() {
         return Err("Only a current Pending scene can be reviewed.".into());
     }
     {
@@ -741,6 +756,9 @@ pub(crate) fn review_scene(
     check_project(root, project)?;
     let mut book = Book::load(root)?;
     let (saved, index) = review_target(&book, project, shown, key)?;
+    if catalog::placement::pending_id(saved).is_some() {
+        return Err(catalog::placement::REVIEW_FIRST.into());
+    }
     let row = &saved.scenes.0[index];
     if row.status != ReviewState::Pending {
         return Err(CHANGED.into());
@@ -851,6 +869,9 @@ fn require_build(draft: &Draft, project: &str, revision: u64) -> R<()> {
     }
     if draft.mode != Mode::Composite {
         return Err(NO_PROP_SCENE.into());
+    }
+    if catalog::placement::pending_id(draft).is_some() {
+        return Err(catalog::placement::REVIEW_FIRST.into());
     }
     if draft.scenes.0.len() >= MAX_SCENES {
         return Err("The Assembly scene history limit has been reached.".into());

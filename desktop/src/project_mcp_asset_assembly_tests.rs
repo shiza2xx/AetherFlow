@@ -14,6 +14,8 @@ const VALIDATE: &str = "asset_job_validate";
 mod delivery_tests;
 #[path = "project_mcp_asset_foliage_tests.rs"]
 mod foliage_tests;
+#[path = "project_mcp_assembly_placement_tests.rs"]
+mod placement_tests;
 
 fn validate(scope: &Scope, job: &str) -> J {
     call(
