@@ -717,6 +717,16 @@ fn allowed_payload(path: &Path) -> bool {
                 && matches!(*file, "prop-sheet.png" | "sheet-map.json")
         }
         [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::INVENTORY_STORE,
+            id,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && file.strip_suffix(".json").is_some_and(|raw| {
+                    uuid::Uuid::parse_str(raw).is_ok_and(|op| !op.is_nil() && op.to_string() == raw)
+                })
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
             id,
             item,
@@ -1197,6 +1207,29 @@ mod tests {
     use assets_catalog::Kind;
     use image::{Rgba, RgbaImage};
 
+    #[test]
+    fn shared_inventory_backup_only_allows_exact_native_job_and_operation_payload() {
+        let store = crate::asset_studio_jobs::catalog::image_roles::shared_sheet::INVENTORY_STORE;
+        let op = "bff97d78-c7bc-4cde-ad71-e312a206c8ca";
+        let job = "asset-studio-job-AABBCCDDEEFF";
+        assert!(crate::asset_studio_jobs::valid_id(job));
+        assert!(allowed_payload(
+            &Path::new(store).join(job).join(format!("{op}.json"))
+        ));
+        for bad in [
+            format!("{store}/foreign/{op}.json"),
+            format!("{store}/{job}/{}.json", uuid::Uuid::nil()),
+            format!("{store}/{job}/{}.json", op.to_ascii_uppercase()),
+            format!("{store}/{job}/{}.json", op.replace('-', "")),
+            format!("{store}/{job}/{op}.glb"),
+            format!("{store}/{job}/{op}.json.bak"),
+            format!("{store}/{job}/{op}/extra.json"),
+            format!("{store}/{job}/../{op}.json"),
+            format!("{store}/{job}/report.json"),
+        ] {
+            assert!(!allowed_payload(Path::new(&bad)), "{bad}");
+        }
+    }
     #[test]
     fn projects_are_independent_locked_and_reopen_from_persisted_selection() {
         let temp = tempfile::tempdir().unwrap();

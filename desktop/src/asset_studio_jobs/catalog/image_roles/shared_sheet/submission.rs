@@ -6,6 +6,11 @@ use super::{
     *,
 };
 use crate::production::{SharedModelAudit, verify_shared_model};
+mod inventory;
+pub(crate) use inventory::STORE as INVENTORY_STORE;
+pub(crate) use inventory::{
+    ComponentPage, InventoryOperations, InventoryRequest, components_list, run_inventory,
+};
 
 const MAX_SUBMISSIONS: usize = 1000;
 

@@ -600,8 +600,8 @@ local receipt; there is no MCP approval or rejection. Rejected rows stay
 in saved history but not among active review rows. Accepting a shared
 source approves it for later separation only: it neither splits it nor
 changes the catalog, photos, module or per-prop slots, other shared
-sources, or the current stage. Component inventory, explicit face-to-prop
-partition, and review of the resulting per-prop models remain separate.
+sources, or the current stage. Inventory and separation are separate
+operations; accepting the source does not run either.
 
 An independent Linux headless GPUI run used two Blender-verified GLBs
 with the same filename. A clipped or blank view did not enable approval;
@@ -611,6 +611,53 @@ rejected the other; resubmission created a new Pending ID for the rejected
 source. A changed GLB and stale sheet were refused without writes. The
 13-photo export and the Stone Wall module stayed unchanged, and all three
 source states survived backup and restore.
+
+**Inventory an accepted shared model over project MCP.** In Geometry,
+call `asset_job_surface_run` with `projectId`, job `id`, the current
+`expectedRevision` from `workflow.revision`, `mode: "inventory"`, and
+`sharedSourceId` from the Accepted entry in `workflow.sharedSources`.
+It takes the reviewed submission ID, not the registered artifact ID,
+an item ID or a file path. The local Blender 5.3 worker inventories
+the exact GLB; the app rechecks its SHA-256, human decision, current
+accepted sheet, map and member lineage before publishing.
+
+Each successful call registers a separate `operationId` and immutable
+JSON receipt at `asset-studio-shared-inventories/<job>/<operation>.json`.
+The project index links the receipt outside the revisioned draft. The
+response includes `sharedSourceId`, the unchanged `workflowRevision`,
+`componentCount`, `meshCount`, `faceCount`, the original Blender report
+digest `reportSha256` and the saved receipt digest `receiptSha256`, with
+`checkpointId: null` and `outputs: []`. Inventories are limited to
+8,192 components, 750,000 total faces and a 16 MiB receipt. It changes
+no review decision, draft, catalog, module, model bytes or stage. The
+backup and restore allowlist recognizes only a valid job and canonical
+operation UUID here. The backup includes only indexed receipts whose
+bytes and lineage reverify, not unregistered neighbors.
+
+Read `asset_job_components_list` with `projectId`, job `id`, current
+`expectedRevision` and that exact `operationId`. The app rechecks the
+same current accepted source and receipt without launching Blender or
+writing. The response is `{operationId,total,offset,components}`: pass
+`offset` and `limit` for up to 100 rows (defaults 0/50). Rows contain
+`componentId`, Blender object name, face count, bounds and material slot
+labels, not material mappings. Only a named `componentId` enables
+`faceOffset` and `faceLimit` for up to 1,000 local face indices
+(defaults 0/100). Serialized component rows are capped at 512 KiB.
+
+Components are connected islands after Blender import, not props or
+object counts: seams and hard edges can leave several islands in one
+named mesh. The inventory checks face coverage but does not render a
+preview, assign any prop, split geometry, verify a UV/material mapping,
+or create per-prop review candidates. No new GUI controls are added.
+
+Independent Linux QA on Blender 5.3.1 matched two direct legacy inventory
+reports: each fixture had two named meshes and 34 faces, but the fixture
+with split edges had 17 connected components and the seam-free fixture
+had two. Named face pages covered each object's local faces exactly once.
+The accepted sheet, catalog, review rows, module and existing Geometry
+controls stayed unchanged. An existing receipt from before the backup
+allowlist fix restored byte-for-byte; the same page read with Blender
+absent did not touch project files. Windows and live Tripo were not tested.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1312,8 +1359,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 65 tools, including two
-native Review queries. Of these, 49 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 67 tools, including two
+native Review queries. Of these, 51 share a name with the Electron registry
 and 16 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1502,8 +1549,8 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment for native Geometry. Writes Pending only; no approval or stage change. |
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
-| `asset_job_components_list` | Not yet |
-| `asset_job_surface_run` | Not yet |
+| `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
+| `asset_job_surface_run` | Partial: only `mode: "inventory"` of an exact human-accepted whole-sheet GLB. Writes a scoped inventory receipt, no assignment, rendering, partition or stage edit. |
 | `asset_job_handoff_prepare` | Not yet |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |

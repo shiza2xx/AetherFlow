@@ -110,9 +110,14 @@ pub const IMPLEMENTED: usize = 16;
 mod asset_copy_audit;
 mod asset_geometry_candidate;
 pub(crate) use asset_geometry_candidate::submit_geometry_candidate;
+mod asset_shared_inventory;
 mod asset_shared_verify;
 mod asset_shared_worker;
-pub(crate) use asset_shared_verify::{SharedModelAudit, verify_shared_model};
+pub(crate) use asset_shared_inventory::{
+    Inventory, MAX_COMPONENTS as MAX_SHARED_COMPONENTS, MAX_FACES as MAX_SHARED_INVENTORY_FACES,
+    component_id_valid, inventory_shared_model,
+};
+pub(crate) use asset_shared_verify::{MAX_INVENTORY_BYTES, SharedModelAudit, verify_shared_model};
 mod asset_texture_candidate;
 pub(crate) use asset_texture_candidate::submit_texture_candidate;
 mod asset_fbx;

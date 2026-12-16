@@ -5,9 +5,11 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 mod registration;
 pub(crate) use registration::{MODEL_STORE, Models, register_model};
 mod submission;
+pub(crate) use submission::INVENTORY_STORE;
 pub(crate) use submission::{
-    PendingReturns, ReturnStatus, ReviewKey, ReviewRow, Submit, preview_source, review_rows,
-    review_source, submit_shared,
+    ComponentPage, InventoryOperations, InventoryRequest, PendingReturns, ReturnStatus, ReviewKey,
+    ReviewRow, Submit, components_list, preview_source, review_rows, review_source, run_inventory,
+    submit_shared,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";

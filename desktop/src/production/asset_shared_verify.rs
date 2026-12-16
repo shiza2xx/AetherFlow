@@ -1,5 +1,5 @@
-//! Offline verification of one exact registered shared GLB. Only the legacy
-//! verify mode is exposed here; never writes to a project or generates output.
+//! Private Blender runner for the two audited, non-exporting shared GLB modes.
+//! Rust supplies all flags, isolated inputs and report limits.
 use super::{asset_shared_worker as worker, groups::ok_version, *};
 use serde_json::{Value, json};
 use std::{
@@ -22,6 +22,7 @@ const LIMITS: worker::Limits = worker::Limits {
 const MAX_REPORT: u64 = 1024 * 1024;
 const MAX_MESHES: u64 = 8192;
 const MAX_FACES: u64 = 750_000;
+pub(crate) const MAX_INVENTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,6 +39,10 @@ impl SharedModelAudit {
             && (1..=MAX_MESHES).contains(&self.mesh_count)
             && (self.mesh_count..=MAX_FACES).contains(&self.face_count)
             && valid_digest(&self.geometry_fingerprint)
+    }
+
+    pub(crate) fn source_counts(&self) -> (u64, u64) {
+        (self.mesh_count, self.face_count)
     }
 }
 
@@ -93,11 +98,39 @@ fn blender(work: &Path) -> R<Command> {
 }
 
 pub(crate) fn verify_shared_model(input: File, size: u64, sha: &str) -> R<SharedModelAudit> {
+    let report = run_checked_source(input, size, sha, SurfaceMode::Verify)?;
+    checked_report(&report.bytes, sha, report.sha256)
+}
+
+pub(super) enum SurfaceMode {
+    Verify,
+    Inventory,
+}
+
+pub(super) struct WorkerReport {
+    pub(super) bytes: Vec<u8>,
+    pub(super) sha256: String,
+}
+
+pub(super) fn run_checked_source(
+    input: File,
+    size: u64,
+    sha: &str,
+    mode: SurfaceMode,
+) -> R<WorkerReport> {
+    let (mode_name, scratch_prefix, report_limit) = match mode {
+        SurfaceMode::Verify => ("verify", "aetherflow-shared-verify-", MAX_REPORT),
+        SurfaceMode::Inventory => (
+            "inventory",
+            "aetherflow-shared-inventory-",
+            MAX_INVENTORY_BYTES,
+        ),
+    };
     if !(1..=glb::MAX_FILE).contains(&size) || !valid_digest(sha) {
         return Err("Invalid registered shared GLB size or digest.".into());
     }
     let scratch = tempfile::Builder::new()
-        .prefix("aetherflow-shared-verify-")
+        .prefix(scratch_prefix)
         .tempdir()
         .map_err(|_| "Cannot allocate a private Blender verification directory.")?;
     let work = scratch
@@ -135,7 +168,7 @@ pub(crate) fn verify_shared_model(input: File, size: u64, sha: &str) -> R<Shared
             .map_err(|_| "Cannot stage the trusted shared model verifier.")?;
     }
     let config = json!({
-        "mode":"verify","source":source,"sourceHash":sha,"report":report_path,
+        "mode":mode_name,"source":source,"sourceHash":sha,"report":report_path,
         "sourceManifest":{"inputRoot":input_root,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
         "outputDirectory":outputs,
     });
@@ -198,13 +231,16 @@ pub(crate) fn verify_shared_model(input: File, size: u64, sha: &str) -> R<Shared
         .metadata()
         .map_err(|_| "Cannot inspect the shared verification report.")?
         .len();
-    if !(1..=MAX_REPORT).contains(&len) {
+    if !(1..=report_limit).contains(&len) {
         return Err("The shared verification report exceeds its byte limit.".into());
     }
     let mut bytes = Vec::with_capacity(len as usize);
     let (_, report_sha) = crate::projects::stream(report, &mut bytes, len)
         .map_err(|_| "The shared verification report changed while reading.")?;
-    checked_report(&bytes, sha, report_sha)
+    Ok(WorkerReport {
+        bytes,
+        sha256: report_sha,
+    })
 }
 
 #[cfg(test)]

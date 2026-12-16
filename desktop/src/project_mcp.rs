@@ -399,6 +399,40 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_surface_run",
+            "Inventory connected components of one exact current human-accepted whole-sheet GLB in local Blender. Use the sharedSources submission ID, not the registered artifact ID. Only inventory is available: no assignments, separation, exported geometry or workflow edits.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "mode":{"type":"string","enum":["inventory"]},
+                    "sharedSourceId":{"type":"string","format":"uuid"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "mode",
+                    "sharedSourceId",
+                ],
+            ),
+        ),
+        tool(
+            "asset_job_components_list",
+            "Read one verified completed shared inventory for a current accepted source. Page metadata by offset/limit (default 0/50); request local face indices only with one exact componentId plus optional faceOffset/faceLimit (default 0/100). Does not run Blender or modify the project.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "operationId":{"type":"string","format":"uuid"},
+                    "offset":{"type":"integer","minimum":0,"maximum":crate::production::MAX_SHARED_COMPONENTS},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},
+                    "componentId":{"type":"string","pattern":"^[a-f0-9]{24}$"},
+                    "faceOffset":{"type":"integer","minimum":0,"maximum":crate::production::MAX_SHARED_INVENTORY_FACES},
+                    "faceLimit":{"type":"integer","minimum":1,"maximum":1000}}),
+                &["projectId", "id", "expectedRevision", "operationId"],
+            ),
+        ),
+        tool(
             "asset_job_shared_sheets",
             "List the current accepted shared-prop sheet and its verified color/depth members. Use workflow.revision from asset_job_get. Returns [] if no sheet qualifies, including stale or damaged sheets. No export, paths, writes, or model submission.",
             true,
@@ -1175,6 +1209,22 @@ impl Scope {
             return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::submit_shared(
                 &self.root, &self.id, req,
             );
+        }
+        if name == "asset_job_surface_run" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                InventoryRequest, run_inventory,
+            };
+            let request: InventoryRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply exact job scope and reviewed shared source for inventory mode only.")?;
+            return run_inventory(&self.root, &self.id, request);
+        }
+        if name == "asset_job_components_list" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                ComponentPage, components_list,
+            };
+            let request: ComponentPage = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply the exact completed shared inventory and bounded page.")?;
+            return components_list(&self.root, &self.id, request);
         }
         if name == "asset_job_model_import" {
             let req = serde_json::from_value(J::Object(args.clone()))
@@ -2549,7 +2599,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

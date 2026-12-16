@@ -311,6 +311,12 @@ struct Book {
         skip_serializing_if = "catalog::image_roles::shared_sheet::Models::is_empty"
     )]
     shared_model_sources: catalog::image_roles::shared_sheet::Models,
+    #[serde(
+        rename = "sharedInventories",
+        default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::InventoryOperations::is_empty"
+    )]
+    shared_inventories: catalog::image_roles::shared_sheet::InventoryOperations,
 }
 
 fn valid_suffix(s: &str) -> bool {
@@ -425,13 +431,18 @@ impl Draft {
 }
 
 impl Book {
-    fn save(&self, root: &Path) -> R<()> {
+    fn check_size(&self) -> R<()> {
         // Use the reader's actual on-disk limit, including pretty-print overhead.
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|_| "Cannot encode the Asset Studio draft index.")?;
         if bytes.len() as u64 > MAX_MANIFEST {
             return Err("The Asset Studio draft index exceeds its byte limit.".into());
         }
+        Ok(())
+    }
+
+    fn save(&self, root: &Path) -> R<()> {
+        self.check_size()?;
         projects::write_json(root, INDEX, self, false)
             .map_err(|_| "Cannot save the Asset Studio draft index.".into())
     }
@@ -446,6 +457,7 @@ impl Book {
                 drafts: Vec::new(),
                 module_sources: Default::default(),
                 shared_model_sources: Default::default(),
+                shared_inventories: Default::default(),
             });
         }
         let mut bytes = Vec::new();
@@ -467,6 +479,7 @@ impl Book {
             || !book
                 .shared_model_sources
                 .valid(&book.drafts, book.module_sources.ids())
+            || !book.shared_inventories.valid(&book.drafts)
         {
             return Err("Invalid or duplicate Asset Studio draft records.".into());
         }
@@ -487,6 +500,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let book = Book::load(root)?;
     let mut files = book.module_sources.backup_files(root)?;
     files.extend(book.shared_model_sources.backup_files(root)?);
+    files.extend(book.shared_inventories.backup_files(root)?);
     for draft in book.drafts {
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);

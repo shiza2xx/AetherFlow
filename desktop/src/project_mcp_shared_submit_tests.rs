@@ -9,14 +9,14 @@ use crate::asset_studio_jobs::{
 
 const SUBMIT: &str = "asset_job_shared_submit";
 
-fn input(scope: &Scope, draft: &jobs::Draft, registration: &J) -> J {
+pub(super) fn input(scope: &Scope, draft: &jobs::Draft, registration: &J) -> J {
     let mut request = sheet_args(scope, &draft.id);
     request["sheetArtifactId"] = registration["sheetArtifactId"].clone();
     request["artifactId"] = registration["source"]["id"].clone();
     request
 }
 
-fn managed_source(scope: &Scope, registration: &J) -> PathBuf {
+pub(super) fn managed_source(scope: &Scope, registration: &J) -> PathBuf {
     scope
         .root
         .join(shared_sheet::MODEL_STORE)
@@ -28,7 +28,7 @@ fn managed_source(scope: &Scope, registration: &J) -> PathBuf {
         ))
 }
 
-fn put_model(scope: &Scope, args: &J, file: &str, bytes: &[u8]) -> J {
+pub(super) fn put_model(scope: &Scope, args: &J, file: &str, bytes: &[u8]) -> J {
     let mut request = args.clone();
     let path = format!("production-model-inbox/{file}");
     fs::write(scope.root.join(&path), bytes).unwrap();
@@ -43,7 +43,7 @@ fn check_no_write(scope: &Scope, request: J, reason: &str) {
     assert_eq!(hashes(&scope.root), before);
 }
 
-fn index(scope: &Scope) -> J {
+pub(super) fn index(scope: &Scope) -> J {
     projects::read_json(&scope.root.join(jobs::INDEX)).unwrap()
 }
 

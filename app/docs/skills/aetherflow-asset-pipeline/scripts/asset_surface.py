@@ -239,6 +239,7 @@ def main(cfg):
                 extra['preview']=preview
         elif mode in ('inventory','partition','inspect'):
             rows,mapping=inventory(meshes,sourcehash);extra['components']=rows
+            if mode=='inventory': extra['inventoryObjects']=[{'object':obj.name,'faceCount':len(obj.data.polygons)} for obj in meshes]
             if mode=='inspect':
                 requested=cfg['componentIds']
                 if not requested or len(requested)>8 or len(set(requested))!=len(requested) or any(cid not in mapping for cid in requested): raise ValueError('Inspection requires one to eight known component IDs.')
