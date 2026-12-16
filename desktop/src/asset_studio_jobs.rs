@@ -359,6 +359,12 @@ struct Book {
         skip_serializing_if = "catalog::image_roles::shared_sheet::SharedMaterialSources::is_empty"
     )]
     shared_material_sources: catalog::image_roles::shared_sheet::SharedMaterialSources,
+    #[serde(
+        rename = "assemblyExports",
+        default,
+        skip_serializing_if = "assembly::delivery::Exports::is_empty"
+    )]
+    assembly_exports: assembly::delivery::Exports,
 }
 
 fn valid_suffix(s: &str) -> bool {
@@ -515,6 +521,7 @@ impl Book {
                 shared_partitions: Default::default(),
                 shared_texture_handoffs: Default::default(),
                 shared_material_sources: Default::default(),
+                assembly_exports: Default::default(),
             });
         }
         let mut bytes = Vec::new();
@@ -543,6 +550,7 @@ impl Book {
                 .valid(&book.drafts, &book.shared_inventories)
             || !book.shared_texture_handoffs.valid(&book.drafts)
             || !book.shared_material_sources.valid(&book)
+            || !book.assembly_exports.valid(&book.drafts)
         {
             return Err("Invalid or duplicate Asset Studio draft records.".into());
         }
@@ -575,6 +583,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     )?);
     files.extend(book.shared_texture_handoffs.backup_files(root, &book)?);
     files.extend(book.shared_material_sources.backup_files(root, &book)?);
+    files.extend(book.assembly_exports.backup_files(root, &book.drafts)?);
     for draft in book.drafts {
         files.extend(draft.scenes.backup_files(root, &draft)?);
         files.extend(reference_plan::backup_files(root, &draft)?);

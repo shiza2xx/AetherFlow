@@ -120,11 +120,23 @@ pub(super) fn stage_surface_scripts(work: &Path) -> R<()> {
 }
 
 pub(super) fn run_surface_script(work: &Path, version_error: &str) -> R<()> {
+    run_surface_script_with_limit(work, version_error, LIMITS.timeout)
+}
+
+pub(super) fn run_surface_script_with_limit(
+    work: &Path,
+    version_error: &str,
+    remaining: Duration,
+) -> R<()> {
+    let timeout = remaining.min(LIMITS.timeout);
+    if timeout.is_zero() {
+        return Err("The Blender operation exhausted its time budget.".into());
+    }
     let started = Instant::now();
     let version = worker::run(
         blender(work)?.arg("--version"),
         worker::Limits {
-            timeout: Duration::from_secs(15),
+            timeout: Duration::from_secs(15).min(timeout),
             ..LIMITS
         },
     )?;
@@ -150,12 +162,13 @@ pub(super) fn run_surface_script(work: &Path, version_error: &str) -> R<()> {
         "--",
         "request.json",
     ];
+    let timeout = timeout.saturating_sub(started.elapsed());
+    if timeout.is_zero() {
+        return Err("The Blender operation exhausted its time budget.".into());
+    }
     worker::run(
         blender(work)?.args(args),
-        worker::Limits {
-            timeout: LIMITS.timeout.saturating_sub(started.elapsed()),
-            ..LIMITS
-        },
+        worker::Limits { timeout, ..LIMITS },
     )?;
     Ok(())
 }

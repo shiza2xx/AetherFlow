@@ -451,7 +451,7 @@ fn output_fields(
 // Reproduce the legacy FBX submission's checked top-level node bounds, plus
 // require the standard binary footer and one Objects table. No arbitrary FBX
 // programs or linked files are opened by this parser.
-fn fbx_container(file: &mut File, size: u64) -> io::Result<bool> {
+pub(super) fn fbx_container(file: &mut File, size: u64) -> io::Result<bool> {
     const FOOTER: [u8; 16] = [
         0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29,
         0x0b,

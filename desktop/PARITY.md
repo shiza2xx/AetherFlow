@@ -1213,8 +1213,8 @@ material. Assembly uses that registered original GLB, not the untextured
 partition or the reduced review proxy. Current pending views/returns or
 missing, outdated or damaged required evidence block the relevant master.
 Foliage is a blocker even when unplaced: accepted views are not a native
-foliage card and atlas. Prop Sets can check independent masters without a
-placement plan; they do not build a scene or have independent export here.
+foliage card and atlas. Prop Sets can check and export independent masters
+without a placement plan. They do not build a scene.
 
 For a ready Composite in Assembly, **Build scene from current placements**
 uses the accepted, nonempty Composition plan, not a second layout editor.
@@ -1260,9 +1260,9 @@ Reject keeps the previous acceptance. Accept moves only this job's active
 scene to the reviewed candidate. Earlier decisions and all three files
 stay in history and verified backup. An old Pending V1 scene opens without
 rewriting its files or inventing a human decision; new decisions update only
-the saved scene index, not its receipt or model files. No final scene or
-independent Prop Set export, Unity or Tripo launch, or placement editing
-is included. This is separate from **Asset Sets** and its frozen layout.
+the saved scene index, not its receipt or model files. Export is a separate
+action described below; review does not edit placements or launch Unity or
+Tripo. This is separate from **Asset Sets** and its frozen layout.
 
 **Over Project MCP:** `asset_job_validate({projectId, id})` reads native
 readiness without a manual Prop `assetId`, Blender or writes. It reports
@@ -1312,6 +1312,74 @@ bytes. A damaged or rejected replacement did not hide the prior acceptance;
 a later verified human Accept switched it. Backup/restore kept that later
 acceptance, history and read-only View. View and review ran without Blender.
 Windows and Unity were not tested.
+
+### Asset Studio Assembly: export accepted files
+
+In **Export files**, choose **Export accepted scene + models** for Composite
+or **Export independent models** for Prop Set. Every retained, verified master
+gets its own FBX and GLB in the desktop export, including unplaced masters.
+The source is the exact accepted Module GLB or the original human-accepted
+Shared Prop material GLB, not the smaller review proxy. Foliage cards and
+their finished atlas are not yet supported; a retained Foliage item blocks
+the entire export in either mode.
+
+Composite requires an intact, current human-accepted scene. It copies that
+scene's packed `scene.blend` and linked full `scene.glb` exactly; it does
+not rebuild the scene. The accepted version can still be exported while a
+separate replacement is Pending, even if that replacement is unverified.
+A Pending scene alone is not exportable. Prop Set has no scene or required
+placement; any saved placements are manifest metadata, not applied to the
+standalone models.
+
+The local Blender 5.3 worker exports the individual masters in order from
+private checked copies. The native profile uses static triangle GLB with
+embedded PNG/JPEG images; this is not a separate texture extractor. Export
+checks the stock worker report, exact files and SHA-256, FBX structure and,
+when requested, GLB structure and mesh/triangle counts. The limits are 128
+masters, 768 MiB of master inputs, 2 GiB of payload and a ten-minute staged
+export budget. The writer rechecks the current inputs and revision before
+publication. It does not change existing model files, decisions, stage or
+workflow revision.
+
+Each explicit success creates a fresh managed folder, **not a ZIP**, at
+`asset-studio-exports/<job>/<operation>/`. It contains `manifest.json`, a
+safe named subfolder with the full UUID of each master, and the scene files
+for Composite only. The manifest records exact accepted inputs and optional
+scene, placements, relative files, source and output hashes, byte counts,
+worker report digests and any warnings. Project backup/restore includes the
+registered manifest and files. Reopening Assembly can show the newest
+intact export matching the exact current inputs and accepted scene; an
+older verified matching export can be shown if the newer one no longer
+verifies. **Open export folder** rechecks the displayed operation and its
+nested file set before opening it; it doesn't choose a different folder
+or run Blender. Export alone never opens anything. There is no CMD or
+Unity launch, placement editor or Tripo request here.
+
+**Over Project MCP:** `asset_job_validate({projectId, id})` reports
+`canExport` and `exportBlocker` separately from the inputs' `ready` and
+scene statuses. Call `asset_job_export({projectId, id, expectedRevision, glb?})`
+using the saved Assembly job and its current `workflow.revision`. The
+`glb` flag defaults to `false` here: FBX is always included, optional GLB
+applies to all masters and to the Composite scene; Composite always gets
+the accepted BLEND. The response contains `operationId`, `exportId`,
+project-relative `directory`, `manifestSha256`, `manifestBytes` and the
+typed `manifest`. Manifest paths are relative to the delivery folder; no
+caller paths, absolute source paths, file bytes or raw Blender logs are
+returned. MCP has no command to open the folder or decide review.
+
+**Verified on Linux.** The desktop FBX + GLB actions and both MCP modes passed:
+Composite returned 4 payload files by default or 8 with GLB, copying the
+exact accepted scene even with a damaged Pending replacement; Prop Set
+returned 3 or 6, with no scene or placement transforms. In 33 independent
+Blender 5.3.1 file reopens, the exports preserved the packed 1536×768 original
+Base Color and UVs. Two same-named masters stayed separate, and a valid
+unplaced master was included. Both delivery modes restored in new projects.
+Four late Blender aborts published nothing. Before Open dispatch, the native
+UI rechecks file identities captured from verified project handles off-thread
+and the exact nested delivery and accepted-scene file sets, without rehashing
+large files on the UI thread. Late edits to those dependencies and navigation
+prevented dispatch. QA intercepted the OS open request; Explorer, Windows and
+Unity were not exercised.
 
 ## Native character production, stages 1–16
 
@@ -1850,8 +1918,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 68 tools, including two
-native Review queries. Of these, 52 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 69 tools, including two
+native Review queries. Of these, 53 share a name with the Electron registry
 and 16 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -2038,8 +2106,8 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
-| `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers and separate Pending / Accepted scene checks; read-only. |
-| `asset_job_export` | Not yet |
+| `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
+| `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Only Composite additionally copies the exact current human-accepted scene. No Foliage, approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
 | `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; Pending only. No inferred mapping, approval or stage edit. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |

@@ -78,6 +78,8 @@ pub(crate) struct Ui {
     >,
     module_preview: Option<module_return::ModulePreviewUi>,
     assembly: Option<Result<asset_studio_jobs::assembly::Readiness, String>>,
+    assembly_delivery: Option<Result<asset_studio_jobs::assembly::delivery::Latest, String>>,
+    assembly_open: Option<Arc<()>>,
     depth_review: Option<depth_review::Card>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
@@ -122,6 +124,7 @@ impl Ui {
         self.material_rows.clear();
         self.module_preview = None;
         self.assembly = None;
+        self.clear_assembly_delivery();
         self.brief = None;
         self.reference_preview = None;
         self.composition_preview = None;
@@ -135,6 +138,15 @@ impl Ui {
     fn clear_texture_controls(&mut self) {
         self.cancel_texture_actions();
         self.texture_handoff = None;
+    }
+
+    fn cancel_assembly_open(&mut self) {
+        self.assembly_open = None;
+    }
+
+    fn clear_assembly_delivery(&mut self) {
+        self.cancel_assembly_open();
+        self.assembly_delivery = None;
     }
 
     fn cancel_texture_actions(&mut self) {
@@ -315,6 +327,7 @@ impl Studio {
         self.asset_studio_ui.material_rows.clear();
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.assembly = None;
+        self.asset_studio_ui.clear_assembly_delivery();
         self.asset_studio_ui.brief = None;
         self.asset_studio_ui.reference_preview = None;
         self.asset_studio_ui.composition_preview = None;
@@ -1011,6 +1024,7 @@ impl Studio {
                             && s.can_leave_studio_color_prompt(cx)
                         {
                             s.asset_studio_ui.cancel_texture_actions();
+                            s.asset_studio_ui.cancel_assembly_open();
                             s.asset_studio_ui.brief = None;
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;

@@ -10,6 +10,9 @@ use uuid::Uuid;
 
 const VALIDATE: &str = "asset_job_validate";
 
+#[path = "project_mcp_asset_delivery_tests.rs"]
+mod delivery_tests;
+
 fn validate(scope: &Scope, job: &str) -> J {
     call(
         scope,

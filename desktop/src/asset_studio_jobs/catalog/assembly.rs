@@ -74,7 +74,7 @@ pub(in crate::asset_studio_jobs) fn resolve(
         // An older/incomplete draft must still show the actual catalog roster.
         return Ok(result);
     }
-    if result.placements.iter().any(|p| !p.valid()) {
+    if draft.mode == Mode::Composite && result.placements.iter().any(|p| !p.valid()) {
         result.issues.push("One or more saved placements cannot be represented by Blender. Check their transforms in Composition.".into());
     }
     let views = match readiness::read_required_views(root, project, draft) {

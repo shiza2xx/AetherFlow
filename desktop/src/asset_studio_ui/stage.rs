@@ -26,6 +26,7 @@ impl Studio {
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone(), draft.id.clone());
         self.asset_studio_ui.cancel_texture_actions();
+        self.asset_studio_ui.cancel_assembly_open();
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.error = None;
@@ -72,6 +73,7 @@ impl Studio {
                             s.asset_studio_ui.material_rows.clear();
                             s.asset_studio_ui.clear_texture_controls();
                             s.asset_studio_ui.assembly = None;
+                            s.asset_studio_ui.clear_assembly_delivery();
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
                             s.reload_studio_assembly(cx);

@@ -6,6 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
@@ -19,6 +20,8 @@ const SNAPSHOT: &str = "aetherflow-backup.json";
 const FORMAT: u32 = 1;
 const MAX_FILES: usize = 32_000;
 const INDEX_BYTES: u64 = 8 * 1024 * 1024;
+const DELIVERY_READ_LIMIT: usize = 4_096;
+const DELIVERY_DRIFT: &str = "A verified delivery input changed. Reopen Assembly.";
 type Result<T> = std::result::Result<T, String>;
 type Plan = BTreeMap<PathBuf, Option<String>>;
 
@@ -140,6 +143,112 @@ pub(crate) fn checked(root: &Path, path: &Path) -> Result<Option<Metadata>> {
     Err("Empty project path.".into())
 }
 
+// Only the synchronous, off-thread native delivery proof installs a scope.
+// Record the identities of the files it actually verified, not extra paths
+// from a second (and potentially divergent) walk of the project or receipts.
+thread_local! {
+    static DELIVERY_READS: RefCell<Option<DeliveryReads>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct DeliveryReads {
+    root: PathBuf,
+    files: BTreeMap<PathBuf, Metadata>,
+    parents: BTreeMap<PathBuf, Metadata>,
+    failure: Option<&'static str>,
+}
+
+impl DeliveryReads {
+    fn observe(&mut self, path: &Path, meta: Metadata) {
+        fn pin(map: &mut BTreeMap<PathBuf, Metadata>, path: &Path, meta: Metadata) -> bool {
+            if let Some(before) = map.get(path) {
+                return crate::viewer_inspect::same_object(before, &meta);
+            }
+            map.insert(path.to_path_buf(), meta);
+            true
+        }
+
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let Ok(Some(stamp)) = checked(&self.root, parent) else {
+                self.failure = Some(DELIVERY_DRIFT);
+                return;
+            };
+            if !stamp.is_dir() || !pin(&mut self.parents, parent, stamp) {
+                self.failure = Some(DELIVERY_DRIFT);
+                return;
+            }
+        }
+        if !pin(&mut self.files, path, meta) {
+            self.failure = Some(DELIVERY_DRIFT);
+        } else if self.files.len() + self.parents.len() > DELIVERY_READ_LIMIT {
+            self.failure = Some("The delivery input verification limit was reached.");
+        }
+    }
+
+    pub(crate) fn recheck(&self, root: &Path) -> Result<()> {
+        use crate::viewer_inspect::same_object;
+        if let Some(failure) = self.failure {
+            return Err(failure.into());
+        }
+        if root != self.root || self.files.is_empty() {
+            return Err(DELIVERY_DRIFT.into());
+        }
+        for (path, old) in &self.parents {
+            let current = checked(root, path)
+                .map_err(|_| DELIVERY_DRIFT)?
+                .filter(|m| m.is_dir())
+                .ok_or(DELIVERY_DRIFT)?;
+            if !same_object(old, &current) {
+                return Err(DELIVERY_DRIFT.into());
+            }
+        }
+        for (path, old) in &self.files {
+            let current = open_regular_member(root, path)
+                .and_then(|f| f.metadata().map_err(err))
+                .map_err(|_| DELIVERY_DRIFT)?;
+            if !same_object(old, &current) {
+                return Err(DELIVERY_DRIFT.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn capture_delivery_reads<T>(
+    root: &Path,
+    prove: impl FnOnce() -> Result<T>,
+) -> Result<(T, DeliveryReads)> {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            DELIVERY_READS.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        }
+    }
+
+    let guard = DELIVERY_READS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_some() {
+            return Err("A delivery input verification is already active.");
+        }
+        *slot = Some(DeliveryReads {
+            root: root.to_path_buf(),
+            files: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            failure: None,
+        });
+        Ok(Clear)
+    })?;
+    let result = prove();
+    let stamps = DELIVERY_READS
+        .with(|slot| slot.borrow_mut().take())
+        .ok_or(DELIVERY_DRIFT)?;
+    drop(guard);
+    let result = result?;
+    stamps.recheck(root)?;
+    Ok((result, stamps))
+}
+
 /// Open a regular project member for read-only inspection. The kernel anchors
 /// each directory component on Unix; Windows checks the opened handle path.
 pub(crate) fn open_regular_member(root: &Path, path: &Path) -> Result<File> {
@@ -158,6 +267,14 @@ pub(crate) fn open_regular_member(root: &Path, path: &Path) -> Result<File> {
             return Err("Project member must be a regular copy, not a hard link.".into());
         }
     }
+    DELIVERY_READS.with(|slot| {
+        if let Some(scope) = slot.borrow_mut().as_mut()
+            && scope.root == root
+            && scope.failure.is_none()
+        {
+            scope.observe(path, meta);
+        }
+    });
     Ok(file)
 }
 
@@ -762,6 +879,24 @@ fn allowed_payload(path: &Path) -> bool {
             && uuid::Uuid::parse_str(candidate)
                 .is_ok_and(|id| !id.is_nil() && id.to_string() == *candidate),
         [
+            crate::asset_studio_jobs::assembly::delivery::STORE,
+            job,
+            operation,
+            "manifest.json" | crate::production::SCENE_BLEND | crate::production::SCENE_GLB,
+        ] => crate::asset_studio_jobs::valid_id(job)
+            && uuid::Uuid::parse_str(operation)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation),
+        [
+            crate::asset_studio_jobs::assembly::delivery::STORE,
+            job,
+            operation,
+            master,
+            file,
+        ] => crate::asset_studio_jobs::valid_id(job)
+            && uuid::Uuid::parse_str(operation)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+            && crate::asset_studio_jobs::assembly::delivery::safe_master_member(master, file),
+        [
             crate::asset_studio_jobs::catalog::image_roles::shared_sheet::TEXTURE_HANDOFF_STORE,
             id,
             operation,
@@ -1276,6 +1411,47 @@ mod tests {
     use super::*;
     use assets_catalog::Kind;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn verified_delivery_reads_are_scoped_nonreentrant_and_reject_changed_files() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let path = Path::new("accepted/front.png");
+        for t in [&one, &two] {
+            fs::create_dir(t.path().join("accepted")).unwrap();
+            fs::write(t.path().join(path), b"old bytes").unwrap();
+        }
+        let fail = capture_delivery_reads(one.path(), || -> Result<()> {
+            open_regular_member(one.path(), path)?;
+            Err("Proof failed.".into())
+        });
+        assert!(matches!(fail, Err(e) if e == "Proof failed."));
+        let (_, pinned) = capture_delivery_reads(one.path(), || {
+            assert!(capture_delivery_reads(one.path(), || Ok(())).is_err());
+            open_regular_member(one.path(), path)?;
+            open_regular_member(two.path(), path)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pinned.files.len(), 1);
+        assert_eq!(pinned.parents.len(), 1);
+        assert!(pinned.recheck(two.path()).is_err());
+        fs::write(two.path().join(path), b"different external bytes").unwrap();
+        assert!(pinned.recheck(one.path()).is_ok());
+        fs::write(one.path().join(path), b"new bytes, different length").unwrap();
+        assert!(matches!(pinned.recheck(one.path()), Err(e) if e == DELIVERY_DRIFT));
+        assert!(matches!(
+            capture_delivery_reads(one.path(), || {
+                open_regular_member(one.path(), path)?;
+                fs::write(one.path().join(path), b"changed during proof").map_err(err)?;
+                Ok(())
+            }),
+            Err(e) if e == DELIVERY_DRIFT
+        ));
+        assert!(
+            capture_delivery_reads(one.path(), || open_regular_member(one.path(), path)).is_ok()
+        );
+    }
 
     #[test]
     fn shared_partition_backup_admits_only_canonical_job_operation_and_output_names() {

@@ -107,6 +107,7 @@ impl Studio {
         key: SceneReviewKey,
         cx: &mut Context<Self>,
     ) {
+        self.asset_studio_ui.cancel_assembly_open();
         self.open_geometry_preview(ReviewTarget::Scene(key), cx);
     }
 

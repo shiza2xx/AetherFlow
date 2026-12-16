@@ -1,5 +1,7 @@
 //! Native Asset Studio Assembly, separate from manual Prop jobs and the frozen
 //! Asset Sets layout. Builds stay Pending until exact local human review.
+#[path = "assembly_delivery.rs"]
+pub(crate) mod delivery;
 use super::*;
 use crate::{
     characters::valid_digest,
@@ -364,6 +366,8 @@ pub(crate) struct Readiness {
     pub(crate) stage: Stage,
     pub(crate) ready: bool,
     pub(crate) can_build_scene: bool,
+    pub(crate) can_export: bool,
+    pub(crate) export_blocker: Option<String>,
     pub(crate) placement_count: usize,
     pub(crate) masters: Vec<MasterReadiness>,
     pub(crate) issues: Vec<String>,
@@ -531,6 +535,14 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
         "stale"
     };
     let scene_candidate = current.map(|r| r.candidate_id);
+    let export_blocker =
+        delivery::blocker(draft, &inputs, accepted_scene.as_ref().map(|a| a.status)).or_else(
+            || {
+                book.assembly_exports
+                    .at_capacity()
+                    .then(|| "The Asset Studio export history limit has been reached.".into())
+            },
+        );
     let mut issues = inputs.issues;
     let can_build_scene = draft.stage == Stage::Assembly
         && fingerprint.is_some()
@@ -547,6 +559,8 @@ fn inspect(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<Readines
         stage: draft.stage,
         ready,
         can_build_scene,
+        can_export: export_blocker.is_none(),
+        export_blocker,
         placement_count: inputs.placements.len(),
         scene_status,
         scene_candidate,

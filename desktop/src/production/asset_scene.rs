@@ -82,10 +82,21 @@ pub(crate) struct AssemblyPlacement {
 
 impl AssemblyPlacement {
     pub(crate) fn valid(&self) -> bool {
+        self.valid_metadata() && self.transform.valid()
+    }
+
+    pub(crate) fn valid_metadata(&self) -> bool {
         !self.id.is_nil()
             && !self.master_item_id.is_nil()
             && self.id != self.master_item_id
-            && self.transform.valid()
+            && self
+                .transform
+                .position
+                .iter()
+                .chain(&self.transform.rotation)
+                .chain(&self.transform.scale)
+                .all(|n| n.is_finite())
+            && self.transform.scale.iter().all(|n| *n > 0.)
     }
 }
 

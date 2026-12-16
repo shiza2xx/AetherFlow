@@ -538,8 +538,19 @@ fn catalog() -> Vec<Tool> {
             catalog_submit_schema(),
         ),
         tool(
+            "asset_job_export",
+            "Export the complete current Asset Studio Assembly as a new managed local folder. Use workflow.revision from asset_job_get. All retained original masters, even unplaced, get independent FBX files and optional GLBs (glb defaults false). Composite copies only its exact current human-accepted packed scene BLEND and the linked full-quality GLB when requested. A replacement Pending scene is not exported. Prop Set exports independent models without a scene or applying placements. Returns the generated project-relative directory and verified manifest; does not approve, open apps, upload or launch Unity.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                "glb":{"type":"boolean","default":false}}),
+                &["projectId", "id", "expectedRevision"],
+            ),
+        ),
+        tool(
             "asset_job_validate",
-            "Read verified local Asset Studio Assembly readiness with projectId and exact native job id, including every retained master, blockers, placements and any scene state. For a native manual Prop job, supply assetId as before to verify its exact stored image, preview and populated Review hashes. No writes, Blender, uploads or approval.",
+            "Read verified local Asset Studio Assembly readiness with projectId and exact native job id, including every retained master, scene states and separate canExport/exportBlocker for the current delivery. For a native manual Prop job, supply assetId as before to verify its exact stored image, preview and populated Review hashes. No writes, Blender, uploads or approval.",
             true,
             asset_job_validate_schema(),
         ),
@@ -1301,6 +1312,12 @@ impl Scope {
                     |_| "Supply exact project, job and workflow revision with kind texture.",
                 )?;
             return prepare_texture_handoff(&self.root, &self.id, request);
+        }
+        if name == "asset_job_export" {
+            use crate::asset_studio_jobs::assembly::delivery::{Request, export_mcp};
+            let request: Request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply only the exact project, Assembly job, workflow revision and optional GLB flag.")?;
+            return export_mcp(&self.root, &self.id, request);
         }
         if name == "asset_job_surface_run" {
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
