@@ -381,6 +381,24 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_shared_submit",
+            "Verify one registered whole-sheet shared-prop GLB in local Blender and publish one pending shared source. Use the exact source.id from asset_job_shared_import, current accepted sheetArtifactId, and workflow revision. A fresh identical submission returns the existing pending ID. No approval, split, item assignment or stage advance.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "sheetArtifactId":{"type":"string","format":"uuid"},
+                    "artifactId":{"type":"string","format":"uuid"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "sheetArtifactId",
+                    "artifactId",
+                ],
+            ),
+        ),
+        tool(
             "asset_job_shared_sheets",
             "List the current accepted shared-prop sheet and its verified color/depth members. Use workflow.revision from asset_job_get. Returns [] if no sheet qualifies, including stale or damaged sheets. No export, paths, writes, or model submission.",
             true,
@@ -1147,6 +1165,14 @@ impl Scope {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one inbox GLB and an exact shared sheet scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::register_model(
+                &self.root, &self.id, req,
+            );
+        }
+        if name == "asset_job_shared_submit" {
+            let req: crate::asset_studio_jobs::catalog::image_roles::shared_sheet::Submit =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply one exact registered shared GLB, accepted sheet and workflow revision.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::submit_shared(
                 &self.root, &self.id, req,
             );
         }

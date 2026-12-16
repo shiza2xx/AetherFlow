@@ -124,6 +124,11 @@ pub(crate) struct Draft {
     shared_sheets: catalog::image_roles::shared_sheet::Records,
     #[serde(
         default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::PendingReturns::is_empty"
+    )]
+    shared_sources: catalog::image_roles::shared_sheet::PendingReturns,
+    #[serde(
+        default,
         skip_serializing_if = "catalog::image_roles::module_return::Records::is_empty"
     )]
     module_returns: catalog::image_roles::module_return::Records,
@@ -406,6 +411,7 @@ impl Draft {
                    "catalogPreviouslyAccepted":self.catalog.is_some() && self.accepted_catalog.is_some()},
             "workflow":{"id":self.workflow_id,"revision":catalog::revision(self,project,b"workflow"),
                         "assetJobId":self.id,"stages":STAGES,
+                        "sharedSources":self.shared_sources.summary(),
                         "items":catalog::accepted_items(self),"instances":catalog::accepted_instances(self),
                         "catalogAssumptions":catalog::accepted_assumptions(self),
                         "acceptedCatalogCurrent":catalog::accepted_current(self),
@@ -945,6 +951,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         color_candidates: Default::default(),
         depth_candidates: Default::default(),
         shared_sheets: Default::default(),
+        shared_sources: Default::default(),
         module_returns: Default::default(),
     };
     let id = draft.id.clone();

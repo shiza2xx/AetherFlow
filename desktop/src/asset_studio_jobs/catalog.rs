@@ -243,6 +243,9 @@ fn basis(draft: &Draft) -> String {
     basis.color_candidates = Default::default();
     basis.depth_candidates = Default::default();
     basis.shared_sheets = Default::default();
+    // A whole-sheet return is an output, not input to the accepted catalog.
+    // Keep concurrency revisioning on the full draft, including this history.
+    basis.shared_sources = Default::default();
     basis.module_returns = Default::default();
     format!(
         "{:x}",

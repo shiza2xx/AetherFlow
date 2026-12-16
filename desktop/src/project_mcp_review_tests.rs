@@ -1,6 +1,8 @@
 use super::*;
 #[path = "project_mcp_front_prompt_tests.rs"]
 mod front_prompt_tests;
+#[path = "project_mcp_shared_submit_tests.rs"]
+mod shared_submit_tests;
 #[path = "project_mcp_texture_return_tests.rs"]
 mod texture_return_tests;
 use crate::workspace::{Review, Slot};
@@ -130,6 +132,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "review_get_manifest"
             | "asset_job_shared_sheets"
             | "asset_job_shared_import"
+            | "asset_job_shared_submit"
             | "asset_job_photos_read"
             | "asset_job_photos_export"
             | "asset_job_model_import"

@@ -4,6 +4,8 @@ use crate::characters::valid_digest;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 mod registration;
 pub(crate) use registration::{MODEL_STORE, Models, register_model};
+mod submission;
+pub(crate) use submission::{PendingReturns, Submit, submit_shared};
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";
 const PNG: &str = "prop-sheet.png";

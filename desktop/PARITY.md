@@ -540,8 +540,53 @@ is the job, not a sheet member. The same job, exact sheet and GLB hash
 return that verified source with `created: false`. The workflow revision
 stays unchanged. Project backups verify and include the managed copy.
 This is registration only: no Pending candidate, approval, stage change,
-split or geometry-to-tile match is established. `asset_job_shared_submit`
-is not available yet. Batch and other legacy import formats remain separate.
+split or geometry-to-tile match is established. Batch and other legacy
+import formats remain separate.
+
+**Submit a whole-sheet model over project MCP.** In Geometry, call
+`asset_job_shared_submit` with `projectId`, job `id`, a current
+`expectedRevision` from `workflow.revision`, `sheetArtifactId` from
+`asset_job_shared_sheets`, and `artifactId` from the registered
+`asset_job_shared_import` response's `source.id`. No item ID, path,
+or approval flag is accepted. Local Blender 5.3 verifies the exact
+managed GLB in an isolated temporary directory with script auto-execution
+disabled. The native app rechecks
+the source, accepted sheet, exact map and member lineage before writing
+one whole-job Pending record, without copying the model into a second
+artifact or changing the accepted catalog or sheet.
+
+A fresh identical call returns the same `source.id` with `duplicate: true`
+without another Blender run or write. A new submission changes the
+draft's revision tokens, but is not an input to the catalog fingerprint.
+`asset_job_get` exposes the saved metadata under
+`workflow.sharedSources`: submission and registration IDs, source
+SHA-256, sheet ID/hash/fingerprint, member count, Pending status, and
+the report hash, mesh/face counts, and geometry fingerprint. This is
+not a live recheck, file content or a geometry-to-tile match.
+
+The verifier bounds the Blender subprocess phase to 300 seconds including
+a version probe of at most 15 seconds. The owned child is sampled every
+25 ms against a 1,536 MiB working-set threshold; on Linux `wait4` also
+checks the peak at exit, including short runs. This is not a hard allocation
+cap. Combined stdout/stderr is limited to 12 MiB per invocation, the
+report to 1 MiB, and validated evidence to 8,192 meshes and 750,000 faces.
+Focused Linux worker checks covered 64 real Blender 5.3.1 version probes
+and two limit refusals. The standalone Windows worker was type-checked;
+the Windows application was not run.
+
+Independent Linux QA on Blender 5.3.1 submitted a synthetic GLB with
+two textured meshes and 34 faces. It added only the Pending index entry:
+the managed GLB, accepted catalog, 13 exported photos, and an unrelated
+module return stayed unchanged. The same request with a fresh revision
+after backup restore reused its Pending ID without Blender. Wrong scope,
+stale revisions, damaged inputs, and a different sheet ID with the same
+image bytes were refused without edits. Headless GPUI checked the existing
+Geometry screen; there is no whole-source decision control yet.
+
+Whole-source visual review and human acceptance, component inventory,
+explicit face-to-prop partition, and review of the resulting per-prop
+models remain separate. The call does not replace the individual module
+return path or advance the stage.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1243,8 +1288,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 64 tools, including two
-native Review queries. Of these, 48 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 65 tools, including two
+native Review queries. Of these, 49 share a name with the Electron registry
 and 16 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1441,10 +1486,10 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
-| `asset_job_shared_submit` | Not yet |
+| `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Exact sheet and revision, fresh replay does not write. No human decision or partition. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; Geometry photo export pointer is unverified. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; compact saved whole-sheet submission metadata. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

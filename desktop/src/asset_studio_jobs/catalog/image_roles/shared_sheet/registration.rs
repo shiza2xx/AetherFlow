@@ -11,14 +11,14 @@ pub(crate) struct Models(Vec<Model>);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Model {
+pub(super) struct Model {
     id: Uuid,
     job_id: String,
     sheet_artifact_id: Uuid,
     sheet_hash: String,
     sheet_input_fingerprint: String,
-    sha256: String,
-    bytes: u64,
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
     name: String,
 }
 
@@ -30,15 +30,20 @@ impl Model {
             .join(format!("{}.glb", self.id))
     }
 
-    fn verify(&self, root: &Path) -> R<()> {
-        let file = projects::open_regular_member(root, &self.path())?;
+    pub(super) fn open(&self, root: &Path) -> R<fs::File> {
+        projects::open_regular_member(root, &self.path())
+            .map_err(|_| "Cannot open this job's registered shared GLB.".into())
+    }
+
+    pub(super) fn verify(&self, root: &Path) -> R<()> {
+        let file = self.open(root)?;
         if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
             return Err("Registered shared model failed its SHA-256 check.".into());
         }
         Ok(())
     }
 
-    fn matches(&self, record: &Record) -> bool {
+    pub(super) fn matches(&self, record: &Record) -> bool {
         record.status == Status::Accepted
             && self.sheet_artifact_id == record.id
             && self.sheet_hash == record.png.sha256
@@ -47,14 +52,15 @@ impl Model {
 }
 
 impl Models {
+    pub(super) fn get(&self, job: &str, id: Uuid) -> Option<&Model> {
+        self.0.iter().find(|m| m.id == id && m.job_id == job)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     pub(crate) fn valid(&self, drafts: &[Draft], module_ids: impl Iterator<Item = Uuid>) -> bool {
-        if self.is_empty() {
-            return true;
-        }
         let mut ids = module_ids.collect::<HashSet<_>>();
         let mut keys = HashSet::new();
         self.0.iter().all(|m| {
@@ -69,7 +75,7 @@ impl Models {
                 && drafts.iter().any(|d| {
                     d.id == m.job_id && d.shared_sheets.0.iter().any(|r| m.matches(r))
                 })
-        })
+        }) && drafts.iter().all(|d| d.shared_sources.valid(d, self, &mut ids))
     }
 
     pub(crate) fn backup_files(&self, root: &Path) -> R<Vec<(PathBuf, String)>> {
