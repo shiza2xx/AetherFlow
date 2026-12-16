@@ -49,7 +49,8 @@ def synthetic_receipts(state, files):
                      modelHash=group["model"]["sha256"], frontHash=group["front"]["sha256"],
                      backHash=group["back"]["sha256"]))
     assert len(components) == inv["count"] >= 4
-    fmt = dict(format=1, autoexec="disabled", blenderVersion="5.3.0", sourceHashes=inv["sources"])
+    sources = dict(zip(("head", "body"), inv["sources"], strict=True))
+    fmt = dict(format=1, autoexec="disabled", blenderVersion="5.3.0", sourceHashes=sources)
     inv_raw = fmt | dict(inventory=components, modelHash=inv["model"]["sha256"])
     inv["report"], inv_file = write_receipt(inv["report"], inv_raw)
     part_raw = fmt | dict(groups=members, inventoryHash=inv["report"]["sha256"],
@@ -152,6 +153,8 @@ def run(binary, character, index_path, temp):
         # Matching file hashes are necessary but do not substitute for lineage.
         for value, error in [
             (part_raw | {"inventoryHash": "d"*64}, "does not match the active inventory"),
+            (part_raw | {"sourceHashes": {"head": inv["sources"][1], "body": inv["sources"][0]}},
+             "does not match the active inventory"),
             (part_raw | {"groups": [members[0] | {"componentIds": [members[-1]["componentIds"][0]] * len(members[0]["componentIds"])}] + members[1:]},
              "duplicated, unknown or from a different source"),
         ]:

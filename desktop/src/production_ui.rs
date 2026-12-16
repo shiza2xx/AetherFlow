@@ -277,8 +277,17 @@ impl Studio {
             self.production_ui.clear_view_prompts();
             match Route::open(&root) {
                 Ok(route) => {
-                    self.production_ui.chosen = route.completed;
-                    self.production_ui.route = route;
+                    let ui = &mut self.production_ui;
+                    // A newer Stage 10 return can supersede the last review notice.
+                    // Reopening the same revision still keeps its current feedback.
+                    if ui.route.completed == 9
+                        && route.completed == 9
+                        && route.revision > ui.route.revision
+                    {
+                        ui.note = None;
+                    }
+                    ui.chosen = route.completed;
+                    ui.route = route;
                     self.load_view_prompts(cx);
                 }
                 Err(e) => self.production_ui.note = Some(e),

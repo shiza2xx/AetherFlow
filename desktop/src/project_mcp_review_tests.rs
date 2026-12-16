@@ -1,6 +1,8 @@
 use super::*;
 #[path = "project_mcp_front_prompt_tests.rs"]
 mod front_prompt_tests;
+#[path = "project_mcp_texture_return_tests.rs"]
+mod texture_return_tests;
 use crate::workspace::{Review, Slot};
 use sha2::{Digest, Sha256};
 use std::{
@@ -137,6 +139,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_manual_image_prompts_save"
             | "guided_handoff_inspect"
             | "guided_handoff_prepare"
+            | "guided_texture_return_stage"
             | "plan_update"
     ) {
         assert!(!text.contains("never/expose"), "{text}");

@@ -150,7 +150,7 @@ pub(crate) use mesh_history::{
 };
 mod manual_view_prompts;
 #[cfg(test)]
-pub(crate) use manual_view_prompts::texture_handoff_fixture;
+pub(crate) use manual_view_prompts::{texture_handoff_fixture, textured_triangle};
 mod view_history;
 pub(crate) use manual_view_prompts::{
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
@@ -178,8 +178,8 @@ mod weights;
 pub use assembly::FitTransform;
 mod groups;
 pub(crate) use groups::{
-    ComponentList, HandoffInspection, HandoffPreparation, inspect_handoff, list_components,
-    prepare_handoff,
+    ComponentList, HandoffInspection, HandoffPreparation, TextureReturnStaging, inspect_handoff,
+    list_components, prepare_handoff, stage_texture_return, texture_return_staging,
 };
 
 pub const STEPS: [(&str, &str, &str); 16] = [

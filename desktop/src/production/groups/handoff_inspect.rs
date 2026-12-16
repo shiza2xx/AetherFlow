@@ -22,7 +22,7 @@ pub(crate) struct HandoffPreparation {
     expected_partition_sha256: String,
 }
 
-fn exact_texture_group<'a>(
+pub(super) fn exact_texture_group<'a>(
     route: &'a Route,
     group: &str,
     partition: &str,

@@ -15,11 +15,54 @@ pub(crate) struct ComponentList {
     offset: Option<usize>,
 }
 
+// Both native receipts preserve Blender's labeled sourceHashes object. The
+// saved route's internal [head, body] array is a different representation.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SourceHashes {
+    ByRole { head: String, body: String },
+}
+
+impl SourceHashes {
+    fn get(&self, source: Part) -> &str {
+        let Self::ByRole { head, body } = self;
+        match source {
+            Part::Head => head,
+            Part::Body => body,
+        }
+    }
+
+    fn matches(&self, saved: &[String; 2]) -> bool {
+        self.get(Part::Head) == saved[0] && self.get(Part::Body) == saved[1]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn matches_labeled_blender_sources_by_role_not_property_order() {
+    let head = "a".repeat(64);
+    let body = "b".repeat(64);
+    let saved = [head.clone(), body.clone()];
+    let parse = |raw: &str| serde_json::from_str::<SourceHashes>(raw);
+    let named = format!(r#"{{"body":"{body}","head":"{head}"}}"#);
+    assert!(parse(&named).unwrap().matches(&saved));
+    let swapped = format!(r#"{{"head":"{body}","body":"{head}"}}"#);
+    assert!(!parse(&swapped).unwrap().matches(&saved));
+    for invalid in [
+        format!(r#"{{"head":"{head}"}}"#),
+        format!(r#"{{"head":"{head}","body":"{body}","extra":"{head}"}}"#),
+        format!(r#"{{"head":"{head}","body":"{body}","head":"{head}"}}"#),
+        format!(r#"["{head}","{body}"]"#),
+    ] {
+        assert!(parse(&invalid).is_err(), "{invalid}");
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InventoryReceipt {
     format: u8,
-    source_hashes: [String; 2],
+    source_hashes: SourceHashes,
     model_hash: String,
     autoexec: String,
     blender_version: String,
@@ -49,7 +92,7 @@ struct Bounds {
 #[serde(rename_all = "camelCase")]
 struct PartitionReceipt {
     format: u8,
-    source_hashes: [String; 2],
+    source_hashes: SourceHashes,
     inventory_hash: String,
     baseline_hash: String,
     overview_hashes: [String; 4],
@@ -94,7 +137,7 @@ fn check_components<'a>(
             .next()
             .is_some_and(ok_version)
         || raw.model_hash != inventory.model.sha256
-        || raw.source_hashes != inventory.sources
+        || !raw.source_hashes.matches(&inventory.sources)
         || raw.inventory.len() != inventory.count
     {
         return Err("Component receipt does not match the active inventory and sources.".into());
@@ -106,7 +149,7 @@ fn check_components<'a>(
                 .component_id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || row.source_hash != raw.source_hashes[usize::from(row.source == Part::Body)]
+            || row.source_hash != raw.source_hashes.get(row.source)
             || row.vertex_count < 3
             || row.face_count == 0
             || !display_name(&row.object)
@@ -138,7 +181,7 @@ fn check_membership<'a>(
             .split_whitespace()
             .next()
             .is_some_and(ok_version)
-        || manifest.source_hashes != inventory.sources
+        || !manifest.source_hashes.matches(&inventory.sources)
         || manifest.inventory_hash != inventory.report.sha256
         || manifest.baseline_hash != run.baseline.sha256
         || manifest
@@ -199,7 +242,7 @@ fn receipt<T: serde::de::DeserializeOwned>(
     Ok((parsed, stamp))
 }
 
-/// Validate the same inventory and partition receipts for other read-only tools.
+/// Validate the same inventory and partition receipts for other scoped tools.
 pub(super) fn verify_partition_receipts<'a>(
     scope: &RigMcpScope<'_>,
     route: &'a Route,

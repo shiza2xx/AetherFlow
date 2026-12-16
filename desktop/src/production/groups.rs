@@ -8,11 +8,15 @@ pub(crate) use handoff_inspect::{
 };
 mod list;
 pub(crate) use list::{ComponentList, list_components};
+mod texture_return;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     process::{Command, Stdio},
     time::{Duration, Instant},
+};
+pub(crate) use texture_return::{
+    TextureReturnStaging, stage_texture_return, texture_return_staging,
 };
 
 pub(super) const MAX_REPORT: u64 = 128 * 1024 * 1024;

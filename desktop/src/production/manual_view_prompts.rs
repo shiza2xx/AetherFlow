@@ -1874,7 +1874,7 @@ pub(crate) fn save_manual_view_prompts(
 }
 
 #[cfg(test)]
-pub(crate) use tests::texture_handoff_fixture;
+pub(crate) use tests::{texture_handoff_fixture, textured_triangle};
 
 #[cfg(test)]
 mod tests {
@@ -1930,7 +1930,7 @@ mod tests {
         (temp, context, dir, reference, bytes)
     }
 
-    fn textured_triangle(color: [u8; 3]) -> Vec<u8> {
+    pub(crate) fn textured_triangle(color: [u8; 3]) -> Vec<u8> {
         textured_triangles(color, 1)
     }
 
@@ -2053,7 +2053,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let receipt = |mut value: Value| {
             value["format"] = 1.into();
-            value["sourceHashes"] = json!(sources);
+            value["sourceHashes"] = json!({"head":sources[0],"body":sources[1]});
             value["autoexec"] = "disabled".into();
             value["blenderVersion"] = "5.3.0".into();
             serde_json::to_vec(&value).unwrap()

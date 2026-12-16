@@ -671,6 +671,28 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_texture_return_stage",
+            "Stage one self-contained GLB with embedded Base Color in the exact current character texture group. Read textureReturnStaging from guided_workflow_get for group, partition and revision. Current pending or accepted returns are never replaced. No assembly, review, progression or provider connection.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "group":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"},
+                    "relativePath":{"type":"string","maxLength":183,"description":"Scoped path production-model-inbox/<filename>.glb"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "characterId",
+                    "expectedRevision",
+                    "expectedPartitionSha256",
+                    "group",
+                    "relativePath",
+                    "expectedSha256",
+                ],
+            ),
+        ),
+        tool(
             "guided_mesh_pair_stage",
             "Store two distinct self-contained GLBs from production-model-inbox, one for head and one for body, in empty slots of the active receive-mesh stage. No approval or progression.",
             false,
@@ -1277,6 +1299,13 @@ impl Scope {
                 .map_err(|_| "Invalid single mesh slot staging arguments.")?;
             return crate::production::stage_mesh_slot(&self.root, &self.id, request);
         }
+        if name == "guided_texture_return_stage" {
+            let request: crate::production::TextureReturnStaging = serde_json::from_value(
+                J::Object(args.clone()),
+            )
+            .map_err(|_| "Supply one exact texture group, partition, revision and inbox GLB.")?;
+            return crate::production::stage_texture_return(&self.root, &self.id, request);
+        }
         if name == "guided_mesh_pair_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid mesh pair staging arguments.")?;
@@ -1606,6 +1635,11 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if let Some(staging) =
+                        crate::production::texture_return_staging(&route, &references)
+                    {
+                        out["textureReturnStaging"] = staging;
+                    }
                     out["stages"]=json!(crate::production::STEPS.iter().enumerate().map(|(i,(key,label,owner))|
                         json!({"key":key,"label":label,"owner":owner,"done":i<route.completed,"implemented":i<crate::production::IMPLEMENTED}))
                         .collect::<Vec<_>>());

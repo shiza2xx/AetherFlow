@@ -725,6 +725,38 @@ to repartition explicitly; old groups and references remain in history.
 Step 9 saves separate front/back reference pairs per verified group and
 packages them with that group's FBX and guide PNGs. Reference generation is
 manual. Backups preserve originals and derived files with byte checks.
+
+**Stage one textured GLB over Project MCP.** In the active **Assembly and
+head fit** stage, read `guided_workflow_get(id)` for `textureReturnStaging`.
+It lists the saved `revision`, `partitionSha256`, and exact `groups` rows,
+with `byteVerification: "notChecked"`. Use the exact `group` key with status
+`empty` or `rejected`; `pending`, `accepted`, and `history-full` are blocked.
+Then call `guided_texture_return_stage` with `projectId`, `characterId`,
+`expectedRevision`, `expectedPartitionSha256`, `group`, `relativePath` and
+`expectedSha256`. Put one self-contained `.glb` up to 192 MiB directly in
+`production-model-inbox/`. It must use embedded Base Color on a mesh.
+
+The call verifies the exact saved inventory and partition receipts and the
+selected group FBX. It uses the stored source binding; Blender's `head` and
+`body` receipt hashes are matched by role. The current managed inputs are
+sufficient after backup restore: the derived Stage 9 handoff folder is not
+required. There is no filename, viewer, or other-group fallback. Stale
+requests and occupied slots are refused even if the file hash matches.
+The result records `status: "pending"`, the new `revision` and artifact
+hash, bytes, format and triangle count. Matching geometry is not verified
+(`geometryMatchVerified: false`), nor are Tripo origin or external delivery.
+
+If Production was already open, go to **Characters → Production** to reload
+that exact character; there is no live watcher or automatic preview. The
+same-character reload clears stale feedback for a newer Stage 10 revision,
+but keeps the notice on the same revision. Use **Preview GLB**, then
+**Accept GLB** or **Return for changes** in the UI. This preserves separate
+manual approval. Intake and native preview do not launch Blender and do not
+build, fit, approve or advance the assembly.
+The Stage 10 intake passed against real Blender 5.3.1 receipts and an
+independent Linux headless GPUI check for Pending, manual review, history
+restore, and same- versus newer-revision notice handling.
+
 Step 10 takes explicitly assigned self-contained GLB texture returns. The
 bundled Blender surface tool verifies same-winding triangle correspondence
 and corner UV transfer against the frozen baseline. The head-fit tool moves
@@ -1196,9 +1228,9 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 63 tools, including two
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 64 tools, including two
 native Review queries. Of these, 48 share a name with the Electron registry
-and 15 are native-only. These counts exclude the separate Review endpoint
+and 16 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
 For native manual mesh intake, read `guided_workflow_get` for current
@@ -1421,7 +1453,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
 | `guided_source_add` | Not yet |
-| `guided_output_submit` | Narrow native paths `guided_color_view_stage` and `guided_mesh_slot_stage` for one explicit local file in an eligible empty color/mesh slot; not the legacy artifact contract |
+| `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). No legacy artifact IDs. |
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Not yet |
