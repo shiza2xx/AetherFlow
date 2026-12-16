@@ -3030,12 +3030,56 @@ mod tests {
                 None,
             );
             let mut mr = serde_json::to_value(&second).unwrap();
-            mr["revision"] = json!(second.revision + 1);
             mr["rig"]["returned"]["restored"] = json!(0);
             mr["rig"]["returned"]["restorations"] = json!([{"model":restored_model,"proof":evidence,
                 "submission":1,"from_revision":second.revision}]);
-            fs::write(dir.join(INDEX), serde_json::to_vec(&mr).unwrap()).unwrap();
+            let original = fs::read(dir.join(INDEX)).unwrap();
+            let commit_revision = second.revision + 1;
+            {
+                let _guard = second.guard(&dir).unwrap();
+                for origin in [commit_revision, commit_revision + 1] {
+                    let mut bad = mr.clone();
+                    bad["rig"]["returned"]["restorations"][0]["from_revision"] = json!(origin);
+                    let mut bad_draft: Route = serde_json::from_value(bad.clone()).unwrap();
+                    assert_eq!(
+                        bad_draft.save(&dir).unwrap_err(),
+                        "Malformed saved material restoration."
+                    );
+                    assert_eq!(bad_draft.revision, second.revision);
+                    bad["revision"] = json!(commit_revision);
+                    let bad_index = serde_json::to_vec(&bad).unwrap();
+                    assert_eq!(
+                        Route::from_stream(&bad_index[..]).unwrap_err(),
+                        "Malformed saved material restoration."
+                    );
+                }
+                let mut malformed = mr.clone();
+                malformed["rig"]["returned"]["restorations"][0]["proof"]["extension"] =
+                    json!("fbx");
+                let mut bad_draft: Route = serde_json::from_value(malformed).unwrap();
+                assert_eq!(
+                    bad_draft.save(&dir).unwrap_err(),
+                    "Malformed saved material restoration."
+                );
+                assert_eq!(fs::read(dir.join(INDEX)).unwrap(), original);
+                let mut write: Route = serde_json::from_value(mr).unwrap();
+                write.save(&dir).unwrap();
+                assert_eq!(write.revision, commit_revision);
+            }
             let restored = Route::open(&dir).unwrap();
+            let mr = serde_json::to_value(&restored).unwrap();
+            assert_eq!(restored.revision, commit_revision);
+            assert_eq!(
+                mr["rig"]["returned"]["restorations"][0]["from_revision"],
+                second.revision
+            );
+            let package = restored.rig_restoration().unwrap();
+            let indexed = Route::backup_paths(&dir).unwrap();
+            for a in [&package.model, &package.proof] {
+                let path = a.path(&dir);
+                assert!(indexed.contains(&path));
+                assert!(a.matches(&fs::read(path).unwrap()));
+            }
             let unchanged = fs::read(dir.join(INDEX)).unwrap();
             assert_eq!(restored.completed, 12);
             assert!(restored.returned_rig().is_none());

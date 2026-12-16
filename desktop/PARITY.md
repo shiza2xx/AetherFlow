@@ -775,8 +775,14 @@ The offline four-triangle fixture on Blender 5.3.1 Stable passed mesh-source
 verification and wrote the exact local rig handoff; a same-size corrupt
 FBX was still refused. On Linux headless GPUI, generating the verified FBX
 opened the existing Stage 12 handoff screen without creating or sending
-a package. The aggregate test did not pass: the later Stage 13
-check stopped at `Malformed saved material restoration.` No real Tripo
+a package. On the same offline Blender 5.3.1 fixture, Stage 13 restored
+materials and saved the BLEND and mapping receipt from revision 67 at
+revision 68. The origin revision remains unchanged and must precede the
+stored revision; tampered input or proof is rejected. Restoration alone
+creates no audited candidate or approval. The aggregate test now reaches
+the separate Blender audit, which exits before verification with
+`ModuleNotFoundError: No module named 'guided_surface_tools'`. Stage 13
+approval and later stages were not reached in this run. No real Tripo
 submission, rig return from the provider, or Windows run was exercised.
 
 Step 13 accepts a binary FBX-only return,

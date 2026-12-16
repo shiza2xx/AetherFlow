@@ -552,6 +552,9 @@ impl Route {
         Ok(state)
     }
     fn validate(&self) -> R<()> {
+        self.validate_with_rig_return_revision(self.revision)
+    }
+    fn validate_with_rig_return_revision(&self, rig_return_revision: u64) -> R<()> {
         if self.format != 1 || self.completed > IMPLEMENTED || self.items.len() > 164 {
             return Err("Invalid production state.".into());
         }
@@ -585,7 +588,7 @@ impl Route {
         }
         self.validate_groups()?;
         self.validate_assembly()?;
-        self.validate_rig()?;
+        self.validate_rig(rig_return_revision)?;
         self.validate_polish()?;
         self.validate_weights()?;
         self.validate_final()?;
@@ -722,11 +725,14 @@ impl Route {
         Ok(f)
     }
     fn save(&mut self, dir: &Path) -> R<()> {
-        self.validate()?;
-        self.revision = self
+        let revision = self
             .revision
             .checked_add(1)
             .ok_or("Production revision limit reached.")?;
+        // A new rig restoration records the source revision. Only its
+        // origin check is relative to the revision about to be persisted.
+        self.validate_with_rig_return_revision(revision)?;
+        self.revision = revision;
         let bytes = serde_json::to_vec_pretty(self).map_err(err)?;
         if bytes.len() as u64 > MAX_INDEX {
             return Err("Production index is too large.".into());

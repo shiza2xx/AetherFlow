@@ -335,7 +335,7 @@ impl Route {
             self.rig.handoff = None;
         }
     }
-    pub(super) fn validate_rig(&self) -> R<()> {
+    pub(super) fn validate_rig(&self, return_revision: u64) -> R<()> {
         let r = &self.rig;
         if r.sources.len() > MAX_RIG_REVISIONS
             || r.handoffs.len() > MAX_RIG_REVISIONS
@@ -383,7 +383,7 @@ impl Route {
         {
             return Err("Rig handoff does not match the current FBX export.".into());
         }
-        self.validate_returned()
+        self.validate_returned(return_revision)
     }
 
     pub fn prepare_rig_source(&self, dir: &Path) -> R<Self> {

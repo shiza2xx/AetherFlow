@@ -340,7 +340,7 @@ impl Route {
             self.rig.returned.restored = None;
         }
     }
-    pub(super) fn validate_returned(&self) -> R<()> {
+    pub(super) fn validate_returned(&self, revision: u64) -> R<()> {
         let r = &self.rig.returned;
         if r.versions.len() > MAX_RIG_REVISIONS
             || r.submissions.len() > MAX_RIG_REVISIONS
@@ -379,7 +379,7 @@ impl Route {
         }
         for saved in &r.restorations {
             if r.submissions.get(saved.submission).is_none()
-                || saved.from_revision >= self.revision
+                || saved.from_revision >= revision
                 || !artifact_shape(&saved.model, "blend")
                 || !artifact_shape(&saved.proof, "json")
             {
