@@ -6,6 +6,12 @@ use crate::production::{
     PartitionPlan, exact_partition_files, partition_shared_model,
 };
 use std::collections::HashMap;
+#[path = "partition_prop_review.rs"]
+mod prop_review;
+pub(crate) use prop_review::{
+    PartitionReviewKey, PartitionReviewRow, partition_review_rows, preview_partition_prop,
+    review_partition_prop,
+};
 
 pub(crate) const PARTITION_STORE: &str = "asset-studio-shared-partitions";
 const RECEIPT: &str = "receipt.json";
@@ -15,35 +21,31 @@ const UNSAFE_STORAGE: &str = "Unsafe partition project storage.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct SharedGeometryReturns(Vec<PendingGeometry>);
+pub(crate) struct SharedGeometryReturns(Vec<GeometryReturn>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PendingGeometry {
+struct GeometryReturn {
     id: Uuid,
     operation_id: Uuid,
     item_id: Uuid,
     shared_source_id: Uuid,
     sheet_artifact_id: Uuid,
     role: GeometryRole,
-    status: PendingStatus,
+    status: ReturnStatus,
     face_count: usize,
     fbx_sha256: String,
     glb_sha256: String,
+    #[serde(default, skip_serializing_if = "inactive")]
+    active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum GeometryRole {
     Geometry,
-}
-
-// The native partition producer cannot set an approval. Existing whole-source,
-// module, and sheet decisions live in their original history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum PendingStatus {
-    Pending,
 }
 
 impl SharedGeometryReturns {
@@ -53,6 +55,29 @@ impl SharedGeometryReturns {
 
     pub(crate) fn summary(&self) -> Value {
         json!(self.0)
+    }
+
+    fn valid_review_state(&self) -> bool {
+        let mut accepted = HashSet::new();
+        let mut active = HashSet::new();
+        self.0.iter().all(|row| match row.status {
+            ReturnStatus::Pending => !row.active && row.review.is_none(),
+            ReturnStatus::Rejected => {
+                !row.active
+                    && row
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| r.reviewed_at_unix_ms > 0)
+            }
+            ReturnStatus::Accepted => {
+                accepted.insert(row.item_id);
+                (!row.active || active.insert(row.item_id))
+                    && row
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| r.reviewed_at_unix_ms > 0)
+            }
+        }) && accepted == active
     }
 }
 
@@ -116,9 +141,12 @@ impl PartitionOperations {
     }
 
     pub(crate) fn valid(&self, drafts: &[Draft], inventories: &InventoryOperations) -> bool {
-        let mut candidates = HashMap::<Uuid, Vec<(&Draft, &PendingGeometry)>>::new();
+        let mut candidates = HashMap::<Uuid, Vec<(&Draft, &GeometryReturn)>>::new();
         let mut all_ids = HashSet::new();
         for draft in drafts {
+            if !draft.shared_geometry_returns.valid_review_state() {
+                return false;
+            }
             for row in &draft.shared_geometry_returns.0 {
                 if row.id.is_nil() || !all_ids.insert(row.id) {
                     return false;
@@ -193,7 +221,7 @@ impl PartitionOperations {
                 previous = Some(row.item_id);
             }
         }
-        // There can be no unattached or foreign pending group in the Book.
+        // There can be no unattached or foreign partition group in the Book.
         candidates.is_empty()
     }
 
@@ -285,7 +313,7 @@ impl Partition {
                         || row.fbx_sha256 != part.fbx.sha256
                 })
         {
-            return Err("The partition files do not belong to their exact pending props.".into());
+            return Err("The partition files do not belong to their exact assigned props.".into());
         }
         let files = receipt.evidence.diagnostic_files();
         exact_partition_files(
@@ -439,17 +467,19 @@ impl CurrentPartition<'_> {
         let rows: Vec<_> = evidence
             .groups
             .iter()
-            .map(|group| PendingGeometry {
+            .map(|group| GeometryReturn {
                 id: Uuid::new_v4(),
                 operation_id: operation,
                 item_id: group.item_id,
                 shared_source_id: pin.shared_source_id,
                 sheet_artifact_id: pin.sheet_artifact_id,
                 role: GeometryRole::Geometry,
-                status: PendingStatus::Pending,
+                status: ReturnStatus::Pending,
                 face_count: group.faces(),
                 fbx_sha256: group.fbx.sha256.clone(),
                 glb_sha256: group.glb.sha256.clone(),
+                active: false,
+                review: None,
             })
             .collect();
         let receipt = Receipt {

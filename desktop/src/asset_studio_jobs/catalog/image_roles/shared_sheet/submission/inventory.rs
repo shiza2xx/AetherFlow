@@ -11,7 +11,9 @@ pub(crate) use inspection::{
     INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
 };
 pub(crate) use partition::{
-    PARTITION_STORE, PartitionOperations, PartitionRequest, SharedGeometryReturns, run_partition,
+    PARTITION_STORE, PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow,
+    SharedGeometryReturns, partition_review_rows, preview_partition_prop, review_partition_prop,
+    run_partition,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-inventories";

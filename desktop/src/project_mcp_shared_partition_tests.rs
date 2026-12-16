@@ -12,6 +12,8 @@ use crate::asset_studio_jobs::{
 
 const RUN: &str = "asset_job_surface_run";
 const LIST: &str = "asset_job_components_list";
+#[path = "project_mcp_partition_prop_review_tests.rs"]
+mod prop_review_tests;
 
 fn args(scope: &Scope, job: &str, source: &J, op: &J, rows: J) -> J {
     let mut req = sheet_args(scope, job);

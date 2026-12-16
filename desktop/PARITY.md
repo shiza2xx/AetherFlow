@@ -751,8 +751,8 @@ candidate ID, operation, item, source and sheet IDs, face count and both
 model hashes. It changes the job and workflow revision tokens, not the
 catalog, source, photos, other candidates or current stage. A completed
 shared source cannot be partitioned again under the same source ID.
-No per-prop review UI, approval, texture handoff or material return is
-added by this operation.
+This MCP operation only creates Pending candidates; it never reviews them,
+prepares a texture handoff or accepts a material return.
 
 Independent Linux QA on Blender 5.3.1 passed two synthetic cases: a
 34-face model split explicitly 20/14 and a 38-face connected-component
@@ -766,6 +766,52 @@ while Blender finished still blocked publication and kept the newer sheet
 untouched. Backup restored the checked package and Pending records; the
 existing Geometry controls and Motion rendering were unchanged. No
 Windows or live Tripo was exercised.
+
+**Review a separated prop by hand.** After a split, open **Geometry →
+Separated prop models**. Each pending version has its own **Review
+candidate** button, short candidate ID and face count; an active accepted
+version has **View accepted model**, opens as **Accepted prop model** and
+has no decision buttons. A current sheet member with neither shows
+**Waiting for assignment**. Multiple
+still-current Pending versions can be reviewed separately. Superseded
+acceptances, rejected candidates and stale versions stay in history.
+
+**Accept candidate** is enabled only after the exact prop's model has
+rendered visibly in the viewport. A thin clipped strip or a blank frame
+does not count; closing it or choosing another version resets that proof.
+**Reject**
+does not require a rendered frame. Both decisions still recheck the
+current job and workflow revision, item, approved whole source and sheet,
+sealed inventory, partition and saved files; stale or damaged inputs are
+refused, including for Reject. Viewing an accepted prop also rechecks its
+exact partition GLB, not a fallback based on the name or the latest split.
+Review uses the existing viewport and does not run Blender.
+
+Accept changes the active version for this item only and keeps any
+previous acceptance in history. Reject records a decision without replacing
+the prior active result. `asset_job_get.workflow.sharedGeometryReturns`
+reports `pending`, `accepted` and `rejected`; only the stored active
+acceptance has `active: true`, and human decisions carry
+`review: {reviewedBy: "human", reviewedAtUnixMs}`. This read is saved
+metadata, not verification that an old acceptance is still current or that
+its files are intact. No MCP tool can record this decision. The checked
+project backup keeps the decisions with their exact partition packages.
+Review does not change the stage, other props, the whole-source review,
+or individual modules. Texture handoff and material return for these
+props remain separate, unported steps.
+
+Independent headless GPUI checks on Linux used partitions actually
+produced by Blender 5.3.1. In the 20/14-face case the reviewer accepted
+the 20-face prop and rejected the 14-face prop; in the 31/7-face case the
+reviewer accepted the 7-face prop and rejected the 31-face prop. A
+23-pixel clipped strip and a frame with no model pixels could not enable
+Accept. Damaged GLB, FBX or receipt and a different accepted sheet with
+identical image bytes blocked review. Rejecting a separately partitioned
+replacement kept the prior 20-face acceptance active and the neighboring
+Pending prop unchanged. A checked backup reopened the exact accepted
+model read-only without Blender. The omitted prop still showed Waiting,
+and the existing Motion behavior held. This was not a Windows, Unity,
+Tripo or texture-return test.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
