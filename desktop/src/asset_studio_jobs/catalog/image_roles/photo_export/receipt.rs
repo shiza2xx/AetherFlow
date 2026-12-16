@@ -89,6 +89,7 @@ fn digest(
 
 impl Anchor {
     pub(super) fn from_export(
+        root: &Path,
         project: &str,
         draft: &Draft,
         id: Uuid,
@@ -101,7 +102,7 @@ impl Anchor {
             return Err("The photo export manifest is too large.".into());
         }
         let (manifest_bytes, manifest_sha256) = projects::stream(manifest, std::io::sink(), limit)?;
-        Ok(Self {
+        let anchor = Self {
             schema_version: 1,
             project_id: project.into(),
             job_id: draft.id.clone(),
@@ -110,7 +111,11 @@ impl Anchor {
             manifest_bytes,
             manifest_sha256,
             plan_sha256: plan_digest(plan)?,
-        })
+        };
+        // Verify the actual copies and mapping before the folder is visible.
+        // Failure here discards only staging and keeps the previous receipt.
+        verify_package(root, staging.strip_prefix(root).map_err(err)?, &anchor)?;
+        Ok(anchor)
     }
 
     pub(super) fn register(&self, root: &Path, index: &Path) -> R<()> {
@@ -174,12 +179,9 @@ pub(crate) fn recorded_id(root: &Path, project: &str, draft: &Draft) -> Option<U
         .map(|a| a.export_id)
 }
 
-fn verify_package(root: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
-    let relative = Path::new(STORE)
-        .join(&anchor.job_id)
-        .join(anchor.export_id.to_string());
-    let directory = root.join(&relative);
-    if !projects::checked(root, &relative)?.is_some_and(|m| m.is_dir())
+fn verify_package(root: &Path, relative: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
+    let directory = root.join(relative);
+    if !projects::checked(root, relative)?.is_some_and(|m| m.is_dir())
         || projects::directory(&directory)? != directory
     {
         return Err("The saved photo export folder is missing or unsafe.".into());
@@ -204,6 +206,15 @@ fn verify_package(root: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
         || manifest.files.is_empty()
     {
         return Err("The saved photo export manifest does not match its receipt.".into());
+    }
+    if digest(
+        &manifest.entries,
+        &manifest.waiting,
+        &manifest.sheet_map,
+        manifest.files.iter().collect(),
+    )? != anchor.plan_sha256
+    {
+        return Err("The photo export mapping does not match its saved receipt.".into());
     }
     let mut paths = BTreeSet::new();
     let mut base = BTreeSet::from(["photos.json".into(), "colored".into(), "depth-map".into()]);
@@ -313,7 +324,10 @@ fn checked_latest(
             "The last photo export changed. Reopen this job before opening the folder.".into(),
         );
     }
-    let (directory, manifest) = verify_package(root, &anchor)?;
+    let relative = Path::new(STORE)
+        .join(&anchor.job_id)
+        .join(anchor.export_id.to_string());
+    let (directory, manifest) = verify_package(root, &relative, &anchor)?;
     if read_anchor(root, project, draft)?.as_ref() != Some(&anchor) {
         return Err("The saved photo export receipt changed during verification.".into());
     }
@@ -324,6 +338,69 @@ fn checked_latest(
         );
     }
     Ok(Some((anchor, directory, manifest)))
+}
+
+fn scoped_geometry(root: &Path, project: &str, id: &str, expected_revision: u64) -> R<Draft> {
+    let draft = open_drafts(root, project)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(&draft, project, b"workflow") != expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before accessing photo exports.".into());
+    }
+    Ok(draft)
+}
+
+// Keep diagnostics and user-authored text out: they may contain local paths.
+fn slots(rows: &[Waiting]) -> Vec<Value> {
+    rows.iter()
+        .map(|w| json!({"itemId":w.item_id, "role":w.role}))
+        .collect()
+}
+
+fn entry(e: &Entry) -> Value {
+    json!({
+        "itemId":e.item_id, "role":e.role, "purpose":e.purpose,
+        "candidateId":e.candidate_id, "sha256":e.sha256,
+        "pairedColorSha256":e.paired_color_sha256,
+    })
+}
+
+pub(crate) fn export_for_mcp(
+    root: &Path,
+    project: &str,
+    id: &str,
+    expected_revision: u64,
+) -> R<Value> {
+    let draft = scoped_geometry(root, project, id, expected_revision)?;
+    let (outcome, entries) = write_package(root, project, &draft).map_err(
+        |_| "Photo export failed. Check the current inputs and managed folder in Geometry.",
+    )?;
+    let status = match outcome.id {
+        None => "empty",
+        Some(_) if outcome.waiting.is_empty() => "ready",
+        Some(_) => "partial",
+    };
+    // Only the writer's generated, package-relative file names are exposed.
+    // Never echo a source path or the absolute path used by the desktop UI.
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let mut row = entry(e);
+            row["path"] = e.path.to_string_lossy().replace('\\', "/").into();
+            row
+        })
+        .collect();
+    Ok(json!({
+        "projectId":project, "jobId":id, "workflowId":draft.workflow_id,
+        "workflowRevision":expected_revision, "operationId":outcome.id,
+        "directory":outcome.id.map(|op| format!("{STORE}/{id}/{op}")),
+        "current":outcome.current, "status":status, "fileCount":outcome.files,
+        "entries":entries, "waiting":slots(&outcome.waiting),
+    }))
 }
 
 /// Project MCP: the physical export and the current job are independent
@@ -340,16 +417,7 @@ pub(crate) fn read(
         .ok()
         .filter(|op| !op.is_nil() && op.to_string() == operation_id)
         .ok_or("Use the exact photo operationId from asset_job_get.")?;
-    let draft = open_drafts(root, project)?
-        .into_iter()
-        .find(|row| row.id == id)
-        .ok_or("Asset Studio draft not found in this project.")?;
-    if revision(&draft, project, b"workflow") != expected_revision {
-        return Err("The workflow changed. Read asset_job_get again.".into());
-    }
-    if draft.stage != Stage::Geometry {
-        return Err("Open Geometry before reading its photo export.".into());
-    }
+    let draft = scoped_geometry(root, project, id, expected_revision)?;
     if recorded_id(root, project, &draft) != Some(operation) {
         return Err(
             "Not the registered photo export for this job. Read asset_job_get again.".into(),
@@ -364,34 +432,8 @@ pub(crate) fn read(
         .ok()
         .flatten()
         .ok_or("Photo export verification failed. Check the registered export in Geometry.")?;
-    if digest(
-        &manifest.entries,
-        &manifest.waiting,
-        &manifest.sheet_map,
-        manifest.files.iter().collect(),
-    )? != anchor.plan_sha256
-    {
-        return Err("The photo export mapping does not match its saved receipt.".into());
-    }
     let current = plan_digest(&plan)? == anchor.plan_sha256;
-    // Never forward paths, diagnostics (which may include local paths),
-    // arbitrary manifest fields, source images, or the user's saved prompts.
-    let slots = |rows: &[Waiting]| {
-        rows.iter()
-            .map(|w| json!({"itemId":w.item_id, "role":w.role}))
-            .collect::<Vec<_>>()
-    };
-    let entries: Vec<_> = manifest
-        .entries
-        .iter()
-        .map(|e| {
-            json!({
-                "itemId":e.item_id, "role":e.role, "purpose":e.purpose,
-                "candidateId":e.candidate_id, "sha256":e.sha256,
-                "pairedColorSha256":e.paired_color_sha256,
-            })
-        })
-        .collect();
+    let entries: Vec<_> = manifest.entries.iter().map(entry).collect();
     Ok(json!({
         "projectId":project, "jobId":id, "workflowId":draft.workflow_id,
         "workflowRevision":expected_revision, "operationId":operation,

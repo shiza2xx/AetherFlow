@@ -266,6 +266,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_photos_export",
+            "Export accepted Geometry photos into a new managed package. Use workflow.revision from asset_job_get. Returns project-relative directory, paths within that package, role hashes and waiting slots. Empty creates no operation. Each explicit export with files creates a new operation; use asset_job_photos_read to recheck the last one. No review, stage change, or external app.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}),
+                &["projectId", "id", "expectedRevision"],
+            ),
+        ),
+        tool(
             "asset_job_photos_read",
             "Verify the last registered native Geometry photo export, not an arbitrary folder. Use workflow.revision and workflow.photoExport.operationId from asset_job_get. Returns the saved role hashes and waiting slots, current waiting slots, and ready/partial/outdated status. No paths or writes.",
             true,
@@ -933,15 +943,22 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
-        if name == "asset_job_photos_read" {
+        if matches!(name, "asset_job_photos_read" | "asset_job_photos_export") {
+            use crate::asset_studio_jobs::catalog::image_roles::photo_export;
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
             }
-            return crate::asset_studio_jobs::catalog::image_roles::photo_export::read(
+            let id = required(args, "id")?;
+            let revision =
+                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?;
+            if name == "asset_job_photos_export" {
+                return photo_export::export_for_mcp(&self.root, &self.id, id, revision);
+            }
+            return photo_export::read(
                 &self.root,
                 &self.id,
-                required(args, "id")?,
-                int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
+                id,
+                revision,
                 required(args, "operationId")?,
             );
         }

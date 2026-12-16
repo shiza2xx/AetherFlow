@@ -503,6 +503,32 @@ It does not export again, open a folder, change the job, or reopen a model
 preview. An unfinished **New Job** form stays open; cancelling it returns
 to the previously selected Geometry job.
 
+**Export accepted photos over project MCP.** For a job saved in Geometry,
+read `workflow.revision` with `asset_job_get(projectId, id)`, then call
+`asset_job_photos_export(projectId, id, expectedRevision)`. It uses the same
+local writer as **Export all photos** and does not require the job to be
+open in the app. A stale revision or a job outside this project and stage
+is refused. It never advances the job, opens a folder or sends files to
+Tripo.
+
+- `ready`: a registered package with all required photos.
+- `partial`: a registered package of the available accepted photos, with
+  unresolved item IDs and roles in `waiting`.
+- `empty`: no files to export. `operationId` and `directory` are null,
+  `fileCount` is zero, and the previous registration is unchanged.
+
+Nonempty exports return the registered UUID in `operationId`.
+`directory` is relative to the project root and each `entries[].path` is
+relative to that package. Entries identify verified roles, candidate IDs
+and hashes. `fileCount` counts payload files, not role entries or the
+`photos.json` manifest. The response omits original local paths and raw
+diagnostics. Every explicit nonempty call creates a new package even on
+the same revision. The prior directory remains on disk but the verifier
+only accepts the latest registered UUID. Unlike Electron, this uses native
+Geometry jobs and receipts, not an Electron operation or artifact record.
+If Geometry was already open, reselect the job or return to **Assets** to
+refresh the photo status and module rows.
+
 **Verify a Geometry photo export over project MCP.** Call
 `asset_job_get(projectId, id)` for the Asset Studio draft. In Geometry,
 `workflow.photoExport` is either `null` (no readable registration) or a
@@ -1025,8 +1051,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 55 tools, including two
-native Review queries. Of these, 40 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 56 tools, including two
+native Review queries. Of these, 41 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1201,7 +1227,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_components_list` | Not yet |
 | `asset_job_surface_run` | Not yet |
 | `asset_job_handoff_prepare` | Not yet |
-| `asset_job_photos_export` | Not yet over MCP. **Export all photos** is local to the Geometry UI. |
+| `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
 | `asset_job_model_import` | Not yet |
 | `asset_job_shared_sheets` | Not yet |

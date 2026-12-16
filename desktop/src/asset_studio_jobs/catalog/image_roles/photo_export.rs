@@ -2,7 +2,7 @@
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
 mod receipt;
-pub(crate) use receipt::{latest, read, recorded_id};
+pub(crate) use receipt::{export_for_mcp, latest, read, recorded_id};
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -432,19 +432,26 @@ fn export_parent(root: &Path, job: &str) -> R<PathBuf> {
 }
 
 pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome> {
+    write_package(root, project, expected).map(|(outcome, _)| outcome)
+}
+
+// Return the mapping from this exact publication, not a second read of "latest":
+// another explicit export can replace the anchor as soon as the lease is dropped.
+fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Vec<Entry>)> {
     if expected.stage != Stage::Geometry {
         return Err("Open Geometry before exporting photos.".into());
     }
     let _lease = request::lock_expected(root, project, expected)?.into_lease();
     let planned = make_plan(root, project, expected)?;
     if planned.files.is_empty() {
-        return Ok(Outcome {
+        let empty = Outcome {
             directory: None,
             files: 0,
             waiting: planned.waiting,
             id: None,
             current: true,
-        });
+        };
+        return Ok((empty, vec![]));
     }
     let index = receipt::index_for_write(root, &expected.id)?;
     let parent = export_parent(root, &expected.id)?;
@@ -482,7 +489,7 @@ pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome>
         "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
     });
     projects::write_json(stage.path(), "photos.json", &receipt, true)?;
-    let anchor = receipt::Anchor::from_export(project, expected, id, stage.path(), &planned)?;
+    let anchor = receipt::Anchor::from_export(root, project, expected, id, stage.path(), &planned)?;
     for directory in ["colored", "depth-map"] {
         projects::sync_dir(&stage.path().join(directory));
     }
@@ -508,11 +515,12 @@ pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome>
         projects::sync_dir(&folder);
         return Err(error);
     }
-    Ok(Outcome {
+    let outcome = Outcome {
         directory: Some(directory),
         files: planned.files.len(),
         waiting: planned.waiting,
         id: Some(id),
         current: true,
-    })
+    };
+    Ok((outcome, planned.entries))
 }

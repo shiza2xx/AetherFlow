@@ -122,7 +122,10 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
     let text = result["content"][0]["text"].as_str().unwrap();
     if matches!(
         name,
-        "review_list_versions" | "review_get_manifest" | "asset_job_photos_read"
+        "review_list_versions"
+            | "review_get_manifest"
+            | "asset_job_photos_read"
+            | "asset_job_photos_export"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -133,6 +136,150 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         assert!(text.contains(error), "{text}");
     }
     payload["data"].clone()
+}
+
+#[test]
+fn scoped_photo_export_over_stdio_publishes_only_managed_accepted_files() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::image_roles::{candidate, readiness},
+    };
+    const TOOL: &str = "asset_job_photos_export";
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, _) = readiness::module_fixture(temp.path());
+    let s = Scope {
+        root: project.root,
+        id: project.info.id,
+    };
+    let tools = rpc(&s, "tools/list", json!({}));
+    let spec = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == TOOL)
+        .unwrap();
+    assert_eq!(spec["annotations"]["readOnlyHint"], false);
+    assert_ne!(spec["annotations"]["idempotentHint"], true);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        spec["inputSchema"]["required"],
+        json!(["projectId", "id", "expectedRevision"])
+    );
+    let get = || {
+        call(
+            &s,
+            "asset_job_get",
+            json!({"projectId":s.id,"id":draft.id}),
+            None,
+        )
+    };
+    let request =
+        || json!({"projectId":s.id,"id":draft.id,"expectedRevision":get()["workflow"]["revision"]});
+
+    // Even exact revisions aren't an alternate way to advance from Images.
+    let images = jobs::set_stage(&s.root, &s.id, &draft, jobs::Stage::Images).unwrap();
+    let before = hashes(&s.root);
+    call(&s, TOOL, request(), Some("Open Geometry"));
+    assert_eq!(hashes(&s.root), before);
+    jobs::set_stage(&s.root, &s.id, &images, jobs::Stage::Geometry).unwrap();
+    let args = request();
+    let before = hashes(&s.root);
+    for (field, wrong, why) in [
+        ("projectId", json!("project-OtherProject"), "does not match"),
+        ("id", json!("asset-studio-job-otherJob1234"), "not found"),
+        (
+            "expectedRevision",
+            json!(args["expectedRevision"].as_u64().unwrap() ^ 1),
+            "workflow changed",
+        ),
+        ("expectedRevision", json!(-1), "nonnegative integer"),
+        ("directory", json!("../../never/expose"), "Unknown argument"),
+        (
+            "operationId",
+            json!(uuid::Uuid::new_v4()),
+            "Unknown argument",
+        ),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = wrong;
+        call(&s, TOOL, bad, Some(why));
+    }
+    let lock = projects::lease(&s.root, ".asset-studio-jobs.lock").unwrap();
+    call(&s, TOOL, args.clone(), Some("Photo export failed"));
+    drop(lock);
+    assert_eq!(hashes(&s.root), before);
+
+    let ready = call(&s, TOOL, args.clone(), None);
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["workflowRevision"], args["expectedRevision"]);
+    assert_eq!(
+        ready["operationId"],
+        get()["workflow"]["photoExport"]["operationId"]
+    );
+    assert_eq!(ready["fileCount"], 2);
+    assert_eq!(ready["waiting"], json!([]));
+    let op = ready["operationId"].as_str().unwrap();
+    let directory = format!("asset-studio-photo-exports/{}/{op}", draft.id);
+    assert_eq!(ready["directory"], directory);
+    let folder = s.root.join(directory);
+    let entries = ready["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    for row in entries {
+        let path = row["path"].as_str().unwrap();
+        assert!(path.starts_with("colored/") && !path.contains("..") && !path.contains('\\'));
+        let bytes = fs::read(folder.join(path)).unwrap();
+        assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(bytes)));
+        assert!(row.get("itemName").is_none());
+    }
+    let mut read = args.clone();
+    read["operationId"] = ready["operationId"].clone();
+    let checked = call(&s, "asset_job_photos_read", read.clone(), None);
+    assert_eq!(checked["receipt"]["verified"], true);
+    let first = hashes(&folder);
+    let second = call(&s, TOOL, args.clone(), None);
+    assert_ne!(second["operationId"], ready["operationId"]);
+    assert_eq!(second["entries"], ready["entries"]);
+    assert_eq!(hashes(&folder), first);
+    call(
+        &s,
+        "asset_job_photos_read",
+        read,
+        Some("Not the registered"),
+    );
+    let mut production = hashes(&s.root);
+    production.retain(|p, _| {
+        !p.starts_with("asset-studio-photo-exports")
+            && !p.starts_with("asset-studio-photo-export-receipts")
+    });
+    assert_eq!(production, before);
+
+    let sources = jobs::backup_files(&s.root).unwrap();
+    let damage = |name: &str| {
+        let (p, _) = sources
+            .iter()
+            .find(|(p, _)| p.starts_with(candidate::STORE) && p.parent().unwrap().ends_with(name))
+            .unwrap();
+        fs::write(s.root.join(p), b"changed").unwrap();
+    };
+    damage("image-side");
+    let partial = call(&s, TOOL, args.clone(), None);
+    assert_eq!(partial["status"], "partial");
+    assert_eq!(partial["fileCount"], 1);
+    assert_eq!(partial["waiting"][0]["role"], "image:side");
+    assert!(partial["waiting"][0].get("reason").is_none());
+    damage("image-front");
+    let before = hashes(&s.root);
+    let empty = call(&s, TOOL, args, None);
+    assert_eq!(empty["status"], "empty");
+    assert_eq!(empty["entries"], json!([]));
+    assert_eq!(empty["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(empty["directory"], J::Null);
+    assert_eq!(empty["operationId"], J::Null);
+    assert_eq!(
+        get()["workflow"]["photoExport"]["operationId"],
+        partial["operationId"]
+    );
+    assert_eq!(hashes(&s.root), before);
 }
 
 #[test]
