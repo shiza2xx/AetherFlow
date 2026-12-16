@@ -1223,26 +1223,51 @@ files in `asset-studio-foliage/<job>/<item>/<operation>/`:
 `foliage.glb` and `receipt.json`. The receipt pins both IDs and the exact
 accepted image IDs, role context, dimensions and hashes. The job is
 checked again before publication. The package and history belong to
-project backup; they do not change existing decisions or advance the
-stage. **View pending atlas** and **View pending cards** check the exact
-current package. Both are view-only: no accept/reject action, Assembly
-or delivery of foliage is available here.
+project backup; building does not change decisions or advance the stage.
+
+In **Local foliage cards**, use **Review atlas** and **Review cards** in
+either order. **Accept atlas** requires the visible, actually painted
+atlas; **Accept cards** requires visible pixels from the exact GLB in
+**Material** mode. A placeholder, clipped sliver, blank frame, Clay or
+Wire cannot unlock the corresponding Accept action. **Reject atlas** or
+**Reject cards** does not need a qualifying frame. Either decision checks
+all six sealed files and the four current accepted originals again under
+the job's write lock, including their file identities before saving.
+Review does not launch Blender, rewrite the package or advance the stage.
+
+Accepting one role does not decide the other. The second Accept on the
+same current package makes it the active pair; a newer Pending or half-
+approved pair does not replace a still-current approved one. Reject
+records only the chosen role and closes that pair without changing
+another decision or the prior active pair. The untouched role is shown
+as **Not reviewed** when the pair closes before its decision. **View atlas**
+and **View cards** are read-only on the current verified active pair and
+the shown closed pair. Earlier versions and their decisions remain in
+history and backup. **Build another pair** is explicit and creates fresh
+IDs once the latest current pair is resolved. Foliage Assembly and
+delivery are not enabled by these approvals.
 
 **Over Project MCP:** call `asset_job_surface_run({projectId, id,
 expectedRevision, mode: "foliage", itemId})` with the exact Geometry job,
 current `workflow.revision` and Foliage UUID. No caller paths or other
 surface-mode arguments. The result gives the two Pending IDs, operation
 ID, resulting workflow revision, dependency fingerprint, relative
-directory/receipt and typed file hashes and sizes. Explicitly repeating
-the same verified inputs at the latest revision returns the same pair
-(`created: false`), without Blender or a new record; damaged saved output
-does not get replaced. Changed accepted input IDs produce a new pair
-and retain the earlier one. Optional `asset_job_get.workflow.foliageCards`
-is metadata only: `verification: "notChecked"` is not a check of files
-or currentness.
+directory/receipt and typed file hashes and sizes. A fresh-revision
+call with the same verified inputs reuses a pair still awaiting review
+(`created: false`), even when one role has been accepted. If the latest
+pair for those inputs has been resolved, an explicit call builds a new
+one, retaining the earlier records and their files. Damaged saved
+output is not replaced by replay. Changed accepted input IDs still
+require a different pair. Build replies and optional
+`asset_job_get.workflow.foliageCards` report separate `atlasStatus` and
+`geometryStatus`, `reviewOpen`, `active`, and any human `atlasReview`
+or `geometryReview`. A closed pair can still have one stored Pending
+role; it cannot be accepted after the other role is rejected. GET's
+`verification: "notChecked"` means even the stored `active` flag is not
+proof of current inputs or intact files. There is no MCP review command.
 
-**Verified on Linux.** Nine independent stock Blender 5.3.1 reopens of
-BLEND, FBX and GLB preserved packed atlas pixels and all six directed
+**Generation verified on Linux.** Nine independent stock Blender 5.3.1
+reopens of BLEND, FBX and GLB preserved packed atlas pixels and all six directed
 face UVs. The atlas matched the unchanged legacy output, including the
 alpha-128 case; alpha 127 and an alpha-128 pixel lost during fitting both
 refused before Blender. The native Material preview painted a real
@@ -1250,8 +1275,21 @@ transparent hole. A newly accepted Front with the same decoded pixels
 produced a new pair without removing history. Portable restore retained
 the package; tampered or changed bindings refused without writes. Going
 back after Blender had written its private BLEND prevented either Pending
-artifact from publishing. Human decisions, foliage Assembly/delivery,
-Windows and Unity were not tested here.
+artifact from publishing. This generation check did not cover human
+decisions, foliage Assembly/delivery, Windows or Unity.
+
+**Review verified on Linux.** At 1040 × 650, thin clips of the atlas and
+cards did not unlock Accept. The real atlas and Material card pixels did;
+blank, Clay and Wire frames did not. Returning to Material unlocked
+Accept only after a new painted frame. The card viewer also rendered at
+1300- and 1400-pixel window widths. Same-named masters were reviewed in
+both orders. Across four operations, Reject and partial review preserved
+the previous active pair; only a later pair's second Accept switched it.
+Backups restored half-reviewed and fully approved states and their history.
+Tamper with any of the six package files or four originals refused
+without writes, including a late Front change while checking Top.
+Review did not launch Blender. Foliage Assembly/delivery, Windows and
+Unity were not part of this review check.
 
 ### Asset Studio Assembly: build and review a Composite scene
 
@@ -1269,9 +1307,10 @@ separation, current original Front/selected Side and active human-accepted
 material. Assembly uses that registered original GLB, not the untextured
 partition or the reduced review proxy. Current pending views/returns or
 missing, outdated or damaged required evidence block the relevant master.
-Foliage remains a blocker even when unplaced: the local atlas and cards
-are Pending only and not yet Assembly inputs. Prop Sets can check and export independent masters
-without a placement plan. They do not build a scene.
+Foliage remains a blocker even when unplaced and both roles are
+approved: local pairs are not yet Assembly inputs. Prop Sets can check
+and export independent supported masters without a placement plan.
+They do not build a scene.
 
 For a ready Composite in Assembly, **Build scene from current placements**
 uses the accepted, nonempty Composition plan, not a second layout editor.
@@ -1376,9 +1415,9 @@ In **Export files**, choose **Export accepted scene + models** for Composite
 or **Export independent models** for Prop Set. Every retained, verified master
 gets its own FBX and GLB in the desktop export, including unplaced masters.
 The source is the exact accepted Module GLB or the original human-accepted
-Shared Prop material GLB, not the smaller review proxy. Local Pending
-foliage packages are not export inputs; a retained Foliage item blocks
-the entire export in either mode.
+Shared Prop material GLB, not the smaller review proxy. Local foliage
+packages are not delivery inputs even after human review; a retained
+Foliage item blocks the entire export in either mode.
 
 Composite requires an intact, current human-accepted scene. It copies that
 scene's packed `scene.blend` and linked full `scene.glb` exactly; it does

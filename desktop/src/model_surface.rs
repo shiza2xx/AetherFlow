@@ -18,11 +18,12 @@ struct ReviewGate {
     seen: bool,
     zoom: Rc<Cell<bool>>,
     coverage: Option<Arc<raster::Coverage>>,
+    required_look: Option<raster::Look>,
 }
 
 // Normalize the visible part of the *painted* image, not the requested size.
 // A clipped edge must still scroll the surrounding list into view.
-fn review_clip(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<[f32; 4]> {
+pub(crate) fn review_clip(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<[f32; 4]> {
     if !bounds.intersects(&mask) {
         return None;
     }
@@ -129,8 +130,43 @@ impl ModelSurface {
         surface
     }
 
+    /// Only local foliage must be seen in the exact cutout Material render.
+    /// Other review viewers keep their original latch and camera semantics.
+    pub(crate) fn new_foliage_review(model: Arc<glb::Scene>, view: raster::View) -> Self {
+        let mut surface = Self::new(model, view);
+        surface.review_frame = Some(ReviewGate {
+            required_look: Some(raster::Look::Material),
+            ..ReviewGate::default()
+        });
+        surface
+    }
+
+    fn exact_review_frame(&self, required: Option<raster::Look>, request: Option<Request>) -> bool {
+        required.is_none_or(|look| {
+            self.requested_view.look == look
+                && self.render_error.is_none()
+                && request.is_some_and(|r| {
+                    r.view == self.requested_view && r.marks_version == self.marks_version
+                })
+        })
+    }
+
     pub(crate) fn review_frame_ready(&self) -> bool {
-        self.review_frame.as_ref().is_some_and(|gate| gate.seen)
+        self.review_frame.as_ref().is_some_and(|gate| {
+            gate.seen
+                && self.exact_review_frame(
+                    gate.required_look,
+                    self.completed.as_ref().map(|(r, _)| *r),
+                )
+        })
+    }
+
+    pub(crate) fn foliage_review_generation(&self) -> Option<u64> {
+        self.review_frame
+            .as_ref()
+            .filter(|gate| gate.required_look == Some(raster::Look::Material))
+            .filter(|_| self.review_frame_ready())
+            .map(|_| self.marks_version)
     }
 
     pub(crate) fn review_zoom_enabled(&self) -> bool {
@@ -200,6 +236,19 @@ impl ModelSurface {
 
     pub fn set_view(&mut self, view: raster::View, interactive: bool, cx: &mut Context<Self>) {
         if self.requested_view != view || self.interactive != interactive {
+            if self.requested_view.look != view.look
+                && let Some(gate) = self
+                    .review_frame
+                    .as_mut()
+                    .filter(|gate| gate.required_look.is_some())
+            {
+                gate.seen = false;
+                gate.coverage = None;
+                // A quickly switched-back Material look must not use a
+                // cached frame from the preceding review mode.
+                self.marks_version = self.marks_version.wrapping_add(1);
+                self.render_error = None;
+            }
             self.requested_view = view;
             self.interactive = interactive;
             cx.notify();
@@ -260,7 +309,9 @@ impl ModelSurface {
         let pins = self.pins.clone();
         let clip = self.clip.clone();
         let fit = self.fit.clone();
-        let track = self.review_frame.as_ref().is_some_and(|gate| !gate.seen);
+        let track = self.review_frame.as_ref().is_some_and(|gate| {
+            !gate.seen && gate.required_look.is_none_or(|look| look == req.view.look)
+        });
         let task = cx.background_executor().spawn(async move {
             let posed = if let Some((draft, fit)) = fit {
                 if fit == FitTransform::default() {
@@ -329,6 +380,10 @@ impl Render for ModelSurface {
         let interactive = self.interactive || self.playing;
         let image = self.completed.as_ref().map(|(_, image)| image.clone());
         let complete = self.completed.as_ref().map(|(r, _)| *r);
+        let qualifies = self.exact_review_frame(
+            self.review_frame.as_ref().and_then(|g| g.required_look),
+            complete,
+        );
         let busy = self.running;
         let painted = self.painted.clone();
         let painted_bounds = self.bounds.clone();
@@ -388,12 +443,21 @@ impl Render for ModelSurface {
                             return;
                         };
                         if painted
+                            && qualifies
                             && !gate.seen
                             && let (Some(coverage), Some(clip)) = (gate.coverage, clip)
                             && coverage.half_visible(clip)
                         {
                             window.on_next_frame(move |_, cx| {
                                 let _ = review_entity.update(cx, |surface, cx| {
+                                    let required =
+                                        surface.review_frame.as_ref().and_then(|g| g.required_look);
+                                    if required.is_some()
+                                        && (surface.completed.as_ref().map(|(r, _)| *r) != complete
+                                            || !surface.exact_review_frame(required, complete))
+                                    {
+                                        return;
+                                    }
                                     if let Some(gate) =
                                         surface.review_frame.as_mut().filter(|gate| !gate.seen)
                                     {

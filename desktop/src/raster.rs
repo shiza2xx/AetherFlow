@@ -467,6 +467,22 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
+    /// The original foliage atlas uses straight RGBA and MASK .5. Keep its
+    /// pixels unchanged; this table is only for the exact image paint gate.
+    pub(crate) fn atlas_cutout(image: &image::RgbaImage) -> Self {
+        let stride = image.width() as usize + 1;
+        let mut sums = vec![0; stride * (image.height() as usize + 1)];
+        for (y, row) in image.rows().enumerate() {
+            let mut seen = 0;
+            for (x, pixel) in row.enumerate() {
+                seen += u32::from(pixel[3] >= 128);
+                let i = (y + 1) * stride + x + 1;
+                sums[i] = sums[i - stride] + seen;
+            }
+        }
+        Self { stride, sums }
+    }
+
     pub(crate) fn half_visible(&self, [left, top, right, bottom]: [f32; 4]) -> bool {
         let width = self.stride - 1;
         let height = self.sums.len() / self.stride - 1;
@@ -479,6 +495,24 @@ impl Coverage {
         let visible = at(right, bottom) + at(left, top) - at(left, bottom) - at(right, top);
         total != 0 && visible * 2 >= total
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_foliage_atlas_gate_counts_real_cutoff_pixels_not_empty_or_127_alpha() {
+    let raster = image::RgbaImage::from_fn(8, 8, |x, y| {
+        let alpha = if x < 4 {
+            if y < 4 { 127 } else { 0 }
+        } else {
+            128
+        };
+        image::Rgba([88, 101, 70, alpha])
+    });
+    let visible = Coverage::atlas_cutout(&raster);
+    assert!(!visible.half_visible([0., 0., 0.5, 1.]));
+    assert!(visible.half_visible([0.5, 0., 1., 1.]));
+    assert!(!visible.half_visible([0.5, 0., 0.65, 0.65]));
+    assert!(visible.half_visible([0., 0., 1., 1.]));
 }
 
 /// Only for an unseen manual review. The rasterizer composites RGB itself

@@ -4,6 +4,8 @@ use crate::{
     production::asset_foliage as cards,
 };
 const SURFACE: &str = "asset_job_surface_run";
+#[path = "project_mcp_asset_foliage_review_tests.rs"]
+mod human_review_tests;
 
 fn foliage_item(scope: &Scope, job: &str, route: &str) -> Uuid {
     let state = job_get(scope, job);

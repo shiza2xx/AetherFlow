@@ -356,9 +356,10 @@ not assemble scenes, import batches, or edit pivots; exact-copy export
 retains the GLB's original node transforms and pivots.
 
 Separate [Asset Studio jobs](PARITY.md#asset-studio-geometry-build-local-foliage-cards)
-can build and inspect local foliage from four accepted alpha views in
-Geometry. The atlas and cards are Pending only: foliage review decisions,
-Assembly and export of foliage are not included.
+can build local foliage from four accepted alpha views in Geometry.
+Humans review the atlas and the cards separately; only two Accepts on
+the same current pair make it active. Foliage Assembly and delivery
+are not included.
 
 ## Porting handoff
 

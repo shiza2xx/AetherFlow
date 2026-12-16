@@ -77,7 +77,7 @@ impl ReviewTarget {
             Self::PartitionProp(key) => key.status == ReturnStatus::Pending,
             Self::PartitionMaterial(key) => key.status == ReturnStatus::Pending,
             Self::Scene(key) => key.pending(),
-            Self::Foliage(_) => false,
+            Self::Foliage(key) => key.can_decide(foliage::ReviewRole::Cards),
         }
     }
 }
@@ -379,17 +379,30 @@ impl Studio {
                             };
                             let surface_model = Arc::new(loaded);
                             let view = module_view(0., 0.);
-                            let surface = cx.new(|_| ModelSurface::new_review(surface_model, view));
+                            let surface = cx.new(|_| {
+                                if key.kind() == ReviewKind::Foliage {
+                                    ModelSurface::new_foliage_review(surface_model, view)
+                                } else {
+                                    ModelSurface::new_review(surface_model, view)
+                                }
+                            });
                             let observed_key = key.clone();
                             let mut reported = false;
+                            let mut foliage_generation = None;
                             let frame_observer = cx.observe(&surface, move |s, rendered, cx| {
-                                if !reported
-                                    && rendered.read(cx).review_frame_ready()
-                                    && s.asset_studio_ui.module_preview.as_ref().is_some_and(|p| {
-                                        p.key == observed_key
-                                            && p.surface.entity_id() == rendered.entity_id()
-                                    })
-                                {
+                                if !s.asset_studio_ui.module_preview.as_ref().is_some_and(|p| {
+                                    p.key == observed_key
+                                        && p.surface.entity_id() == rendered.entity_id()
+                                }) {
+                                    return;
+                                }
+                                if observed_key.kind() == ReviewKind::Foliage {
+                                    let next = rendered.read(cx).foliage_review_generation();
+                                    if next != foliage_generation {
+                                        foliage_generation = next;
+                                        cx.notify();
+                                    }
+                                } else if !reported && rendered.read(cx).review_frame_ready() {
                                     reported = true;
                                     cx.notify();
                                 }
@@ -414,7 +427,7 @@ impl Studio {
                                     ReviewKind::PartitionProp => "Separated prop",
                                     ReviewKind::PartitionMaterial => "Textured return",
                                     ReviewKind::Scene => "Assembly scene",
-                                    ReviewKind::Foliage => "Pending foliage cards",
+                                    ReviewKind::Foliage => "Foliage cards",
                                 }
                             ))
                         }
@@ -456,6 +469,18 @@ impl Studio {
         }
         if let ReviewTarget::Scene(shown) = key {
             self.apply_assembly_scene_decision(root, pid, expected, shown, decision, cx);
+            return;
+        }
+        if let ReviewTarget::Foliage(shown) = key {
+            self.apply_foliage_decision(
+                root,
+                pid,
+                expected,
+                shown,
+                foliage::ReviewRole::Cards,
+                decision,
+                cx,
+            );
             return;
         }
         let kind = key.kind();
@@ -598,10 +623,10 @@ impl Studio {
                 ReviewKind::Foliage => (
                     "foliage-view",
                     "foliage-preview-close",
-                    "foliage-preview-no-accept",
-                    "foliage-preview-no-reject",
+                    "foliage-cards-accept",
+                    "foliage-cards-reject",
                     "foliage-review-surface",
-                    "",
+                    "Accept cards",
                 ),
             };
         let mut controls = div().flex().flex_wrap().gap_1();
@@ -618,7 +643,11 @@ impl Studio {
                     s.set_module_view(
                         |p| {
                             p.drag = None;
+                            let look = p.view.look;
                             p.view = module_view(yaw, 0.);
+                            if p.key.kind() == ReviewKind::Foliage {
+                                p.view.look = look;
+                            }
                         },
                         cx,
                     )
@@ -629,6 +658,29 @@ impl Studio {
             s.asset_studio_ui.module_preview = None;
             cx.notify();
         }));
+        if preview.key.kind() == ReviewKind::Foliage {
+            for (id, label, look) in [
+                ("foliage-look-material", "Material", raster::Look::Material),
+                ("foliage-look-clay", "Clay", raster::Look::Clay),
+                ("foliage-look-wire", "Wire", raster::Look::Wire),
+            ] {
+                controls = controls.child(button(
+                    id,
+                    label,
+                    preview.view.look == look,
+                    cx,
+                    move |s, cx| {
+                        s.set_module_view(
+                            |p| {
+                                p.drag = None;
+                                p.view.look = look;
+                            },
+                            cx,
+                        );
+                    },
+                ));
+            }
+        }
         let surface_id = preview.surface.entity_id();
         let seen = preview.surface.read(cx).review_frame_ready();
         let reviewing = preview.key.can_decide();
@@ -657,10 +709,10 @@ impl Studio {
                 );
             }
             let key = preview.key.clone();
-            let reject_label = if preview.key.kind() == ReviewKind::Scene {
-                "Reject scene"
-            } else {
-                "Reject"
+            let reject_label = match preview.key.kind() {
+                ReviewKind::Scene => "Reject scene",
+                ReviewKind::Foliage => "Reject cards",
+                _ => "Reject",
             };
             decisions =
                 decisions.child(button(reject_id, reject_label, false, cx, move |s, cx| {
@@ -670,6 +722,35 @@ impl Studio {
         let is_material = preview.key.kind() == ReviewKind::PartitionMaterial;
         let is_scene = preview.key.kind() == ReviewKind::Scene;
         let is_foliage = preview.key.kind() == ReviewKind::Foliage;
+        let viewport = if is_foliage {
+            // Anchor the nested canvas to the clipped viewport. The scrolling
+            // Geometry flex tree can otherwise resolve its percentage width
+            // to zero even when the surrounding review box has a real size.
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .left_0()
+                .flex()
+                .child(preview.surface.clone())
+                .into_any_element()
+        } else {
+            preview.surface.clone().into_any_element()
+        };
+        let foliage_label = if let ReviewTarget::Foliage(key) = &preview.key {
+            Some(format!(
+                "Cards: {}{}",
+                super::foliage::visible_status(key, foliage::ReviewRole::Cards),
+                if reviewing {
+                    " · Awaiting review"
+                } else {
+                    " · View only"
+                }
+            ))
+        } else {
+            None
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -690,10 +771,10 @@ impl Studio {
             .child(small(format!(
                 "{} · {}{}",
                 preview.model_name,
-                if reviewing {
+                if let Some(label) = foliage_label.as_deref() {
+                    label
+                } else if reviewing {
                     "Pending review"
-                } else if is_foliage {
-                    "Pending foliage cards · View only"
                 } else if is_scene {
                     "Accepted scene · View only"
                 } else if is_material {
@@ -707,10 +788,15 @@ impl Studio {
                     ""
                 } else if is_scene {
                     " · Bring the scene into view to accept"
+                } else if is_foliage {
+                    " · Bring the cards into view in Material mode to accept"
                 } else {
                     " · Bring the model into view to accept"
                 }
             )));
+        if reviewing && is_foliage {
+            body=body.child(small("Inspect the cutout, reverse faces and crown. Rejecting these cards closes this pair."));
+        }
         if let Some(info) = &preview.material {
             body = body
                 .child(small(format!(
@@ -741,6 +827,7 @@ impl Studio {
                     .id(surface_id_label)
                     .h(px(396.))
                     .w_full()
+                    .when(is_foliage, |frame| frame.relative())
                     .overflow_hidden()
                     .bg(rgb(0x171717))
                     .on_mouse_down(
@@ -814,7 +901,7 @@ impl Studio {
                         }
                         s.set_module_view(|p| p.view.zoom = zoom, cx);
                     }))
-                    .child(preview.surface.clone()),
+                    .child(viewport),
             )
             .child(small("Drag to orbit. Shift + drag to pan. Scroll to zoom."))
     }

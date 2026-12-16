@@ -145,18 +145,17 @@ pub(super) struct AcceptedColor {
 }
 
 impl AcceptedColor {
-    pub(super) fn verify_original_bytes(&self, root: &Path) -> R<()> {
+    pub(super) fn verify_original_bytes(&self, root: &Path) -> R<fs::Metadata> {
         let path = self
             .path
             .strip_prefix(root)
             .map_err(|_| "Invalid accepted color path.")?;
         let file = projects::open_regular_member(root, path)
             .map_err(|_| "Cannot read the accepted color file.")?;
-        if file
+        let checked = file
             .metadata()
-            .map_err(|_| "Cannot inspect the accepted color file.")?
-            .len()
-            != self.bytes
+            .map_err(|_| "Cannot inspect the accepted color file.")?;
+        if checked.len() != self.bytes
             || projects::stream(file, std::io::sink(), self.bytes)
                 .map_err(|_| "Cannot verify the accepted color file.")?
                 .1
@@ -164,7 +163,7 @@ impl AcceptedColor {
         {
             return Err("The accepted color failed its SHA-256 or size check.".into());
         }
-        Ok(())
+        Ok(checked)
     }
     pub(super) fn verified_thumbnail(&self, root: &Path) -> R<image::RgbaImage> {
         Ok(self.verified_pixels(root)?.thumbnail(768, 768).to_rgba8())
