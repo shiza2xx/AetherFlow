@@ -266,6 +266,28 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_return_submit",
+            "Explicitly submit one registered GLB to its exact Geometry module for human review. Use the current workflow.revision, current photo operationId and one artifactId/itemId assignment from asset_job_return_map. A matching verified pending or active accepted model is reported in duplicates; a different current model is not replaced. No approval or automatic stage change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "stage":{"type":"string","enum":["geometry"]},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "operationId":{"type":"string","format":"uuid"},
+                    "assignments":{"type":"array","minItems":1,"maxItems":1,
+                        "items":schema(json!({"artifactId":{"type":"string","format":"uuid"},
+                            "itemId":{"type":"string","format":"uuid"}}),&["artifactId","itemId"])}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "stage",
+                    "operationId",
+                    "assignments",
+                ],
+            ),
+        ),
+        tool(
             "asset_job_return_map",
             "Read the exact owner of one registered Geometry module. Supply its source.id as the sole artifactIds entry, current workflow.revision and photo operationId. Check rows[0].blocked before returning; requiresMapping=false means ownership is known, not permission to submit. Never changes a draft, creates a candidate or approves a model.",
             true,
@@ -989,6 +1011,13 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "asset_job_return_submit" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply one exact artifactId and itemId assignment for Geometry.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::module_return::submit(
+                &self.root, &self.id, req,
+            );
+        }
         if name == "asset_job_return_map" {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one registered artifact and the exact Geometry scope.")?;

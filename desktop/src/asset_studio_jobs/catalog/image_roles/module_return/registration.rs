@@ -24,6 +24,14 @@ impl Source {
         storage_path(&self.job_id, self.item_id, self.id)
     }
 
+    fn current<'a>(&'a self, draft: &'a Draft) -> impl Iterator<Item = &'a Record> {
+        draft.module_returns.0.iter().filter(|r| {
+            r.item_id == self.item_id
+                && r.lineage_sha256 == self.lineage_sha256
+                && (r.status == Status::Pending || r.active)
+        })
+    }
+
     fn identity(&self) -> (&str, Uuid, Uuid, &str, &str) {
         (
             &self.job_id,
@@ -147,6 +155,32 @@ pub(crate) struct MapRequest {
     artifact_ids: [String; 1],
 }
 
+fn registered<'a>(
+    root: &Path,
+    project: &str,
+    book: &'a Book,
+    draft: &Draft,
+    item: Uuid,
+    operation: Uuid,
+    artifact: Uuid,
+) -> R<&'a Source> {
+    let source = book
+        .module_sources
+        .0
+        .iter()
+        .find(|s| {
+            s.id == artifact
+                && s.job_id == draft.id
+                && s.item_id == item
+                && s.operation_id == operation
+        })
+        .ok_or("No registered source for this exact job, item and operationId.")?;
+    if lineage(root, project, draft, operation, item)? != source.lineage_sha256 {
+        return Err("The registered module inputs have changed. Check the photo export.".into());
+    }
+    Ok(source)
+}
+
 /// Only registered modules have an unambiguous owner in this native slice.
 /// Never fall back to a similarly named row or the only other available slot.
 pub(crate) fn map_return(root: &Path, project: &str, req: MapRequest) -> R<Value> {
@@ -162,31 +196,11 @@ pub(crate) fn map_return(root: &Path, project: &str, req: MapRequest) -> R<Value
     check_project(root, project)?;
     let book = Book::load(root)?;
     let draft = geometry(&book, project, &req.id, req.expected_revision)?;
-    let source = book
-        .module_sources
-        .0
-        .iter()
-        .find(|s| {
-            s.id == artifact
-                && s.job_id == draft.id
-                && s.item_id == item
-                && s.operation_id == operation
-        })
-        .ok_or("No registered source for this exact job, item and operationId.")?;
-    if lineage(root, project, draft, operation, item)? != source.lineage_sha256 {
-        return Err("The registered module inputs have changed. Check the photo export.".into());
-    }
+    let source = registered(root, project, &book, draft, item, operation, artifact)?;
 
     // No lease, not even an empty lock file. A fresh export or a registration
     // can change independently of the workflow while we check a large GLB.
-    let occupied = |status| {
-        draft.module_returns.0.iter().any(|r| {
-            r.item_id == item
-                && r.lineage_sha256 == source.lineage_sha256
-                && r.status == status
-                && (status == Status::Pending || r.active)
-        })
-    };
+    let occupied = |status| source.current(draft).any(|r| r.status == status);
     let blocker = if source.load(root).is_err() {
         Some("damaged")
     } else if occupied(Status::Pending) {
@@ -216,6 +230,104 @@ pub(crate) fn map_return(root: &Path, project: &str, req: MapRequest) -> R<Value
         "rows":[{"artifactId":artifact,"itemId":item,"candidates":candidates,
             "blocked":blocker.is_some(),"blocker":blocker}]
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Assignment {
+    artifact_id: String,
+    item_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SubmitRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    stage: String,
+    operation_id: String,
+    assignments: [Assignment; 1],
+}
+
+pub(crate) fn submit(root: &Path, project: &str, req: SubmitRequest) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.stage != "geometry" {
+        return Err("Only the geometry stage supports module returns.".into());
+    }
+    let [assignment] = req.assignments;
+    let artifact = exact_uuid(&assignment.artifact_id)?;
+    let item = exact_uuid(&assignment.item_id)?;
+    let operation = exact_uuid(&req.operation_id)?;
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = geometry(&book, project, &req.id, req.expected_revision)?;
+    let scope = request::lock_expected(root, project, draft)?;
+    // Registrations are deliberately outside the draft's workflow revision.
+    // Check the entire snapshot under the lease before using any source bytes.
+    if Book::load(root)? != book {
+        return Err("The registered sources changed. Refresh the mapping.".into());
+    }
+    let source = registered(root, project, &book, draft, item, operation, artifact)?;
+    let scene = source
+        .load(root)
+        .map_err(|_| "The registered GLB failed verification.")?;
+    let binding = Binding {
+        item,
+        export: operation,
+        lineage: source.lineage_sha256.clone(),
+    };
+    let recheck = |disk: &Book| -> R<()> {
+        verify_file(root, &source.path(), source.bytes, &source.sha256)
+            .map_err(|_| "The registered GLB failed verification.")?;
+        check_project(root, project)?;
+        if disk != &book || photo_export::recorded_id(root, project, draft) != Some(operation) {
+            return Err("The Geometry mapping changed. Refresh it before submitting.".into());
+        }
+        Ok(())
+    };
+    let reply = |saved: &Draft, ids: Value, duplicates: Value| {
+        json!({
+            "projectId":project, "jobId":draft.id, "stage":"geometry", "operationId":operation,
+            "workflowRevision":revision(saved,project,b"workflow"),
+            "candidateIds":ids, "duplicates":duplicates,
+        })
+    };
+    // Match the bound inputs and model, not the disposable photo operation or
+    // source UUID. Rejected or displaced versions cannot suppress a new review.
+    if let Some(old) = source.current(draft).find(|r| r.sha256 == source.sha256) {
+        old.verify(root, &draft.id)
+            .map_err(|_| "The current return failed verification.")?;
+        binding
+            .check(root, project, draft)
+            .map_err(|_| "The Geometry inputs changed.")?;
+        recheck(&Book::load(root)?)?;
+        return Ok(reply(
+            draft,
+            json!([]),
+            json!([{
+                "artifactId":artifact, "itemId":item, "candidateId":old.id,
+            }]),
+        ));
+    }
+    if source.current(draft).next().is_some() {
+        return Err("This module has a different current pending or accepted return.".into());
+    }
+    let (saved, id) = save_pending(
+        root,
+        project,
+        scope,
+        draft,
+        &binding,
+        (source.name.clone(), source.sha256.clone(), scene),
+        recheck,
+    )
+    .map_err(
+        |_| "Could not submit the registered GLB. Verify the source and refresh the mapping.",
+    )?;
+    Ok(reply(&saved, json!([id]), json!([])))
 }
 
 pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {

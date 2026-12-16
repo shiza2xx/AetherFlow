@@ -580,7 +580,27 @@ and one candidate with that `itemId`. A blocked row reports `damaged`
 (missing or invalid registered GLB), `pending` (a current pending return),
 or `accepted` (an active accepted return for the same lineage) and has no
 candidates. The check does not expose paths, write data or create a candidate.
-`asset_job_return_submit` is not available yet.
+
+**Submit an exact Geometry return for human review.** Call
+`asset_job_return_submit` with `projectId`, job `id`, `stage: "geometry"`,
+the current photo `operationId`, `expectedRevision` from
+`asset_job_get`'s `workflow.revision`, and one
+`assignments: [{artifactId, itemId}]` entry from the mapping. The call
+rechecks ownership, the current photo inputs and the managed GLB bytes.
+It does not read the original inbox file or accept an alternate assignment.
+
+A new submission saves a separate Pending copy in the same review queue as
+a manual drop. It returns one ID in `candidateIds` and the updated
+`workflowRevision`. The registered source and earlier approvals stay intact.
+No MCP approval, stage change, shared-model or material submission is included.
+
+A retry still requires the current revision and photo operation. A verified
+matching Pending or active Accepted model for the same module, inputs and
+SHA-256 yields a `duplicates` entry with its `candidateId` and no new
+candidate or revision. A different current return blocks submission.
+Rejected or displaced versions do not count as duplicates. Reselect the job
+or return to **Assets** to show the new Pending result if Geometry was
+already open. Review and approval are still explicit in the viewer.
 
 **Geometry → Individual geometry** can register one local self-contained
 GLB as a pending return for an exact module after a current verified photo
@@ -1085,8 +1105,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 58 tools, including two
-native Review queries. Of these, 43 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 59 tools, including two
+native Review queries. Of these, 44 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1255,7 +1275,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native endpoint (see scope below) |
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
-| `asset_job_return_submit` | Not yet |
+| `asset_job_return_submit` | Partial: one exact registered GLB assignment for native Geometry. Writes Pending only; no approval or stage change. |
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Not yet |

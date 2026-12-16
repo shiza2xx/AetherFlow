@@ -128,6 +128,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_photos_export"
             | "asset_job_model_import"
             | "asset_job_return_map"
+            | "asset_job_return_submit"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -185,6 +186,310 @@ fn register_for_map(s: &Scope, args: &J) -> J {
         "stage":"geometry","operationId":args["operationId"],"itemId":args["itemId"],
         "artifactIds":[source["source"]["id"]]
     })
+}
+
+const RETURN_SUBMIT: &str = "asset_job_return_submit";
+
+fn register_for_submit(s: &Scope, args: &J) -> J {
+    let query = register_for_map(s, args);
+    let mapping = call(s, RETURN_MAP, query, None);
+    let row = &mapping["rows"][0];
+    json!({"projectId":s.id,"id":args["id"],"stage":"geometry",
+        "expectedRevision":mapping["workflowRevision"],"operationId":mapping["operationId"],
+        "assignments":[{"itemId":row["itemId"],"artifactId":row["artifactId"]}]})
+}
+
+fn check_unchanged_submit(s: &Scope, req: &J, reason: Option<&str>) -> J {
+    let before = hashes(&s.root);
+    let result = call(s, RETURN_SUBMIT, req.clone(), reason);
+    assert_eq!(hashes(&s.root), before);
+    result
+}
+
+fn review_submitted(
+    s: &Scope,
+    decision: crate::asset_studio_jobs::catalog::Decision,
+) -> crate::asset_studio_jobs::Draft {
+    use crate::asset_studio_jobs::{self as jobs, catalog::image_roles::module_return as m};
+    let draft = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    assert_eq!(draft.stage, jobs::Stage::Geometry);
+    let key = m::rows(&s.root, &s.id, &draft)
+        .unwrap()
+        .remove(0)
+        .review
+        .unwrap();
+    let shown = m::preview(&s.root, &s.id, &draft, &key).unwrap();
+    assert!(shown.model.triangles > 0);
+    m::review_pending(&s.root, &s.id, &draft, &key, decision).unwrap()
+}
+
+#[test]
+fn scoped_module_submit_over_stdio_enters_human_review_and_replays_only_at_current_revision() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::{Decision, image_roles::module_return as m},
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (s, project, draft, model, mut args) = module_registration_fixture(t.path());
+    let tools = rpc(&s, "tools/list", json!({}));
+    let spec = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == RETURN_SUBMIT)
+        .unwrap();
+    assert_eq!(spec["annotations"]["readOnlyHint"], false);
+    let shape = &spec["inputSchema"]["properties"]["assignments"];
+    assert_eq!(shape["maxItems"], 1);
+    assert_eq!(shape["items"]["additionalProperties"], false);
+    let mut req = register_for_submit(&s, &args);
+    let source = req["assignments"][0]["artifactId"].clone();
+    let index = || projects::read_json::<J>(&s.root.join(jobs::INDEX)).unwrap();
+    let revision = || jobs::get(&s.root, &s.id, &draft.id).unwrap()["workflow"]["revision"].clone();
+    let path = |id: &J| {
+        s.root
+            .join(m::STORE)
+            .join(&draft.id)
+            .join(req["assignments"][0]["itemId"].as_str().unwrap())
+            .join(format!("{}.glb", id.as_str().unwrap()))
+    };
+    let inbox = s.root.join("production-model-inbox/model.glb");
+    fs::remove_file(&inbox).unwrap();
+    let before = index();
+    let reply = call(&s, RETURN_SUBMIT, req.clone(), None);
+    assert_eq!(reply["workflowRevision"], revision());
+    assert_ne!(reply["workflowRevision"], req["expectedRevision"]);
+    assert_eq!(reply["duplicates"], json!([]));
+    assert_eq!(reply["candidateIds"].as_array().unwrap().len(), 1);
+    let id = &reply["candidateIds"][0];
+    assert_ne!(*id, source);
+    assert_eq!(fs::read(path(&source)).unwrap(), fs::read(&model).unwrap());
+    assert_eq!(fs::read(path(id)).unwrap(), fs::read(&model).unwrap());
+    let mut after = index();
+    let records = after["drafts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("moduleReturns")
+        .unwrap();
+    assert_eq!(records.as_array().unwrap().len(), 1);
+    assert_eq!(records[0]["id"], *id);
+    assert_eq!(records[0]["status"], "pending");
+    assert!(records[0].get("review").is_none());
+    assert_eq!(after, before);
+
+    check_unchanged_submit(&s, &req, Some("workflow changed"));
+    req["expectedRevision"] = revision();
+    let duplicate = |req: &J, id: &J| {
+        let replay = check_unchanged_submit(&s, req, None);
+        assert_eq!(replay["candidateIds"], json!([]));
+        assert_eq!(
+            replay["duplicates"],
+            json!([{"artifactId":req["assignments"][0]["artifactId"],
+            "itemId":req["assignments"][0]["itemId"],"candidateId":id}])
+        );
+    };
+    duplicate(&req, id);
+    let backup_dir = t.path().join("backups");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup = project.backup(&backup_dir).unwrap();
+    let restored = projects::Library::at(t.path().join("restored"))
+        .restore(&backup)
+        .unwrap();
+    let copy = jobs::open_drafts(&restored.root, &restored.info.id)
+        .unwrap()
+        .remove(0);
+    let key = m::rows(&restored.root, &restored.info.id, &copy)
+        .unwrap()
+        .remove(0)
+        .review
+        .unwrap();
+    assert_eq!(
+        m::preview(&restored.root, &restored.info.id, &copy, &key)
+            .unwrap()
+            .model
+            .bytes
+            .as_slice(),
+        fs::read(&model).unwrap()
+    );
+
+    // A new photo operation invalidates the old request. A newly registered
+    // source with identical input lineage still resolves to the same candidate.
+    fs::copy(&model, &inbox).unwrap();
+    let export = call(
+        &s,
+        "asset_job_photos_export",
+        json!({"projectId":s.id,"id":draft.id,"expectedRevision":revision()}),
+        None,
+    );
+    check_unchanged_submit(&s, &req, Some("operationId"));
+    args["operationId"] = export["operationId"].clone();
+    args["expectedRevision"] = revision();
+    req = register_for_submit(&s, &args);
+    assert_ne!(req["assignments"][0]["artifactId"], source);
+    duplicate(&req, id);
+    review_submitted(&s, Decision::Reject);
+    req["expectedRevision"] = revision();
+    let retry = call(&s, RETURN_SUBMIT, req.clone(), None);
+    let second = &retry["candidateIds"][0];
+    assert_ne!(second, id);
+    review_submitted(&s, Decision::Accept);
+    req["expectedRevision"] = revision();
+    duplicate(&req, second);
+    assert_eq!(
+        index()["drafts"][0]["moduleReturns"][0]["status"],
+        "rejected"
+    );
+    assert_eq!(
+        index()["drafts"][0]["moduleReturns"][1]["status"],
+        "accepted"
+    );
+}
+
+#[test]
+fn scoped_module_submit_over_stdio_cannot_redirect_or_replace_a_current_model() {
+    use crate::asset_studio_jobs::catalog::{Decision, image_roles::module_return as m};
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, draft, model, mut args) = module_registration_fixture(t.path());
+    let mut req = register_for_submit(&s, &args);
+    let check = |bad: &J, why: &str| {
+        check_unchanged_submit(&s, bad, Some(why));
+    };
+    let assignment = &req["assignments"][0];
+    let artifact = &assignment["artifactId"];
+    let item = &assignment["itemId"];
+    for (key, value, why) in [
+        ("projectId", json!("project-OtherProject"), "does not match"),
+        ("id", json!("another"), "not found"),
+        (
+            "operationId",
+            json!(uuid::Uuid::new_v4()),
+            "No registered source",
+        ),
+        ("stage", json!("material"), "geometry stage"),
+        ("assignments", json!([]), "one exact"),
+        ("assignments", json!([assignment, assignment]), "one exact"),
+        (
+            "assignments",
+            json!([{"artifactId":artifact,"itemId":uuid::Uuid::new_v4()}]),
+            "No registered source",
+        ),
+        (
+            "assignments",
+            json!([{"artifactId":uuid::Uuid::new_v4(),"itemId":item}]),
+            "No registered source",
+        ),
+        (
+            "assignments",
+            json!([{"artifactId":artifact,"itemId":item,"approved":true}]),
+            "one exact",
+        ),
+        ("path", json!("manual.glb"), "Unknown argument"),
+    ] {
+        let mut bad = req.clone();
+        bad[key] = value;
+        check(&bad, why);
+    }
+    let held = projects::lease(&s.root, ".asset-studio-jobs.lock").unwrap();
+    check(&req, "Cannot lock");
+    drop(held);
+    let path = |id: &J| {
+        s.root
+            .join(m::STORE)
+            .join(&draft.id)
+            .join(args["itemId"].as_str().unwrap())
+            .join(format!("{}.glb", id.as_str().unwrap()))
+    };
+    let source_path = path(artifact);
+    let original = fs::read(&model).unwrap();
+    fs::write(&source_path, b"corrupt").unwrap();
+    check(&req, "registered GLB failed");
+    fs::write(&source_path, &original).unwrap();
+
+    // Change the position of one vertex, retaining a valid textured model.
+    let mut other = original.clone();
+    let offset = 28 + u32::from_le_bytes(other[12..16].try_into().unwrap()) as usize + 12;
+    other[offset..offset + 4].copy_from_slice(&0.75_f32.to_le_bytes());
+    fs::write(s.root.join("production-model-inbox/model.glb"), &other).unwrap();
+    let reply = call(&s, RETURN_SUBMIT, req.clone(), None);
+    let pending = path(&reply["candidateIds"][0]);
+    assert_eq!(fs::read(&pending).unwrap(), original);
+    req["expectedRevision"] = reply["workflowRevision"].clone();
+    fs::write(&pending, b"damaged").unwrap();
+    check(&req, "current return failed");
+    fs::write(&pending, original).unwrap();
+    args["expectedRevision"] = req["expectedRevision"].clone();
+    args["expectedSha256"] = json!(format!("{:x}", Sha256::digest(&other)));
+    let mut conflict = register_for_submit(&s, &args);
+    check(&conflict, "different current");
+    review_submitted(&s, Decision::Accept);
+    conflict["expectedRevision"] = crate::asset_studio_jobs::get(&s.root, &s.id, &draft.id)
+        .unwrap()["workflow"]["revision"]
+        .clone();
+    check(&conflict, "different current");
+}
+
+#[test]
+fn scoped_module_submit_over_stdio_preserves_previous_approval_after_side_replacement() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::{
+            Decision,
+            image_roles::{candidate, request},
+        },
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, draft, _, mut args) = module_registration_fixture(t.path());
+    let submit = register_for_submit(&s, &args);
+    call(&s, RETURN_SUBMIT, submit.clone(), None);
+    let accepted = review_submitted(&s, Decision::Accept);
+    let records = || {
+        projects::read_json::<J>(&s.root.join(jobs::INDEX)).unwrap()["drafts"][0]["moduleReturns"]
+            .clone()
+    };
+    let old = records()[0].clone();
+    assert_eq!(old["active"], true);
+    let images = jobs::set_stage(&s.root, &s.id, &accepted, Stage::Images).unwrap();
+    let target = request::Target {
+        item_id: serde_json::from_value(args["itemId"].clone()).unwrap(),
+        role: "image:side".into(),
+    };
+    let (shown, _) = candidate::open(&s.root, &s.id, &images, target).unwrap();
+    let side = t.path().join("new-side.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([55, 9, 15, 255]))
+        .save(&side)
+        .unwrap();
+    let result = candidate::import(&s.root, &s.id, &images, &shown, &side).unwrap();
+    let key = result.card.latest.unwrap().key;
+    let changed = candidate::review_pending(
+        &s.root,
+        &s.id,
+        &result.draft,
+        &shown,
+        &key,
+        Decision::Accept,
+    )
+    .unwrap()
+    .0;
+    jobs::set_stage(&s.root, &s.id, &changed, Stage::Geometry).unwrap();
+    args["expectedRevision"] =
+        jobs::get(&s.root, &s.id, &draft.id).unwrap()["workflow"]["revision"].clone();
+    args["operationId"] = call(
+        &s,
+        "asset_job_photos_export",
+        json!({"projectId":s.id,"id":draft.id,"expectedRevision":args["expectedRevision"]}),
+        None,
+    )["operationId"]
+        .clone();
+    let fresh = register_for_submit(&s, &args);
+    let reply = call(&s, RETURN_SUBMIT, fresh, None);
+    assert_eq!(reply["candidateIds"].as_array().unwrap().len(), 1);
+    let rows = records();
+    assert_eq!(rows[0], old);
+    assert_eq!(rows[1]["status"], "pending");
+    assert_eq!(rows[1]["sha256"], old["sha256"]);
+    assert_ne!(rows[1]["lineageSha256"], old["lineageSha256"]);
+    review_submitted(&s, Decision::Reject);
+    assert_eq!(records()[0], old);
 }
 
 #[test]

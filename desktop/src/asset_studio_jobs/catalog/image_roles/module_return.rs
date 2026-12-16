@@ -2,7 +2,7 @@
 use super::{candidate, photo_export, request, *};
 use std::collections::BTreeMap;
 mod registration;
-pub(crate) use registration::{Sources, map_return, register};
+pub(crate) use registration::{Sources, map_return, register, submit};
 
 pub(crate) const STORE: &str = "asset-studio-module-returns";
 const MAX_BYTES: u64 = 384 * 1024 * 1024;
@@ -366,6 +366,18 @@ fn snapshot(path: &Path) -> R<(String, String, crate::glb::Scene)> {
     Ok((stored_name, hash, scene))
 }
 
+impl Binding {
+    fn check(&self, root: &Path, project: &str, draft: &Draft) -> R<()> {
+        let (_, bindings) = guarded_inputs(root, project, draft, Some(self.export))?;
+        if bindings.get(&self.item) != Some(&self.lineage) {
+            return Err(
+                "The selected module or its accepted references changed. Reopen Geometry.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn import(
     root: &Path,
     project: &str,
@@ -374,19 +386,10 @@ pub(crate) fn import(
     file: &Path,
 ) -> R<(Draft, bool)> {
     let mut scope = request::lock_expected(root, project, expected)?;
-    let check = |draft: &Draft| -> R<()> {
-        let (_, bindings) = guarded_inputs(root, project, draft, Some(shown.export))?;
-        if bindings.get(&shown.item) != Some(&shown.lineage) {
-            return Err(
-                "The selected module or its accepted references changed. Reopen Geometry.".into(),
-            );
-        }
-        Ok(())
-    };
-    check(scope.draft_mut())?;
+    shown.check(root, project, scope.draft_mut())?;
     let (name, sha256, scene) = snapshot(file)?;
     let draft = scope.draft_mut();
-    check(draft)?;
+    shown.check(root, project, draft)?;
     let existing = |r: &&Record| r.item_id == shown.item && r.lineage_sha256 == shown.lineage;
     if let Some(prior) = draft
         .module_returns
@@ -407,8 +410,32 @@ pub(crate) fn import(
     {
         return Err("This module already has a current model waiting for review.".into());
     }
+    save_pending(
+        root,
+        project,
+        scope,
+        expected,
+        shown,
+        (name, sha256, scene),
+        |_| Ok(()),
+    )
+    .map(|(draft, _)| (draft, true))
+}
+
+// Both an explicit desktop drop and a scoped MCP assignment enter precisely
+// the same review queue, with a new, separately verifiable copy of the model.
+fn save_pending(
+    root: &Path,
+    project: &str,
+    mut scope: request::Scope,
+    expected: &Draft,
+    shown: &Binding,
+    (name, sha256, scene): (String, String, crate::glb::Scene),
+    recheck_source: impl FnOnce(&Book) -> R<()>,
+) -> R<(Draft, Uuid)> {
+    let id = Uuid::new_v4();
     let record = Record {
-        id: Uuid::new_v4(),
+        id,
         item_id: shown.item,
         lineage_sha256: shown.lineage.clone(),
         name,
@@ -418,17 +445,19 @@ pub(crate) fn import(
         review: None,
         active: false,
     };
-    let path = record.path(&draft.id);
+    let path = record.path(&expected.id);
     candidate::with_candidate_file(root, &path, &scene.bytes, || {
         let draft = scope.draft_mut();
         record.verify(root, &draft.id)?;
-        if !Book::load(root)?.drafts.contains(expected) {
+        shown.check(root, project, draft)?;
+        let disk = Book::load(root)?;
+        if !disk.drafts.contains(expected) {
             return Err("The job changed during import. Nothing was registered.".into());
         }
-        check(draft)?;
+        recheck_source(&disk)?;
         draft.module_returns.0.push(record);
         let saved = draft.clone();
         scope.save(root, project)?;
-        Ok((saved, true))
+        Ok((saved, id))
     })
 }
