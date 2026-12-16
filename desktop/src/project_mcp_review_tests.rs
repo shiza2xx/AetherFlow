@@ -5,6 +5,8 @@ mod front_prompt_tests;
 mod shared_inspect_tests;
 #[path = "project_mcp_shared_inventory_tests.rs"]
 mod shared_inventory_tests;
+#[path = "project_mcp_shared_partition_tests.rs"]
+mod shared_partition_tests;
 #[path = "project_mcp_shared_submit_tests.rs"]
 mod shared_submit_tests;
 #[path = "project_mcp_texture_return_tests.rs"]

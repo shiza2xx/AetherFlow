@@ -705,6 +705,68 @@ preserved the exact checked PNGs and receipt. Geometry, workflow revision
 and existing Motion behavior stayed unchanged. No Windows or live provider
 was exercised.
 
+**Partition an accepted shared model over project MCP.** In Geometry,
+call `asset_job_surface_run` with `mode: "partition"`, `projectId`, job
+`id`, current `expectedRevision` from `workflow.revision`, the accepted
+`sharedSourceId`, its exact `inventoryOperationId`, and explicit
+`assignments: [{componentId,itemId,faceIndices}]`. Every source face
+must be assigned exactly once using its exact component ID and local
+face index. Targets must be current members of that shared-prop sheet.
+A nonempty subset is valid: an item with no assigned faces gets no new
+candidate. The app does not infer a mapping from names, materials, tile
+order or placement, and does not fill a missing prop.
+
+The request is limited to 10,000 assignment rows, 100,000 face indices
+per row and 200,000 source or assigned faces. The 4 MiB MCP envelope
+applies only to a parsed partition tool request with an assignments
+array; other requests still have the 512 KiB limit. Model outputs are
+bounded to 1 GiB per batch and the saved receipt to 8 MiB.
+
+Local Blender 5.3 operates on the verified shared GLB and must reproduce
+the exact saved component inventory. Its pre-export checks verify face
+conservation, world geometry, UVs, corner normals and material
+assignments through the split and join. Rust also reads the self-contained
+static GLBs and checks assigned triangle counts and world bounds; it
+checks FBX structure, the BLEND header and the exact file SHA-256 hashes.
+This is not an independent Blender reopen of FBX/BLEND or a PBR audit of
+all the exported formats. A failed check registers neither partial outputs
+nor candidates.
+
+A successful call links one complete package under
+`asset-studio-shared-partitions/<job>/<operation>/`: `receipt.json`,
+one `part-N.fbx` and `part-N.glb` per assigned item, and
+the packed `partition.blend`. The normalized receipt pins the source,
+accepted sheet and map, inventory digest, explicit assignments and
+format evidence without exposing worker paths. The response includes
+`operationId`, the new `workflowRevision`, `sharedSourceId`,
+`inventoryOperationId`, `inventoryReceiptSha256`, `reportSha256`,
+`receiptSha256`, `componentCount`, `conservation`, `candidateIds` and
+`outputs`. Each output has `format`, project-relative `path`, `sha256`
+and `bytes`; FBX and GLB also have `itemId` and `candidateId`. Backup
+and restore check the indexed canonical package, receipt and file hashes.
+
+The commit creates one distinct Pending `geometry` record per assigned
+prop in `asset_job_get.workflow.sharedGeometryReturns`, with a
+candidate ID, operation, item, source and sheet IDs, face count and both
+model hashes. It changes the job and workflow revision tokens, not the
+catalog, source, photos, other candidates or current stage. A completed
+shared source cannot be partitioned again under the same source ID.
+No per-prop review UI, approval, texture handoff or material return is
+added by this operation.
+
+Independent Linux QA on Blender 5.3.1 passed two synthetic cases: a
+34-face model split explicitly 20/14 and a 38-face connected-component
+case split 31/7. Each run created two Pending props and left an omitted
+third member alone. The reviewer independently reopened all ten FBX, GLB
+and BLEND outputs on those fixtures and confirmed the packed texture
+pixels and zero measured UV delta. That is test evidence, not an extra
+production verification step. A cut that failed the corner-normal proof
+wrote nothing. Changing to a different accepted sheet with the same image
+while Blender finished still blocked publication and kept the newer sheet
+untouched. Backup restored the checked package and Pending records; the
+existing Geometry controls and Motion rendering were unchanged. No
+Windows or live Tripo was exercised.
+
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
 exact pairing. A current pending role blocks the transition even if the
@@ -1596,7 +1658,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: `inventory` of an exact human-accepted whole-sheet GLB, or `inspect` of named components in its verified inventory. Stores checked inventory or orthographic PNG evidence. No assignment, partition, model export or stage edit. |
+| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet GLB and its scoped evidence. Partition stages only assigned per-prop geometry as Pending. No inferred mapping, approval or stage edit. |
 | `asset_job_handoff_prepare` | Not yet |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
@@ -1606,7 +1668,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; compact saved whole-sheet submission metadata. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions and per-prop partition Pending records. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Native Composition pending proposal only, exact project/revision and checked source/plan; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |

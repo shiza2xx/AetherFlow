@@ -8,8 +8,10 @@ mod submission;
 pub(crate) use submission::INVENTORY_STORE;
 pub(crate) use submission::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, PendingReturns, ReturnStatus, ReviewKey, ReviewRow, Submit, components_list,
-    preview_source, review_rows, review_source, run_inspection, run_inventory, submit_shared,
+    InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest, PendingReturns,
+    ReturnStatus, ReviewKey, ReviewRow, SharedGeometryReturns, Submit, components_list,
+    preview_source, review_rows, review_source, run_inspection, run_inventory, run_partition,
+    submit_shared,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";

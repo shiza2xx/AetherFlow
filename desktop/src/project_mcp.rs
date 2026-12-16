@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 type R<T> = Result<T, String>;
 const MAX_REQUEST: u64 = 512 * 1024;
+// Only the exact native Partition tool may use this envelope. The 200,000
+// explicitly assigned face indices of the legacy contract cannot fit 512 KiB.
+const MAX_PARTITION_REQUEST: u64 = 4 * 1024 * 1024;
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 #[derive(Clone)]
@@ -26,6 +29,46 @@ struct Tool {
 
 fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+fn surface_schema() -> J {
+    use crate::production::{MAX_PARTITION_ROW_FACES, MAX_PARTITION_ROWS};
+    let mut result = schema(
+        json!({
+            "projectId":{"type":"string"},"id":{"type":"string"},
+            "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+            "mode":{"type":"string","enum":["inventory","inspect","partition"]},
+            "sharedSourceId":{"type":"string","format":"uuid"},
+            "inventoryOperationId":{"type":"string","format":"uuid"},
+            "componentIds":{"type":"array","items":{"type":"string","pattern":"^[a-f0-9]{24}$"},
+                "minItems":1,"maxItems":8,"uniqueItems":true},
+            "assignments":{"type":"array","minItems":1,"maxItems":MAX_PARTITION_ROWS,"items":{
+                "type":"object","additionalProperties":false,"required":["componentId","itemId","faceIndices"],
+                "properties":{
+                    "componentId":{"type":"string","pattern":"^[a-f0-9]{24}$"},
+                    "itemId":{"type":"string","format":"uuid"},
+                    "faceIndices":{"type":"array","minItems":1,"maxItems":MAX_PARTITION_ROW_FACES,
+                        "uniqueItems":true,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}
+                }
+            }}
+        }),
+        &[
+            "projectId",
+            "id",
+            "expectedRevision",
+            "mode",
+            "sharedSourceId",
+        ],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"mode":{"const":"inventory"}},
+            "not":{"anyOf":[{"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}},
+        {"properties":{"mode":{"const":"inspect"}},"required":["inventoryOperationId","componentIds"],
+            "not":{"required":["assignments"]}},
+        {"properties":{"mode":{"const":"partition"}},"required":["inventoryOperationId","assignments"],
+            "not":{"required":["componentIds"]}}
+    ]);
+    result
 }
 fn tool(name: &'static str, description: &'static str, read_only: bool, schema: J) -> Tool {
     Tool {
@@ -400,24 +443,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_surface_run",
-            "Inventory connected components of one exact current human-accepted whole-sheet GLB in local Blender. For inspect, supply the exact inventoryOperationId and 1–8 distinct componentIds from it; returns checked orthographic PNGs at managed project-relative paths. Use the sharedSources submission ID, not the registered artifact ID. No assignment, separation, geometry export, review or stage change.",
+            "Operate on one exact current human-accepted whole-sheet GLB in local Blender. Inventory computes components; inspect requires the exact inventoryOperationId and 1–8 distinct componentIds. Partition requires that exact inventory and explicit assignments to accepted sheet itemIds: at most 10,000 rows, 100,000 faces per row, 200,000 faces total, every source face exactly once. Partition writes one checked FBX and GLB per assigned prop plus the packed BLEND and stages only the assigned geometry as pending. Use the sharedSources submission ID, not the registered artifact ID. No approval, inferred assignment or stage change.",
             false,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "mode":{"type":"string","enum":["inventory","inspect"]},
-                    "sharedSourceId":{"type":"string","format":"uuid"},
-                    "inventoryOperationId":{"type":"string","format":"uuid"},
-                    "componentIds":{"type":"array","items":{"type":"string","pattern":"^[a-f0-9]{24}$"},
-                        "minItems":1,"maxItems":8,"uniqueItems":true}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "mode",
-                    "sharedSourceId",
-                ],
-            ),
+            surface_schema(),
         ),
         tool(
             "asset_job_components_list",
@@ -1215,12 +1243,21 @@ impl Scope {
         }
         if name == "asset_job_surface_run" {
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
-                InspectRequest, InventoryRequest, run_inspection, run_inventory,
+                InspectRequest, InventoryRequest, PartitionRequest, run_inspection, run_inventory,
+                run_partition,
             };
-            if args.get("mode").and_then(J::as_str) == Some("inspect") {
-                let request: InspectRequest = serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Supply exact job scope, shared source, inventory operation and component IDs for inspect.")?;
-                return run_inspection(&self.root, &self.id, request);
+            match args.get("mode").and_then(J::as_str) {
+                Some("inspect") => {
+                    let request: InspectRequest = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Supply exact job scope, shared source, inventory operation and component IDs for inspect.")?;
+                    return run_inspection(&self.root, &self.id, request);
+                }
+                Some("partition") => {
+                    let request: PartitionRequest = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Supply exact shared source and inventory scope and explicit componentId/itemId/faceIndices rows for partition.")?;
+                    return run_partition(request, &self.root, &self.id);
+                }
+                _ => {}
             }
             let request: InventoryRequest = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply exact job scope and reviewed shared source for inventory mode only.")?;
@@ -2550,6 +2587,16 @@ fn response(id: &J, result: J) -> J {
 fn error(id: &J, code: i32, message: &str) -> J {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
+
+fn extended_partition_request(request: &J) -> bool {
+    request["jsonrpc"] == "2.0"
+        && (request["id"].is_number() || request["id"].is_string())
+        && request["method"] == "tools/call"
+        && request["params"]["name"] == "asset_job_surface_run"
+        && request["params"]["arguments"]["mode"] == "partition"
+        && request["params"]["arguments"]["assignments"].is_array()
+}
+
 fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> {
     let tools = catalog();
     let mut initialized = false;
@@ -2557,19 +2604,23 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
     loop {
         let mut raw = Vec::new();
         let size = (&mut reader)
-            .take(MAX_REQUEST + 1)
+            .take(MAX_PARTITION_REQUEST + 1)
             .read_until(b'\n', &mut raw)
             .map_err(|e| e.to_string())?;
         if size == 0 {
             break;
         }
-        if size as u64 > MAX_REQUEST {
+        if size as u64 > MAX_PARTITION_REQUEST {
+            return Err("MCP message exceeds the 4 MiB partition envelope.".into());
+        }
+        let parsed = serde_json::from_slice::<J>(&raw);
+        if size as u64 > MAX_REQUEST && !parsed.as_ref().is_ok_and(extended_partition_request) {
             return Err("MCP message exceeds 512 KiB.".into());
         }
         if raw.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let reply = match serde_json::from_slice::<J>(&raw) {
+        let reply = match parsed {
             Err(_) => error(&J::Null, -32700, "Invalid JSON."),
             Ok(ref r) if r["jsonrpc"] != "2.0" || !r["method"].is_string() => {
                 error(&r["id"], -32600, "Invalid request.")

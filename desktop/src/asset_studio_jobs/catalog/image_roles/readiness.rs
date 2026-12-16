@@ -179,7 +179,7 @@ pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
 #[cfg(test)]
 pub(crate) use tests::{
     finish_shared_geometry, fixture as mixed_sheet_fixture, module_fixture, ready_geometry_fixture,
-    textured_fixture,
+    textured_fixture, three_prop_sheet_fixture,
 };
 
 #[cfg(test)]
@@ -247,6 +247,19 @@ mod tests {
     }
 
     pub(crate) fn fixture(temp: &Path) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
+        mixed_fixture(temp, false)
+    }
+
+    pub(crate) fn three_prop_sheet_fixture(
+        temp: &Path,
+    ) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
+        mixed_fixture(temp, true)
+    }
+
+    fn mixed_fixture(
+        temp: &Path,
+        third_prop: bool,
+    ) -> (projects::Project, Draft, Draft, PathBuf, PathBuf) {
         let project = projects::Library::at(temp.join("app"))
             .create("Shared inputs QA")
             .unwrap();
@@ -255,18 +268,18 @@ mod tests {
         RgbaImage::from_pixel(32, 32, Rgba([50, 20, 20, 255]))
             .save(&color)
             .unwrap();
-        let mixed = new_job(
-            root,
-            pid,
-            &color,
-            "Shared masters",
-            json!([
-                {"name":"Zinc Lantern","route":"shared-prop","views":["front","side"],"depthEnabled":true},
-                {"name":"Ash Barrel","route":"shared-prop","views":["front","side"],"depthEnabled":false},
-                {"name":"Stone wall","route":"module","viewType":"wall"},
-                {"name":"Fern","route":"foliage"}
-            ]),
-        );
+        let mut items = json!([
+            {"name":"Zinc Lantern","route":"shared-prop","views":["front","side"],"depthEnabled":true},
+            {"name":"Ash Barrel","route":"shared-prop","views":["front","side"],"depthEnabled":false},
+            {"name":"Stone wall","route":"module","viewType":"wall"},
+            {"name":"Fern","route":"foliage"}
+        ]);
+        if third_prop {
+            items.as_array_mut().unwrap().push(json!({
+                "name":"Omitted Still","route":"shared-prop","views":["front"],"depthEnabled":false
+            }));
+        }
+        let mixed = new_job(root, pid, &color, "Shared masters", items);
         let unrelated = new_job(
             root,
             pid,
@@ -287,6 +300,19 @@ mod tests {
         );
         let mixed = import_color(root, pid, &mixed, "Ash Barrel", "image:front", &color, true);
         let mixed = import_color(root, pid, &mixed, "Stone wall", "image:front", &color, true);
+        let mixed = if third_prop {
+            import_color(
+                root,
+                pid,
+                &mixed,
+                "Omitted Still",
+                "image:front",
+                &color,
+                true,
+            )
+        } else {
+            mixed
+        };
         let item_id = retained_items(&mixed)[0].id.unwrap();
         let target = depth_request::Target {
             item_id,

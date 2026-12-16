@@ -6,8 +6,12 @@ use crate::production::{
     component_id_valid, inventory_shared_model,
 };
 mod inspection;
+mod partition;
 pub(crate) use inspection::{
     INSPECTION_STORE, InspectRequest, InspectionOperations, run_inspection,
+};
+pub(crate) use partition::{
+    PARTITION_STORE, PartitionOperations, PartitionRequest, SharedGeometryReturns, run_partition,
 };
 
 pub(crate) const STORE: &str = "asset-studio-shared-inventories";
@@ -193,6 +197,26 @@ fn accepted_source<'a>(
     let pin =
         Pin::for_accepted(draft, row).ok_or("The shared model has no human review receipt.")?;
     Ok((model, pin))
+}
+
+fn scoped_inputs<'a>(
+    root: &Path,
+    project: &str,
+    book: &'a Book,
+    draft: &Draft,
+    shared: Uuid,
+    inventory: Uuid,
+) -> R<(&'a Model, &'a Operation)> {
+    let op = book
+        .shared_inventories
+        .find(&draft.id, inventory)
+        .filter(|op| op.binding.shared_source_id == shared)
+        .ok_or("The completed inventory does not belong to this exact shared source and job.")?;
+    let (model, pin) = accepted_source(root, project, book, draft, shared)?;
+    if pin != op.binding {
+        return Err("The inventory's human-reviewed source is no longer current.".into());
+    }
+    Ok((model, op))
 }
 
 #[derive(Deserialize)]

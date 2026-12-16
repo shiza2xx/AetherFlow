@@ -10,7 +10,8 @@ mod inventory;
 pub(crate) use inventory::STORE as INVENTORY_STORE;
 pub(crate) use inventory::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, components_list, run_inspection, run_inventory,
+    InventoryRequest, PARTITION_STORE, PartitionOperations, PartitionRequest,
+    SharedGeometryReturns, components_list, run_inspection, run_inventory, run_partition,
 };
 
 const MAX_SUBMISSIONS: usize = 1000;

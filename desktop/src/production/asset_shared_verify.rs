@@ -1,5 +1,6 @@
 //! Private Blender runner for audited shared GLB operations. Rust supplies
-//! every flag, isolated input and report limit; only inspect writes PNGs.
+//! every flag, isolated input and report limit. Only explicit output modes
+//! write files to scratch, never to the project.
 use super::{asset_shared_worker as worker, groups::ok_version, *};
 use serde_json::{Value, json};
 use std::{
@@ -110,6 +111,7 @@ pub(super) enum SurfaceMode {
 enum WorkerMode<'a> {
     Audit(SurfaceMode),
     Inspect(&'a [String]),
+    Partition(&'a super::asset_shared_partition::PartitionPlan),
 }
 
 pub(super) struct WorkerReport {
@@ -138,6 +140,16 @@ pub(super) fn render_checked_source<T>(
     run_worker(input, size, sha, WorkerMode::Inspect(ids), read)
 }
 
+pub(super) fn partition_checked_source<T>(
+    input: File,
+    size: u64,
+    sha: &str,
+    plan: &super::asset_shared_partition::PartitionPlan,
+    read: impl FnOnce(WorkerReport, &Path) -> R<T>,
+) -> R<T> {
+    run_worker(input, size, sha, WorkerMode::Partition(plan), read)
+}
+
 fn run_worker<T>(
     input: File,
     size: u64,
@@ -160,6 +172,11 @@ fn run_worker<T>(
         WorkerMode::Inspect(_) => {
             return Err("Choose one to eight exact inventory components.".into());
         }
+        WorkerMode::Partition(_) => (
+            "partition",
+            "aetherflow-shared-partition-",
+            MAX_INVENTORY_BYTES,
+        ),
     };
     if !(1..=glb::MAX_FILE).contains(&size) || !valid_digest(sha) {
         return Err("Invalid registered shared GLB size or digest.".into());
@@ -207,8 +224,10 @@ fn run_worker<T>(
         "sourceManifest":{"inputRoot":input_root,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
         "outputDirectory":outputs,
     });
-    if let WorkerMode::Inspect(ids) = &mode {
-        config["componentIds"] = json!(ids);
+    match &mode {
+        WorkerMode::Inspect(ids) => config["componentIds"] = json!(ids),
+        WorkerMode::Partition(plan) => config["assignments"] = plan.blender_assignments(),
+        WorkerMode::Audit(_) => {}
     }
     serde_json::to_writer(create(&work.join("request.json"))?, &config)
         .map_err(|_| "Cannot stage the shared model verification request.")?;

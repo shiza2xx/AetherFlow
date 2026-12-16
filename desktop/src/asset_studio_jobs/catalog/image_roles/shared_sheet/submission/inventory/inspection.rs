@@ -189,26 +189,6 @@ pub(crate) struct InspectRequest {
     component_ids: Vec<String>,
 }
 
-fn scoped_inputs<'a>(
-    root: &Path,
-    project: &str,
-    book: &'a Book,
-    draft: &Draft,
-    shared: Uuid,
-    inventory: Uuid,
-) -> R<(&'a Model, &'a Operation)> {
-    let op = book
-        .shared_inventories
-        .find(&draft.id, inventory)
-        .filter(|op| op.binding.shared_source_id == shared)
-        .ok_or("The completed inventory does not belong to this exact shared source and job.")?;
-    let (model, pin) = accepted_source(root, project, book, draft, shared)?;
-    if pin != op.binding {
-        return Err("The inventory's human-reviewed source is no longer current.".into());
-    }
-    Ok((model, op))
-}
-
 fn save_file(path: &Path, bytes: &[u8]) -> R<()> {
     fs::OpenOptions::new()
         .create_new(true)

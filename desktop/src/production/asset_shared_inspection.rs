@@ -108,7 +108,7 @@ pub(crate) fn verify_inspection_png(bytes: &[u8], id: &str) -> R<u32> {
 
 // Never open a reported path. At most accept an equivalent spelling of our
 // precomputed file, including Windows' common non-verbatim path representation.
-fn same_output_name(expected: &Path, reported: &str) -> bool {
+pub(super) fn same_output_name(expected: &Path, reported: &str) -> bool {
     let name = Path::new(reported);
     if !name.is_absolute() {
         return false;

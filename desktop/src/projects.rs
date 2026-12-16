@@ -742,6 +742,18 @@ fn allowed_payload(path: &Path) -> bool {
                         .is_some_and(crate::production::component_id_valid))
         }
         [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::PARTITION_STORE,
+            id,
+            operation,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(operation)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+                && (*file == "receipt.json"
+                    || crate::production::PartitionFormat::safe_file_name(file))
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::depth_candidate::STORE,
             id,
             item,
@@ -1221,6 +1233,34 @@ mod tests {
     use super::*;
     use assets_catalog::Kind;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn shared_partition_backup_admits_only_canonical_job_operation_and_output_names() {
+        let store = crate::asset_studio_jobs::catalog::image_roles::shared_sheet::PARTITION_STORE;
+        let job = "asset-studio-job-AABBCCDDEEFF";
+        let op = "bff97d78-c7bc-4cde-ad71-e312a206c8ca";
+        let folder = Path::new(store).join(job).join(op);
+        for file in [
+            "receipt.json",
+            "part-0.fbx",
+            "part-99.glb",
+            "partition.blend",
+        ] {
+            assert!(allowed_payload(&folder.join(file)), "{file}");
+        }
+        for bad in [
+            format!("{store}/unrelated/{op}/part-0.glb"),
+            format!("{store}/{job}/{}/partition.blend", uuid::Uuid::nil()),
+            format!("{store}/{job}/{}/part-0.fbx", op.to_ascii_uppercase()),
+            format!("{store}/{job}/{op}/part-08.fbx"),
+            format!("{store}/{job}/{op}/part-100.glb"),
+            format!("{store}/{job}/{op}/part-2.png"),
+            format!("{store}/{job}/{op}/nested/receipt.json"),
+            format!("{store}/{job}/{op}/../partition.blend"),
+        ] {
+            assert!(!allowed_payload(Path::new(&bad)), "{bad}");
+        }
+    }
 
     #[test]
     fn shared_inspection_backup_only_allows_exact_scoped_receipt_and_png_names() {

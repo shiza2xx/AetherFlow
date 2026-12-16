@@ -36,6 +36,17 @@ pub(super) struct Component {
     materials: Vec<Option<String>>,
 }
 
+impl Component {
+    pub(super) fn face_scope(&self) -> (&str, &[u32], [f64; 3], [f64; 3]) {
+        (
+            &self.component_id,
+            &self.face_indices,
+            self.bounds.min,
+            self.bounds.max,
+        )
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bounds {
@@ -107,6 +118,10 @@ impl Inventory {
 
     pub(super) fn same_components(&self, candidate: &[Component]) -> bool {
         self.components == candidate
+    }
+
+    pub(super) fn rows(&self) -> &[Component] {
+        &self.components
     }
 
     pub(crate) fn dimensions(&self) -> (u64, u64) {
