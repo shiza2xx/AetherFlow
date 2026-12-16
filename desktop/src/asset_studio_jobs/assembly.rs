@@ -30,6 +30,23 @@ pub(super) struct Source {
     pub(super) lineage: String,
     pub(super) sha256: String,
     pub(super) bytes: u64,
+    pub(super) foliage: Option<FoliageSource>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FoliageSource {
+    pub(super) pin: FoliagePin,
+    pub(super) atlas_relative: PathBuf,
+    pub(super) media: crate::production::asset_foliage::FoliageMedia,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct FoliagePin {
+    pub(super) atlas_candidate_id: Uuid,
+    pub(super) receipt_sha256: String,
+    pub(super) atlas_bytes: u64,
+    pub(super) atlas_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,18 +97,7 @@ impl Inputs {
         let masters = self
             .masters
             .iter()
-            .map(|m| {
-                let s = &self.sources[&m.id];
-                MasterPin {
-                    item_id: m.id,
-                    route: m.route.clone(),
-                    candidate_id: s.candidate,
-                    artifact_id: s.artifact,
-                    lineage_sha256: s.lineage.clone(),
-                    sha256: s.sha256.clone(),
-                    bytes: s.bytes,
-                }
-            })
+            .map(|m| MasterPin::from_source(m, &self.sources[&m.id]))
             .collect();
         let authority = Authority {
             job_id: draft.id.clone(),
@@ -114,6 +120,48 @@ struct MasterPin {
     lineage_sha256: String,
     sha256: String,
     bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    foliage: Option<FoliagePin>,
+}
+
+impl MasterPin {
+    fn from_source(master: &Master, source: &Source) -> Self {
+        Self {
+            item_id: master.id,
+            route: master.route.clone(),
+            candidate_id: source.candidate,
+            artifact_id: source.artifact,
+            lineage_sha256: source.lineage.clone(),
+            sha256: source.sha256.clone(),
+            bytes: source.bytes,
+            foliage: source.foliage.as_ref().map(|f| f.pin.clone()),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        !self.item_id.is_nil()
+            && !self.candidate_id.is_nil()
+            && !self.artifact_id.is_nil()
+            && (1..=crate::glb::MAX_FILE).contains(&self.bytes)
+            && valid_digest(&self.lineage_sha256)
+            && valid_digest(&self.sha256)
+            && match (self.route.as_str(), &self.foliage) {
+                ("module" | "shared-prop", None) => true,
+                ("foliage", Some(pin)) => {
+                    self.candidate_id != self.artifact_id
+                        && self.candidate_id != self.item_id
+                        && self.artifact_id != self.item_id
+                        && !pin.atlas_candidate_id.is_nil()
+                        && ![self.item_id, self.candidate_id, self.artifact_id]
+                            .contains(&pin.atlas_candidate_id)
+                        && valid_digest(&pin.receipt_sha256)
+                        && valid_digest(&pin.atlas_sha256)
+                        && (1..=crate::production::asset_foliage::ATLAS_BYTES)
+                            .contains(&pin.atlas_bytes)
+                }
+                _ => false,
+            }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,15 +193,7 @@ impl Authority {
                 .placements
                 .iter()
                 .all(|p| p.valid() && !all.contains(&p.id))
-            && self.masters.iter().all(|m| {
-                !m.item_id.is_nil()
-                    && !m.candidate_id.is_nil()
-                    && !m.artifact_id.is_nil()
-                    && matches!(m.route.as_str(), "module" | "shared-prop")
-                    && (1..=crate::glb::MAX_FILE).contains(&m.bytes)
-                    && valid_digest(&m.lineage_sha256)
-                    && valid_digest(&m.sha256)
-            })
+            && self.masters.iter().all(MasterPin::valid)
             && assembly_input_budget(
                 placed.len(),
                 self.placements.len(),
@@ -619,24 +659,35 @@ fn verify_review_authority(
     book: &Book,
     draft: &Draft,
     row: &Record,
-) -> R<()> {
-    let now = catalog::assembly::resolve(root, project, book, draft)?
-        .authority(draft)
-        .ok_or(CHANGED)?;
-    if now.fingerprint()? != row.dependency_fingerprint {
-        return Err(CHANGED.into());
-    }
-    // Resolve potentially large masters first. Recheck the receipt and both
-    // exact output byte streams at the end, not before that lengthy work.
-    let receipt = row.read(root, &row.folder(draft), draft)?;
-    if now != receipt.authority {
-        return Err(CHANGED.into());
-    }
+) -> R<Option<projects::DeliveryReads>> {
+    let prove = || -> R<()> {
+        let now = catalog::assembly::resolve(root, project, book, draft)?
+            .authority(draft)
+            .ok_or(CHANGED)?;
+        if now.fingerprint()? != row.dependency_fingerprint {
+            return Err(CHANGED.into());
+        }
+        // The exact output bytes must still agree after resolving masters.
+        let receipt = row.read(root, &row.folder(draft), draft)?;
+        if now != receipt.authority {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    };
+    let custody = if catalog::assembly::has_foliage(draft) {
+        Some(projects::capture_delivery_reads(root, prove)?.1)
+    } else {
+        prove()?;
+        None
+    };
     check_project(root, project)?;
     if Book::load(root)? != *book {
         return Err(CHANGED.into());
     }
-    Ok(())
+    if let Some(proof) = &custody {
+        proof.recheck(root).map_err(|_| CHANGED)?;
+    }
+    Ok(custody)
 }
 
 pub(crate) fn preview_scene(
@@ -658,7 +709,7 @@ pub(crate) fn preview_scene(
         &key.glb_sha256,
     )
     .map_err(|_| "The exact assembled GLB failed preview verification.")?;
-    verify_review_authority(root, project, &book, draft, row)?;
+    let _ = verify_review_authority(root, project, &book, draft, row)?;
     if scene.nodes.len() != row.evidence.mesh_count
         || scene.triangles != row.evidence.triangle_count
     {
@@ -694,7 +745,7 @@ pub(crate) fn review_scene(
     if row.status != ReviewState::Pending {
         return Err(CHANGED.into());
     }
-    verify_review_authority(root, project, &book, saved, row)?;
+    let custody = verify_review_authority(root, project, &book, saved, row)?;
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Cannot record the local scene review time.")?;
@@ -732,6 +783,9 @@ pub(crate) fn review_scene(
     }
     let result = draft.clone();
     check_project(root, project)?;
+    if let Some(proof) = &custody {
+        proof.recheck(root).map_err(|_| CHANGED)?;
+    }
     book.save(root)?;
     Ok(result)
 }
@@ -836,6 +890,7 @@ fn assemble(root: &Path, project: &str, job: &str, revision: u64) -> R<Built> {
                 bytes: source.bytes,
                 sha256: &source.sha256,
                 file,
+                foliage: source.foliage.as_ref().map(|f| f.media),
             })
         })
         .collect::<R<Vec<_>>>()?;
@@ -982,27 +1037,35 @@ fn publish(
             .write_all(&bytes)
             .and_then(|()| manifest.sync_all())
             .map_err(|_| "Cannot sync the Assembly receipt.")?;
-        row.read(
-            root,
-            stage.path().strip_prefix(root).map_err(|_| UNSAFE)?,
-            draft,
-        )?;
         projects::sync_dir(stage.path());
         // The retained master roster and all live authority are rechecked after
         // Blender and after copying the output, before the single publication.
         let latest = Book::load(root)?;
-        if latest != before
-            || catalog::assembly::resolve(root, project, &latest, draft)?
-                .authority(draft)
-                .as_ref()
-                != Some(authority)
-            || Book::load(root)? != before
-        {
+        if latest != before {
             return Err(CHANGED.into());
         }
+        let prove = || -> R<()> {
+            if catalog::assembly::resolve(root, project, &latest, draft)?
+                .authority(draft).as_ref() != Some(authority)
+            {
+                return Err(CHANGED.into());
+            }
+            row.read(root, stage.path().strip_prefix(root).map_err(|_| UNSAFE)?, draft)?;
+            Ok(())
+        };
+        let custody = if authority.masters.iter().any(|m| m.foliage.is_some()) {
+            Some(projects::capture_delivery_reads(root, prove)?.1)
+        } else {
+            prove()?;
+            None
+        };
+        if Book::load(root)? != before { return Err(CHANGED.into()); }
         check_project(root, project)?;
         if projects::directory(&folder).map_err(|_| UNSAFE)? != folder {
             return Err(UNSAFE.into());
+        }
+        if let Some(proof) = &custody {
+            proof.recheck(root).map_err(|_| CHANGED)?;
         }
         publish_reference_folder(stage.path(), &destination)
             .map_err(|_| "Cannot publish the exact Assembly scene folder.")?;

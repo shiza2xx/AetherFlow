@@ -885,7 +885,8 @@ fn allowed_payload(path: &Path) -> bool {
             crate::asset_studio_jobs::assembly::delivery::STORE,
             job,
             operation,
-            "manifest.json" | crate::production::SCENE_BLEND | crate::production::SCENE_GLB,
+            "manifest.json" | crate::production::SCENE_BLEND | crate::production::SCENE_GLB
+            | crate::asset_studio_jobs::assembly::delivery::FOLIAGE_README,
         ] => crate::asset_studio_jobs::valid_id(job)
             && uuid::Uuid::parse_str(operation)
                 .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation),
@@ -899,6 +900,17 @@ fn allowed_payload(path: &Path) -> bool {
             && uuid::Uuid::parse_str(operation)
                 .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
             && crate::asset_studio_jobs::assembly::delivery::safe_master_member(master, file),
+        [
+            crate::asset_studio_jobs::assembly::delivery::STORE,
+            job,
+            operation,
+            master,
+            "textures",
+            crate::production::asset_foliage::ATLAS,
+        ] => crate::asset_studio_jobs::valid_id(job)
+            && uuid::Uuid::parse_str(operation)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+            && crate::asset_studio_jobs::assembly::delivery::safe_master_atlas(master),
         [
             crate::asset_studio_jobs::catalog::image_roles::shared_sheet::TEXTURE_HANDOFF_STORE,
             id,
@@ -1412,6 +1424,31 @@ fn copy_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_foliage_delivery_archive_allowlist_is_exact_for_nested_atlas_and_root_note() {
+        let job = "asset-studio-job-AABBCCDDEEFF";
+        let operation = "00000000-0000-0000-0000-000000a33001";
+        let master = "asset-Épinette-00000000-0000-0000-0000-000000a33101";
+        let base = format!("asset-studio-exports/{job}/{operation}");
+        for leaf in [
+            "README-foliage-Unity.txt".to_owned(),
+            format!("{master}/textures/foliage-atlas.png"),
+        ] {
+            assert!(allowed_payload(Path::new(&format!("{base}/{leaf}"))));
+        }
+        for leaf in [
+            "README-other.txt".to_owned(),
+            "foliage-atlas.png".to_owned(),
+            format!("{master}/README-foliage-Unity.txt"),
+            format!("{master}/foliage-atlas.png"),
+            format!("{master}/textures/Front.png"),
+            format!("{master}/textures/child/foliage-atlas.png"),
+            "asset-Épinette/textures/foliage-atlas.png".to_owned(),
+        ] {
+            assert!(!allowed_payload(Path::new(&format!("{base}/{leaf}"))));
+        }
+    }
     use assets_catalog::Kind;
     use image::{Rgba, RgbaImage};
 

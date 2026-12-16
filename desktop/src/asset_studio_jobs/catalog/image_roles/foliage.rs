@@ -1,5 +1,5 @@
 //! Exact one-master foliage generation and portable paired human review.
-//! No provider, MCP decisions or Assembly inputs are enabled here.
+//! No provider or MCP decisions. Assembly can only read the exact active pair.
 use super::{candidate::AcceptedColor, request, *};
 use crate::{
     glb,
@@ -569,6 +569,58 @@ fn resolve(
     let (binding, colors) = bind(root, project, draft, item_id, plan.as_deref())?;
     let stamps = OriginalStamps::read(root, &colors)?;
     Ok((binding, colors, stamps))
+}
+
+/// Assembly readiness and delivery share this strictly read-only gate. Keep
+/// the Geometry-only `resolve` for generation, preview and human decisions.
+pub(in crate::asset_studio_jobs) fn assembly_source(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    item_id: Uuid,
+) -> R<crate::asset_studio_jobs::assembly::Source> {
+    use crate::asset_studio_jobs::assembly::{FoliagePin, FoliageSource, Source};
+    if !draft.stage.shows_geometry_results() {
+        return Err("Open Assembly after accepting foliage in Geometry.".into());
+    }
+    require_images_catalog(draft)?;
+    let row = draft
+        .foliage_cards
+        .0
+        .iter()
+        .find(|r| r.binding.item_id == item_id && r.active && r.pair_accepted() && r.valid_reviews())
+        .ok_or("Accept both the current foliage atlas and its cards in Geometry.")?;
+    let plan = request::verified_inputs(root, draft)?;
+    let (binding, colors) = bind(root, project, draft, item_id, plan.as_deref())?;
+    if row.binding != binding || binding.fingerprint()? != row.dependency_fingerprint {
+        return Err("The approved foliage pair belongs to older views. Review the current pair in Geometry.".into());
+    }
+    let originals = OriginalStamps::read(root, &colors)?;
+    let folder = row.folder();
+    let sealed = row.open(root, &folder)?;
+    let atlas = &sealed.receipt.files[0];
+    let glb = &sealed.receipt.files[4];
+    let media = sealed.map.media(&sealed.atlas);
+    sealed.recheck(root, &folder)?;
+    originals.recheck(root)?;
+    Ok(Source {
+        relative: folder.join(&glb.name),
+        candidate: row.card_candidate_id,
+        artifact: row.operation_id,
+        lineage: row.dependency_fingerprint.clone(),
+        sha256: glb.sha256.clone(),
+        bytes: glb.bytes,
+        foliage: Some(FoliageSource {
+            pin: FoliagePin {
+                atlas_candidate_id: row.atlas_candidate_id,
+                receipt_sha256: row.receipt_sha256.clone(),
+                atlas_bytes: atlas.bytes,
+                atlas_sha256: atlas.sha256.clone(),
+            },
+            atlas_relative: folder.join(&atlas.name),
+            media,
+        }),
+    })
 }
 
 fn bind(

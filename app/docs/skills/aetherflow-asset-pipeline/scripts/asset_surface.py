@@ -25,17 +25,87 @@ def export_selected(objects,file,format):
     bpy.context.view_layer.objects.active=objects[0]
     if format=='fbx': bpy.ops.export_scene.fbx(filepath=str(file),use_selection=True,object_types={'MESH'},use_mesh_modifiers=False,add_leaf_bones=False,bake_anim=False,path_mode='COPY',embed_textures=True)
     else: bpy.ops.export_scene.gltf(filepath=str(file),export_format='GLB',use_selection=True,export_extras=True)
-def ensure_mask(glb,only_foliage=False):
+NATIVE_FOLIAGE_POLICY='native-placed-primitives-v1'
+
+def native_foliage_materials(document,owners):
+    # Rust supplies exact active masters and placements. Names and asset_part
+    # extras never decide which actual glTF material an instance owns.
+    single=owners is True
+    if not single: routes,placements=owners
+    meshes=document.get('meshes',[]);materials=document.get('materials',[])
+    foliage=set(); solid=set(); seen=set(); mesh_count=0
+    for node in document.get('nodes',[]):
+        if 'mesh' not in node: continue
+        mesh_count+=1
+        mesh=node['mesh']
+        if type(mesh) is not int or not 0<=mesh<len(meshes):
+            raise ValueError('Invalid owned scene mesh.')
+        if single:
+            is_foliage=True
+        else:
+            extras=node.get('extras')
+            if not isinstance(extras,dict): raise ValueError('Missing exact scene ownership.')
+            item=extras.get('asset_item_id');instance=extras.get('asset_instance_id')
+            if not isinstance(item,str) or not isinstance(instance,str) or placements.get(instance)!=item or item not in routes:
+                raise ValueError('Invalid exact scene ownership.')
+            seen.add(instance)
+            is_foliage=routes[item]=='foliage'
+        primitives=meshes[mesh].get('primitives',[])
+        if not primitives or (is_foliage and len(primitives)!=1):
+            raise ValueError('Invalid foliage mesh primitives.')
+        for primitive in primitives:
+            index=primitive.get('material')
+            if index is None and not is_foliage: continue
+            if type(index) is not int or not 0<=index<len(materials):
+                raise ValueError('Invalid owned scene material.')
+            (foliage if is_foliage else solid).add(index)
+    if (single and (mesh_count!=1 or len(foliage)!=1)) or (not single and seen!=set(placements)):
+        raise ValueError('Inexact foliage scene ownership.')
+    if not foliage or foliage & solid:
+        raise ValueError('Foliage and solid output materials are not disjoint.')
+    return foliage
+
+def ensure_mask(glb,only_foliage=False,native_owners=None):
     raw=glb.read_bytes();magic,version,total=struct.unpack_from('<4sII',raw,0);length,kind=struct.unpack_from('<I4s',raw,12)
     if magic!=b'glTF' or version!=2 or total!=len(raw) or kind!=b'JSON': raise ValueError('Invalid glTF export.')
     document=json.loads(raw[20:20+length]);materials=document.get('materials',[])
     if not materials: raise ValueError('Foliage preview lacks its material.')
+    selected=native_foliage_materials(document,native_owners) if native_owners is not None else None
     matched=0
-    for material in materials:
-        if only_foliage and not material.get('name','').startswith('Foliage Alpha Clip'): continue
+    for index,material in enumerate(materials):
+        if selected is not None and index not in selected: continue
+        if selected is None and only_foliage and not material.get('name','').startswith('Foliage Alpha Clip'): continue
         material['alphaMode']='MASK';material['alphaCutoff']=.5;material['doubleSided']=False;matched+=1
     if not matched: raise ValueError('Foliage material was not found in glTF export.')
     encoded=json.dumps(document,separators=(',',':')).encode('utf8');encoded+=b' '*((-len(encoded))%4);tail=raw[20+length:];glb.write_bytes(struct.pack('<4sII',b'glTF',2,12+8+len(encoded)+len(tail))+struct.pack('<I4s',len(encoded),b'JSON')+encoded+tail)
+
+def configure_foliage_materials(meshes,shared=None):
+    # Only a real cross-master datablock alias needs a scratch copy.
+    # This never changes a solid's material, regardless of its label.
+    copies={}; configured=set()
+    for obj in meshes:
+        obj['asset_part']='foliage'
+        for slot,material in enumerate(obj.data.materials):
+            if not material or not material.use_nodes: raise ValueError('Foliage material is missing.')
+            key=material.as_pointer()
+            if shared is not None and key in shared:
+                if key not in copies: copies[key]=material.copy()
+                obj.data.materials[slot]=material=copies[key]
+                key=material.as_pointer()
+            if shared is not None and key in configured: continue
+            configured.add(key)
+            if hasattr(material,'surface_render_method'): material.surface_render_method='DITHERED'
+            if hasattr(material,'alpha_threshold'): material.alpha_threshold=.5
+            if hasattr(material,'use_backface_culling'): material.use_backface_culling=True
+            shader=material.node_tree.nodes.get('Principled BSDF')
+            if not shader: raise ValueError('Foliage material has no principled shader.')
+            alpha=shader.inputs['Alpha'];incoming=alpha.links[0].from_socket if alpha.links else None
+            if not incoming:
+                texture=next((node for node in material.node_tree.nodes if node.type=='TEX_IMAGE' and node.image),None)
+                if not texture: raise ValueError('Foliage atlas texture is missing.')
+                incoming=texture.outputs['Alpha']
+            for link in list(alpha.links): material.node_tree.links.remove(link)
+            clip=material.node_tree.nodes.new('ShaderNodeMath');clip.operation='GREATER_THAN';clip.inputs[1].default_value=.5;material.node_tree.links.new(incoming,clip.inputs[0]);material.node_tree.links.new(clip.outputs[0],alpha)
 
 def import_meshes(source,manifest,scratch):
     objects,meshes,_=safe_import(source,manifest,scratch)
@@ -200,6 +270,9 @@ def main(cfg):
     # Remove factory-startup objects before importing any requested source.
     for obj in list(bpy.data.objects): bpy.data.objects.remove(obj,do_unlink=True)
     mode=cfg['mode']; root=Path(cfg['outputDirectory']).resolve();root.mkdir(parents=True,exist_ok=True);outputs=[];extra={}
+    policy=cfg.get('nativeFoliagePolicy')
+    if policy is not None and (policy!=NATIVE_FOLIAGE_POLICY or mode not in ('assemble','export') or (mode=='export' and cfg.get('foliage') is not True)):
+        raise ValueError('Unsupported native foliage policy.')
     if mode in ('inventory','partition','inspect','guide','export','verify','verify-preview','texture-export'):
         source=Path(cfg['source']).resolve();sourcehash=cfg['sourceHash']
         phase=time.perf_counter()
@@ -278,7 +351,8 @@ def main(cfg):
             for fmt in cfg.get('formats',['fbx']):
                 if fmt not in ('fbx','glb'): raise ValueError('Unsupported export format.')
                 file=outfile(root,'model.'+fmt);export_selected(meshes,file,fmt)
-                if fmt=='glb' and cfg.get('foliage'): ensure_mask(file)
+                if fmt=='glb' and cfg.get('foliage'):
+                    ensure_mask(file,native_owners=True if policy else None)
                 outputs.append({'path':str(file),'hash':digest(file),'format':fmt})
         elif mode=='guide':
             file=outfile(root,'guide.png');render_guide(meshes,file);outputs.append({'path':str(file),'hash':digest(file),'format':'png'})
@@ -315,25 +389,25 @@ def main(cfg):
             file=Path(source['path']).resolve()
             if digest(file)!=source['hash']: raise ValueError('Assembly source hash mismatch.')
             imported,meshes=import_meshes(file,source.get('manifest'),Path(cfg['report']).resolve().parent)
-            if source.get('route')=='foliage':
-                for obj in meshes:
-                    obj['asset_part']='foliage'
-                    for material in obj.data.materials:
-                        if not material or not material.use_nodes: raise ValueError('Foliage material is missing.')
-                        if hasattr(material,'surface_render_method'): material.surface_render_method='DITHERED'
-                        if hasattr(material,'alpha_threshold'): material.alpha_threshold=.5
-                        if hasattr(material,'use_backface_culling'): material.use_backface_culling=True
-                        shader=material.node_tree.nodes.get('Principled BSDF')
-                        if not shader: raise ValueError('Foliage material has no principled shader.')
-                        alpha=shader.inputs['Alpha'];incoming=alpha.links[0].from_socket if alpha.links else None
-                        if not incoming:
-                            texture=next((node for node in material.node_tree.nodes if node.type=='TEX_IMAGE' and node.image),None)
-                            if not texture: raise ValueError('Foliage atlas texture is missing.')
-                            incoming=texture.outputs['Alpha']
-                        for link in list(alpha.links): material.node_tree.links.remove(link)
-                        clip=material.node_tree.nodes.new('ShaderNodeMath');clip.operation='GREATER_THAN';clip.inputs[1].default_value=.5;material.node_tree.links.new(incoming,clip.inputs[0]);material.node_tree.links.new(clip.outputs[0],alpha)
+            if not policy and source.get('route')=='foliage':
+                configure_foliage_materials(meshes)
             masters[source['itemId']]=[(obj,obj.matrix_world.copy()) for obj in meshes]
             for obj in imported: obj.hide_render=True;obj.hide_set(True)
+        native_owners=None
+        if policy:
+            routes={source['itemId']:source['route'] for source in cfg['sources']}
+            placed={instance['id']:instance['masterItemId'] for instance in cfg['instances']}
+            if len(routes)!=len(cfg['sources']) or len(placed)!=len(cfg['instances']) or set(placed.values())!=set(routes) or not set(routes.values())<= {'module','shared-prop','foliage'}:
+                raise ValueError('Invalid native master and placement routes.')
+            native_owners=(routes,placed)
+            material_owners={}
+            for item,group in masters.items():
+                for obj,_ in group:
+                    for material in obj.data.materials:
+                        if material: material_owners.setdefault(material.as_pointer(),set()).add(item)
+            aliased={pointer for pointer,items in material_owners.items() if len(items)>1}
+            for item,route in routes.items():
+                if route=='foliage': configure_foliage_materials([obj for obj,_ in masters[item]],aliased)
         created=[];shared=True
         for instance in cfg['instances']:
             if instance['masterItemId'] not in masters: raise ValueError('Instance master is missing.')
@@ -345,7 +419,8 @@ def main(cfg):
             for original,_ in group: bpy.data.objects.remove(original,do_unlink=True)
         blend=outfile(root,'scene.blend');bpy.ops.file.pack_all();bpy.ops.wm.save_as_mainfile(filepath=str(blend),check_existing=False);outputs.append({'path':str(blend),'hash':digest(blend),'format':'blend'})
         glb=outfile(root,'scene.glb');export_selected(created,glb,'glb')
-        if any(source.get('route')=='foliage' for source in cfg['sources']): ensure_mask(glb,only_foliage=True)
+        if any(source.get('route')=='foliage' for source in cfg['sources']):
+            ensure_mask(glb,only_foliage=native_owners is None,native_owners=native_owners)
         outputs.append({'path':str(glb),'hash':digest(glb),'format':'glb'});extra['instanceCount']=len(cfg['instances']);extra['sharedGeometry']=shared;extra['sourceHashes']={source['itemId']:source['hash'] for source in cfg['sources']}
     else: raise ValueError('Unsupported asset surface mode.')
     timings['pythonTotalMs']=round((time.perf_counter()-started)*1000,1)

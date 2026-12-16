@@ -2,13 +2,15 @@
 //! for Composite only, the verified human-active scene. No caller paths.
 use super::*;
 use crate::{
-    production::{MAX_DELIVERY_FBX, MasterExportFormat, export_delivery_master},
+    production::{MAX_DELIVERY_FBX, MasterExportFormat, asset_foliage, export_delivery_master},
     viewer_inspect::same_object,
 };
-use std::time::{Duration, Instant};
+use std::{io::Seek, time::{Duration, Instant}};
 
 pub(crate) const STORE: &str = "asset-studio-exports";
 const MANIFEST: &str = "manifest.json";
+pub(crate) const FOLIAGE_README: &str = "README-foliage-Unity.txt";
+const FOLIAGE_INSTRUCTIONS: &[u8] = b"Unity foliage material: assign the atlas to Base Color and Alpha, enable Alpha Clipping, start with cutoff 0.5, and use face settings suitable for the exported directed planes. FBX does not automatically configure the render pipeline.\n";
 const MAX_MASTERS: usize = 128;
 const MAX_ROWS: usize = 256;
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -125,13 +127,7 @@ impl Binding {
                 self.masters.iter().map(|m| m.source.bytes),
             )
             || !self.masters.iter().all(|m| {
-                valid_text(&m.name, 240, false)
-                    && !m.source.item_id.is_nil()
-                    && !m.source.candidate_id.is_nil()
-                    && !m.source.artifact_id.is_nil()
-                    && matches!(m.source.route.as_str(), "module" | "shared-prop")
-                    && valid_digest(&m.source.sha256)
-                    && valid_digest(&m.source.lineage_sha256)
+                valid_text(&m.name, 240, false) && m.source.valid()
             })
         {
             return false;
@@ -168,7 +164,7 @@ impl Binding {
         }
     }
 
-    fn expected_files(&self, glb: bool) -> Vec<Expected> {
+    fn expected_files(&self, glb: bool, fingerprint: &str) -> Vec<Expected> {
         let mut files = Vec::new();
         for master in &self.masters {
             for format in [Format::Fbx].into_iter().chain(glb.then_some(Format::Glb)) {
@@ -179,7 +175,18 @@ impl Binding {
                     item_id: Some(item),
                     format,
                     source_hash: master.source.sha256.clone(),
-                    scene_output: None,
+                    exact_bytes: None,
+                });
+            }
+            if let Some(foliage) = &master.source.foliage {
+                let item = master.source.item_id;
+                let stem = master_stem(&master.name);
+                files.push(Expected {
+                    path: format!("{stem}-{item}/textures/{}", asset_foliage::ATLAS),
+                    item_id: Some(item),
+                    format: Format::Png,
+                    source_hash: foliage.atlas_sha256.clone(),
+                    exact_bytes: Some((foliage.atlas_bytes, foliage.atlas_sha256.clone())),
                 });
             }
         }
@@ -203,9 +210,18 @@ impl Binding {
                     item_id: None,
                     format,
                     source_hash: evidence.blend.sha256.clone(),
-                    scene_output: Some((bytes, hash.clone())),
+                    exact_bytes: Some((bytes, hash.clone())),
                 });
             }
+        }
+        if self.masters.iter().any(|m| m.source.foliage.is_some()) {
+            files.push(Expected {
+                path: FOLIAGE_README.into(),
+                item_id: None,
+                format: Format::Txt,
+                source_hash: fingerprint.into(),
+                exact_bytes: Some((FOLIAGE_INSTRUCTIONS.len() as u64, format!("{:x}", Sha256::digest(FOLIAGE_INSTRUCTIONS)))),
+            });
         }
         files
     }
@@ -217,6 +233,8 @@ enum Format {
     Fbx,
     Glb,
     Blend,
+    Png,
+    Txt,
 }
 
 impl Format {
@@ -225,6 +243,8 @@ impl Format {
             Self::Fbx => "fbx",
             Self::Glb => "glb",
             Self::Blend => "blend",
+            Self::Png => "png",
+            Self::Txt => "txt",
         }
     }
     fn max(self) -> u64 {
@@ -232,6 +252,8 @@ impl Format {
             Self::Fbx => MAX_DELIVERY_FBX,
             Self::Glb => crate::glb::MAX_FILE,
             Self::Blend => 512 * 1024 * 1024,
+            Self::Png => asset_foliage::ATLAS_BYTES,
+            Self::Txt => FOLIAGE_INSTRUCTIONS.len() as u64,
         }
     }
     fn from_worker(format: MasterExportFormat) -> Self {
@@ -247,7 +269,7 @@ struct Expected {
     item_id: Option<Uuid>,
     format: Format,
     source_hash: String,
-    scene_output: Option<(u64, String)>,
+    exact_bytes: Option<(u64, String)>,
 }
 
 impl Expected {
@@ -258,7 +280,7 @@ impl Expected {
             && self.source_hash == file.source_hash
             && file.valid()
             && self
-                .scene_output
+                .exact_bytes
                 .as_ref()
                 .is_none_or(|(n, sha)| *n == file.bytes && *sha == file.sha256)
     }
@@ -327,7 +349,7 @@ impl Manifest {
         {
             return false;
         }
-        let expected = self.authority.expected_files(self.glb);
+        let expected = self.authority.expected_files(self.glb, &self.dependency_fingerprint);
         expected.len() == self.files.len()
             && expected.iter().zip(&self.files).all(|(e, f)| e.matches(f))
             && self
@@ -365,7 +387,7 @@ impl ExportRecord {
             && valid_digest(&self.dependency_fingerprint)
             && (1..=MAX_MANIFEST_BYTES).contains(&self.manifest_bytes)
             && (1..=MAX_PAYLOAD_BYTES).contains(&self.payload_bytes)
-            && (1..=(MAX_MASTERS * 2 + 2)).contains(&self.file_count)
+            && (1..=(MAX_MASTERS * 3 + 3)).contains(&self.file_count)
             && match draft.mode {
                 Mode::PropSet => self.scene_candidate_id.is_none(),
                 Mode::Composite => self.scene_candidate_id.is_some_and(|id| !id.is_nil()),
@@ -465,25 +487,28 @@ fn valid_stem(stem: &str) -> bool {
         })
 }
 
-pub(crate) fn safe_master_member(dir: &str, filename: &str) -> bool {
+fn safe_master_stem(dir: &str) -> Option<&str> {
     let split = dir.len().saturating_sub(37);
-    let Some(stem) = dir.get(..split) else {
-        return false;
-    };
-    let Some(id) = dir.get(split..).and_then(|s| s.strip_prefix('-')) else {
-        return false;
-    };
-    valid_stem(stem)
-        && valid_uuid(id)
-        && filename
-            .strip_prefix(stem)
-            .is_some_and(|end| matches!(end, ".fbx" | ".glb"))
+    let stem = dir.get(..split)?;
+    let id = dir.get(split..)?.strip_prefix('-')?;
+    (valid_stem(stem) && valid_uuid(id)).then_some(stem)
+}
+
+pub(crate) fn safe_master_member(dir: &str, filename: &str) -> bool {
+    safe_master_stem(dir)
+        .and_then(|stem| filename.strip_prefix(stem))
+        .is_some_and(|end| matches!(end, ".fbx" | ".glb"))
+}
+
+pub(crate) fn safe_master_atlas(dir: &str) -> bool {
+    safe_master_stem(dir).is_some()
 }
 
 fn safe_path(path: &str) -> bool {
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        [SCENE_BLEND | SCENE_GLB] => true,
+        [SCENE_BLEND | SCENE_GLB | FOLIAGE_README] => true,
         [dir, filename] => safe_master_member(dir, filename),
+        [dir, "textures", asset_foliage::ATLAS] => safe_master_atlas(dir),
         _ => false,
     }
 }
@@ -610,28 +635,17 @@ fn verify_package(
         BTreeMap::from([(MANIFEST.to_owned(), true)]),
     )]);
     for file in &manifest.files {
-        let name = Path::new(&file.path);
-        let relative = home.join(name);
-        let leaf = name
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or(BAD_FILES)?
-            .to_owned();
-        let parent = relative.parent().ok_or(BAD_FILES)?;
-        if parent != home {
-            let child = parent
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or(BAD_FILES)?;
-            levels
-                .get_mut(home)
-                .ok_or(BAD_FILES)?
-                .insert(child.into(), false);
+        let mut parent = home.to_path_buf();
+        let mut components = file.path.split('/').peekable();
+        while let Some(child) = components.next() {
+            let leaf = components.peek().is_none();
+            if levels.entry(parent.clone()).or_default().insert(child.into(), leaf)
+                .is_some_and(|old| old != leaf)
+            {
+                return Err(BAD_FILES.into());
+            }
+            parent.push(child);
         }
-        levels
-            .entry(parent.to_path_buf())
-            .or_default()
-            .insert(leaf, true);
     }
     let directories = levels
         .into_iter()
@@ -705,15 +719,7 @@ fn current_inputs(root: &Path, project: &str, book: &Book, draft: &Draft) -> R<L
             let source = inputs.sources.get(&m.id).ok_or(CHANGED)?;
             Ok(MasterSource {
                 name: m.name.clone(),
-                source: MasterPin {
-                    item_id: m.id,
-                    route: m.route.clone(),
-                    candidate_id: source.candidate,
-                    artifact_id: source.artifact,
-                    bytes: source.bytes,
-                    sha256: source.sha256.clone(),
-                    lineage_sha256: source.lineage.clone(),
-                },
+                source: MasterPin::from_source(m, source),
             })
         })
         .collect::<R<Vec<_>>>()?;
@@ -742,6 +748,29 @@ fn create_output(root: &Path, path: &Path) -> R<fs::File> {
         .create_new(true)
         .open(root.join(path))
         .map_err(|_| "Cannot stage an exact Asset Studio export file.".into())
+}
+
+fn payload_parents(root: &Path, member: &Path) -> R<Vec<PathBuf>> {
+    let name = member.to_str().ok_or(UNSAFE)?;
+    if !safe_path(name) {
+        return Err(UNSAFE.into());
+    }
+    let mut current = PathBuf::new();
+    let mut parents = Vec::new();
+    let fields: Vec<_> = name.split('/').collect();
+    for part in &fields[..fields.len() - 1] {
+        current.push(part);
+        match projects::checked(root, &current).map_err(|_| UNSAFE)? {
+            Some(meta) if !meta.is_dir() => return Err(UNSAFE.into()),
+            Some(_) => (),
+            None => fs::create_dir(root.join(&current)).map_err(|_| UNSAFE)?,
+        }
+        if projects::directory(&root.join(&current)).map_err(|_| UNSAFE)? != root.join(&current) {
+            return Err(UNSAFE.into());
+        }
+        parents.push(current.clone());
+    }
+    Ok(parents)
 }
 
 fn copy_to(src: fs::File, dst: fs::File, n: u64, sha: &str) -> R<()> {
@@ -786,14 +815,7 @@ fn push_payload(
         .filter(|n| *n <= MAX_PAYLOAD_BYTES)
         .ok_or(LIMIT)?;
     let path = Path::new(&file.path);
-    let parent = path.parent().ok_or(UNSAFE)?;
-    if parent != Path::new("")
-        && projects::checked(stage, parent)
-            .map_err(|_| UNSAFE)?
-            .is_none()
-    {
-        fs::create_dir(stage.join(parent)).map_err(|_| UNSAFE)?;
-    }
+    payload_parents(stage, path)?;
     copy_to(
         source,
         create_output(stage, path)?,
@@ -845,7 +867,7 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
     let mut entries = Vec::new();
     let mut reports = BTreeMap::new();
     let mut payload_bytes = 0u64;
-    let names = live.binding.expected_files(glb);
+    let names = live.binding.expected_files(glb, &fingerprint);
     let mut expected = names.iter();
     for master in &live.binding.masters {
         budget_deadline(deadline)?;
@@ -860,6 +882,7 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
             src,
             pin.bytes,
             &pin.sha256,
+            pin.foliage.as_ref().map(|f| f.media),
             glb,
             deadline,
             |report, files| {
@@ -885,10 +908,27 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
                 Ok(())
             },
         )?;
+        if let Some(foliage) = &pin.foliage {
+            let next = expected.next().ok_or(BAD_FILES)?;
+            if next.item_id != Some(master.source.item_id) || next.format != Format::Png {
+                return Err(BAD_FILES.into());
+            }
+            budget_deadline(deadline)?;
+            let source = projects::open_regular_member(root, &foliage.atlas_relative)
+                .map_err(|_| BAD_FILES)?;
+            push_payload(
+                &staging, next, source, foliage.pin.atlas_bytes, &foliage.pin.atlas_sha256,
+                &mut payload_bytes, &mut entries,
+            )?;
+        }
     }
     if let Some(folder) = &live.scene_folder {
-        for next in expected.by_ref() {
-            let (bytes, sha) = next.scene_output.as_ref().ok_or(BAD_FILES)?;
+        for _ in 0..1 + usize::from(glb) {
+            let next = expected.next().ok_or(BAD_FILES)?;
+            if next.item_id.is_some() || !matches!(next.format, Format::Blend | Format::Glb) {
+                return Err(BAD_FILES.into());
+            }
+            let (bytes, sha) = next.exact_bytes.as_ref().ok_or(BAD_FILES)?;
             budget_deadline(deadline)?;
             let source = projects::open_regular_member(root, &folder.join(&next.path))
                 .map_err(|_| ACCEPT_SCENE)?;
@@ -902,6 +942,17 @@ fn run_export(root: &Path, project: &str, job: &str, revision: u64, glb: bool) -
                 &mut entries,
             )?;
         }
+    }
+    if live.binding.masters.iter().any(|m| m.source.foliage.is_some()) {
+        let next = expected.next().ok_or(BAD_FILES)?;
+        if next.path != FOLIAGE_README || next.format != Format::Txt || next.item_id.is_some() {
+            return Err(BAD_FILES.into());
+        }
+        let (bytes, sha) = next.exact_bytes.as_ref().ok_or(BAD_FILES)?;
+        budget_deadline(deadline)?;
+        let mut source = tempfile::tempfile_in(&staging).map_err(|_| BAD_FILES)?;
+        source.write_all(FOLIAGE_INSTRUCTIONS).and_then(|()| source.rewind()).map_err(|_| BAD_FILES)?;
+        push_payload(&staging, next, source, *bytes, sha, &mut payload_bytes, &mut entries)?;
     }
     if expected.next().is_some() {
         return Err(BAD_FILES.into());
@@ -1009,10 +1060,7 @@ fn publish_delivery(
         for entry in &manifest.files {
             budget_deadline(deadline)?;
             let path = Path::new(&entry.path);
-            let relative_parent = path.parent().ok_or(UNSAFE)?;
-            if relative_parent != Path::new("") && dirs.insert(relative_parent) {
-                fs::create_dir(stage.join(relative_parent)).map_err(|_| UNSAFE)?;
-            }
+            dirs.extend(payload_parents(stage, path)?);
             let src = projects::open_regular_member(scratch, path).map_err(|_| BAD_FILES)?;
             copy_to(src, create_output(stage, path)?, entry.bytes, &entry.sha256)?;
         }
@@ -1021,7 +1069,7 @@ fn publish_delivery(
             .and_then(|()| out.sync_all())
             .map_err(|_| "Cannot write the verified Asset Studio export manifest.")?;
         drop(out);
-        for dir in &dirs {
+        for dir in dirs.iter().rev() {
             projects::sync_dir(&stage.join(dir));
         }
         let verified = verify_package(
@@ -1032,15 +1080,17 @@ fn publish_delivery(
         )?;
         projects::sync_dir(stage);
         let last = Book::load(root)?;
-        if last != before
-            || current_inputs(root, project, &last, draft)?.binding != manifest.authority
-            || Book::load(root)? != before
+        let (latest, authorized) = projects::capture_delivery_reads(root, || {
+            current_inputs(root, project, &last, draft)
+        })?;
+        if last != before || latest.binding != manifest.authority || Book::load(root)? != before
         {
             return Err(CHANGED.into());
         }
         check_project(root, project)?;
         budget_deadline(deadline)?;
         verified.recheck(root)?;
+        authorized.recheck(root)?;
         if projects::directory(&folder).map_err(|_| UNSAFE)? != folder {
             return Err(UNSAFE.into());
         }
@@ -1052,7 +1102,7 @@ fn publish_delivery(
                 let _ = fs::remove_file(destination.join(&member.path));
             }
             let _ = fs::remove_file(destination.join(MANIFEST));
-            for child in dirs {
+            for child in dirs.into_iter().rev() {
                 let _ = fs::remove_dir(destination.join(child));
             }
             let _ = fs::remove_dir(&destination);

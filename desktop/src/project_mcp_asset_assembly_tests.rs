@@ -52,6 +52,17 @@ fn job(
     shared: bool,
     unplaced: bool,
 ) -> (projects::Project, Scope, jobs::Draft, Vec<J>) {
+    job_with_placed_foliage(base, mode, foliage, shared, unplaced, false)
+}
+
+fn job_with_placed_foliage(
+    base: &Path,
+    mode: Mode,
+    foliage: bool,
+    shared: bool,
+    unplaced: bool,
+    place_foliage: bool,
+) -> (projects::Project, Scope, jobs::Draft, Vec<J>) {
     let project = projects::Library::at(base.join("app"))
         .create("Exact Composite Assembly QA")
         .unwrap();
@@ -86,8 +97,9 @@ fn job(
             json!({"id":Uuid::new_v4(),"name":"Unplaced Wall","route":"module","views":["front"]}),
         );
     }
+    let fern = Uuid::new_v4();
     if foliage {
-        roster.push(json!({"id":Uuid::new_v4(),"name":"Unplaced Fern","route":"foliage"}));
+        roster.push(json!({"id":fern,"name":"Unplaced Fern","route":"foliage"}));
     }
     let mut placements = if mode == Mode::Composite {
         vec![placement(module, -3.0), placement(module, 0.0)]
@@ -96,6 +108,10 @@ fn job(
     };
     if shared && mode == Mode::Composite {
         placements.push(placement(prop, 5.0));
+    }
+    if foliage && place_foliage && mode == Mode::Composite {
+        placements.push(placement(fern, 1.5));
+        placements.push(placement(fern, 4.5));
     }
     let compose = catalog(&scope, &composition, roster, placements.clone());
     let mut images = jobs::set_stage(&scope.root, &scope.id, &compose, Stage::Images).unwrap();
@@ -183,7 +199,7 @@ fn native_assembly_readiness_is_read_only_and_prop_sets_do_not_make_scenes() {
             .unwrap()
             .iter()
             .any(|m| m["name"] == "Unplaced Fern"
-                && m["issues"][0].as_str().unwrap().contains("accepted atlas"))
+                && m["issues"][0] == "Accept both the current foliage atlas and its cards in Geometry.")
     );
     assert_eq!(hashes(&scope.root), before);
     let fields = args(&scope, &assembly.id);

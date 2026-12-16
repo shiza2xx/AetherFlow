@@ -7,7 +7,7 @@ const SURFACE: &str = "asset_job_surface_run";
 #[path = "project_mcp_asset_foliage_review_tests.rs"]
 mod human_review_tests;
 
-fn foliage_item(scope: &Scope, job: &str, route: &str) -> Uuid {
+pub(super) fn foliage_item(scope: &Scope, job: &str, route: &str) -> Uuid {
     let state = job_get(scope, job);
     let item = state["workflow"]["items"]
         .as_array()
@@ -18,14 +18,14 @@ fn foliage_item(scope: &Scope, job: &str, route: &str) -> Uuid {
     Uuid::parse_str(item["id"].as_str().unwrap()).unwrap()
 }
 
-fn foliage_args(scope: &Scope, job: &str, item: Uuid) -> J {
+pub(super) fn foliage_args(scope: &Scope, job: &str, item: Uuid) -> J {
     let mut r = sheet_args(scope, job);
     r["mode"] = json!("foliage");
     r["itemId"] = json!(item);
     r
 }
 
-fn views_with_alpha(base: &Path, scope: &Scope, job: &str, back: u8) -> jobs::Draft {
+pub(super) fn views_with_alpha(base: &Path, scope: &Scope, job: &str, back: u8) -> jobs::Draft {
     let mut images =
         jobs::set_stage(&scope.root, &scope.id, &live(scope, job), Stage::Images).unwrap();
     for (i, tag) in ["front", "back", "side", "top"].into_iter().enumerate() {

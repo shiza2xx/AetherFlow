@@ -681,6 +681,7 @@ pub(in crate::asset_studio_jobs) fn assembly_materials(
                 lineage,
                 sha256: source.original.sha256.clone(),
                 bytes: source.original.bytes,
+                foliage: None,
             })
         })();
         (item, checked)

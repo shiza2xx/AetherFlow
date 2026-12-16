@@ -1244,8 +1244,9 @@ as **Not reviewed** when the pair closes before its decision. **View atlas**
 and **View cards** are read-only on the current verified active pair and
 the shown closed pair. Earlier versions and their decisions remain in
 history and backup. **Build another pair** is explicit and creates fresh
-IDs once the latest current pair is resolved. Foliage Assembly and
-delivery are not enabled by these approvals.
+IDs once the latest current pair is resolved. Assembly and delivery can
+use the intact active pair after both roles are approved; this does not
+build a scene or export anything automatically.
 
 **Over Project MCP:** call `asset_job_surface_run({projectId, id,
 expectedRevision, mode: "foliage", itemId})` with the exact Geometry job,
@@ -1307,10 +1308,13 @@ separation, current original Front/selected Side and active human-accepted
 material. Assembly uses that registered original GLB, not the untextured
 partition or the reduced review proxy. Current pending views/returns or
 missing, outdated or damaged required evidence block the relevant master.
-Foliage remains a blocker even when unplaced and both roles are
-approved: local pairs are not yet Assembly inputs. Prop Sets can check
-and export independent supported masters without a placement plan.
-They do not build a scene.
+Foliage uses the original full card GLB and atlas from one exact active
+package with two human Accepts on the same operation. The four original
+views and all six package files must still verify, even for unplaced
+foliage. An unapproved, half-approved, rejected, stale or damaged pair
+cannot substitute for this source. A replacement awaiting review does
+not displace a still-current active pair. Prop Sets can check and export
+independent masters without a placement plan. They do not build a scene.
 
 For a ready Composite in Assembly, **Build scene from current placements**
 uses the accepted, nonempty Composition plan, not a second layout editor.
@@ -1328,9 +1332,16 @@ The placed inputs are limited to 128 distinct masters and 768 MiB in total,
 8,192 placed mesh nodes and 750,000 triangles. The bounded worker uses
 private copies, bundled scripts and auto-execution off; the saved receipt
 records report and output digests. The native GLB verifier checks output
-structure, exact instance/master labels and mesh/triangle counts. Blender
-availability, worker budgets and final file verification can still block
-a build that passed the input checks.
+structure, exact instance/master labels and mesh/triangle counts. With
+placed foliage, the private native worker selects cutout materials by
+declared master and placement IDs and the emitted mesh primitives, not
+by a material's name. The verifier rejects foliage/solid material-index
+sharing and checks the foliage GLB's one-sided `MASK` 0.5, decoded atlas
+pixels and UV tile coverage. An opaque solid's matching display name
+does not make it foliage. The approved atlas, card and receipt are pinned
+with that master. A newly approved pair changes the scene input even if
+its rendered pixels are identical. Blender availability, worker budgets
+and final verification can still block a build with ready inputs.
 
 A successful build saves one **Pending** scene at
 `asset-studio-scenes/<job>/<candidate>/`: packed `scene.blend`, full
@@ -1414,10 +1425,10 @@ Windows and Unity were not tested.
 In **Export files**, choose **Export accepted scene + models** for Composite
 or **Export independent models** for Prop Set. Every retained, verified master
 gets its own FBX and GLB in the desktop export, including unplaced masters.
-The source is the exact accepted Module GLB or the original human-accepted
-Shared Prop material GLB, not the smaller review proxy. Local foliage
-packages are not delivery inputs even after human review; a retained
-Foliage item blocks the entire export in either mode.
+The source is the exact accepted Module GLB, original human-accepted
+Shared Prop material GLB (not the smaller review proxy), or full card GLB
+from the verified, twice-approved foliage package. Missing or unverified
+approved foliage blocks the export in either mode, not just that row.
 
 Composite requires an intact, current human-accepted scene. It copies that
 scene's packed `scene.blend` and linked full `scene.glb` exactly; it does
@@ -1442,18 +1453,31 @@ Each explicit success creates a fresh managed folder, **not a ZIP**, at
 safe named subfolder with the full UUID of each master, and the scene files
 for Composite only. The manifest records exact accepted inputs and optional
 scene, placements, relative files, source and output hashes, byte counts,
-worker report digests and any warnings. Project backup/restore includes the
-registered manifest and files. Reopening Assembly can show the newest
+worker report digests and any warnings. For each foliage master the bundle
+also includes its original verified `asset-<name>-<UUID>/textures/foliage-atlas.png`
+and one root `README-foliage-Unity.txt` for the whole bundle. Both are
+required even with `glb: false` or only unplaced foliage, and both are
+hashed manifest entries (`png` / `txt`). Source views and the atlas map
+are not delivered. The README explains manual Base Color, alpha clipping
+and culling setup; it is not an import test or automatic Unity material
+setup. Project backup/restore includes the registered manifest and files.
+Reopening Assembly can show the newest
 intact export matching the exact current inputs and accepted scene; an
 older verified matching export can be shown if the newer one no longer
 verifies. **Open export folder** rechecks the displayed operation and its
 nested file set before opening it; it doesn't choose a different folder
-or run Blender. Export alone never opens anything. There is no CMD or
-Unity launch, placement editor or Tripo request here.
+or run Blender. A missing or altered loose atlas or README blocks that
+package even when its FBX is intact. The delayed Open also rechecks the
+verified input file and directory identities before dispatch, without
+rehashing large inputs on the UI thread. Export alone never opens
+anything. There is no CMD or Unity launch, placement editor or Tripo
+request here.
 
 **Over Project MCP:** `asset_job_validate({projectId, id})` reports
-`canExport` and `exportBlocker` separately from the inputs' `ready` and
-scene statuses. Call `asset_job_export({projectId, id, expectedRevision, glb?})`
+`canBuildScene`, `canExport` and `exportBlocker` separately from the
+inputs' `ready` and scene statuses. Both action checks require current,
+verified foliage with both human reviews, when present; Composite export
+additionally requires the current accepted scene. Call `asset_job_export({projectId, id, expectedRevision, glb?})`
 using the saved Assembly job and its current `workflow.revision`. The
 `glb` flag defaults to `false` here: FBX is always included, optional GLB
 applies to all masters and to the Composite scene; Composite always gets
@@ -1463,8 +1487,9 @@ typed `manifest`. Manifest paths are relative to the delivery folder; no
 caller paths, absolute source paths, file bytes or raw Blender logs are
 returned. MCP has no command to open the folder or decide review.
 
-**Verified on Linux.** The desktop FBX + GLB actions and both MCP modes passed:
-Composite returned 4 payload files by default or 8 with GLB, copying the
+**Solid-only delivery verified on Linux.** The desktop FBX + GLB actions
+and both MCP modes passed: Composite returned 4 payload files by default
+or 8 with GLB, copying the
 exact accepted scene even with a damaged Pending replacement; Prop Set
 returned 3 or 6, with no scene or placement transforms. In 33 independent
 Blender 5.3.1 file reopens, the exports preserved the packed 1536×768 original
@@ -1476,6 +1501,25 @@ and the exact nested delivery and accepted-scene file sets, without rehashing
 large files on the UI thread. Late edits to those dependencies and navigation
 prevented dispatch. QA intercepted the OS open request; Explorer, Windows and
 Unity were not exercised.
+
+**Foliage Assembly and delivery verified on Linux (5/5 scenarios).**
+The actual Composite Material view showed and picked the opaque solid
+through a foliage hole; the same-named solid stayed opaque and double-sided.
+The scene was separately accepted by a human. Twenty-one independent
+Blender 5.3.1 reopens checked the linked scene, UVs and packed original
+atlas pixels. Without/with GLB, the Composite fixture delivered 8/13 files
+and Prop Set 4/6, with exact loose atlas hashes and one verified README
+in each bundle. A same-named unplaced foliage master was included only
+in delivery, not the scene. Both modes restored to new projects.
+
+An intact active pair remained usable in the open project when its
+dormant replacement was damaged; cold open rejected that damaged
+indexed history. An accepted atlas changed after Blender had written
+a real FBX, and no bundle published. Eight Open failures, including late
+changes to checked sources and loose files, did not write or dispatch.
+A separate Check could find an older verified package; the original
+Open never switched packages. QA intercepted the OS open request;
+Windows Explorer, Unity import and providers were not exercised.
 
 ## Native character production, stages 1–16
 
@@ -2203,7 +2247,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
-| `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Only Composite additionally copies the exact current human-accepted scene. No Foliage, approval, Unity launch, or folder open. |
+| `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Foliage also gets its exact loose atlas and a bundle README. Only Composite copies the current human-accepted scene. No approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
 | `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. Pending only; no inferred mapping, approval or stage advance. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |

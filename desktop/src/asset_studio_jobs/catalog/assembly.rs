@@ -2,7 +2,7 @@
 //! second placement list or a loose file picker.
 use super::{
     super::assembly::{Inputs, Master, Source},
-    image_roles::{self as roles, readiness, shared_sheet},
+    image_roles::{self as roles, foliage, readiness, shared_sheet},
     *,
 };
 use crate::production::{
@@ -10,6 +10,10 @@ use crate::production::{
     assembly_source_profile,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(in crate::asset_studio_jobs) fn has_foliage(draft: &Draft) -> bool {
+    retained_items(draft).iter().any(|item| item.route == Route::Foliage)
+}
 
 pub(in crate::asset_studio_jobs) fn resolve(
     root: &Path,
@@ -28,11 +32,7 @@ pub(in crate::asset_studio_jobs) fn resolve(
             route: serde_json::to_value(entry.route)
                 .map_err(|_| "Cannot read the accepted master route.")?
                 .as_str().unwrap_or_default().into(),
-            issues: if entry.route == Route::Foliage {
-                vec!["Foliage cards and their accepted atlas are not available for native Assembly yet.".into()]
-            } else {
-                Vec::new()
-            },
+            issues: Vec::new(),
         });
     }
     result.masters.sort_by_key(|m| m.id);
@@ -139,7 +139,7 @@ pub(in crate::asset_studio_jobs) fn resolve(
             .find(|i| i.id == Some(master.id))
             .ok_or("The checked master is not in the exact catalog.")?;
         let choice: R<Source> = match item.route {
-            Route::Foliage => continue,
+            Route::Foliage => foliage::assembly_source(root, project, draft, master.id),
             Route::Module => module_bindings
                 .get(&master.id)
                 .ok_or_else(|| "Accept the current module references in Images.".to_owned())

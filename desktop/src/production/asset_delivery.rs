@@ -1,7 +1,8 @@
 //! One master from an Asset Studio delivery, exported by the stock local
 //! Blender surface recipe. Deliberately not the separate Assets-card FBX route.
 use super::{
-    asset_scene::assembly_source_profile,
+    asset_foliage::FoliageMedia,
+    asset_scene::{FOLIAGE_POLICY, assembly_source_profile, verify_foliage_delivery_glb},
     asset_shared_inspection::same_output_name,
     asset_shared_partition::{exact_partition_files, fbx_container},
     asset_shared_verify::{
@@ -70,6 +71,7 @@ pub(crate) fn export_delivery_master<T>(
     src: File,
     size: u64,
     sha: &str,
+    foliage: Option<FoliageMedia>,
     include_glb: bool,
     deadline: Instant,
     finish: impl FnOnce(&str, Vec<DeliveryMasterFile>) -> R<T>,
@@ -106,11 +108,14 @@ pub(crate) fn export_delivery_master<T>(
     } else {
         &[MasterExportFormat::Fbx][..]
     };
-    let request = json!({
-        "mode":"export","source":source,"sourceHash":sha,"formats":formats,"foliage":false,
+    let mut request = json!({
+        "mode":"export","source":source,"sourceHash":sha,"formats":formats,"foliage":foliage.is_some(),
         "sourceManifest":{"inputRoot":input_dir,"scratchRoot":work,"sourceHash":sha,"dependencies":[]},
         "outputDirectory":output_dir, "report":work.join("report.json")
     });
+    if foliage.is_some() {
+        request["nativeFoliagePolicy"] = json!(FOLIAGE_POLICY);
+    }
     serde_json::to_writer(create(&work.join("request.json"))?, &request)
         .map_err(|_| "Cannot encode the checked local Blender delivery request.")?;
     run_surface_script_with_limit(
@@ -174,6 +179,9 @@ pub(crate) fn export_delivery_master<T>(
                 let scene =
                     glb::load_sized_verified_stream(name.into(), file, bytes, &reported.hash)
                         .map_err(|_| VERIFY)?;
+                if let Some(ref media) = foliage {
+                    verify_foliage_delivery_glb(&scene, media)?;
+                }
                 drop(scene);
             }
         }

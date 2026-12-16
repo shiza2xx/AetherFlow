@@ -193,6 +193,7 @@ impl Records {
             lineage: row.lineage_sha256.clone(),
             sha256: row.sha256.clone(),
             bytes: row.bytes,
+            foliage: None,
         })
     }
 }

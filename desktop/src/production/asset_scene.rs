@@ -2,6 +2,7 @@
 //! Inputs and outputs are separate private snapshots; no project path, arbitrary
 //! script, named texture dependency or interactive process is passed to Blender.
 use super::{
+    asset_foliage::FoliageMedia,
     asset_shared_inspection::same_output_name,
     asset_shared_partition::exact_partition_files,
     asset_shared_verify::{read_worker_report, run_surface_script, stage_surface_scripts},
@@ -23,6 +24,8 @@ const MAX_REPORT: u64 = 1024 * 1024;
 const MAX_GLTF_JSON: usize = 16 * 1024 * 1024;
 const BAD_OUTPUT: &str = "Blender did not produce both exact verified scene files.";
 const OWNERS: &str = "The assembled GLB does not match the exact placed masters and instances.";
+pub(super) const FOLIAGE_POLICY: &str = "native-placed-primitives-v1";
+const BAD_FOLIAGE: &str = "The exported foliage lost its exact cutout material, atlas pixels or UV tiles.";
 
 pub(crate) fn assembly_input_budget(
     masters: usize,
@@ -106,6 +109,7 @@ pub(crate) struct AssemblyInput<'a> {
     pub(crate) bytes: u64,
     pub(crate) sha256: &'a str,
     pub(crate) file: File,
+    pub(crate) foliage: Option<FoliageMedia>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,10 +324,119 @@ fn static_document(bytes: &[u8]) -> R<gltf::Document> {
     Ok(doc)
 }
 
+fn foliage_primitive(
+    scene: &glb::Scene,
+    binary: &[u8],
+    primitive: &gltf::Primitive<'_>,
+    expected: &FoliageMedia,
+    image_hashes: &mut BTreeMap<usize, [u8; 32]>,
+) -> R<()> {
+    use gltf::{Semantic, image::Source, material::AlphaMode};
+    let material = primitive.material();
+    let pbr = material.pbr_metallic_roughness();
+    let uv = primitive.get(&Semantic::TexCoords(0)).ok_or(BAD_FOLIAGE)?;
+    let texture = pbr.base_color_texture().ok_or(BAD_FOLIAGE)?;
+    let source = texture.texture().source();
+    if material.index().is_none()
+        || material.alpha_mode() != AlphaMode::Mask
+        || material.alpha_cutoff() != Some(0.5)
+        || material.double_sided()
+        || pbr.base_color_factor() != [1.; 4]
+        || texture.tex_coord() != 0
+        || primitive.get(&Semantic::Colors(0)).is_some()
+        || !matches!(source.source(), Source::View { mime_type: "image/png", .. })
+        || primitive_triangles(primitive) != Some(12)
+        || !(4..=36).contains(&uv.count())
+    {
+        return Err(BAD_FOLIAGE.into());
+    }
+    let image = scene.images.get(source.index()).ok_or(BAD_FOLIAGE)?;
+    if image.dimensions() != (2048, 2048)
+        || *image_hashes.entry(source.index()).or_insert_with(|| {
+            Sha256::digest(image.as_raw()).into()
+        }) != expected.pixel_sha256
+    {
+        return Err(BAD_FOLIAGE.into());
+    }
+    let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(binary));
+    let uvs = reader
+        .read_tex_coords(0)
+        .ok_or(BAD_FOLIAGE)?
+        .into_f32()
+        .collect::<Vec<_>>();
+    let indices = reader.read_indices().map_or_else(
+        || (0..uvs.len() as u32).collect::<Vec<_>>(),
+        |r| r.into_u32().collect(),
+    );
+    if indices.len() != 36 {
+        return Err(BAD_FOLIAGE.into());
+    }
+    let mut masks = [[0u8; 16]; 4];
+    for t in indices.chunks_exact(3) {
+        let points = [t[0], t[1], t[2]]
+            .map(|index| uvs.get(index as usize).copied());
+        let [Some(a), Some(b), Some(c)] = points else {
+            return Err(BAD_FOLIAGE.into());
+        };
+        let original_winding =
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if !(original_winding.is_finite() && original_winding < 0.) {
+            return Err(BAD_FOLIAGE.into());
+        }
+        let (role, mask) = expected
+            .uv_rects
+            .iter()
+            .enumerate()
+            .find_map(|(role, rect)| {
+                let [l, t, r, bottom] = rect.map(|v| f32::from(v) / 2048.);
+                let corners = [[l, bottom], [r, bottom], [r, t], [l, t]];
+                let mut mask = 0usize;
+                for [x, y] in [a, b, c] {
+                    let at = corners.iter().position(|[u, v]| {
+                        (x - u).abs() < 1e-6 && (y - v).abs() < 1e-6
+                    })?;
+                    mask |= 1 << at;
+                }
+                matches!(mask, 7 | 11 | 13 | 14).then_some((role, mask))
+            })
+            .ok_or(BAD_FOLIAGE)?;
+        masks[role][mask] += 1;
+    }
+    if masks.iter().zip([1, 1, 2, 2]).any(|(m, n)| {
+        m[7] != m[13] || m[11] != m[14] || m[7] + m[11] != n
+    }) {
+        return Err(BAD_FOLIAGE.into());
+    }
+    Ok(())
+}
+
+pub(super) fn verify_foliage_delivery_glb(scene: &glb::Scene, expected: &FoliageMedia) -> R<()> {
+    let binary = gltf::binary::Glb::from_slice(&scene.bytes).map_err(|_| BAD_FOLIAGE)?;
+    if binary.json.len() > MAX_GLTF_JSON {
+        return Err(BAD_FOLIAGE.into());
+    }
+    let doc = static_document(&binary.json).map_err(|_| BAD_FOLIAGE)?;
+    if scene.nodes.len() != 1 || doc.meshes().len() != 1 {
+        return Err(BAD_FOLIAGE.into());
+    }
+    let mesh = doc.meshes().next().ok_or(BAD_FOLIAGE)?;
+    if mesh.primitives().len() != 1 {
+        return Err(BAD_FOLIAGE.into());
+    }
+    foliage_primitive(
+        scene,
+        binary.bin.as_deref().ok_or(BAD_FOLIAGE)?,
+        &mesh.primitives().next().ok_or(BAD_FOLIAGE)?,
+        expected,
+        &mut BTreeMap::new(),
+    )
+}
+
 fn glb_counts(
     scene: &glb::Scene,
     instances: &BTreeMap<Uuid, (Uuid, AssemblyCounts)>,
     counts: AssemblyCounts,
+    foliage: &BTreeMap<Uuid, FoliageMedia>,
 ) -> R<()> {
     let binary = gltf::binary::Glb::from_slice(&scene.bytes).map_err(|_| BAD_OUTPUT)?;
     if binary.json.len() > MAX_GLTF_JSON {
@@ -340,15 +453,11 @@ fn glb_counts(
     }
     let json: Labels = serde_json::from_slice(&binary.json).map_err(|_| OWNERS)?;
     let doc = static_document(&binary.json)?;
-    let meshes: Vec<_> = doc
-        .meshes()
-        .map(|m| {
-            m.primitives()
-                .filter_map(|p| primitive_triangles(&p))
-                .sum::<usize>()
-        })
-        .collect();
+    let meshes: Vec<_> = doc.meshes().collect();
     let mut seen = BTreeMap::<Uuid, AssemblyCounts>::new();
+    let mut material_routes = BTreeMap::new();
+    let mut image_hashes = BTreeMap::new();
+    let bin = binary.bin.as_deref().ok_or(BAD_OUTPUT)?;
     let read_id = |label: Option<&Value>, key| -> R<Uuid> {
         let s = label
             .and_then(|v| v.get(key))
@@ -367,7 +476,22 @@ fn glb_counts(
         }
         let per_instance = seen.entry(instance).or_default();
         per_instance.meshes += 1;
-        per_instance.triangles += *meshes.get(node.mesh.unwrap()).ok_or(OWNERS)?;
+        let mesh = meshes.get(node.mesh.unwrap()).ok_or(OWNERS)?;
+        let media = foliage.get(&master);
+        if media.is_some() && mesh.primitives().len() != 1 {
+            return Err(BAD_FOLIAGE.into());
+        }
+        for part in mesh.primitives() {
+            per_instance.triangles += primitive_triangles(&part).ok_or(OWNERS)?;
+            if let Some(material) = part.material().index()
+                && material_routes.insert(material, media.is_some()).is_some_and(|was| was != media.is_some())
+            {
+                return Err(BAD_FOLIAGE.into());
+            }
+            if let Some(expected) = media {
+                foliage_primitive(scene, bin, &part, expected, &mut image_hashes)?;
+            }
+        }
     }
     if scene.nodes.len() != counts.meshes
         || scene.triangles != counts.triangles
@@ -420,13 +544,17 @@ pub(crate) fn run_asset_assembly<T>(
     fs::create_dir(&outputs).map_err(|_| "Cannot prepare private Assembly outputs.")?;
     stage_surface_scripts(&work)?;
     let mut pins = BTreeMap::new();
+    let mut foliage = BTreeMap::new();
     let mut meshes = HashMap::new();
     let mut staged = Vec::new();
     let mut input_files = Vec::new();
     for (i, source) in sources.into_iter().enumerate() {
-        if !matches!(source.route, "module" | "shared-prop") || !valid_digest(source.sha256) {
-            return Err("Only exact accepted solid masters can build a native scene.".into());
+        match (source.route, source.foliage) {
+            ("foliage", Some(media)) => { foliage.insert(source.item_id, media); }
+            ("module" | "shared-prop", None) => (),
+            _ => return Err("Only exact accepted masters can build a native scene.".into()),
         }
+        if !valid_digest(source.sha256) { return Err(BAD_OUTPUT.into()); }
         let input_root = work.join(format!("input-{i:03}"));
         fs::create_dir(&input_root).map_err(|_| "Cannot stage an accepted master for Assembly.")?;
         let file = input_root.join("master.glb");
@@ -461,8 +589,9 @@ pub(crate) fn run_asset_assembly<T>(
         }
         placed.insert(i.id, (i.master_item_id, counts));
     }
-    let cfg = json!({"mode":"assemble","sourceHash":fingerprint,"sources":staged,"instances":instances,
+    let mut cfg = json!({"mode":"assemble","sourceHash":fingerprint,"sources":staged,"instances":instances,
         "outputDirectory":outputs,"report":work.join("report.json")});
+    if !foliage.is_empty() { cfg["nativeFoliagePolicy"] = json!(FOLIAGE_POLICY); }
     serde_json::to_writer(create(&work.join("request.json"))?, &cfg)
         .map_err(|_| "Cannot stage the exact local Assembly request.")?;
     run_surface_script(&work, "Building a scene requires local Blender 5.3.")?;
@@ -532,7 +661,7 @@ pub(crate) fn run_asset_assembly<T>(
     let scene =
         glb::load_sized_verified_stream(SCENE_GLB.into(), glb_stream, glb.bytes, &glb.sha256)
             .map_err(|_| BAD_OUTPUT)?;
-    glb_counts(&scene, &placed, total)?;
+    glb_counts(&scene, &placed, total, &foliage)?;
     drop(scene);
     let result = AssemblyEvidence {
         blend,

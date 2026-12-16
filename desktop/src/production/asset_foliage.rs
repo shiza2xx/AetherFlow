@@ -113,7 +113,25 @@ pub(crate) struct AtlasMap {
     transparent_pixels: [u32; 4],
 }
 
+/// Checked decoded texture and four tile rectangles from the same sealed
+/// operation. Workers may recompress PNG bytes, not change their pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FoliageMedia {
+    pub(crate) pixel_sha256: [u8; 32],
+    pub(crate) uv_rects: [[u16; 4]; 4],
+}
+
 impl AtlasMap {
+    pub(crate) fn media(&self, checked_atlas: &RgbaImage) -> FoliageMedia {
+        FoliageMedia {
+            pixel_sha256: Sha256::digest(checked_atlas.as_raw()).into(),
+            uv_rects: std::array::from_fn(|i| {
+                let r = self.tiles[i].rect;
+                [r.x as u16, r.y as u16, (r.x + r.width) as u16, (r.y + r.height) as u16]
+            }),
+        }
+    }
+
     pub(crate) fn bound(&self, atlas: &str, views: [(Role, &str, u32, u32); 4]) -> bool {
         self.schema_version == 1
             && self.atlas_hash == atlas

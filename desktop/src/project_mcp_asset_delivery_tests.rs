@@ -6,6 +6,9 @@ use crate::asset_studio_jobs::assembly::{
 
 const EXPORT: &str = "asset_job_export";
 
+#[path = "project_mcp_asset_foliage_delivery_tests.rs"]
+mod foliage_delivery_tests;
+
 fn request(scope: &Scope, id: &str, glb: Option<bool>) -> J {
     let mut req = sheet_args(scope, id);
     if let Some(glb) = glb {
@@ -36,7 +39,13 @@ fn export_folder(scope: &Scope, reply: &J) -> PathBuf {
     );
     for entry in reply["manifest"]["files"].as_array().unwrap() {
         let relative = Path::new(entry["path"].as_str().unwrap());
-        assert!(relative.is_relative() && (1..=2).contains(&relative.components().count()));
+        assert!(relative.is_relative());
+        if entry["format"] == "png" {
+            assert_eq!(relative.components().count(), 3);
+            assert!(relative.ends_with("textures/foliage-atlas.png"));
+        } else {
+            assert!((1..=2).contains(&relative.components().count()));
+        }
         let bytes = fs::read(folder.join(relative)).unwrap();
         assert_eq!(entry["bytes"], bytes.len());
         assert_eq!(entry["sha256"], format!("{:x}", Sha256::digest(bytes)));
@@ -56,7 +65,7 @@ fn native_asset_delivery_closed_api_does_not_write_for_early_blockers() {
     jobs::set_stage(&scope.root, &scope.id, &live(&scope, job), Stage::Assembly).unwrap();
     assert_eq!(validate(&scope, job)["canExport"], false);
     let good = request(&scope, job, None);
-    reject(&scope, good.clone(), "Foliage");
+    reject(&scope, good.clone(), "Accept both the current foliage atlas and its cards");
     for (key, value, why) in [
         ("glb", json!(1), "optional GLB flag"),
         (

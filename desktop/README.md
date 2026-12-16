@@ -358,8 +358,9 @@ retains the GLB's original node transforms and pivots.
 Separate [Asset Studio jobs](PARITY.md#asset-studio-geometry-build-local-foliage-cards)
 can build local foliage from four accepted alpha views in Geometry.
 Humans review the atlas and the cards separately; only two Accepts on
-the same current pair make it active. Foliage Assembly and delivery
-are not included.
+the same current pair make it active. Assembly and export require that
+exact verified pair. A foliage delivery contains the loose original
+atlas and manual Unity material instructions, not an automatic import.
 
 ## Porting handoff
 
