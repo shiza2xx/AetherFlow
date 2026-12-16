@@ -258,7 +258,8 @@ fn validated_counts(
         ]
         .iter()
         .all(|k| proof[*k] == true)
-        || proof["tolerance"] != json!(POSITION_TOLERANCE)
+        // Blender can use scientific notation; JSON Number equality here is lexical.
+        || proof["tolerance"].as_f64() != Some(POSITION_TOLERANCE)
         || !proof["maxPositionError"]
             .as_f64()
             .is_some_and(|v| (0.0..=POSITION_TOLERANCE).contains(&v))
@@ -638,5 +639,58 @@ impl Route {
         let path = package.keep();
         sync_dir(&target);
         Ok((next, path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_both_json_spellings_of_rig_position_tolerance() {
+        let source = "a".repeat(64);
+        let baseline = "b".repeat(64);
+        let mesh = "c".repeat(64);
+        let fbx = json!({"sha256":mesh,"original":"head.fbx","extension":"fbx","bytes":1});
+        let preview =
+            json!({"sha256":"d".repeat(64),"original":"head.png","extension":"png","bytes":1});
+        let run: GroupRun = serde_json::from_value(json!({
+            "inventory":0, "baseline":fbx, "manifest":fbx,
+            "groups":[{
+                "id":"head", "name":"Head", "source":"head", "components":1, "swatch":[0,0,0],
+                "model":fbx,"front":preview,"back":preview
+            }],
+            "overview":[preview,preview,preview,preview]
+        }))
+        .unwrap();
+        let original = json!({
+            "schemaVersion":1, "autoexec":"disabled", "sourceHash":source,
+            "baselineHash":baseline, "fbxHash":mesh, "triangles":1, "blenderVersion":"5.3.1",
+            "reopenedFbx":true, "staticMeshOnly":true, "baselineSurfacesPreserved":true,
+            "fbxGeometryPreserved":true, "meshMaterialsAndAnimationAbsent":true,
+            "maxPositionError":8.146e-7,
+            "groups":[{
+                "name":"Atelier_head", "geometrySha256":"e".repeat(64),"surfaceSha256":"f".repeat(64),
+                "baselineMaxError":0.0,"fbxMaxError":8.146e-7,"triangles":1,"fbxMatchedTriangles":1,
+                "vertices":3,"fbxVertices":3,"uvLayers":[]
+            }]
+        });
+        let verify = |p: &Value| validated_counts(p, &source, &baseline, &mesh, &run, 1);
+        assert!(verify(&original).is_err(), "missing tolerance");
+        for value in ["null", "\"2.5e-05\"", "2.5e-04", "0.000024"] {
+            let mut report = original.clone();
+            report["tolerance"] = serde_json::from_str(value).unwrap();
+            assert!(verify(&report).is_err(), "invalid tolerance {value}");
+        }
+        for value in ["0.000025", "2.5e-05"] {
+            let mut report = original.clone();
+            report["tolerance"] = serde_json::from_str(value).unwrap();
+            assert_eq!(verify(&report), Ok(()), "equal tolerance {value}");
+            report["maxPositionError"] = json!(0.000026);
+            assert!(verify(&report).is_err(), "position error above tolerance");
+            report["maxPositionError"] = json!(0.0);
+            report["groups"][0]["fbxMaxError"] = json!(0.000026);
+            assert!(verify(&report).is_err(), "group error above tolerance");
+        }
     }
 }

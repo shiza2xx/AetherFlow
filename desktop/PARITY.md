@@ -736,7 +736,18 @@ live Tripo returns have not been tested for this route. Steps 11–12 derive
 a mesh-only FBX only after that approval. A second Blender process reopens
 the exact files and covers every triangle plus textured-baseline preservation.
 The rig handoff writes only a local FBX, instructions and a SHA-256 receipt;
-it does not submit a remote job. Step 13 accepts a binary FBX-only return,
+it does not submit a remote job. The Stage 11 receipt compares the numeric
+value of the fixed position tolerance, `0.000025`, also written as `2.5e-05`
+by Blender. Positional error limits and the other proof checks are unchanged.
+The offline four-triangle fixture on Blender 5.3.1 Stable passed mesh-source
+verification and wrote the exact local rig handoff; a same-size corrupt
+FBX was still refused. On Linux headless GPUI, generating the verified FBX
+opened the existing Stage 12 handoff screen without creating or sending
+a package. The aggregate test did not pass: the later Stage 13
+check stopped at `Malformed saved material restoration.` No real Tripo
+submission, rig return from the provider, or Windows run was exercised.
+
+Step 13 accepts a binary FBX-only return,
 requires a real single-armature skin with normalized weights, and restores
 the baseline surface via an exhaustive oriented triangle match.
 Independent reopening checks the original rig core, surface hashes, material
