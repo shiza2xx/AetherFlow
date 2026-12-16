@@ -266,6 +266,29 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_return_map",
+            "Read the exact owner of one registered Geometry module. Supply its source.id as the sole artifactIds entry, current workflow.revision and photo operationId. Check rows[0].blocked before returning; requiresMapping=false means ownership is known, not permission to submit. Never changes a draft, creates a candidate or approves a model.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "stage":{"type":"string","enum":["geometry"]},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "operationId":{"type":"string","format":"uuid"},
+                    "itemId":{"type":"string","format":"uuid"},
+                    "artifactIds":{"type":"array","minItems":1,"maxItems":1,
+                        "items":{"type":"string","format":"uuid"}}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "stage",
+                    "operationId",
+                    "itemId",
+                    "artifactIds",
+                ],
+            ),
+        ),
+        tool(
             "asset_job_model_import",
             "Register one self-contained GLB (up to 384 MiB) from production-model-inbox/<name>.glb for an exact Geometry module. Supply workflow.revision from asset_job_get, current photo operationId, and the GLB SHA-256. Returns source.id only as a registered source, never a pending candidate, approval or stage change.",
             false,
@@ -966,6 +989,13 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "asset_job_return_map" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply one registered artifact and the exact Geometry scope.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::module_return::map_return(
+                &self.root, &self.id, req,
+            );
+        }
         if name == "asset_job_model_import" {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one inbox GLB and an exact module import scope.")?;
@@ -2248,7 +2278,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, "asset_job_return_map" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

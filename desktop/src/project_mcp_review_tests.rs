@@ -127,6 +127,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_photos_read"
             | "asset_job_photos_export"
             | "asset_job_model_import"
+            | "asset_job_return_map"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
         assert!(!text.contains(scope.root.to_str().unwrap()), "{text}");
@@ -173,6 +174,190 @@ fn module_registration_fixture(
     args["paths"] = json!([path]);
     args["expectedSha256"] = json!(format!("{:x}", Sha256::digest(fs::read(&model).unwrap())));
     (s, project, draft, model, args)
+}
+
+const RETURN_MAP: &str = "asset_job_return_map";
+
+fn register_for_map(s: &Scope, args: &J) -> J {
+    let source = call(s, MODEL_IMPORT, args.clone(), None);
+    json!({
+        "projectId":s.id, "id":args["id"], "expectedRevision":args["expectedRevision"],
+        "stage":"geometry","operationId":args["operationId"],"itemId":args["itemId"],
+        "artifactIds":[source["source"]["id"]]
+    })
+}
+
+#[test]
+fn scoped_module_map_over_stdio_reports_the_owner_but_never_changes_review() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::{Decision, image_roles::module_return as m},
+    };
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, mut draft, model, args) = module_registration_fixture(t.path());
+    let tools = rpc(&s, "tools/list", json!({}));
+    let spec = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == RETURN_MAP)
+        .unwrap();
+    assert_eq!(spec["annotations"]["readOnlyHint"], true);
+    assert_eq!(spec["annotations"]["idempotentHint"], true);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        spec["inputSchema"]["properties"]["artifactIds"]["maxItems"],
+        1
+    );
+    let mut query = register_for_map(&s, &args);
+    let target = m::rows(&s.root, &s.id, &draft)
+        .unwrap()
+        .remove(0)
+        .binding
+        .unwrap();
+    let revision = || {
+        jobs::get(&s.root, &s.id, args["id"].as_str().unwrap()).unwrap()["workflow"]["revision"]
+            .clone()
+    };
+    let check = |query: &J, blocker: Option<&str>| {
+        let before = hashes(&s.root);
+        let result = call(&s, RETURN_MAP, query.clone(), None);
+        assert_eq!(result["requiresMapping"], false);
+        assert_eq!(result["workflowRevision"], query["expectedRevision"]);
+        assert_eq!(result["operationId"], query["operationId"]);
+        let candidates = if blocker.is_some() {
+            json!([])
+        } else {
+            json!([{"itemId":query["itemId"]}])
+        };
+        assert_eq!(
+            result["rows"],
+            json!([{
+                "artifactId":query["artifactIds"][0],"itemId":query["itemId"],
+                "candidates":candidates, "blocked":blocker.is_some(), "blocker":blocker
+            }])
+        );
+        assert!(!result.to_string().contains("model.glb"));
+        assert_eq!(hashes(&s.root), before);
+    };
+    // Neither the original inbox file nor a project lease is necessary.
+    fs::remove_file(s.root.join("production-model-inbox/model.glb")).unwrap();
+    fs::remove_file(s.root.join(".asset-studio-jobs.lock")).unwrap();
+    check(&query, None);
+    let held = projects::lease(&s.root, ".asset-studio-jobs.lock").unwrap();
+    check(&query, None);
+    drop(held);
+    for (decision, blocker) in [
+        (Decision::Reject, None),
+        (Decision::Accept, Some("accepted")),
+    ] {
+        let (pending, added) = m::import(&s.root, &s.id, &draft, &target, &model).unwrap();
+        assert!(added);
+        query["expectedRevision"] = revision();
+        check(&query, Some("pending"));
+        let key = m::rows(&s.root, &s.id, &pending)
+            .unwrap()
+            .remove(0)
+            .review
+            .unwrap();
+        draft = m::review_pending(&s.root, &s.id, &pending, &key, decision).unwrap();
+        query["expectedRevision"] = revision();
+        check(&query, blocker);
+    }
+    // A same-length edit must not fall back to the still intact accepted copy.
+    let path = s
+        .root
+        .join(m::STORE)
+        .join(&draft.id)
+        .join(query["itemId"].as_str().unwrap())
+        .join(format!("{}.glb", query["artifactIds"][0].as_str().unwrap()));
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    check(&query, Some("damaged"));
+    fs::remove_file(&path).unwrap();
+    check(&query, Some("damaged"));
+}
+
+#[test]
+fn scoped_module_map_over_stdio_refuses_other_owners_and_stale_inputs() {
+    use crate::asset_studio_jobs::{self as jobs, catalog::image_roles::photo_export};
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, draft, _, args) = module_registration_fixture(t.path());
+    let mut query = register_for_map(&s, &args);
+    let check = |request: J, why: &str| {
+        let before = hashes(&s.root);
+        call(&s, RETURN_MAP, request, Some(why));
+        assert_eq!(hashes(&s.root), before);
+    };
+    fs::remove_file(s.root.join(".asset-studio-jobs.lock")).unwrap();
+    for (key, value, reason) in [
+        ("projectId", json!("project-OtherProject"), "does not match"),
+        ("id", json!("another"), "not found"),
+        ("stage", json!("material"), "geometry stage"),
+        (
+            "expectedRevision",
+            json!(args["expectedRevision"].as_u64().unwrap() ^ 1),
+            "workflow changed",
+        ),
+        (
+            "itemId",
+            json!(uuid::Uuid::new_v4()),
+            "No registered source",
+        ),
+        (
+            "operationId",
+            json!(uuid::Uuid::new_v4()),
+            "No registered source",
+        ),
+        (
+            "artifactIds",
+            json!([uuid::Uuid::new_v4()]),
+            "No registered source",
+        ),
+        ("artifactIds", json!([uuid::Uuid::nil()]), "canonical UUIDs"),
+        ("artifactIds", json!([]), "one registered artifact"),
+        (
+            "artifactIds",
+            json!([query["artifactIds"][0], query["artifactIds"][0]]),
+            "one registered artifact",
+        ),
+        (
+            "path",
+            json!("production-model-inbox/model.glb"),
+            "Unknown argument",
+        ),
+    ] {
+        let mut bad = query.clone();
+        bad[key] = value;
+        check(bad, reason);
+    }
+    let index = s.root.join(jobs::INDEX);
+    let old = fs::read(&index).unwrap();
+    let mut changed: J = serde_json::from_slice(&old).unwrap();
+    changed["moduleSources"][0]["lineageSha256"] = json!("0".repeat(64));
+    fs::write(&index, serde_json::to_vec(&changed).unwrap()).unwrap();
+    check(query.clone(), "inputs have changed");
+    fs::write(&index, old).unwrap();
+    let manifest = s
+        .root
+        .join("asset-studio-photo-exports")
+        .join(&draft.id)
+        .join(query["operationId"].as_str().unwrap())
+        .join("photos.json");
+    let original = fs::read(&manifest).unwrap();
+    fs::write(&manifest, b"tampered").unwrap();
+    check(query.clone(), "operationId");
+    fs::write(&manifest, original).unwrap();
+    let latest = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    check(query.clone(), "operationId");
+    // Same lineage and bytes, but an earlier registration cannot be relabelled.
+    query["operationId"] = json!(latest.id);
+    check(query.clone(), "No registered source");
+    jobs::set_stage(&s.root, &s.id, &draft, jobs::Stage::Images).unwrap();
+    query["expectedRevision"] =
+        jobs::get(&s.root, &s.id, &draft.id).unwrap()["workflow"]["revision"].clone();
+    check(query, "Open Geometry");
 }
 
 #[test]

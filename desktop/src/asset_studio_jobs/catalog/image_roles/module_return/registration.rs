@@ -33,6 +33,27 @@ impl Source {
             &self.sha256,
         )
     }
+
+    fn load(&self, root: &Path) -> R<crate::glb::Scene> {
+        let open = || projects::open_regular_member(root, &self.path());
+        let file = open()?;
+        let stamp = file
+            .metadata()
+            .map_err(|_| "Cannot inspect registered GLB.")?;
+        let scene = crate::glb::load_sized_verified_stream(
+            self.name.clone().into(),
+            file,
+            self.bytes,
+            &self.sha256,
+        )?;
+        let after = open()?
+            .metadata()
+            .map_err(|_| "Cannot recheck registered GLB.")?;
+        if scene.triangles == 0 || !crate::viewer_inspect::same_object(&stamp, &after) {
+            return Err("Registered GLB changed or has no visible triangles.".into());
+        }
+        Ok(scene)
+    }
 }
 
 impl Sources {
@@ -88,7 +109,113 @@ fn exact_uuid(value: &str) -> R<Uuid> {
     Uuid::try_parse(value)
         .ok()
         .filter(|id| !id.is_nil() && id.to_string() == value)
-        .ok_or_else(|| "Use the exact itemId and operationId from the photo export.".into())
+        .ok_or_else(|| "Supply exact canonical UUIDs.".into())
+}
+
+fn geometry<'a>(book: &'a Book, project: &str, id: &str, expected_revision: u64) -> R<&'a Draft> {
+    let draft = book
+        .drafts
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(draft, project, b"workflow") != expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before returning a module.".into());
+    }
+    Ok(draft)
+}
+
+fn lineage(root: &Path, project: &str, draft: &Draft, operation: Uuid, item: Uuid) -> R<String> {
+    let (_, mut lineages) = guarded_inputs(root, project, draft, Some(operation))
+        .map_err(|_| "Verify the current Geometry photo export and operationId.")?;
+    lineages
+        .remove(&item)
+        .ok_or_else(|| "Choose an exact module with a current Front.".into())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MapRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    stage: String,
+    item_id: String,
+    operation_id: String,
+    artifact_ids: [String; 1],
+}
+
+/// Only registered modules have an unambiguous owner in this native slice.
+/// Never fall back to a similarly named row or the only other available slot.
+pub(crate) fn map_return(root: &Path, project: &str, req: MapRequest) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.stage != "geometry" {
+        return Err("Only the geometry stage supports module mapping.".into());
+    }
+    let item = exact_uuid(&req.item_id)?;
+    let operation = exact_uuid(&req.operation_id)?;
+    let artifact = exact_uuid(&req.artifact_ids[0])?;
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = geometry(&book, project, &req.id, req.expected_revision)?;
+    let source = book
+        .module_sources
+        .0
+        .iter()
+        .find(|s| {
+            s.id == artifact
+                && s.job_id == draft.id
+                && s.item_id == item
+                && s.operation_id == operation
+        })
+        .ok_or("No registered source for this exact job, item and operationId.")?;
+    if lineage(root, project, draft, operation, item)? != source.lineage_sha256 {
+        return Err("The registered module inputs have changed. Check the photo export.".into());
+    }
+
+    // No lease, not even an empty lock file. A fresh export or a registration
+    // can change independently of the workflow while we check a large GLB.
+    let occupied = |status| {
+        draft.module_returns.0.iter().any(|r| {
+            r.item_id == item
+                && r.lineage_sha256 == source.lineage_sha256
+                && r.status == status
+                && (status == Status::Pending || r.active)
+        })
+    };
+    let blocker = if source.load(root).is_err() {
+        Some("damaged")
+    } else if occupied(Status::Pending) {
+        Some("pending")
+    } else if occupied(Status::Accepted) {
+        Some("accepted")
+    } else {
+        None
+    };
+    check_project(root, project)?;
+    if Book::load(root)? != book
+        || photo_export::recorded_id(root, project, draft) != Some(operation)
+    {
+        return Err(
+            "The Geometry job or photo operation changed. Read asset_job_get again.".into(),
+        );
+    }
+    // requiresMapping means unresolved ownership, not permission to submit.
+    let candidates = if blocker.is_some() {
+        json!([])
+    } else {
+        json!([{"itemId":item}])
+    };
+    Ok(json!({
+        "projectId":project, "jobId":draft.id, "workflowRevision":req.expected_revision,
+        "stage":"geometry", "operationId":operation, "requiresMapping":false,
+        "rows":[{"artifactId":artifact,"itemId":item,"candidates":candidates,
+            "blocked":blocker.is_some(),"blocker":blocker}]
+    }))
 }
 
 pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
@@ -110,27 +237,10 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let mut book = Book::load(root)?;
-    let draft = book
-        .drafts
-        .iter()
-        .find(|d| d.id == req.id)
-        .ok_or("Asset Studio draft not found in this project.")?
-        .clone();
-    if revision(&draft, project, b"workflow") != req.expected_revision {
-        return Err("The workflow changed. Read asset_job_get again.".into());
-    }
-    if draft.stage != Stage::Geometry {
-        return Err("Open Geometry before registering a module.".into());
-    }
+    let draft = geometry(&book, project, &req.id, req.expected_revision)?.clone();
     // The registered photo operation must still be the current verified package,
     // and the exact module must have a usable Front in that package.
-    let binding = || {
-        let (_, mut lineages) = guarded_inputs(root, project, &draft, Some(operation))
-            .map_err(|_| "Verify the current Geometry photo export and operationId.")?;
-        lineages
-            .remove(&item)
-            .ok_or("Choose an exact module with a current Front.")
-    };
+    let binding = || lineage(root, project, &draft, operation, item);
     let lineage = binding()?;
     let open = || {
         projects::open_regular_member(root, member)

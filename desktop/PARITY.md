@@ -562,8 +562,25 @@ registered `source.id`, byte count, SHA-256 and input lineage. The same job,
 module, photo operation, lineage and file hash return the same verified
 source ID with `created: false`. The job's revision does not change. This
 source is not a pending candidate: it does not change a review slot, approve
-the model, or advance the stage. MCP return mapping and submission are not
-available yet. Registration does not replace the manual GLB drop below.
+the model, or advance the stage. Registration does not replace the manual
+GLB drop below.
+
+**Check the exact module mapping over project MCP.** Call
+`asset_job_return_map` with `projectId`, job `id`, `itemId`, the current
+`workflow.revision` as `expectedRevision`, the registered photo
+`operationId`, `stage: "geometry"`, and `artifactIds: [source.id]` from the
+model registration. The source must belong to that exact job, module and
+current photo operation, and its input lineage must still match. A mismatch
+fails the read; no other module or similarly named slot is suggested.
+
+The single row names the registered artifact and exact owner.
+`requiresMapping: false` means ownership is known, not that the slot is
+available. Check `rows[0].blocked`. An unblocked row has `blocker: null`
+and one candidate with that `itemId`. A blocked row reports `damaged`
+(missing or invalid registered GLB), `pending` (a current pending return),
+or `accepted` (an active accepted return for the same lineage) and has no
+candidates. The check does not expose paths, write data or create a candidate.
+`asset_job_return_submit` is not available yet.
 
 **Geometry → Individual geometry** can register one local self-contained
 GLB as a pending return for an exact module after a current verified photo
@@ -1068,8 +1085,8 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 57 tools, including two
-native Review queries. Of these, 42 share a name with the Electron registry
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 58 tools, including two
+native Review queries. Of these, 43 share a name with the Electron registry
 and 15 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
@@ -1237,7 +1254,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_publish` | Native endpoint (see scope below) |
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native endpoint (see scope below) |
-| `asset_job_return_map` | Not yet |
+| `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
 | `asset_job_return_submit` | Not yet |
 | `asset_job_validate` | Native exact SHA-256 integrity checks and blockers; no mutations |
 | `asset_job_export` | Not yet |

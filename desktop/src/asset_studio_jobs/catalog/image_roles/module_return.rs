@@ -2,7 +2,7 @@
 use super::{candidate, photo_export, request, *};
 use std::collections::BTreeMap;
 mod registration;
-pub(crate) use registration::{Sources, register};
+pub(crate) use registration::{Sources, map_return, register};
 
 pub(crate) const STORE: &str = "asset-studio-module-returns";
 const MAX_BYTES: u64 = 384 * 1024 * 1024;
