@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct MaterialAction {
     pub(super) modal: Option<Arc<()>>,
-    active: Arc<AtomicBool>,
+    pub(super) active: Arc<AtomicBool>,
 }
 
 impl Drop for MaterialAction {

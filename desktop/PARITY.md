@@ -585,8 +585,61 @@ after backup restore reused its Pending ID without Blender. Wrong scope,
 stale revisions, damaged inputs, and a different sheet ID with the same
 image bytes were refused without edits.
 
+**Return a whole-sheet GLB directly in Geometry.** Under **Shared prop
+model**, the current verified accepted sheet's short ID and reference
+count appear even before the first return. If no current grouped sheet can
+be verified, finish or check its review in Images; history does not provide
+another intake target. Use **Choose shared GLB** or drop exactly one
+self-contained local GLB (up to 384 MiB) on that row. Unpack ZIP files
+outside AetherFlow; this action does not take ZIP, FBX or OBJ. A photo
+export, inbox copy or MCP call is not required.
+
+The desktop hashes the exact bytes read from an opened regular local file
+and rechecks its identity before registration. Only the basename is kept;
+the selected file is not edited. The copy belongs to this job and exact
+sheet (including the verified map and member inputs), not to an individual
+prop or module. Registration uses the same managed store and backup rules
+as MCP. The same bounded local Blender 5.3 check runs on that managed copy
+before a new Pending row appears. Repeating the same file bytes for that
+current sheet reuses its Pending or Accepted row without another Blender
+run or save; after Reject, an explicit return can create a new Pending row.
+A changed job, revision or sheet blocks the old request; an identical
+sheet image with a different ID does not preserve the old binding.
+
+Closing the chooser without a file does not start a return.
+**Cancel shared return** requests a stop before the next save boundary;
+it does not kill a running Blender process, and a save already starting
+can finish. If the original was registered but verification or queueing
+did not finish, the app keeps it and reports **Original GLB registered,
+but no shared model was queued**. A new Pending row does not open its
+preview, approve the source, run inventory or split the model. This is a
+desktop path to the existing checks, not a new MCP tool or a guarantee
+that objects correspond to individual sheet tiles.
+
+Six independent headless GPUI checks on Linux exercised the real
+Blender 5.3.1 worker on GLBs with two meshes and 34 faces. Chooser and
+drop reached Pending without opening a preview. Different same-name
+files and exact sheets stayed distinct across jobs; replaying a Pending
+or Accepted version did not write or run Blender. Human Reject and
+explicit retry kept one original and separate decisions. A backup
+restored the accepted version read-only under a new project ID.
+
+Five invalid or unsafe inputs and an in-place edit during the read of a
+142.6 MB GLB were refused before registration, with file errors rather
+than a cancel notice. Missing Blender kept the verified original only.
+A stale chooser did not follow a new same-pixel sheet; changing that
+identity after genuine verification kept the old managed original
+without queueing the model. A damaged current sheet did not fall back
+to an identical older image. Cancel before the local worker saved
+nothing; before Pending publication it kept the registered original
+only; after the save it reported the preserved Pending row. The race
+checks used test-only scheduling around the actual worker and native
+events. No OS file dialog, desktop drag source, Windows or live Tripo
+was tested.
+
 **Review a whole-sheet model in Geometry.** Reopen the same job after
-submitting from outside the UI. Under **Shared prop model**, Pending
+submitting from outside the UI; a successful local return updates that
+open job directly. Under **Shared prop model**, Pending
 entries have **Review shared model**; Accepted entries have read-only
 **View shared model**. Submission IDs distinguish same-name files. The
 existing 3D viewport checks the managed GLB against the current sheet and

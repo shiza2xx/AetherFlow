@@ -355,6 +355,12 @@ and `assets/<id>/` under the selected workspace. This card gallery does
 not assemble scenes, import batches, or edit pivots; exact-copy export
 retains the GLB's original node transforms and pivots.
 
+In [Asset Studio](PARITY.md#asset-studio-job-drafts-and-local-creation),
+open **Geometry → Shared prop model** after accepting the current grouped
+sheet. **Choose shared GLB** or drop one local GLB to queue a whole model
+for manual review. The same local Blender 5.3 check applies; no inbox or MCP
+step is needed in the desktop. Review and separation remain separate.
+
 Separate [Asset Studio jobs](PARITY.md#asset-studio-geometry-build-local-foliage-cards)
 can build local foliage from four accepted alpha views in Geometry.
 Humans review the atlas and the cards separately; only two Accepts on

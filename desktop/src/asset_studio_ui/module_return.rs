@@ -1004,7 +1004,8 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Shared prop model"));
+            .child(title("Shared prop model"))
+            .child(self.studio_shared_model_controls(cx));
         for row in &self.asset_studio_ui.shared_rows {
             let key = row.key.clone();
             let id = key.id.to_string();

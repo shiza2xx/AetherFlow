@@ -1,6 +1,7 @@
 //! A shared model belongs to the whole job, not the first tile or a
 //! per-module review slot. Registration never creates a review candidate.
-use super::super::model_inbox::{InboxGlb, exact_uuid, lock_geometry};
+use super::super::model_inbox::{InboxGlb, LocalGlb, exact_uuid, geometry, lock_geometry};
+use super::submission::SheetBinding;
 use super::*;
 
 pub(crate) const MODEL_STORE: &str = "asset-studio-shared-model-sources";
@@ -23,6 +24,10 @@ pub(super) struct Model {
 }
 
 impl Model {
+    pub(super) fn id(&self) -> Uuid {
+        self.id
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.name
     }
@@ -104,56 +109,92 @@ pub(crate) struct Import {
     expected_sha256: String,
 }
 
+fn current_sheet<'a>(root: &Path, project: &str, draft: &'a Draft, sheet_id: Uuid) -> R<&'a Record> {
+    require_images_catalog(draft)?;
+    request::verified_inputs(root, draft)
+        .and_then(|plan| verified_sheet(root, project, draft, plan.as_deref()))
+        .ok()
+        .map(|(record, _)| record)
+        .filter(|r| r.id == sheet_id)
+        .ok_or_else(|| "Choose a current verified accepted shared sheet from asset_job_shared_sheets.".into())
+}
+
+fn prior<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha256: &str) -> Option<&'a Model> {
+    book.shared_model_sources.0.iter()
+        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.sha256 == sha256)
+}
+
+struct CheckedInput<'a> {
+    name: &'a str,
+    sha256: &'a str,
+    bytes: &'a [u8],
+}
+
+fn commit_checked(
+    root: &Path,
+    project: &str,
+    mut book: Book,
+    draft: &Draft,
+    sheet: &Record,
+    input: CheckedInput<'_>,
+    still_current: impl Fn() -> R<()>,
+    stage_error: &str,
+) -> R<(Model, bool)> {
+    let existing = prior(&book, draft, sheet, input.sha256);
+    let created = existing.is_none();
+    let model = existing.cloned().unwrap_or_else(|| Model {
+        id: Uuid::new_v4(),
+        job_id: draft.id.clone(),
+        sheet_artifact_id: sheet.id,
+        sheet_hash: sheet.png.sha256.clone(),
+        sheet_input_fingerprint: sheet.source_fingerprint.clone(),
+        sha256: input.sha256.into(),
+        bytes: input.bytes.len() as u64,
+        name: input.name.into(),
+    });
+    let mut commit = || {
+        model.verify(root)
+            .map_err(|_| "Registered shared model failed verification; no file was replaced.")?;
+        if !model.matches(current_sheet(root, project, draft, sheet.id)?)
+            || Book::load(root)? != book
+        {
+            return Err("The model or its accepted sheet changed. Reopen the job.".into());
+        }
+        check_project(root, project)?;
+        still_current()?;
+        if created {
+            book.shared_model_sources.0.push(model.clone());
+            book.save(root)?;
+        }
+        Ok(())
+    };
+    if created {
+        candidate::with_candidate_file(root, &model.path(), input.bytes, commit)
+            .map_err(|_| stage_error.to_owned())?;
+    } else {
+        commit()?;
+    }
+    Ok((model, created))
+}
+
 pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
     let sheet_id = exact_uuid(&req.sheet_artifact_id)?;
     let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
-    let (_lease, mut book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
-    require_images_catalog(&draft)?;
-    let binding = || {
-        request::verified_inputs(root, &draft)
-            .and_then(|plan| verified_sheet(root, project, &draft, plan.as_deref()))
-            .ok()
-            .map(|(record, _)| record)
-            .filter(|r| r.id == sheet_id)
-            .ok_or("Choose a current verified accepted shared sheet from asset_job_shared_sheets.")
-    };
-    let sheet = binding()?;
+    let (_lease, book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+    let sheet = current_sheet(root, project, &draft, sheet_id)?;
     let (stamp, bytes) = inbox.read(root)?;
-    let prior = book
-        .shared_model_sources
-        .0
-        .iter()
-        .find(|m| m.job_id == req.id && m.matches(sheet) && m.sha256 == req.expected_sha256);
-    let created = prior.is_none();
-    let model = prior.cloned().unwrap_or_else(|| Model {
-        id: Uuid::new_v4(),
-        job_id: req.id,
-        sheet_artifact_id: sheet.id,
-        sheet_hash: sheet.png.sha256.clone(),
-        sheet_input_fingerprint: sheet.source_fingerprint.clone(),
-        sha256: req.expected_sha256.clone(),
-        bytes: stamp.len(),
-        name: inbox.name.into(),
-    });
-    let mut commit = || {
-        model
-            .verify(root)
-            .map_err(|_| "Registered shared model failed verification; no file was replaced.")?;
-        if !inbox.unchanged(root, &stamp)?
-            || !model.matches(binding()?)
-            || Book::load(root)? != book
-        {
-            return Err("The model or its accepted sheet changed. Reopen the job.".into());
-        }
-        check_project(root, project)?;
-        if created {
-            book.shared_model_sources.0.push(model.clone());
-            book.save(root)?;
-        }
-        Ok(json!({
+    let (model, created) = commit_checked(
+        root, project, book, &draft, sheet,
+        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes},
+        || if inbox.unchanged(root, &stamp)? { Ok(()) } else {
+            Err("The model or its accepted sheet changed. Reopen the job.".into())
+        },
+        "Could not register this shared model. Recheck the inbox file and accepted sheet.",
+    )?;
+    Ok(json!({
             "projectId":project, "jobId":model.job_id, "workflowRevision":req.expected_revision,
             "sheetArtifactId":sheet.id,"sheetHash":sheet.png.sha256,
             "sheetInputFingerprint":sheet.source_fingerprint,
@@ -161,11 +202,56 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
             "created":created, "status":"registered", "pending":false,
             "reviewApproved":false, "stageAdvanced":false
         }))
+}
+
+pub(super) fn register_local(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    binding: &SheetBinding,
+    input: &LocalGlb,
+    running: &impl Fn() -> R<()>,
+) -> R<Model> {
+    let expected_revision = revision(expected, project, b"workflow");
+    let still_current = || -> R<()> {
+        running()?;
+        if SheetBinding::read(root, project, expected, binding.artifact_id)? != *binding {
+            return Err("The accepted sheet changed. Reopen Geometry.".into());
+        }
+        if !input.unchanged() {
+            return Err("The selected GLB changed while registering it.".into());
+        }
+        running()
     };
-    if !created {
-        return commit();
+    running()?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let draft = geometry(&snapshot, project, &expected.id, expected_revision)?;
+    if draft != expected {
+        return Err("The shared return changed. Reopen Geometry.".into());
     }
-    candidate::with_candidate_file(root, &model.path(), &bytes, commit).map_err(|_| {
-        "Could not register this shared model. Recheck the inbox file and accepted sheet.".into()
-    })
+    let sheet = current_sheet(root, project, draft, binding.artifact_id)?;
+    if let Some(model) = prior(&snapshot, draft, sheet, &input.sha256) {
+        model.verify(root)
+            .map_err(|_| "The exact registered shared GLB is damaged. No file was replaced.")?;
+        still_current()?;
+        check_project(root, project)?;
+        if Book::load(root)? != snapshot {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        return Ok(model.clone());
+    }
+
+    let (_lease, latest, fresh) = lock_geometry(root, project, &expected.id, expected_revision)?;
+    if fresh != *expected {
+        return Err("The shared return changed. Reopen Geometry.".into());
+    }
+    still_current()?;
+    let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?;
+    commit_checked(
+        root, project, latest, &fresh, sheet,
+        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes},
+        still_current,
+        "Could not register the local shared GLB. Recheck the file and reopen Geometry.",
+    ).map(|(model, _)| model)
 }

@@ -214,6 +214,7 @@ impl Studio {
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
+        self.asset_studio_ui.shared_model_intake = None;
         self.asset_studio_ui.partition_rows.clear();
         self.asset_studio_ui.material_rows.clear();
         self.asset_studio_ui.foliage_rows.clear();
@@ -235,6 +236,7 @@ impl Studio {
             };
             let rows = module_return::rows(&root, &pid, &shown).unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &shown).unwrap_or_default();
+            let shared_intake = shared_sheet::desktop_shared_model_intake(&root, &pid, &shown);
             let partition =
                 shared_sheet::partition_review_rows(&root, &pid, &shown).unwrap_or_default();
             let material =
@@ -243,10 +245,10 @@ impl Studio {
                 asset_studio_jobs::catalog::image_roles::foliage::views(&root, &pid, &shown)
                     .unwrap_or_default();
             let handoff = shared_sheet::desktop_texture_handoff_latest(&root, &pid, &shown);
-            (report, rows, shared, partition, material, foliage, handoff)
+            (report, rows, shared, shared_intake, partition, material, foliage, handoff)
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, partition, material, foliage, handoff) = task.await;
+            let (result, rows, shared, shared_intake, partition, material, foliage, handoff) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -258,6 +260,7 @@ impl Studio {
                 {
                     s.asset_studio_ui.module_rows = rows;
                     s.asset_studio_ui.shared_rows = shared;
+                    s.asset_studio_ui.shared_model_intake = shared_intake;
                     s.asset_studio_ui.partition_rows = partition;
                     s.asset_studio_ui.material_rows = material;
                     s.asset_studio_ui.foliage_rows = foliage;
@@ -360,7 +363,7 @@ impl Studio {
             }
         }
         page = page.child(self.studio_module_returns(cx));
-        if !self.asset_studio_ui.shared_rows.is_empty() {
+        if self.asset_studio_ui.shared_model_intake.is_some() || !self.asset_studio_ui.shared_rows.is_empty() {
             page = page.child(self.studio_shared_returns(cx));
         }
         if !self.asset_studio_ui.partition_rows.is_empty() {

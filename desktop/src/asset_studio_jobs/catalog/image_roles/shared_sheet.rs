@@ -27,6 +27,9 @@ pub(crate) use submission::{
     submit_shared, texture_handoff_asset_name,
 };
 pub(crate) use submission::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
+pub(crate) use submission::{
+    LocalSharedResult, SharedIntakeKey, desktop_shared_model_intake, intake_local_shared_model,
+};
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";
 const PNG: &str = "prop-sheet.png";

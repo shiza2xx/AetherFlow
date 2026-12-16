@@ -1,11 +1,12 @@
 //! Verified whole-sheet returns. Submission never approves, and only the
 //! native human review can decide; neither operation affects module slots.
 use super::{
-    super::model_inbox::{exact_uuid, geometry, lock_geometry},
-    registration::Model,
+    super::model_inbox::{LocalGlb, exact_uuid, geometry, lock_geometry},
+    registration::{Model, register_local},
     *,
 };
 use crate::production::{SharedModelAudit, verify_shared_model};
+use std::sync::atomic::{AtomicBool, Ordering};
 mod inventory;
 pub(crate) use inventory::STORE as INVENTORY_STORE;
 pub(in crate::asset_studio_jobs) use inventory::assembly_materials;
@@ -77,8 +78,8 @@ pub(crate) struct ReviewRow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SheetBinding {
-    artifact_id: Uuid,
+pub(super) struct SheetBinding {
+    pub(super) artifact_id: Uuid,
     hash: String,
     map_sha256: String,
     input_fingerprint: String,
@@ -86,7 +87,7 @@ struct SheetBinding {
 }
 
 impl SheetBinding {
-    fn read(root: &Path, project: &str, draft: &Draft, id: Uuid) -> R<Self> {
+    pub(super) fn read(root: &Path, project: &str, draft: &Draft, id: Uuid) -> R<Self> {
         if !accepted_current(draft) {
             return Err("Accept the current catalog first.".into());
         }
@@ -116,6 +117,95 @@ impl SheetBinding {
                 .first()
                 .is_some_and(|m| m.item_id == record.owner_item_id)
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SharedIntakeKey(SheetBinding);
+
+impl SharedIntakeKey {
+    pub(crate) fn sheet_id(&self) -> Uuid {
+        self.0.artifact_id
+    }
+
+    pub(crate) fn members(&self) -> usize {
+        self.0.members.len()
+    }
+}
+
+/// Geometry displays the verified intake target even before the first
+/// submitted model. No fallback to another sheet or retained history row.
+pub(crate) fn desktop_shared_model_intake(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+) -> Option<R<SharedIntakeKey>> {
+    if expected.stage != Stage::Geometry
+        || !retained_items(expected).iter().any(|item| item.route == Route::SharedProp)
+    {
+        return None;
+    }
+    Some((|| {
+        check_project(root, project)?;
+        let book = Book::load(root)?;
+        let draft = geometry(&book, project, &expected.id, revision(expected, project, b"workflow"))?;
+        if draft != expected {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        let sheet = draft.shared_sheets.0.iter().find(|row| row.active && row.status == Status::Accepted)
+            .ok_or("Accept a current grouped sheet in Images first.")?;
+        let binding = SheetBinding::read(root, project, draft, sheet.id)
+            .map_err(|_| "Check the current accepted grouped sheet in Images.")?;
+        check_project(root, project)?;
+        if !Book::load(root)?.drafts.contains(draft) {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        Ok(SharedIntakeKey(binding))
+    })())
+}
+
+pub(crate) enum LocalSharedResult {
+    Submitted { draft: Draft, candidate: Uuid, status: ReturnStatus, reused: bool },
+    RegisteredOnly { error: String },
+}
+
+fn local_note(notice: String) -> String {
+    notice.replace("Read asset_job_get again.", "Reopen Geometry before retrying.")
+        .replace("from asset_job_shared_sheets.", "in Geometry.")
+}
+
+/// Desktop-only source selection. No inbox, wire paths or proxy generation.
+pub(crate) fn intake_local_shared_model(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &SharedIntakeKey,
+    path: &Path,
+    active: &AtomicBool,
+) -> R<LocalSharedResult> {
+    let running = || {
+        if active.load(Ordering::Acquire) { Ok(()) }
+        else { Err("The local shared model return was cancelled.".into()) }
+    };
+    running()?;
+    if desktop_shared_model_intake(root, project, expected).transpose().map_err(local_note)?.as_ref()
+        != Some(shown)
+    {
+        return Err("The accepted sheet changed. Reopen Geometry.".into());
+    }
+    let input = LocalGlb::read(path)?;
+    let original = register_local(root, project, expected, &shown.0, &input, &running).map_err(local_note)?;
+    let submitted = submit_exact(root, project, SubmitTarget {
+        job: &expected.id,
+        revision: revision(expected, project, b"workflow"),
+        sheet: shown.sheet_id(),
+        artifact: original.id(),
+    }, Some(&shown.0), running);
+    Ok(match submitted {
+        Ok(result) => LocalSharedResult::Submitted {
+            draft: result.draft, candidate: result.row.id, status: result.row.status, reused: result.duplicate,
+        },
+        Err(error) => LocalSharedResult::RegisteredOnly { error: local_note(error) },
+    })
 }
 
 impl Pending {
@@ -396,18 +486,47 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
-    let sheet_id = exact_uuid(&req.sheet_artifact_id)?;
-    let model_id = exact_uuid(&req.artifact_id)?;
+    let result = submit_exact(root, project, SubmitTarget {
+        job: &req.id,
+        revision: req.expected_revision,
+        sheet: exact_uuid(&req.sheet_artifact_id)?,
+        artifact: exact_uuid(&req.artifact_id)?,
+    }, None, || Ok(()))?;
+    Ok(json!({
+        "projectId":project,"jobId":result.draft.id,"workflowRevision":revision(&result.draft,project,b"workflow"),
+        "source":result.row.summary(),"duplicate":result.duplicate,"reviewApproved":false,"stageAdvanced":false,
+    }))
+}
+
+struct SubmitTarget<'a> {
+    job: &'a str,
+    revision: u64,
+    sheet: Uuid,
+    artifact: Uuid,
+}
+
+struct Submitted {
+    draft: Draft,
+    row: Pending,
+    duplicate: bool,
+}
+
+fn submit_exact(
+    root: &Path,
+    project: &str,
+    target: SubmitTarget<'_>,
+    shown: Option<&SheetBinding>,
+    running: impl Fn() -> R<()>,
+) -> R<Submitted> {
+    running()?;
+    let SubmitTarget { job, revision: expected_revision, sheet: sheet_id, artifact: model_id } = target;
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let draft = geometry(&book, project, &req.id, req.expected_revision)?;
+    let draft = geometry(&book, project, job, expected_revision)?;
     let (model, binding) = selected(root, project, &book, draft, sheet_id, model_id)?;
-    let reply = |d: &Draft, source: &Pending, duplicate| {
-        json!({
-            "projectId":project,"jobId":d.id,"workflowRevision":revision(d,project,b"workflow"),
-            "source":source.summary(),"duplicate":duplicate,"reviewApproved":false,"stageAdvanced":false,
-        })
-    };
+    if shown.is_some_and(|shown| *shown != binding) {
+        return Err("The accepted sheet changed. Reopen Geometry.".into());
+    }
     let check = |current: &Book, fresh: &Draft| -> R<()> {
         let (reopened, current_sheet) =
             selected(root, project, current, fresh, sheet_id, model_id)?;
@@ -425,9 +544,10 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
         // Replaying a still-current request does not create even a lock file
         // (including on a restored project) or launch Blender again.
         let current = Book::load(root)?;
-        let fresh = geometry(&current, project, &req.id, req.expected_revision)?;
+        let fresh = geometry(&current, project, job, expected_revision)?;
         check(&current, fresh)?;
-        return Ok(reply(fresh, previous, true));
+        running()?;
+        return Ok(Submitted { draft: fresh.clone(), row: previous.clone(), duplicate: true });
     }
     if draft.shared_sources.0.len() >= MAX_SUBMISSIONS {
         return Err("This job reached its shared return history limit.".into());
@@ -435,9 +555,10 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
 
     // The expensive import reads only hash-checked copies in private scratch.
     // No project lease is held across its process lifetime.
+    running()?;
     let verification = verify_shared_model(model.open(root)?, model.bytes, &model.sha256)?;
-    let (_lease, mut current, fresh) =
-        lock_geometry(root, project, &req.id, req.expected_revision)?;
+    running()?;
+    let (_lease, mut current, fresh) = lock_geometry(root, project, job, expected_revision)?;
     check(&current, &fresh)?;
     if Book::load(root)? != current {
         return Err("The job index changed during shared verification.".into());
@@ -461,7 +582,7 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
         .find(|d| d.id == fresh.id)
         .ok_or("The exact job was closed during shared verification.")?;
     draft.shared_sources.0.push(candidate.clone());
-    let response = reply(draft, &candidate, false);
+    let saved = draft.clone();
     // No second GLB/report is registered. The same atomic index owns the
     // already managed artifact and the pending, digest-bound evidence.
     if !current
@@ -470,6 +591,7 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
     {
         return Err("Could not bind the verified model to the accepted sheet.".into());
     }
+    running()?;
     current.save(root)?;
-    Ok(response)
+    Ok(Submitted { draft: saved, row: candidate, duplicate: false })
 }

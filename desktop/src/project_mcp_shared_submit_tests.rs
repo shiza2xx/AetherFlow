@@ -9,6 +9,9 @@ use crate::asset_studio_jobs::{
 
 const SUBMIT: &str = "asset_job_shared_submit";
 
+#[path = "project_mcp_shared_local_tests.rs"]
+mod shared_local_tests;
+
 pub(super) fn input(scope: &Scope, draft: &jobs::Draft, registration: &J) -> J {
     let mut request = sheet_args(scope, &draft.id);
     request["sheetArtifactId"] = registration["sheetArtifactId"].clone();

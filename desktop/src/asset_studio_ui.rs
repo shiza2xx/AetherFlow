@@ -12,6 +12,7 @@ mod image_request;
 mod material_intake;
 mod module_return;
 mod reference_plan;
+mod shared_model_intake;
 mod shared_sheet;
 mod stage;
 mod texture_handoff;
@@ -67,6 +68,8 @@ pub(crate) struct Ui {
     photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
+    shared_model_intake: Option<Result<asset_studio_jobs::catalog::image_roles::shared_sheet::SharedIntakeKey, String>>,
+    shared_model_action: Option<material_intake::MaterialAction>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
     material_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialReviewRow>,
     foliage_rows: Vec<asset_studio_jobs::catalog::image_roles::foliage::View>,
@@ -143,6 +146,7 @@ impl Ui {
     fn clear_texture_controls(&mut self) {
         self.cancel_texture_actions();
         self.texture_handoff = None;
+        self.shared_model_intake = None;
     }
 
     fn cancel_assembly_open(&mut self) {
@@ -155,11 +159,12 @@ impl Ui {
     }
 
     fn cancel_texture_actions(&mut self) {
-        if let Some(action) = self.material_action.take()
-            && let Some(modal) = &action.modal
-            && self.picker.as_ref().is_some_and(|p| Arc::ptr_eq(p, modal))
-        {
-            self.picker = None;
+        for action in [self.material_action.take(), self.shared_model_action.take()].into_iter().flatten() {
+            if let Some(modal) = &action.modal
+                && self.picker.as_ref().is_some_and(|p| Arc::ptr_eq(p, modal))
+            {
+                self.picker = None;
+            }
         }
         self.handoff_action = None;
     }
