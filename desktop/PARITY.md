@@ -555,14 +555,17 @@ the source, accepted sheet, exact map and member lineage before writing
 one whole-job Pending record, without copying the model into a second
 artifact or changing the accepted catalog or sheet.
 
-A fresh identical call returns the same `source.id` with `duplicate: true`
-without another Blender run or write. A new submission changes the
-draft's revision tokens, but is not an input to the catalog fingerprint.
-`asset_job_get` exposes the saved metadata under
-`workflow.sharedSources`: submission and registration IDs, source
-SHA-256, sheet ID/hash/fingerprint, member count, Pending status, and
-the report hash, mesh/face counts, and geometry fingerprint. This is
-not a live recheck, file content or a geometry-to-tile match.
+A fresh identical call reuses an existing Pending or Accepted `source.id`
+with `duplicate: true` and no Blender run or write. `reviewApproved: false`
+means the call did not approve anything; use `source.status` for saved
+state. A rejected version is never reused: a fresh explicit submission
+runs verification again and creates a new Pending ID without erasing it.
+A new submission changes the draft revision tokens without changing the
+catalog fingerprint. `asset_job_get.workflow.sharedSources` returns saved
+Pending, Accepted and Rejected history with submission and registration
+IDs, source SHA-256, sheet ID/hash/fingerprint, member count, report hash,
+mesh/face counts and geometry fingerprint. It does not return reviewer
+receipts, files, live verification, or a geometry-to-tile match.
 
 The verifier bounds the Blender subprocess phase to 300 seconds including
 a version probe of at most 15 seconds. The owned child is sampled every
@@ -580,13 +583,34 @@ the managed GLB, accepted catalog, 13 exported photos, and an unrelated
 module return stayed unchanged. The same request with a fresh revision
 after backup restore reused its Pending ID without Blender. Wrong scope,
 stale revisions, damaged inputs, and a different sheet ID with the same
-image bytes were refused without edits. Headless GPUI checked the existing
-Geometry screen; there is no whole-source decision control yet.
+image bytes were refused without edits.
 
-Whole-source visual review and human acceptance, component inventory,
-explicit face-to-prop partition, and review of the resulting per-prop
-models remain separate. The call does not replace the individual module
-return path or advance the stage.
+**Review a whole-sheet model in Geometry.** Reopen the same job after
+submitting from outside the UI. Under **Shared prop model**, Pending
+entries have **Review shared model**; Accepted entries have read-only
+**View shared model**. Submission IDs distinguish same-name files. The
+existing 3D viewport checks the managed GLB against the current sheet and
+its map. **Accept shared model** is enabled only after enough of that exact
+model has rendered visibly. Closing or switching the model clears that
+evidence. **Reject** does not require a rendered frame; both decisions
+recheck the exact revision, current sheet lineage and GLB SHA-256.
+
+Only human decisions in the UI change the selected Pending row, with a
+local receipt; there is no MCP approval or rejection. Rejected rows stay
+in saved history but not among active review rows. Accepting a shared
+source approves it for later separation only: it neither splits it nor
+changes the catalog, photos, module or per-prop slots, other shared
+sources, or the current stage. Component inventory, explicit face-to-prop
+partition, and review of the resulting per-prop models remain separate.
+
+An independent Linux headless GPUI run used two Blender-verified GLBs
+with the same filename. A clipped or blank view did not enable approval;
+the visible model did, and switching models cleared that evidence. Both
+Motion settings were exercised. The operator accepted one source and
+rejected the other; resubmission created a new Pending ID for the rejected
+source. A changed GLB and stale sheet were refused without writes. The
+13-photo export and the Stone Wall module stayed unchanged, and all three
+source states survived backup and restore.
 
 **Continue to Geometry** checks the current catalog and nonempty Composite
 placements, then verifies every required accepted color/depth file and its
@@ -1486,7 +1510,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_model_import` | Partial: register one exact Geometry module's verified inbox GLB as a native source. No candidate or review. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
-| `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Exact sheet and revision, fresh replay does not write. No human decision or partition. |
+| `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
 | `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; compact saved whole-sheet submission metadata. |

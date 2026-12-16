@@ -77,6 +77,10 @@ fn hashes(root: &Path) -> BTreeMap<PathBuf, Option<String>> {
 }
 
 fn rpc(scope: &Scope, method: &str, params: J) -> J {
+    rpc_with_worker(scope, method, params, None)
+}
+
+fn rpc_with_worker(scope: &Scope, method: &str, params: J, blender: Option<&Path>) -> J {
     let input = format!(
         "{}\n{}\n{}\n",
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
@@ -84,7 +88,11 @@ fn rpc(scope: &Scope, method: &str, params: J) -> J {
         json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})
     );
     let out = if let Some(binary) = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        if let Some(exe) = blender {
+            command.env("AETHERFLOW_BLENDER", exe);
+        }
+        let mut child = command
             .arg("--project-mcp")
             .arg(&scope.root)
             .stdin(Stdio::piped())
@@ -106,6 +114,7 @@ fn rpc(scope: &Scope, method: &str, params: J) -> J {
         );
         reply.stdout
     } else {
+        assert!(blender.is_none());
         let mut out = Vec::new();
         run(
             Scope {

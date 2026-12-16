@@ -66,6 +66,7 @@ impl Studio {
                             s.asset_studio_ui.shared_sheet = None;
                             s.asset_studio_ui.photo_export = None;
                             s.asset_studio_ui.module_rows.clear();
+                            s.asset_studio_ui.shared_rows.clear();
                             s.install_studio_source_view(prepared, cx);
                             s.reload_studio_photo_export(cx);
                         }
@@ -201,6 +202,7 @@ impl Studio {
         self.import_busy = true;
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
+        self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.module_preview = None;
         self.status = Some(
             match action {
@@ -217,10 +219,14 @@ impl Studio {
                 PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id)),
             };
             let rows = module_return::rows(&root, &pid, &shown).unwrap_or_default();
-            (report, rows)
+            let shared = asset_studio_jobs::catalog::image_roles::shared_sheet::review_rows(
+                &root, &pid, &shown,
+            )
+            .unwrap_or_default();
+            (report, rows, shared)
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows) = task.await;
+            let (result, rows, shared) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -231,6 +237,7 @@ impl Studio {
                     && s.asset_studio_ui.selected.as_ref() == Some(&target.2)
                 {
                     s.asset_studio_ui.module_rows = rows;
+                    s.asset_studio_ui.shared_rows = shared;
                     match result {
                         Ok(report) => {
                             if let PhotoAction::Open(_) = action
@@ -320,7 +327,11 @@ impl Studio {
                 }
             }
         }
-        page.child(self.studio_module_returns(cx))
+        page = page.child(self.studio_module_returns(cx));
+        if !self.asset_studio_ui.shared_rows.is_empty() {
+            page = page.child(self.studio_shared_returns(cx));
+        }
+        page
     }
 
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {

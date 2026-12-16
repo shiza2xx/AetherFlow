@@ -4,7 +4,10 @@ use asset_studio_jobs::{
     Stage,
     catalog::{
         Decision,
-        image_roles::module_return::{self, Binding, ReviewKey},
+        image_roles::{
+            module_return::{self, Binding, ReviewKey as ModuleReviewKey},
+            shared_sheet::{self, ReturnStatus, ReviewKey as SharedReviewKey},
+        },
     },
 };
 use gpui::{
@@ -17,10 +20,29 @@ pub(super) struct ModulePreviewUi {
     name: String,
     model_name: String,
     surface: Entity<ModelSurface>,
-    key: ReviewKey,
+    key: ReviewTarget,
     _frame_observer: Subscription,
     view: raster::View,
     drag: Option<Point<Pixels>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReviewTarget {
+    Module(ModuleReviewKey),
+    Shared(SharedReviewKey),
+}
+
+impl ReviewTarget {
+    fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
+    fn can_decide(&self) -> bool {
+        match self {
+            Self::Module(_) => true,
+            Self::Shared(key) => key.status == ReturnStatus::Pending,
+        }
+    }
 }
 
 impl Studio {
@@ -141,7 +163,8 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             let (saved, added) = module_return::import(&root, &pid, &expected, &binding, &source)?;
             let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
-            Ok::<_, String>((saved, added, rows))
+            let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
+            Ok::<_, String>((saved, added, rows, shared))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -150,7 +173,7 @@ impl Studio {
                 s.status = None;
                 if s.scope_matches(&target.0, &target.1, &target.2) {
                     match result {
-                        Ok((saved, added, rows)) => {
+                        Ok((saved, added, rows, shared)) => {
                             if let Some(row) =
                                 s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
                             {
@@ -158,6 +181,10 @@ impl Studio {
                             }
                             s.asset_studio_ui.selected = Some(saved);
                             s.asset_studio_ui.module_rows = rows;
+                            s.asset_studio_ui.shared_rows = shared;
+                            if s.asset_studio_ui.module_preview.as_ref().is_some_and(|p| p.key.is_shared()) {
+                                s.asset_studio_ui.module_preview = None;
+                            }
                             s.status = Some(
                                 if added {
                                     "Module GLB saved as pending. Nothing approved."
@@ -176,7 +203,7 @@ impl Studio {
         .detach();
     }
 
-    fn open_module_preview(&mut self, shown: ReviewKey, cx: &mut Context<Self>) {
+    fn open_geometry_preview(&mut self, shown: ReviewTarget, cx: &mut Context<Self>) {
         let (Some(project), Some(draft)) = (&self.project, &self.asset_studio_ui.selected) else {
             return;
         };
@@ -190,13 +217,26 @@ impl Studio {
         }
         self.asset_studio_ui.module_preview = None;
         self.import_busy = true;
-        self.status = Some("Verifying the pending module for 3D review…".into());
+        self.status = Some(
+            if shown.is_shared() {
+                "Verifying the shared model for 3D review…"
+            } else {
+                "Verifying the pending module for 3D review…"
+            }
+            .into(),
+        );
         cx.notify();
         let target = (root.clone(), pid.clone(), expected.clone());
         let key = shown.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { module_return::preview(&root, &pid, &expected, &shown) });
+        let task = cx.background_executor().spawn(async move {
+            match shown {
+                ReviewTarget::Module(key) => module_return::preview(&root, &pid, &expected, &key)
+                    .map(|loaded| (loaded.name, loaded.model)),
+                ReviewTarget::Shared(key) => {
+                    shared_sheet::preview_source(&root, &pid, &expected, &key)
+                }
+            }
+        });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
@@ -204,9 +244,9 @@ impl Studio {
                 s.status = None;
                 if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
                     match result {
-                        Ok(loaded) => {
-                            let model_name = loaded.model.name.clone();
-                            let surface_model = Arc::new(loaded.model);
+                        Ok((name, loaded)) => {
+                            let model_name = loaded.name.clone();
+                            let surface_model = Arc::new(loaded);
                             let view = module_view(0., 0.);
                             let surface = cx.new(|_| ModelSurface::new_review(surface_model, view));
                             let observed_key = key.clone();
@@ -224,7 +264,7 @@ impl Studio {
                                 }
                             });
                             s.asset_studio_ui.module_preview = Some(ModulePreviewUi {
-                                name: loaded.name,
+                                name,
                                 model_name,
                                 surface,
                                 key,
@@ -234,7 +274,14 @@ impl Studio {
                             });
                         }
                         Err(why) => {
-                            s.status = Some(format!("Pending module preview unavailable: {why}"))
+                            s.status = Some(format!(
+                                "{} preview unavailable: {why}",
+                                if key.is_shared() {
+                                    "Shared model"
+                                } else {
+                                    "Pending module"
+                                }
+                            ))
                         }
                     }
                 }
@@ -244,9 +291,9 @@ impl Studio {
         .detach();
     }
 
-    fn decide_module(
+    fn decide_geometry_model(
         &mut self,
-        key: ReviewKey,
+        key: ReviewTarget,
         surface: gpui::EntityId,
         decision: Decision,
         cx: &mut Context<Self>,
@@ -265,6 +312,7 @@ impl Studio {
             || !self.asset_studio_ui.open
             || !self.scope_matches(&root, &pid, &expected)
             || preview.key != key
+            || !key.can_decide()
             || preview.surface.entity_id() != surface
             || (matches!(decision, Decision::Accept)
                 && !preview.surface.read(cx).review_frame_ready())
@@ -272,13 +320,29 @@ impl Studio {
             return;
         }
         self.import_busy = true;
-        self.status = Some("Verifying this module before saving the decision…".into());
+        let is_shared = key.is_shared();
+        self.status = Some(
+            if is_shared {
+                "Verifying this shared model before saving the decision…"
+            } else {
+                "Verifying this module before saving the decision…"
+            }
+            .into(),
+        );
         cx.notify();
         let target = (root.clone(), pid.clone(), expected.clone());
         let task = cx.background_executor().spawn(async move {
-            let saved = module_return::review_pending(&root, &pid, &expected, &key, decision)?;
+            let saved = match key {
+                ReviewTarget::Module(key) => {
+                    module_return::review_pending(&root, &pid, &expected, &key, decision)?
+                }
+                ReviewTarget::Shared(key) => {
+                    shared_sheet::review_source(&root, &pid, &expected, &key, decision)?
+                }
+            };
             let rows = module_return::rows(&root, &pid, &saved).unwrap_or_default();
-            Ok::<_, String>((saved, rows))
+            let shared = shared_sheet::review_rows(&root, &pid, &saved).unwrap_or_default();
+            Ok::<_, String>((saved, rows, shared))
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -288,7 +352,7 @@ impl Studio {
                 if s.asset_studio_ui.open && s.scope_matches(&target.0, &target.1, &target.2) {
                     s.asset_studio_ui.module_preview = None;
                     match result {
-                        Ok((saved, rows)) => {
+                        Ok((saved, rows, shared)) => {
                             if let Some(row) =
                                 s.asset_studio_ui.rows.iter_mut().find(|r| r.id == saved.id)
                             {
@@ -296,9 +360,12 @@ impl Studio {
                             }
                             s.asset_studio_ui.selected = Some(saved);
                             s.asset_studio_ui.module_rows = rows;
-                            s.status = Some(match decision {
-                                Decision::Accept => "Module candidate accepted.",
-                                Decision::Reject => "Module candidate rejected. Existing accepted models were not changed.",
+                            s.asset_studio_ui.shared_rows = shared;
+                            s.status = Some(match (is_shared, decision) {
+                                (false, Decision::Accept) => "Module candidate accepted.",
+                                (false, Decision::Reject) => "Module candidate rejected. Existing accepted models were not changed.",
+                                (true, Decision::Accept) => "Shared model accepted for later separation. No items were changed.",
+                                (true, Decision::Reject) => "Shared model rejected. Other versions were not changed.",
                             }.into());
                         }
                         Err(error) => s.status = Some(error),
@@ -323,15 +390,35 @@ impl Studio {
         }
     }
 
-    fn studio_module_preview(&self, preview: &ModulePreviewUi, cx: &mut Context<Self>) -> Div {
+    fn studio_geometry_preview(&self, preview: &ModulePreviewUi, cx: &mut Context<Self>) -> Div {
         use std::f32::consts::{FRAC_PI_2, PI};
+        let (view_id, close_id, accept_id, reject_id, surface_id_label, accept_label) =
+            if preview.key.is_shared() {
+                (
+                    "shared-view",
+                    "shared-preview-close",
+                    "shared-review-accept",
+                    "shared-review-reject",
+                    "shared-review-surface",
+                    "Accept shared model",
+                )
+            } else {
+                (
+                    "module-view",
+                    "module-preview-close",
+                    "module-review-accept",
+                    "module-review-reject",
+                    "module-review-surface",
+                    "Accept candidate",
+                )
+            };
         let mut controls = div().flex().flex_wrap().gap_1();
         for (i, (label, yaw)) in [("Front", 0.), ("Side", FRAC_PI_2), ("Back", PI)]
             .into_iter()
             .enumerate()
         {
             controls = controls.child(button(
-                ("module-view", i),
+                (view_id, i),
                 label,
                 preview.view.yaw == yaw && preview.view.pitch == 0.,
                 cx,
@@ -346,31 +433,25 @@ impl Studio {
                 },
             ));
         }
-        controls = controls.child(button(
-            "module-preview-close",
-            "Close preview",
-            false,
-            cx,
-            |s, cx| {
-                s.asset_studio_ui.module_preview = None;
-                cx.notify();
-            },
-        ));
+        controls = controls.child(button(close_id, "Close preview", false, cx, |s, cx| {
+            s.asset_studio_ui.module_preview = None;
+            cx.notify();
+        }));
         let surface_id = preview.surface.entity_id();
         let seen = preview.surface.read(cx).review_frame_ready();
+        let reviewing = preview.key.can_decide();
         let mut decisions = div().flex().flex_wrap().gap_1();
-        if self.import_busy || self.chat.busy() {
+        if !reviewing {
+            // Reopening an accepted shared model is read-only, not a review.
+        } else if self.import_busy || self.chat.busy() {
             decisions = decisions.child(small("Saving decision…"));
         } else {
             if seen {
                 let key = preview.key.clone();
-                decisions = decisions.child(button(
-                    "module-review-accept",
-                    "Accept candidate",
-                    true,
-                    cx,
-                    move |s, cx| s.decide_module(key.clone(), surface_id, Decision::Accept, cx),
-                ));
+                decisions =
+                    decisions.child(button(accept_id, accept_label, true, cx, move |s, cx| {
+                        s.decide_geometry_model(key.clone(), surface_id, Decision::Accept, cx)
+                    }));
             } else {
                 decisions = decisions.child(
                     div()
@@ -380,17 +461,13 @@ impl Studio {
                         .border_color(rgb(0x3c3c3c))
                         .text_size(px(12.))
                         .text_color(rgb(0x818181))
-                        .child("Accept candidate"),
+                        .child(accept_label),
                 );
             }
             let key = preview.key.clone();
-            decisions = decisions.child(button(
-                "module-review-reject",
-                "Reject",
-                false,
-                cx,
-                move |s, cx| s.decide_module(key.clone(), surface_id, Decision::Reject, cx),
-            ));
+            decisions = decisions.child(button(reject_id, "Reject", false, cx, move |s, cx| {
+                s.decide_geometry_model(key.clone(), surface_id, Decision::Reject, cx)
+            }));
         }
         div()
             .flex()
@@ -398,9 +475,14 @@ impl Studio {
             .gap_2()
             .child(title(format!("Model review · {}", preview.name)))
             .child(small(format!(
-                "{} · Pending review{}",
+                "{} · {}{}",
                 preview.model_name,
-                if seen {
+                if reviewing {
+                    "Pending review"
+                } else {
+                    "Accepted shared model"
+                },
+                if seen || !reviewing {
                     ""
                 } else {
                     " · Bring the model into view to accept"
@@ -410,7 +492,7 @@ impl Studio {
             .child(decisions)
             .child(
                 div()
-                    .id("module-review-surface")
+                    .id(surface_id_label)
                     .h(px(396.))
                     .w_full()
                     .overflow_hidden()
@@ -550,7 +632,7 @@ impl Studio {
                     "Review model",
                     false,
                     cx,
-                    move |s, cx| s.open_module_preview(shown.clone(), cx),
+                    move |s, cx| s.open_geometry_preview(ReviewTarget::Module(shown.clone()), cx),
                 )));
             }
             if row.earlier > 0 {
@@ -576,8 +658,57 @@ impl Studio {
                 panel = panel.child(section);
             }
         }
-        if let Some(preview) = &self.asset_studio_ui.module_preview {
-            panel = panel.child(self.studio_module_preview(preview, cx));
+        if let Some(preview) = &self.asset_studio_ui.module_preview
+            && !preview.key.is_shared()
+        {
+            panel = panel.child(self.studio_geometry_preview(preview, cx));
+        }
+        panel
+    }
+
+    pub(super) fn studio_shared_returns(&self, cx: &mut Context<Self>) -> Div {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("Shared prop model"));
+        for row in &self.asset_studio_ui.shared_rows {
+            let key = row.key.clone();
+            let id = key.id.to_string();
+            let accepted = key.status == ReturnStatus::Accepted;
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(small(format!(
+                        "{} · {} · {} references · {}",
+                        row.name,
+                        if accepted {
+                            "Accepted"
+                        } else {
+                            "Awaiting review"
+                        },
+                        row.members,
+                        &id[..8],
+                    )))
+                    .child(div().flex().child(button(
+                        SharedString::from(format!("studio-review-shared-{id}")),
+                        if accepted {
+                            "View shared model"
+                        } else {
+                            "Review shared model"
+                        },
+                        false,
+                        cx,
+                        move |s, cx| s.open_geometry_preview(ReviewTarget::Shared(key.clone()), cx),
+                    ))),
+            );
+        }
+        if let Some(preview) = &self.asset_studio_ui.module_preview
+            && preview.key.is_shared()
+        {
+            panel = panel.child(self.studio_geometry_preview(preview, cx));
         }
         panel
     }

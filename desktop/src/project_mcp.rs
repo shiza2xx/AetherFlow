@@ -382,7 +382,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_shared_submit",
-            "Verify one registered whole-sheet shared-prop GLB in local Blender and publish one pending shared source. Use the exact source.id from asset_job_shared_import, current accepted sheetArtifactId, and workflow revision. A fresh identical submission returns the existing pending ID. No approval, split, item assignment or stage advance.",
+            "Verify one registered whole-sheet shared-prop GLB in local Blender and publish one pending shared source. Use the exact source.id from asset_job_shared_import, current accepted sheetArtifactId, and workflow revision. A fresh identical submission returns the existing pending or accepted ID; a rejected version is not reused. No approval, split, item assignment or stage advance.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},

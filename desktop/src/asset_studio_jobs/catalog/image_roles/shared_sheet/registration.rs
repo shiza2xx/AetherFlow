@@ -23,6 +23,10 @@ pub(super) struct Model {
 }
 
 impl Model {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn path(&self) -> PathBuf {
         Path::new(MODEL_STORE)
             .join(&self.job_id)

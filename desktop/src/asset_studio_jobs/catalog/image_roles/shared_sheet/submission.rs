@@ -1,5 +1,5 @@
-//! One verified, whole-sheet Pending record; this does not split or approve a
-//! source or populate any of the native per-module return slots.
+//! Verified whole-sheet returns. Submission never approves, and only the
+//! native human review can decide; neither operation affects module slots.
 use super::{
     super::model_inbox::{exact_uuid, geometry, lock_geometry},
     registration::Model,
@@ -23,12 +23,35 @@ struct Pending {
     status: ReturnStatus,
     sheet: SheetBinding,
     verification: SharedModelAudit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<HumanReview>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum ReturnStatus {
+pub(crate) enum ReturnStatus {
     Pending,
+    Accepted,
+    Rejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewKey {
+    pub(crate) id: Uuid,
+    pub(crate) status: ReturnStatus,
+    revision: u64,
+    registered_id: Uuid,
+    source_sha256: String,
+    sheet_id: Uuid,
+    sheet_sha256: String,
+    map_sha256: String,
+    input_fingerprint: String,
+}
+
+pub(crate) struct ReviewRow {
+    pub(crate) key: ReviewKey,
+    pub(crate) name: String,
+    pub(crate) members: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +98,20 @@ impl SheetBinding {
 }
 
 impl Pending {
+    fn key(&self, revision: u64) -> ReviewKey {
+        ReviewKey {
+            id: self.id,
+            status: self.status,
+            revision,
+            registered_id: self.artifact_id,
+            source_sha256: self.sha256.clone(),
+            sheet_id: self.sheet.artifact_id,
+            sheet_sha256: self.sheet.hash.clone(),
+            map_sha256: self.sheet.map_sha256.clone(),
+            input_fingerprint: self.sheet.input_fingerprint.clone(),
+        }
+    }
+
     fn summary(&self) -> Value {
         json!({
             "id":self.id,"artifactId":self.artifact_id,"sha256":self.sha256,
@@ -105,7 +142,15 @@ impl PendingReturns {
             !p.id.is_nil()
                 && p.id != sheet.artifact_id
                 && ids.insert(p.id)
-                && intents.insert((sheet.artifact_id, &p.sha256))
+                && (p.status == ReturnStatus::Rejected
+                    || intents.insert((sheet.artifact_id, &p.sha256)))
+                && match p.status {
+                    ReturnStatus::Pending => p.review.is_none(),
+                    ReturnStatus::Accepted | ReturnStatus::Rejected => p
+                        .review
+                        .as_ref()
+                        .is_some_and(|proof| proof.reviewed_at_unix_ms > 0),
+                }
                 && p.submitted_at_unix_ms > 0
                 && valid_digest(&p.sha256)
                 && p.verification.valid()
@@ -122,9 +167,9 @@ impl PendingReturns {
     }
 
     fn matching(&self, sheet: &SheetBinding, model: &Model) -> Option<&Pending> {
-        self.0
-            .iter()
-            .find(|p| p.sheet == *sheet && p.sha256 == model.sha256)
+        self.0.iter().find(|p| {
+            p.status != ReturnStatus::Rejected && p.sheet == *sheet && p.sha256 == model.sha256
+        })
     }
 }
 
@@ -160,6 +205,170 @@ fn selected<'a>(
         return Err("The registered shared model does not match this accepted sheet.".into());
     }
     Ok((model, sheet))
+}
+
+// Readers do not start Blender or take a project lease. Display only records
+// owned by this exact current sheet; defer full GLB hashing/decoding to its
+// native preview so listing a long version history remains cheap.
+pub(crate) fn review_rows(root: &Path, project: &str, expected: &Draft) -> R<Vec<ReviewRow>> {
+    if expected.stage != Stage::Geometry || expected.shared_sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let expected_revision = revision(expected, project, b"workflow");
+    let draft = geometry(&book, project, &expected.id, expected_revision)?;
+    if draft != expected {
+        return Err("The shared return scope changed. Reopen Geometry.".into());
+    }
+    let Some(current) = draft.shared_sheets.0.iter().find(|sheet| sheet.active) else {
+        return Ok(Vec::new());
+    };
+    let Ok(binding) = SheetBinding::read(root, project, draft, current.id) else {
+        return Ok(Vec::new());
+    };
+    let rows = draft
+        .shared_sources
+        .0
+        .iter()
+        .filter(|row| row.status != ReturnStatus::Rejected && row.sheet == binding)
+        .filter_map(|row| {
+            let model = book.shared_model_sources.get(&draft.id, row.artifact_id)?;
+            if model.sha256 != row.sha256
+                || !model.matches(current)
+                || model.open(root).ok()?.metadata().ok()?.len() != model.bytes
+            {
+                return None;
+            }
+            Some(ReviewRow {
+                key: row.key(expected_revision),
+                name: model.name().to_owned(),
+                members: row.sheet.members.len(),
+            })
+        })
+        .collect();
+    check_project(root, project)?;
+    if !Book::load(root)?.drafts.contains(draft) {
+        return Err("The shared return scope changed. Reopen Geometry.".into());
+    }
+    Ok(rows)
+}
+
+fn bound_record<'a>(
+    root: &Path,
+    project: &str,
+    book: &'a Book,
+    expected: &Draft,
+    shown: &ReviewKey,
+) -> R<(&'a Pending, &'a Model)> {
+    let draft = geometry(book, project, &expected.id, shown.revision)?;
+    if draft != expected || shown.status == ReturnStatus::Rejected {
+        return Err("The shared return scope changed. Reopen Geometry.".into());
+    }
+    let row = draft
+        .shared_sources
+        .0
+        .iter()
+        .find(|r| r.key(shown.revision) == *shown)
+        .ok_or("The exact shown shared model changed. Reopen Geometry.")?;
+    let (model, binding) = selected(
+        root,
+        project,
+        book,
+        draft,
+        shown.sheet_id,
+        shown.registered_id,
+    )?;
+    if row.sheet != binding || model.sha256 != row.sha256 {
+        return Err("The registered shared GLB or its accepted sheet changed.".into());
+    }
+    Ok((row, model))
+}
+
+pub(crate) fn preview_source(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &ReviewKey,
+) -> R<(String, crate::glb::Scene)> {
+    check_project(root, project)?;
+    let loaded = Book::load(root)?;
+    let (record, source) = bound_record(root, project, &loaded, expected, shown)?;
+    let scene = crate::glb::load_sized_verified_stream(
+        source.name().to_owned().into(),
+        source.open(root)?,
+        source.bytes,
+        &source.sha256,
+    )
+    .map_err(|_| "The registered shared GLB failed preview verification.")?;
+    let latest = Book::load(root)?;
+    let (reopened, fresh) = bound_record(root, project, &latest, expected, shown)?;
+    if reopened != record || fresh != source {
+        return Err("The registered shared GLB changed. Reopen Geometry.".into());
+    }
+    fresh
+        .verify(root)
+        .map_err(|_| "The registered shared GLB failed preview verification.")?;
+    check_project(root, project)?;
+    Ok(("Shared prop model".into(), scene))
+}
+
+// Native UI only, deliberately not a project MCP tool. The caller's current
+// ModelSurface preview gates Accept independently from this storage check.
+pub(crate) fn review_source(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &ReviewKey,
+    decision: Decision,
+) -> R<Draft> {
+    if shown.status != ReturnStatus::Pending {
+        return Err("Only one exact pending shared model can be reviewed.".into());
+    }
+    let (_lease, mut book, draft) = lock_geometry(root, project, &expected.id, shown.revision)?;
+    let (record, model) = bound_record(root, project, &book, expected, shown)?;
+    let id = record.id;
+    model
+        .verify(root)
+        .map_err(|_| "The registered shared GLB failed review verification.")?;
+    check_project(root, project)?;
+    if Book::load(root)? != book {
+        return Err("The shared return scope changed. Reopen Geometry.".into());
+    }
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|time| u64::try_from(time.as_millis()).ok())
+        .filter(|time| *time != 0)
+        .ok_or("Cannot record the shared review time.")?;
+    let edited = book
+        .drafts
+        .iter_mut()
+        .find(|entry| entry.id == draft.id)
+        .ok_or("The exact job changed. Reopen Geometry.")?;
+    let row = edited
+        .shared_sources
+        .0
+        .iter_mut()
+        .find(|entry| entry.id == id)
+        .ok_or("The exact shown shared model changed. Reopen Geometry.")?;
+    row.status = match decision {
+        Decision::Accept => ReturnStatus::Accepted,
+        Decision::Reject => ReturnStatus::Rejected,
+    };
+    row.review = Some(HumanReview {
+        reviewed_at_unix_ms: timestamp,
+        reviewed_by: Reviewer::Human,
+    });
+    let result = edited.clone();
+    if !book
+        .shared_model_sources
+        .valid(&book.drafts, book.module_sources.ids())
+    {
+        return Err("Could not record the exact shared review decision.".into());
+    }
+    book.save(root)?;
+    Ok(result)
 }
 
 pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value> {
@@ -223,6 +432,7 @@ pub(crate) fn submit_shared(root: &Path, project: &str, req: Submit) -> R<Value>
         status: ReturnStatus::Pending,
         sheet: binding,
         verification,
+        review: None,
     };
     let draft = current
         .drafts

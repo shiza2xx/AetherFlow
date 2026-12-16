@@ -352,3 +352,256 @@ fn scoped_shared_submit_real_blender_refusal_keeps_registration_without_pending(
             .is_empty()
     );
 }
+
+#[test]
+fn scoped_shared_review_has_no_mcp_authority_or_decision_argument() {
+    let temp = tempfile::tempdir().unwrap();
+    let (scope, _, draft, _, import) = shared_model_fixture(temp.path());
+    let registration = call(&scope, SHARED_IMPORT, import, None);
+    let before = hashes(&scope.root);
+    let names = rpc(&scope, "tools/list", json!({}));
+    assert!(!names["tools"].as_array().unwrap().iter().any(|tool| {
+        matches!(
+            tool["name"].as_str(),
+            Some("asset_job_shared_review" | "asset_job_shared_accept" | "asset_job_shared_reject")
+        )
+    }),);
+    let mut request = input(&scope, &draft, &registration);
+    request["decision"] = json!("accept");
+    assert_eq!(
+        rpc(
+            &scope,
+            "tools/call",
+            json!({
+                "name":"asset_job_shared_review","arguments":request,
+            })
+        ),
+        J::Null
+    );
+    check_no_write(&scope, request, "Unknown argument: decision");
+    assert_eq!(hashes(&scope.root), before);
+}
+
+#[test]
+#[ignore = "requires the local Blender 5.3 CLI"]
+fn scoped_shared_review_for_exact_human_selection_keeps_other_versions_and_backup() {
+    use shared_sheet::{ReturnStatus, ReviewKey};
+    let temp = tempfile::tempdir().unwrap();
+    let (scope, project, geometry, sheet, import) = shared_model_fixture(temp.path());
+    let initial_export = photo_export::export(&scope.root, &scope.id, &geometry).unwrap();
+    let rows = module_return::rows(&scope.root, &scope.id, &geometry).unwrap();
+    let wall = rows.iter().find_map(|r| r.binding.as_ref()).unwrap();
+    let local = scope.root.join(import["paths"][0].as_str().unwrap());
+    module_return::import(&scope.root, &scope.id, &geometry, wall, &local).unwrap();
+
+    let live = |s: &Scope| {
+        jobs::open_drafts(&s.root, &s.id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == geometry.id)
+            .unwrap()
+    };
+    let rows =
+        |s: &Scope, draft: &jobs::Draft| shared_sheet::review_rows(&s.root, &s.id, draft).unwrap();
+    let find = |s: &Scope, draft: &jobs::Draft, id: &J| -> ReviewKey {
+        let exact = uuid::Uuid::parse_str(id.as_str().unwrap()).unwrap();
+        rows(s, draft)
+            .into_iter()
+            .find(|row| row.key.id == exact)
+            .unwrap()
+            .key
+    };
+    let review = |draft: &jobs::Draft, key: &ReviewKey, decision| {
+        shared_sheet::review_source(&scope.root, &scope.id, draft, key, decision)
+    };
+    let preview = |draft: &jobs::Draft, key: &ReviewKey| {
+        shared_sheet::preview_source(&scope.root, &scope.id, draft, key)
+    };
+    let stage = |registered: &J| -> J {
+        call(&scope, SUBMIT, input(&scope, &geometry, registered), None)["source"].clone()
+    };
+    let replay = |s: &Scope, registered: &J| {
+        let before = hashes(&s.root);
+        let req = input(s, &geometry, registered);
+        // On the real binary replay must work even with a missing Blender.
+        let value = if std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").is_some() {
+            let reply = rpc_with_worker(
+                s,
+                "tools/call",
+                json!({"name": SUBMIT, "arguments": req}),
+                Some(&s.root.join("missing-blender")),
+            );
+            assert_eq!(reply["isError"], false, "{reply}");
+            serde_json::from_str::<J>(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+                ["data"].clone()
+        } else {
+            call(s, SUBMIT, req, None)
+        };
+        assert_eq!(value["duplicate"], true);
+        assert_eq!(value["reviewApproved"], false);
+        assert_eq!(hashes(&s.root), before);
+        value["source"].clone()
+    };
+
+    let mut args = import;
+    args["expectedRevision"] = sheet_args(&scope, &geometry.id)["expectedRevision"].clone();
+    let a_bytes = two_props(3.0);
+    let reg_a = put_model(&scope, &args, "shared.glb", &a_bytes);
+    let a = stage(&reg_a);
+    let a_draft = live(&scope);
+    let a_old = find(&scope, &a_draft, &a["id"]);
+    fs::remove_file(scope.root.join("production-model-inbox/shared.glb")).unwrap();
+    args["expectedRevision"] = sheet_args(&scope, &geometry.id)["expectedRevision"].clone();
+    let b_bytes = two_props(6.0);
+    let reg_b = put_model(&scope, &args, "shared.glb", &b_bytes);
+    let b = stage(&reg_b);
+    fs::remove_file(scope.root.join("production-model-inbox/shared.glb")).unwrap();
+    let both = live(&scope);
+    let a_key = find(&scope, &both, &a["id"]);
+    let b_key = find(&scope, &both, &b["id"]);
+    assert_eq!(rows(&scope, &both).len(), 2);
+    assert_eq!(a_key.status, ReturnStatus::Pending);
+    assert_eq!(b_key.status, ReturnStatus::Pending);
+    let before = hashes(&scope.root);
+    assert_eq!(&*preview(&both, &a_key).unwrap().1.bytes, &a_bytes);
+    assert_eq!(&*preview(&both, &b_key).unwrap().1.bytes, &b_bytes);
+    assert!(review(&a_draft, &a_old, Decision::Accept).is_err());
+    assert!(review(&both, &a_old, Decision::Reject).is_err());
+    assert!(
+        shared_sheet::review_source(&scope.root, "foreign", &both, &a_key, Decision::Accept)
+            .is_err()
+    );
+    assert_eq!(hashes(&scope.root), before);
+    assert_eq!(replay(&scope, &reg_a), a);
+
+    for file in [
+        managed_source(&scope, &reg_b),
+        scope
+            .root
+            .join(shared_sheet::STORE)
+            .join(&geometry.id)
+            .join(sheet["artifactId"].as_str().unwrap())
+            .join("sheet-map.json"),
+    ] {
+        let good = fs::read(&file).unwrap();
+        let mut corrupt = good.clone();
+        corrupt[0] ^= 1;
+        fs::write(&file, &corrupt).unwrap();
+        let damaged = hashes(&scope.root);
+        assert!(preview(&both, &b_key).is_err());
+        assert!(review(&both, &b_key, Decision::Accept).is_err());
+        assert!(review(&both, &b_key, Decision::Reject).is_err());
+        assert_eq!(hashes(&scope.root), damaged);
+        fs::write(file, good).unwrap();
+    }
+    let before_index = index(&scope);
+    let accepted = review(&both, &a_key, Decision::Accept).unwrap();
+    let just_a = index(&scope);
+    let changed = just_a["drafts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|d| d["id"] == geometry.id)
+        .unwrap();
+    assert_eq!(
+        just_a["drafts"][changed]["sharedSources"][0]["status"],
+        "accepted"
+    );
+    let original_row = &before_index["drafts"][changed]["sharedSources"][0];
+    assert!(original_row.get("review").is_none());
+    let saved_review = &just_a["drafts"][changed]["sharedSources"][0]["review"];
+    assert_eq!(saved_review["reviewedBy"], "human");
+    assert!(saved_review["reviewedAtUnixMs"].as_u64().unwrap() > 0);
+    let mut no_decision = just_a.clone();
+    no_decision["drafts"][changed]["sharedSources"][0] = original_row.clone();
+    assert_eq!(no_decision, before_index);
+    let mut now = hashes(&scope.root);
+    now.insert(
+        PathBuf::from(jobs::INDEX),
+        before[Path::new(jobs::INDEX)].clone(),
+    );
+    assert_eq!(now, before);
+    let accepted_key = find(&scope, &accepted, &a["id"]);
+    assert_eq!(accepted_key.status, ReturnStatus::Accepted);
+    assert!(review(&accepted, &accepted_key, Decision::Reject).is_err());
+    assert!(
+        !preview(&accepted, &accepted_key)
+            .unwrap()
+            .1
+            .parts
+            .is_empty()
+    );
+    let mut accepted_a = a;
+    accepted_a["status"] = json!("accepted");
+    assert_eq!(replay(&scope, &reg_a), accepted_a);
+    let b_key = find(&scope, &accepted, &b["id"]);
+    let rejected = review(&accepted, &b_key, Decision::Reject).unwrap();
+    let active = rows(&scope, &rejected);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].key.id, accepted_key.id);
+    let resubmitted = stage(&reg_b);
+    assert_eq!(resubmitted["status"], "pending");
+    assert_eq!(resubmitted["artifactId"], b["artifactId"]);
+    assert_eq!(resubmitted["sha256"], b["sha256"]);
+    assert_ne!(resubmitted["id"], b["id"]);
+    assert_eq!(replay(&scope, &reg_b), resubmitted);
+    let mut rejected_b = b.clone();
+    rejected_b["status"] = json!("rejected");
+    let history = json!([accepted_a, rejected_b, resubmitted]);
+    let saved = jobs::get(&scope.root, &scope.id, &geometry.id).unwrap();
+    assert_eq!(saved["workflow"]["sharedSources"], history);
+    assert_eq!(saved["workflow"]["acceptedCatalogCurrent"], true);
+    let mut photos = sheet_args(&scope, &geometry.id);
+    photos["operationId"] = json!(initial_export.id.unwrap());
+    assert_eq!(
+        call(&scope, "asset_job_photos_read", photos, None)["current"],
+        true
+    );
+    assert_eq!(
+        check_sheet(&scope, &sheet_args(&scope, &geometry.id), None),
+        json!([sheet])
+    );
+
+    let backups = temp.path().join("shared-review-backups");
+    fs::create_dir(&backups).unwrap();
+    let backup = project.backup(&backups).unwrap();
+    let copy = projects::Library::at(temp.path().join("shared-review-restored"))
+        .restore(&backup)
+        .unwrap();
+    let copy = Scope {
+        root: copy.root,
+        id: copy.info.id,
+    };
+    assert_ne!(copy.id, scope.id);
+    let restored = live(&copy);
+    assert_eq!(
+        jobs::get(&copy.root, &copy.id, &geometry.id).unwrap()["workflow"]["sharedSources"],
+        history
+    );
+    assert_eq!(replay(&copy, &reg_a), accepted_a);
+    let restored_key = find(&copy, &restored, &accepted_a["id"]);
+    assert_ne!(restored_key, accepted_key);
+    assert!(shared_sheet::preview_source(&copy.root, &copy.id, &restored, &accepted_key).is_err());
+    assert_eq!(
+        &*shared_sheet::preview_source(&copy.root, &copy.id, &restored, &restored_key)
+            .unwrap()
+            .1
+            .bytes,
+        &a_bytes
+    );
+
+    // Malformed human receipts may never elevate a persisted record.
+    let saved = index(&scope);
+    let path = scope.root.join(jobs::INDEX);
+    for invalid in [
+        J::Null,
+        json!({"reviewedBy":"mcp","reviewedAtUnixMs":100}),
+        json!({"reviewedBy":"human","reviewedAtUnixMs":0}),
+    ] {
+        let mut bad = saved.clone();
+        bad["drafts"][changed]["sharedSources"][0]["review"] = invalid;
+        fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(jobs::open_drafts(&scope.root, &scope.id).is_err());
+    }
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+}

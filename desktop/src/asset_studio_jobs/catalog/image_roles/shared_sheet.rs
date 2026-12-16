@@ -5,7 +5,10 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 mod registration;
 pub(crate) use registration::{MODEL_STORE, Models, register_model};
 mod submission;
-pub(crate) use submission::{PendingReturns, Submit, submit_shared};
+pub(crate) use submission::{
+    PendingReturns, ReturnStatus, ReviewKey, ReviewRow, Submit, preview_source, review_rows,
+    review_source, submit_shared,
+};
 
 pub(crate) const STORE: &str = "asset-studio-shared-sheets";
 const PNG: &str = "prop-sheet.png";
