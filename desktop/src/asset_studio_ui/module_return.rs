@@ -357,11 +357,12 @@ impl Studio {
             },
         ));
         let surface_id = preview.surface.entity_id();
+        let seen = preview.surface.read(cx).review_frame_ready();
         let mut decisions = div().flex().flex_wrap().gap_1();
         if self.import_busy || self.chat.busy() {
             decisions = decisions.child(small("Saving decision…"));
         } else {
-            if preview.surface.read(cx).review_frame_ready() {
+            if seen {
                 let key = preview.key.clone();
                 decisions = decisions.child(button(
                     "module-review-accept",
@@ -396,7 +397,15 @@ impl Studio {
             .flex_col()
             .gap_2()
             .child(title(format!("Model review · {}", preview.name)))
-            .child(small(format!("{} · Pending review", preview.model_name)))
+            .child(small(format!(
+                "{} · Pending review{}",
+                preview.model_name,
+                if seen {
+                    ""
+                } else {
+                    " · Bring the model into view to accept"
+                }
+            )))
             .child(controls)
             .child(decisions)
             .child(
@@ -453,18 +462,29 @@ impl Studio {
                             cx,
                         );
                     }))
-                    .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll_wheel(cx.listener(move |s, event: &ScrollWheelEvent, _, cx| {
                         let delta = match event.delta {
                             ScrollDelta::Pixels(p) => f32::from(p.y) * 0.006,
                             ScrollDelta::Lines(p) => p.y * 0.16,
                         };
-                        s.set_module_view(
-                            |p| {
-                                p.view.zoom =
-                                    (p.view.zoom * delta.clamp(-2., 2.).exp()).clamp(0.35, 7.)
-                            },
-                            cx,
-                        );
+                        let Some(preview) = &s.asset_studio_ui.module_preview else {
+                            return;
+                        };
+                        if delta == 0.
+                            || !delta.is_finite()
+                            || preview.surface.entity_id() != surface_id
+                            || !preview.surface.read(cx).review_zoom_enabled()
+                        {
+                            return;
+                        }
+                        // Also consume at the zoom limits; never move the page
+                        // underneath a user who is examining a visible model.
+                        cx.stop_propagation();
+                        let zoom = (preview.view.zoom * delta.clamp(-2., 2.).exp()).clamp(0.35, 7.);
+                        if preview.view.zoom == zoom {
+                            return;
+                        }
+                        s.set_module_view(|p| p.view.zoom = zoom, cx);
                     }))
                     .child(preview.surface.clone()),
             )

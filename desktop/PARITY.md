@@ -614,10 +614,15 @@ embedded materials, and includes the scoped return in project backups.
 An identical non-rejected file for the same current reference lineage is not
 duplicated. **Review model** opens the exact current pending model in the
 native 3D viewer, including after backup restore without another photo export.
-**Accept candidate** is available only after this opened candidate submits a
-frame to the window. **Reject** does not rely on render readiness. Both check
-the selected job, exact saved candidate and its file hash and current accepted
-references under the draft lease, then save an explicit human decision.
+**Accept candidate** unlocks after the opened model is painted with at
+least half the viewport's width and height visible and at least half its
+rendered model pixels inside that visible area. The background does not
+count. It stays unlocked for that preview so you can scroll back to the
+buttons; closing it requires viewing the frame again. The wheel scrolls the
+page over a clipped strip and zooms when at least half of both viewport
+dimensions are visible. **Reject** does not rely on render readiness.
+Both actions check the selected job, exact saved candidate, file hash and
+current accepted references under the draft lease before saving a decision.
 Reject leaves any previously accepted model active. A rejected file can be
 submitted again as a new pending candidate; replacement of an accepted model
 requires its own decision. Old files and decisions remain in history.

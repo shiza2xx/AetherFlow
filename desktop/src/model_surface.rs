@@ -7,7 +7,73 @@ use crate::{
 use gpui::{
     Bounds, Context, Pixels, Point, Render, RenderImage, Window, canvas, div, prelude::*, px, rgb,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
+
+#[derive(Clone, Default)]
+struct ReviewGate {
+    seen: bool,
+    zoom: Rc<Cell<bool>>,
+    coverage: Option<Arc<raster::Coverage>>,
+}
+
+// Normalize the visible part of the *painted* image, not the requested size.
+// A clipped edge must still scroll the surrounding list into view.
+fn review_clip(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<[f32; 4]> {
+    if !bounds.intersects(&mask) {
+        return None;
+    }
+    let clip = bounds.intersect(&mask);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 0.
+        || h <= 0.
+        || f32::from(clip.size.width) * 2. < w
+        || f32::from(clip.size.height) * 2. < h
+    {
+        return None;
+    }
+    Some([
+        f32::from(clip.left() - bounds.left()) / w,
+        f32::from(clip.top() - bounds.top()) / h,
+        f32::from(clip.right() - bounds.left()) / w,
+        f32::from(clip.bottom() - bounds.top()) / h,
+    ])
+}
+
+#[test]
+fn review_clip_uses_the_actual_painted_size_and_ignores_narrow_edges() {
+    use gpui::{point, size};
+    for scale in [1., 1.25, 2.] {
+        let rect = |x: f32, y: f32, w: f32, h: f32| {
+            Bounds::new(
+                point(px(x * scale), px(y * scale)),
+                size(px(w * scale), px(h * scale)),
+            )
+        };
+        let surface = rect(50., 607., 800., 396.);
+        let work_area = rect(0., 0., 1040., 625.);
+        assert!(review_clip(surface, work_area).is_none()); // 18px strip
+        assert!(review_clip(rect(50., 539., 800., 396.), work_area).is_none());
+        assert!(review_clip(surface, rect(0., 0., 449., 1200.)).is_none());
+        assert!(review_clip(surface, rect(0., 0., 1040., 200.)).is_none());
+        assert_eq!(
+            review_clip(surface, rect(0., 0., 1040., 805.)),
+            Some([0., 0., 1., 0.5])
+        );
+        assert_eq!(
+            review_clip(surface, rect(450., 805., 400., 198.)),
+            Some([0.5, 0.5, 1., 1.])
+        );
+        assert_eq!(
+            review_clip(rect(50., 203.5, 800., 396.), work_area),
+            Some([0., 0., 1., 1.])
+        );
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
@@ -24,7 +90,7 @@ pub struct ModelSurface {
     interactive: bool,
     running: bool,
     completed: Option<(Request, Arc<RenderImage>)>,
-    review_frame: Option<bool>,
+    review_frame: Option<ReviewGate>,
     painted: Rc<RefCell<Option<Arc<RenderImage>>>>,
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     pins: Vec<(raster::Anchor, bool)>,
@@ -59,12 +125,18 @@ impl ModelSurface {
 
     pub(crate) fn new_review(model: Arc<glb::Scene>, view: raster::View) -> Self {
         let mut surface = Self::new(model, view);
-        surface.review_frame = Some(false);
+        surface.review_frame = Some(ReviewGate::default());
         surface
     }
 
     pub(crate) fn review_frame_ready(&self) -> bool {
-        self.review_frame == Some(true)
+        self.review_frame.as_ref().is_some_and(|gate| gate.seen)
+    }
+
+    pub(crate) fn review_zoom_enabled(&self) -> bool {
+        self.review_frame
+            .as_ref()
+            .is_some_and(|gate| gate.zoom.get())
     }
 
     pub fn new_motion(clip: Arc<Clip>, mut view: raster::View) -> Self {
@@ -188,6 +260,7 @@ impl ModelSurface {
         let pins = self.pins.clone();
         let clip = self.clip.clone();
         let fit = self.fit.clone();
+        let track = self.review_frame.as_ref().is_some_and(|gate| !gate.seen);
         let task = cx.background_executor().spawn(async move {
             let posed = if let Some((draft, fit)) = fit {
                 if fit == FitTransform::default() {
@@ -200,28 +273,37 @@ impl ModelSurface {
             };
             let model = posed.as_ref().unwrap_or(&model);
             let (w, h) = req.size;
-            let mut frame = if req.interactive
-                || w.max(h) > 1200
-                || req.view.look == raster::Look::Wire
-            {
-                raster::render(model, req.view, w, h)
+            let aa = !req.interactive && w.max(h) <= 1200 && req.view.look != raster::Look::Wire;
+            let (rw, rh) = if aa { (w * 3 / 2, h * 3 / 2) } else { (w, h) };
+            let (mut frame, coverage) = if track {
+                let (image, pixels) = raster::render_review(model, req.view, rw, rh);
+                (image, Some(Arc::new(pixels)))
             } else {
-                let supersample = raster::render(model, req.view, w * 3 / 2, h * 3 / 2);
-                image::imageops::resize(&supersample, w, h, image::imageops::FilterType::Triangle)
+                (raster::render(model, req.view, rw, rh), None)
             };
+            if aa {
+                frame =
+                    image::imageops::resize(&frame, w, h, image::imageops::FilterType::Triangle);
+            }
             raster::draw_pins(&mut frame, model, req.view, &pins);
-            Ok::<_, String>(Arc::new(RenderImage::new([image::Frame::new(frame)])))
+            Ok::<_, String>((
+                Arc::new(RenderImage::new([image::Frame::new(frame)])),
+                coverage,
+            ))
         });
         cx.spawn(async move |this, cx| {
             let image = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.running = false;
                 match image {
-                    Ok(image)
+                    Ok((image, coverage))
                         if (s.fit.is_none() || s.marks_version == req.marks_version)
                             && (s.clip.is_none() || s.playing || s.time_ms == req.time_ms) =>
                     {
                         s.completed = Some((req, image));
+                        if let Some(gate) = s.review_frame.as_mut().filter(|gate| !gate.seen) {
+                            gate.coverage = coverage;
+                        }
                     }
                     Ok(_) => (),
                     Err(e) => s.render_error = Some(e),
@@ -242,7 +324,7 @@ impl ModelSurface {
 impl Render for ModelSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.weak_entity();
-        let review_entity = (self.review_frame == Some(false)).then(|| entity.clone());
+        let review = self.review_frame.clone().map(|gate| (gate, entity.clone()));
         let view = self.requested_view;
         let interactive = self.interactive || self.playing;
         let image = self.completed.as_ref().map(|(_, image)| image.clone());
@@ -284,6 +366,11 @@ impl Render for ModelSurface {
                         }
                     },
                     move |bounds, _, window, _| {
+                        let clip = review.as_ref().and_then(|(gate, _)| {
+                            let clip = review_clip(bounds, window.content_mask().bounds);
+                            gate.zoom.set(clip.is_some());
+                            clip
+                        });
                         let Some(image) = &image else {
                             return;
                         };
@@ -294,17 +381,26 @@ impl Render for ModelSurface {
                                 let _ = window.drop_image(old);
                             }
                         }
-                        if window
+                        let painted = window
                             .paint_image(bounds, Default::default(), image.clone(), 0, false)
-                            .is_ok()
-                            && let Some(review_entity) = &review_entity
-                            && window.content_mask().bounds.intersects(&bounds)
+                            .is_ok();
+                        let Some((gate, review_entity)) = review else {
+                            return;
+                        };
+                        if painted
+                            && !gate.seen
+                            && let (Some(coverage), Some(clip)) = (gate.coverage, clip)
+                            && coverage.half_visible(clip)
                         {
-                            let entity = review_entity.clone();
                             window.on_next_frame(move |_, cx| {
-                                let _ = entity.update(cx, |surface, cx| {
-                                    if surface.review_frame == Some(false) {
-                                        surface.review_frame = Some(true);
+                                let _ = review_entity.update(cx, |surface, cx| {
+                                    if let Some(gate) =
+                                        surface.review_frame.as_mut().filter(|gate| !gate.seen)
+                                    {
+                                        // Keep permission for this preview only, so the user
+                                        // can scroll back to its decision buttons.
+                                        gate.seen = true;
+                                        gate.coverage = None;
                                         cx.notify();
                                     }
                                 });

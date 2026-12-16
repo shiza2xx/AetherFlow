@@ -456,6 +456,56 @@ pub fn draw_pins(img: &mut image::RgbaImage, scene: &Scene, view: View, marks: &
 }
 
 pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
+    rasterize(scene, view, w, h, 255)
+}
+
+/// Summed area of actual model fragments. The review viewport can query its
+/// GPUI clip in constant time while scrolling, irrespective of DPI or AA.
+pub(crate) struct Coverage {
+    stride: usize,
+    sums: Vec<u32>,
+}
+
+impl Coverage {
+    pub(crate) fn half_visible(&self, [left, top, right, bottom]: [f32; 4]) -> bool {
+        let width = self.stride - 1;
+        let height = self.sums.len() / self.stride - 1;
+        let at = |x: f32, y: f32| {
+            let col = (x.clamp(0., 1.) * width as f32).round() as usize;
+            let row = (y.clamp(0., 1.) * height as f32).round() as usize;
+            self.sums[row * self.stride + col]
+        };
+        let total = self.sums[self.sums.len() - 1];
+        let visible = at(right, bottom) + at(left, top) - at(left, bottom) - at(right, top);
+        total != 0 && visible * 2 >= total
+    }
+}
+
+/// Only for an unseen manual review. The rasterizer composites RGB itself
+/// (including blends), and every surviving fragment writes opaque alpha.
+/// Mark the grid with zero alpha, then restore it before resize or drawing pins.
+pub(crate) fn render_review(
+    scene: &Scene,
+    view: View,
+    w: u32,
+    h: u32,
+) -> (image::RgbaImage, Coverage) {
+    let mut image = rasterize(scene, view, w, h, 0);
+    let stride = w as usize + 1;
+    let mut sums = vec![0; stride * (h as usize + 1)];
+    for (y, row) in image.rows_mut().enumerate() {
+        let mut covered = 0;
+        for (x, pixel) in row.enumerate() {
+            covered += u32::from(pixel[3] != 0);
+            pixel[3] = 255;
+            let index = (y + 1) * stride + x + 1;
+            sums[index] = sums[index - stride] + covered;
+        }
+    }
+    (image, Coverage { stride, sums })
+}
+
+fn rasterize(scene: &Scene, view: View, w: u32, h: u32, background_alpha: u8) -> image::RgbaImage {
     let proj = Projection::new(scene, view, w, h);
     let Projection {
         right, up, face, ..
@@ -471,7 +521,7 @@ pub fn render(scene: &Scene, view: View, w: u32, h: u32) -> image::RgbaImage {
             let v = y as f32 / h as f32 - 0.48;
             let grid = if x % 48 == 0 || y % 48 == 0 { 2. } else { 0. };
             let t = (37. - (u * u + v * v) * 31. + grid).max(21.) as u8;
-            image::Rgba([t, t, t, 255])
+            image::Rgba([t, t, t, background_alpha])
         }),
         depth: vec![f32::INFINITY; w as usize * h as usize],
         width: w as usize,
@@ -521,8 +571,7 @@ mod tests {
         assert_eq!(encode(0.18), 118);
     }
 
-    #[test]
-    fn depth_and_cutout_do_not_show_hidden_triangles() {
+    fn review_fixture() -> (Scene, View) {
         let material = |base, alpha| Material {
             base,
             albedo: None,
@@ -556,7 +605,7 @@ mod tests {
             tris: vec![[0, 1, 2]],
             mat,
         };
-        let mut scene = Scene {
+        let scene = Scene {
             name: "depth test".into(),
             parts: vec![part(1., 0), part(0., 1)],
             materials: vec![
@@ -580,6 +629,56 @@ mod tests {
             look: Look::Material,
             frame: None,
         };
+        (scene, view)
+    }
+
+    #[test]
+    fn review_coverage_tracks_real_fragments_without_changing_raster_bytes() {
+        let (mut scene, view) = review_fixture();
+        let check = |scene: &Scene, view| {
+            let (image, coverage) = render_review(scene, view, 128, 128);
+            assert!(image == render(scene, view, 128, 128));
+            assert!(image.pixels().all(|p| p[3] == 255));
+            coverage
+        };
+        let full = [0., 0., 1., 1.];
+        let front = check(&scene, view);
+        assert!(front.half_visible(full));
+        // The triangular silhouette has much less than half of its occupied
+        // pixels in the upper half, even though its bounds are centered.
+        assert!(!front.half_visible([0., 0., 1., 0.5]));
+        assert!(front.half_visible([0., 0.5, 1., 1.]));
+        let shifted = check(
+            &scene,
+            View {
+                pan: Vec2::new(0.42, 0.),
+                zoom: 0.75,
+                ..view
+            },
+        );
+        assert!(!shifted.half_visible([0., 0., 0.5, 1.]));
+        assert!(shifted.half_visible([0.5, 0., 1., 1.]));
+        let behind = check(
+            &scene,
+            View {
+                yaw: std::f32::consts::PI,
+                ..view
+            },
+        );
+        assert!(!behind.half_visible(full));
+        scene.materials[0].alpha = Alpha::Mask;
+        assert!(check(&scene, view).half_visible(full)); // back triangle visible
+        scene.parts.truncate(1);
+        assert!(!check(&scene, view).half_visible(full)); // grid only
+        scene.materials[0].alpha = Alpha::Blend;
+        assert!(!check(&scene, view).half_visible(full)); // fully transparent
+        scene.materials[0].base.w = 0.45;
+        assert!(check(&scene, view).half_visible(full)); // visible blend, no depth write
+    }
+
+    #[test]
+    fn depth_and_cutout_do_not_show_hidden_triangles() {
+        let (mut scene, view) = review_fixture();
         let col = render(&scene, view, 64, 64).get_pixel(32, 32).0;
         assert!(col[2] > col[0]);
         let center = Vec2::new(32., 32.);
