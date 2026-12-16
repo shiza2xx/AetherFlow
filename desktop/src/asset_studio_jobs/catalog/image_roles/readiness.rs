@@ -177,7 +177,10 @@ pub(crate) fn require_geometry(root: &Path, project: &str, draft: &Draft) -> R<(
 }
 
 #[cfg(test)]
-pub(crate) use tests::{fixture as mixed_sheet_fixture, module_fixture, ready_geometry_fixture};
+pub(crate) use tests::{
+    finish_shared_geometry, fixture as mixed_sheet_fixture, module_fixture, ready_geometry_fixture,
+    textured_fixture,
+};
 
 #[cfg(test)]
 mod tests {
@@ -808,21 +811,30 @@ mod tests {
         refuse(&changed, "depth:front");
     }
 
+    pub(crate) fn finish_shared_geometry(
+        root: &Path,
+        pid: &str,
+        mut draft: Draft,
+        color: &Path,
+    ) -> Draft {
+        for master in check(root, pid, &draft).unwrap() {
+            for row in master.roles.into_iter().filter(|row| !row.state.ready()) {
+                assert!(!row.role.starts_with("depth:"));
+                draft = import_color(root, pid, &draft, &master.name, &row.role, color, true);
+            }
+        }
+        let accepted = approve_sheet(root, pid, &draft);
+        set_stage(root, pid, &accepted, Stage::Geometry).unwrap()
+    }
+
     #[test]
     fn geometry_photo_export_keeps_originals_and_reports_partial_or_empty_without_changing_the_job()
     {
         let temp = tempfile::tempdir().unwrap();
-        let (project, mut draft, _, color, depth) = fixture(temp.path());
+        let (project, draft, _, color, depth) = fixture(temp.path());
         let (root, pid) = (&project.root, project.info.id.as_str());
         assert!(super::super::photo_export::export(root, pid, &draft).is_err());
-        for master in check(root, pid, &draft).unwrap() {
-            for row in master.roles.into_iter().filter(|row| !row.state.ready()) {
-                assert!(!row.role.starts_with("depth:"));
-                draft = import_color(root, pid, &draft, &master.name, &row.role, &color, true);
-            }
-        }
-        let accepted = approve_sheet(root, pid, &draft);
-        let geometry = set_stage(root, pid, &accepted, Stage::Geometry).unwrap();
+        let geometry = finish_shared_geometry(root, pid, draft, &color);
         let baseline = fs::read(root.join(INDEX)).unwrap();
         let exported = super::super::photo_export::export(root, pid, &geometry).unwrap();
         assert!(exported.waiting.is_empty());
@@ -1080,7 +1092,7 @@ mod tests {
         (project, geometry, model)
     }
 
-    fn textured_fixture(external: bool) -> Vec<u8> {
+    pub(crate) fn textured_fixture(external: bool) -> Vec<u8> {
         let mut bin = Vec::new();
         // One nondegenerate triangle and three UVs.
         for value in [

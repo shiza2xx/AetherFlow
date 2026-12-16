@@ -125,6 +125,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
         "review_list_versions"
             | "review_get_manifest"
             | "asset_job_shared_sheets"
+            | "asset_job_shared_import"
             | "asset_job_photos_read"
             | "asset_job_photos_export"
             | "asset_job_model_import"
@@ -996,6 +997,283 @@ fn scoped_photo_export_over_stdio_publishes_only_managed_accepted_files() {
 }
 
 const SHEETS: &str = "asset_job_shared_sheets";
+
+const SHARED_IMPORT: &str = "asset_job_shared_import";
+
+fn shared_model_fixture(
+    t: &Path,
+) -> (
+    Scope,
+    projects::Project,
+    crate::asset_studio_jobs::Draft,
+    J,
+    J,
+) {
+    use crate::asset_studio_jobs::catalog::image_roles::readiness;
+    let (project, draft, _, color, _) = readiness::mixed_sheet_fixture(t);
+    let s = Scope {
+        root: project.root.clone(),
+        id: project.info.id.clone(),
+    };
+    let geometry = readiness::finish_shared_geometry(&s.root, &s.id, draft, &color);
+    let mut args = sheet_args(&s, &geometry.id);
+    let sheet = check_sheet(&s, &args, None)[0].clone();
+    assert_eq!(sheet["members"].as_array().unwrap().len(), 2);
+    let model = readiness::textured_fixture(false);
+    let path = "production-model-inbox/Stone wall.glb";
+    fs::create_dir(s.root.join("production-model-inbox")).unwrap();
+    fs::write(s.root.join(path), &model).unwrap();
+    args["sheetArtifactId"] = sheet["artifactId"].clone();
+    args["paths"] = json!([path]);
+    args["expectedSha256"] = json!(format!("{:x}", Sha256::digest(&model)));
+    (s, project, geometry, sheet, args)
+}
+
+#[test]
+fn scoped_shared_import_over_stdio_preserves_job_sheet_and_backup_without_pending() {
+    use crate::asset_studio_jobs::{
+        self as jobs,
+        catalog::image_roles::{module_return, photo_export, shared_sheet},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (s, project, draft, sheet, args) = shared_model_fixture(temp.path());
+    let spec = rpc(&s, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == SHARED_IMPORT)
+        .unwrap()
+        .clone();
+    assert_eq!(spec["annotations"]["readOnlyHint"], false);
+    assert_eq!(spec["inputSchema"]["additionalProperties"], false);
+    assert_eq!(spec["inputSchema"]["properties"]["paths"]["maxItems"], 1);
+    let index = || projects::read_json::<J>(&s.root.join(jobs::INDEX)).unwrap();
+    let old = index();
+    assert!(old.get("sharedModelSources").is_none());
+    let get = || jobs::get(&s.root, &s.id, &draft.id).unwrap();
+    let before = get();
+    assert_eq!(before["workflow"]["photoExport"], J::Null);
+    let result = call(&s, SHARED_IMPORT, args.clone(), None);
+    assert_eq!(result["created"], true);
+    assert_eq!(result["status"], "registered");
+    assert_eq!(result["workflowRevision"], args["expectedRevision"]);
+    assert_eq!(result["sheetHash"], sheet["hash"]);
+    assert_eq!(result["sheetArtifactId"], sheet["artifactId"]);
+    assert_eq!(
+        result["sheetInputFingerprint"],
+        sheet["sheetInputFingerprint"]
+    );
+    assert!(result.get("itemId").is_none());
+    for key in ["pending", "reviewApproved", "stageAdvanced"] {
+        assert_eq!(result[key], false);
+    }
+    let source = &result["source"];
+    assert_eq!(source["parentId"], draft.id);
+    assert_eq!(source["sha256"], args["expectedSha256"]);
+    assert_eq!(get(), before);
+    assert_eq!(index()["drafts"], old["drafts"]);
+    assert!(index().get("moduleSources").is_none());
+    assert_eq!(index()["sharedModelSources"].as_array().unwrap().len(), 1);
+    let file = Path::new(shared_sheet::MODEL_STORE)
+        .join(&draft.id)
+        .join(sheet["artifactId"].as_str().unwrap())
+        .join(format!("{}.glb", source["id"].as_str().unwrap()));
+    let original = fs::read(s.root.join(args["paths"][0].as_str().unwrap())).unwrap();
+    assert_eq!(fs::read(s.root.join(&file)).unwrap(), original);
+    let snapshot = hashes(&s.root);
+    let retry = call(&s, SHARED_IMPORT, args.clone(), None);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["source"], *source);
+    assert_eq!(hashes(&s.root), snapshot);
+
+    // The filename matches a module in the same job. Never feed a shared
+    // source into the individual model mapper, even with a fresh export.
+    let export = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    let item = &before["workflow"]["items"][2];
+    assert_eq!(item["route"], "module");
+    let map = json!({"projectId":s.id,"id":draft.id,"stage":"geometry",
+        "itemId":item["id"],"operationId":export.id,"expectedRevision":args["expectedRevision"],
+        "artifactIds":[source["id"]]});
+    call(&s, RETURN_MAP, map, Some("No registered source"));
+    assert!(
+        module_return::rows(&s.root, &s.id, &draft)
+            .unwrap()
+            .iter()
+            .all(|r| r.review.is_none() && r.pending_name.is_none() && r.accepted_name.is_none())
+    );
+    assert_eq!(
+        check_sheet(&s, &sheet_args(&s, &draft.id), None),
+        json!([sheet])
+    );
+    let home = temp.path().join("backups");
+    fs::create_dir(&home).unwrap();
+    let backup = project.backup(&home).unwrap();
+    let restored = projects::Library::at(temp.path().join("restored"))
+        .restore(&backup)
+        .unwrap();
+    assert!(!restored.root.join("production-model-inbox").exists());
+    assert_eq!(
+        jobs::backup_files(&restored.root).unwrap(),
+        jobs::backup_files(&s.root).unwrap()
+    );
+    assert_eq!(fs::read(restored.root.join(&file)).unwrap(), original);
+    fs::write(s.root.join(&file), b"damaged").unwrap();
+    let snapshot = hashes(&s.root);
+    call(&s, SHARED_IMPORT, args, Some("failed verification"));
+    assert!(project.backup(&home).is_err());
+    assert_eq!(hashes(&s.root), snapshot);
+}
+
+#[test]
+fn scoped_shared_import_over_stdio_refuses_a_wrong_target_or_stale_or_damaged_sheet() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::{
+            Decision,
+            image_roles::{readiness, shared_sheet},
+        },
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (s, _, draft, sheet, mut args) = shared_model_fixture(temp.path());
+    let path = s.root.join(args["paths"][0].as_str().unwrap());
+    let external = readiness::textured_fixture(true);
+    fs::write(path.with_file_name("external.glb"), &external).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&path, path.with_file_name("linked.glb")).unwrap();
+    let refuse = |request, reason| {
+        let snapshot = hashes(&s.root);
+        call(&s, SHARED_IMPORT, request, Some(reason));
+        assert_eq!(hashes(&s.root), snapshot);
+    };
+    for (key, value, reason) in [
+        ("projectId", json!("project-Another"), "does not match"),
+        ("id", json!("another"), "not found"),
+        (
+            "expectedRevision",
+            json!(args["expectedRevision"].as_u64().unwrap() ^ 1),
+            "workflow changed",
+        ),
+        (
+            "sheetArtifactId",
+            sheet["members"][0]["itemId"].clone(),
+            "accepted shared sheet",
+        ),
+        (
+            "sheetArtifactId",
+            json!(uuid::Uuid::nil()),
+            "canonical UUIDs",
+        ),
+        (
+            "itemId",
+            sheet["members"][1]["itemId"].clone(),
+            "Unknown argument",
+        ),
+        (
+            "operationId",
+            json!(uuid::Uuid::new_v4()),
+            "Unknown argument",
+        ),
+        ("paths", json!([]), "one inbox GLB"),
+        (
+            "paths",
+            json!([args["paths"][0], args["paths"][0]]),
+            "one inbox GLB",
+        ),
+        ("paths", json!([path]), "relative path"),
+        (
+            "paths",
+            json!(["production-model-inbox/../model.glb"]),
+            "relative path",
+        ),
+        (
+            "paths",
+            json!(["production-model-inbox/model.obj"]),
+            "self-contained GLB",
+        ),
+        #[cfg(unix)]
+        (
+            "paths",
+            json!(["production-model-inbox/linked.glb"]),
+            "regular GLB",
+        ),
+        ("expectedSha256", json!("0".repeat(64)), "SHA-256"),
+        ("expectedSha256", json!("A".repeat(64)), "SHA-256"),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        refuse(bad, reason);
+    }
+    let mut bad = args.clone();
+    bad["paths"] = json!(["production-model-inbox/external.glb"]);
+    bad["expectedSha256"] = json!(format!("{:x}", Sha256::digest(&external)));
+    refuse(bad, "self-contained model");
+    let folder = s
+        .root
+        .join(shared_sheet::STORE)
+        .join(&draft.id)
+        .join(sheet["artifactId"].as_str().unwrap());
+    for name in ["sheet-map.json", "prop-sheet.png"] {
+        let file = folder.join(name);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, b"damaged").unwrap();
+        refuse(args.clone(), "accepted shared sheet");
+        fs::write(&file, bytes).unwrap();
+    }
+
+    // Neither stale requests nor a byte-identical replacement sheet can
+    // borrow the earlier sheet's registration.
+    let first = call(&s, SHARED_IMPORT, args.clone(), None);
+    let images = jobs::set_stage(&s.root, &s.id, &draft, Stage::Images).unwrap();
+    refuse(args.clone(), "workflow changed");
+    args["expectedRevision"] = sheet_args(&s, &draft.id)["expectedRevision"].clone();
+    refuse(args.clone(), "Open Geometry");
+    let (pending, view, _) = shared_sheet::build(&s.root, &s.id, &images).unwrap();
+    let (accepted, _) = shared_sheet::review_pending(
+        &s.root,
+        &s.id,
+        &pending,
+        &view.pending.unwrap().key,
+        Decision::Accept,
+    )
+    .unwrap();
+    jobs::set_stage(&s.root, &s.id, &accepted, Stage::Geometry).unwrap();
+    let query = sheet_args(&s, &draft.id);
+    let updated = check_sheet(&s, &query, None)[0].clone();
+    assert_eq!(updated["hash"], sheet["hash"]);
+    assert_eq!(
+        updated["sheetInputFingerprint"],
+        sheet["sheetInputFingerprint"]
+    );
+    assert_ne!(updated["artifactId"], sheet["artifactId"]);
+    args["expectedRevision"] = query["expectedRevision"].clone();
+    refuse(args.clone(), "accepted shared sheet");
+    args["sheetArtifactId"] = updated["artifactId"].clone();
+    let second = call(&s, SHARED_IMPORT, args, None);
+    assert_eq!(second["created"], true);
+    assert_ne!(second["source"]["id"], first["source"]["id"]);
+    assert_eq!(
+        jobs::backup_files(&s.root)
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p.starts_with(shared_sheet::MODEL_STORE))
+            .count(),
+        2
+    );
+    let index = s.root.join(jobs::INDEX);
+    let original = projects::read_json::<J>(&index).unwrap();
+    for (key, wrong) in [
+        ("jobId", json!("another")),
+        ("sheetHash", json!("0".repeat(64))),
+        ("sheetInputFingerprint", json!("0".repeat(64))),
+        ("id", second["source"]["id"].clone()),
+        ("sheetArtifactId", updated["artifactId"].clone()),
+    ] {
+        let mut bad = original.clone();
+        bad["sharedModelSources"][0][key] = wrong;
+        fs::write(&index, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(jobs::open_drafts(&s.root, &s.id).is_err(), "{key}");
+    }
+}
 
 fn sheet_args(s: &Scope, id: &str) -> J {
     let job = call(s, "asset_job_get", json!({"projectId":s.id, "id":id}), None);

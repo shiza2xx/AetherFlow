@@ -334,6 +334,27 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_shared_import",
+            "Register one self-contained GLB (up to 384 MiB) from production-model-inbox/<name>.glb to a Geometry job's whole accepted shared-prop sheet. Use workflow.revision from asset_job_get, sheetArtifactId from asset_job_shared_sheets and the file SHA-256. The source belongs to the job, not a member. No pending review, approval, split or stage change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "sheetArtifactId":{"type":"string","format":"uuid"},
+                    "paths":{"type":"array","minItems":1,"maxItems":1,
+                        "items":{"type":"string","maxLength":183}},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "sheetArtifactId",
+                    "paths",
+                    "expectedSha256",
+                ],
+            ),
+        ),
+        tool(
             "asset_job_shared_sheets",
             "List the current accepted shared-prop sheet and its verified color/depth members. Use workflow.revision from asset_job_get. Returns [] if no sheet qualifies, including stale or damaged sheets. No export, paths, writes, or model submission.",
             true,
@@ -1032,6 +1053,13 @@ impl Scope {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one registered artifact and the exact Geometry scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::map_return(
+                &self.root, &self.id, req,
+            );
+        }
+        if name == "asset_job_shared_import" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply one inbox GLB and an exact shared sheet scope.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::register_model(
                 &self.root, &self.id, req,
             );
         }

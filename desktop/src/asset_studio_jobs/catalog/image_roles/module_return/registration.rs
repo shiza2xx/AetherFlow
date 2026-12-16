@@ -1,5 +1,6 @@
 //! Project MCP registers an item-owned source, not a review candidate.
 //! An explicit desktop import remains a separate, human-initiated operation.
+use super::super::model_inbox::{InboxGlb, exact_uuid, geometry, lock_geometry};
 use super::*;
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +66,10 @@ impl Source {
 }
 
 impl Sources {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.0.iter().map(|s| s.id)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -111,28 +116,6 @@ pub(crate) struct Request {
     operation_id: String,
     paths: [String; 1],
     expected_sha256: String,
-}
-
-fn exact_uuid(value: &str) -> R<Uuid> {
-    Uuid::try_parse(value)
-        .ok()
-        .filter(|id| !id.is_nil() && id.to_string() == value)
-        .ok_or_else(|| "Supply exact canonical UUIDs.".into())
-}
-
-fn geometry<'a>(book: &'a Book, project: &str, id: &str, expected_revision: u64) -> R<&'a Draft> {
-    let draft = book
-        .drafts
-        .iter()
-        .find(|d| d.id == id)
-        .ok_or("Asset Studio draft not found in this project.")?;
-    if revision(draft, project, b"workflow") != expected_revision {
-        return Err("The workflow changed. Read asset_job_get again.".into());
-    }
-    if draft.stage != Stage::Geometry {
-        return Err("Open Geometry before returning a module.".into());
-    }
-    Ok(draft)
 }
 
 fn lineage(root: &Path, project: &str, draft: &Draft, operation: Uuid, item: Uuid) -> R<String> {
@@ -336,43 +319,13 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
     }
     let item = exact_uuid(&req.item_id)?;
     let operation = exact_uuid(&req.operation_id)?;
-    if !digest(&req.expected_sha256) {
-        return Err("Supply the exact GLB SHA-256.".into());
-    }
-    let member = crate::production::inbox_glb_path(&req.paths[0])?;
-    let name = member
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("Missing GLB name.")?;
-    check_project(root, project)?;
-    let _lease = projects::lease(root, LOCK)
-        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
-    check_project(root, project)?;
-    let mut book = Book::load(root)?;
-    let draft = geometry(&book, project, &req.id, req.expected_revision)?.clone();
+    let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
+    let (_lease, mut book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
     // The registered photo operation must still be the current verified package,
     // and the exact module must have a usable Front in that package.
     let binding = || lineage(root, project, &draft, operation, item);
     let lineage = binding()?;
-    let open = || {
-        projects::open_regular_member(root, member)
-            .map_err(|_| "Choose a regular GLB in this project's production-model-inbox.")
-    };
-    let file = open()?;
-    let stamp = file
-        .metadata()
-        .map_err(|_| "Cannot inspect the inbox GLB.")?;
-    let scene = crate::glb::load_sized_verified_stream(
-        name.into(),
-        file,
-        stamp.len(),
-        &req.expected_sha256,
-    )
-    .map_err(|_| "Check the GLB SHA-256, size (384 MiB maximum) and self-contained model data.")?;
-    if scene.triangles == 0 {
-        return Err("The GLB contains no visible triangle geometry.".into());
-    }
-    let bytes = scene.bytes;
+    let (stamp, bytes) = inbox.read(root)?;
     let key = (
         req.id.as_str(),
         item,
@@ -388,18 +341,15 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         item_id: item,
         operation_id: operation,
         lineage_sha256: lineage,
-        sha256: req.expected_sha256,
+        sha256: req.expected_sha256.clone(),
         bytes: stamp.len(),
-        name: name.into(),
+        name: inbox.name.into(),
     });
     let path = source.path();
     let mut commit = || {
         verify_file(root, &path, source.bytes, &source.sha256)
             .map_err(|_| "Registered model failed verification; no file was replaced.")?;
-        let after = open()?
-            .metadata()
-            .map_err(|_| "Cannot recheck the inbox GLB.")?;
-        if !crate::viewer_inspect::same_object(&stamp, &after)
+        if !inbox.unchanged(root, &stamp)?
             || binding()? != source.lineage_sha256
             || Book::load(root)? != book
         {

@@ -300,6 +300,12 @@ struct Book {
         skip_serializing_if = "catalog::image_roles::module_return::Sources::is_empty"
     )]
     module_sources: catalog::image_roles::module_return::Sources,
+    #[serde(
+        rename = "sharedModelSources",
+        default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::Models::is_empty"
+    )]
+    shared_model_sources: catalog::image_roles::shared_sheet::Models,
 }
 
 fn valid_suffix(s: &str) -> bool {
@@ -433,6 +439,7 @@ impl Book {
                 format: 1,
                 drafts: Vec::new(),
                 module_sources: Default::default(),
+                shared_model_sources: Default::default(),
             });
         }
         let mut bytes = Vec::new();
@@ -451,6 +458,9 @@ impl Book {
             || book.drafts.len() > MAX_JOBS
             || !book.drafts.iter().all(|r| r.valid() && ids.insert(&r.id))
             || !book.module_sources.valid(&book.drafts)
+            || !book
+                .shared_model_sources
+                .valid(&book.drafts, book.module_sources.ids())
         {
             return Err("Invalid or duplicate Asset Studio draft records.".into());
         }
@@ -470,6 +480,7 @@ fn check_project(root: &Path, project: &str) -> R<()> {
 pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let book = Book::load(root)?;
     let mut files = book.module_sources.backup_files(root)?;
+    files.extend(book.shared_model_sources.backup_files(root)?);
     for draft in book.drafts {
         files.extend(reference_plan::backup_files(root, &draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
