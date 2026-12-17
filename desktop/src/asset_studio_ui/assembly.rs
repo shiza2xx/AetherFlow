@@ -342,6 +342,7 @@ impl Studio {
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
             || self.asset_studio_ui.assembly_open.is_some()
+            || self.asset_studio_ui.assembly_unique.is_some()
             || !self.assembly_matches(&project.root, &project.info.id, shown)
             || !matches!(self.asset_studio_ui.assembly_delivery.as_ref(),
                 Some(Ok(Latest::Current(s))) if s.operation_id == operation)
@@ -456,6 +457,7 @@ impl Studio {
             body = body.child(small(issue.clone()));
         }
         if state.mode == Mode::Composite {
+            body = body.child(self.studio_unique_instances(draft, cx));
             if let Some(proposal) = &state.placement_proposal {
                 body = body.child(self.studio_placement_review(proposal, cx));
             }

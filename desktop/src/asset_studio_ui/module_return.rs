@@ -119,6 +119,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.asset_studio_ui.cancel_assembly_open();
+        self.asset_studio_ui.assembly_unique = None;
         self.open_geometry_preview(ReviewTarget::Scene(key), cx);
     }
 
@@ -960,6 +961,8 @@ impl Studio {
             if let Some(name) = &row.accepted_name {
                 section = section.child(small(if row.accepted_damaged {
                     format!("Saved accepted GLB failed verification: {name}")
+                } else if row.accepted_inherited {
+                    format!("Accepted by inheritance from the original Module: {name}")
                 } else {
                     format!("Accepted: {name}")
                 }));

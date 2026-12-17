@@ -156,6 +156,11 @@ pub(crate) struct Draft {
     module_returns: catalog::image_roles::module_return::Records,
     #[serde(
         default,
+        skip_serializing_if = "catalog::module_unique::Records::is_empty"
+    )]
+    unique_module_copies: catalog::module_unique::Records,
+    #[serde(
+        default,
         skip_serializing_if = "catalog::image_roles::foliage::Records::is_empty"
     )]
     foliage_cards: catalog::image_roles::foliage::Records,
@@ -1152,6 +1157,7 @@ fn allocate_draft(root: &Path, book: &Book, req: &Create) -> R<Draft> {
         shared_geometry_returns: Default::default(),
         shared_material_returns: Default::default(),
         module_returns: Default::default(),
+        unique_module_copies: Default::default(),
         foliage_cards: Default::default(),
         scenes: Default::default(),
     })

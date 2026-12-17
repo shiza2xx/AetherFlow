@@ -1,4 +1,5 @@
 //! One exact individual-module geometry return. Import never approves it.
+use super::module_unique::{CopyFile, Edge, Evidence, Inheritance, Pair};
 use super::{candidate, photo_export, request, *};
 use std::collections::BTreeMap;
 mod registration;
@@ -28,6 +29,8 @@ struct Record {
     active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     correction: Option<workbench::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited_from: Option<Inheritance>,
 }
 
 fn inactive(active: &bool) -> bool {
@@ -89,6 +92,7 @@ pub(crate) struct Row {
     pub review: Option<ReviewKey>,
     pub accepted_name: Option<String>,
     pub accepted_damaged: bool,
+    pub accepted_inherited: bool,
     pub workbench: Option<workbench::Key>,
     pub pending_correction: bool,
     pub rejected: usize,
@@ -97,6 +101,14 @@ pub(crate) struct Row {
 }
 
 impl Record {
+    fn evidence(&self) -> Evidence {
+        Evidence {
+            candidate_id: self.id,
+            lineage_sha256: self.lineage_sha256.clone(),
+            sha256: self.sha256.clone(),
+            bytes: self.bytes,
+        }
+    }
     fn key(&self) -> ReviewKey {
         ReviewKey {
             id: self.id,
@@ -137,6 +149,96 @@ fn digest(s: &str) -> bool {
 }
 
 impl Records {
+    pub(in crate::asset_studio_jobs::catalog) fn valid_inherited(
+        &self,
+        mut declared: BTreeMap<Uuid, Edge<'_>>,
+    ) -> bool {
+        if declared.is_empty() {
+            return self.0.iter().all(|r| r.inherited_from.is_none());
+        }
+        let mut reviewed = BTreeMap::<Uuid, &Record>::new();
+        self.0.iter().all(|row| {
+            if let Some(link) = &row.inherited_from {
+                let Some(edge) = declared.remove(&row.id) else {
+                    return false;
+                };
+                let Some(base) = reviewed.get(&link.source_candidate_id) else {
+                    return false;
+                };
+                row.status == Status::Accepted
+                    && row.review.is_none()
+                    && row.correction.is_none()
+                    && row.item_id == edge.copy_item
+                    && base.item_id == edge.source_item
+                    && row.name == base.name
+                    && *link == edge.link()
+                    && row.evidence() == edge.pair.copy
+                    && base.evidence() == edge.pair.original
+            } else {
+                if row.status == Status::Accepted && row.review.is_some() {
+                    reviewed.insert(row.id, row);
+                }
+                true
+            }
+        }) && declared.is_empty()
+    }
+
+    pub(in crate::asset_studio_jobs::catalog) fn stage_inherited(
+        &self,
+        job: &str,
+        old: Uuid,
+        new: Uuid,
+        source: &crate::asset_studio_jobs::assembly::Source,
+        operation: Uuid,
+    ) -> R<(ModuleCopy, CopyFile)> {
+        if old == new
+            || self.0.iter().any(|r| {
+                r.item_id == new
+                    || (r.item_id == old
+                        && r.lineage_sha256 == source.lineage
+                        && r.status == Status::Pending)
+            })
+        {
+            return Err("Review the source Module's pending model before copying it.".into());
+        }
+        let base = self
+            .0
+            .iter()
+            .find(|r| {
+                r.item_id == old
+                    && r.id == source.candidate
+                    && r.id == source.artifact
+                    && r.status == Status::Accepted
+                    && r.active
+                    && r.review.is_some()
+                    && r.inherited_from.is_none()
+                    && r.sha256 == source.sha256
+                    && r.bytes == source.bytes
+                    && r.lineage_sha256 == source.lineage
+                    && r.path(job) == source.relative
+            })
+            .ok_or("Only the exact current independently accepted Module can be copied.")?;
+        let id = Uuid::new_v4();
+        if self.0.iter().any(|r| r.id == id) {
+            return Err("Cannot reserve a fresh Module model identity.".into());
+        }
+        let file = CopyFile {
+            from: base.path(job),
+            to: storage_path(job, new, id),
+            bytes: base.bytes,
+            sha256: base.sha256.clone(),
+        };
+        Ok((
+            ModuleCopy {
+                base: base.clone(),
+                id,
+                item: new,
+                operation,
+            },
+            file,
+        ))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -154,11 +256,23 @@ impl Records {
                     Status::Pending => {
                         !r.active
                             && r.review.is_none()
+                            && r.inherited_from.is_none()
                             && pending.insert((r.item_id, &r.lineage_sha256))
                     }
-                    Status::Rejected => !r.active && r.review.is_some(),
+                    Status::Rejected => {
+                        !r.active && r.review.is_some() && r.inherited_from.is_none()
+                    }
                     Status::Accepted => {
-                        r.review.is_some() && (!r.active || active.insert(r.item_id))
+                        (match (&r.review, &r.inherited_from) {
+                            (Some(_), None) => true,
+                            (None, Some(link)) => {
+                                r.correction.is_none()
+                                    && !link.operation_id.is_nil()
+                                    && !link.source_candidate_id.is_nil()
+                                    && link.source_candidate_id != r.id
+                            }
+                            _ => false,
+                        }) && (!r.active || active.insert(r.item_id))
                     }
                 }
                 && valid_text(&r.name, 160, false)
@@ -218,6 +332,48 @@ impl Records {
             bytes: row.bytes,
             foliage: None,
         })
+    }
+}
+
+pub(in crate::asset_studio_jobs::catalog) struct ModuleCopy {
+    base: Record,
+    id: Uuid,
+    item: Uuid,
+    operation: Uuid,
+}
+
+impl ModuleCopy {
+    pub(in crate::asset_studio_jobs::catalog) fn install(
+        self,
+        records: &mut Records,
+        lineage: String,
+    ) -> R<Pair> {
+        if !digest(&lineage)
+            || self.base.lineage_sha256 == lineage
+            || !records.0.contains(&self.base)
+            || records
+                .0
+                .iter()
+                .any(|r| r.id == self.id || r.item_id == self.item)
+        {
+            return Err("The copied Module could not be bound to its new verified views.".into());
+        }
+        let mut child = self.base.clone();
+        child.id = self.id;
+        child.item_id = self.item;
+        child.lineage_sha256 = lineage;
+        child.review = None;
+        child.correction = None;
+        child.inherited_from = Some(Inheritance {
+            operation_id: self.operation,
+            source_candidate_id: self.base.id,
+        });
+        let pair = Pair {
+            original: self.base.evidence(),
+            copy: child.evidence(),
+        };
+        records.0.push(child);
+        Ok(pair)
     }
 }
 
@@ -303,6 +459,7 @@ fn view_rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             review: pending.filter(|_| !damaged).map(|r| r.key()),
             accepted_name: accepted.map(|r| r.name.clone()),
             accepted_damaged,
+            accepted_inherited: accepted.is_some_and(|r| r.inherited_from.is_some()),
             workbench: accepted
                 .filter(|_| pending.is_none() && !accepted_damaged)
                 .map(|r| workbench::Key::of(r)),
@@ -571,6 +728,7 @@ fn save_pending(
         review: None,
         active: false,
         correction: None,
+        inherited_from: None,
     };
     if let PendingAdmission::Correction(key, proof, note) = &admission {
         record.correction = Some(workbench::Receipt::new(

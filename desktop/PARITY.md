@@ -1793,6 +1793,42 @@ the unchanged repeated instance, zero UV difference and the exact
 scene. No Windows, actual file-manager launch, or Unity import was tested.
 The full native test run reported 237 passed, 0 failed and 72 ignored.
 
+### Asset Studio Assembly: make one Module instance unique
+
+In Composite **Assembly**, use **Make instance unique** for one existing
+placement of a repeated, currently accepted Module with depth disabled.
+The list shows saved XYZ and the end of the exact instance ID. Select a
+row to see its full ID, current master, placement evidence, and which
+position, rotation and scale will be kept. **Choose another** or
+**Close** before confirming does not modify the catalog.
+
+**Confirm unique copy** rechecks the exact job, catalog, instance and
+approved files. It copies the unchanged approved color images and
+model into separately owned records and assigns only the selected
+placement to the new master. Its ID, transform and evidence stay the
+same. Other placements keep the original Module. Approval of the
+unchanged copied bytes is recorded as inherited from the earlier
+approval, not as a second review by a person.
+
+The old scenes and exports are retained but no longer current for the
+new ownership. Explicitly build and review a new scene before exporting.
+Creating the copy does not run Blender, approve a scene or change the
+stage. To edit the copy without touching the original, return to
+Geometry and use **Correct in Module Workbench** on its own row.
+Prop Set, Shared Props, Foliage, depth-enabled Modules and copies of an
+already inherited master are not supported by this action. It is native
+UI only; the placement-only MCP proposal still cannot change ownership.
+The paired Linux suite passed 262 tests (76 ignored). At 1040×650 an
+independent GPUI run selected one of three placements with the same
+master, built and reviewed a new scene, then edited only the copy in the
+Module Workbench. Blender 5.3.1 reopened the resulting scene and edited
+model; a one-vertex edit changed only the chosen instance, with no UV or
+map changes. Earlier scene and delivery files stayed intact. The three
+independent scenarios also covered stale, damaged and cancelled requests
+and a cold reopen after portable restore. The Project MCP registry still
+advertises the same 69 tools.
+This does not validate an OS editor window, Windows or Unity import.
+
 ### Asset Studio Assembly: export accepted files
 
 In **Export files**, choose **Export accepted scene + models** for Composite

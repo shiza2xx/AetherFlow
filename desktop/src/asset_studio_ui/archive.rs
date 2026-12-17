@@ -97,6 +97,7 @@ impl Studio {
             && ui.shared_model_action.is_none()
             && ui.handoff_action.is_none()
             && ui.assembly_open.is_none()
+            && ui.assembly_unique.is_none()
             && self.shared_mapping_verify.is_none()
             && self.image_prompt_batch_verify.is_none()
     }

@@ -14,6 +14,56 @@ pub(crate) mod review_queue;
 pub(crate) mod saved_prompt;
 pub(crate) mod shared_sheet;
 
+pub(super) fn prepare_unique_module_colors(
+    root: &Path,
+    project: &str,
+    source: &Draft,
+    projected: &mut Draft,
+    original: Uuid,
+    copy: Uuid,
+    operation: Uuid,
+) -> R<(Vec<module_unique::ImagePair>, Vec<module_unique::CopyFile>)> {
+    let input_plan = request::verified_inputs(root, source)?;
+    let item = retained_items(source)
+        .iter()
+        .find(|item| item.id == Some(original) && item.route == Route::Module)
+        .ok_or("The original Module is not in the accepted catalog.")?;
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    for view in &item.views {
+        let role = color_role(item, *view);
+        let old = request::render_with_plan(
+            root,
+            project,
+            source,
+            request::Target {
+                item_id: original,
+                role: role.clone(),
+            },
+            input_plan.as_deref(),
+        )?;
+        let new = request::render_with_plan(
+            root,
+            project,
+            projected,
+            request::Target {
+                item_id: copy,
+                role,
+            },
+            input_plan.as_deref(),
+        )?;
+        let (image, file) = projected
+            .color_candidates
+            .inherit_one_color(&source.id, &old, &new, operation)?;
+        images.push(image);
+        files.push(file);
+    }
+    if !images.iter().any(|image| image.role == "image:front") {
+        return Err("Accept the original Module Front before making an instance unique.".into());
+    }
+    Ok((images, files))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DepthSetting {
     Off,

@@ -1,6 +1,7 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
 mod archive;
 mod assembly;
+mod assembly_unique;
 mod brief;
 mod crop;
 mod depth_request;
@@ -102,6 +103,7 @@ pub(crate) struct Ui {
         Option<Arc<std::sync::Mutex<Vec<crate::production::TestEditorRequest>>>>,
     assembly: Option<Result<asset_studio_jobs::assembly::Readiness, String>>,
     assembly_placement_page: Option<(uuid::Uuid, usize)>,
+    assembly_unique: Option<assembly_unique::Panel>,
     assembly_delivery: Option<Result<asset_studio_jobs::assembly::delivery::Latest, String>>,
     assembly_open: Option<Arc<()>>,
     depth_review: Option<depth_review::Card>,
@@ -177,6 +179,7 @@ impl Ui {
 
     fn clear_assembly_delivery(&mut self) {
         self.cancel_assembly_open();
+        self.assembly_unique = None;
         self.assembly_delivery = None;
     }
 
@@ -1132,6 +1135,7 @@ impl Studio {
                             s.asset_studio_ui.archive_panel = None;
                             s.asset_studio_ui.cancel_texture_actions();
                             s.asset_studio_ui.cancel_assembly_open();
+                            s.asset_studio_ui.assembly_unique = None;
                             s.asset_studio_ui.brief = None;
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;

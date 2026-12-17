@@ -1,6 +1,7 @@
 //! The Electron catalog submission boundary: save a proposal, never accept.
 pub(super) mod assembly;
 pub(crate) mod image_roles;
+pub(crate) mod module_unique;
 pub(crate) mod placement;
 use super::*;
 use uuid::Uuid;
@@ -258,6 +259,7 @@ fn basis(draft: &Draft) -> String {
     basis.shared_geometry_returns = Default::default();
     basis.shared_material_returns = Default::default();
     basis.module_returns = Default::default();
+    basis.unique_module_copies = Default::default();
     basis.foliage_cards = Default::default();
     basis.scenes = Default::default();
     format!(
@@ -345,6 +347,7 @@ pub(super) fn valid(draft: &Draft) -> bool {
             .as_ref()
             .is_none_or(|p| p.valid(retained_items(draft)) && placement::valid(draft, p))
         && draft.catalog_review_sequence.is_none_or(|s| s > 0)
+        && draft.unique_module_copies.valid(draft)
 }
 
 pub(crate) struct ReviewText {
@@ -550,6 +553,7 @@ fn retained_ids(draft: &Draft) -> impl Iterator<Item = Uuid> + '_ {
         .iter()
         .chain(draft.accepted_catalog.iter())
         .flat_map(|p| p.proposal.ids())
+        .chain(draft.unique_module_copies.reserved_ids())
 }
 
 pub(super) fn disjoint_owned_ids(owned: &[&Draft]) -> bool {

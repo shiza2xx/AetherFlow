@@ -7,6 +7,7 @@ struct PreviewImage {
     name: String,
     dimensions: (u32, u32),
     image: Arc<RenderImage>,
+    inherited: bool,
 }
 
 impl From<candidate::Present> for PreviewImage {
@@ -20,6 +21,7 @@ impl From<candidate::Present> for PreviewImage {
             name: p.name,
             dimensions: p.dimensions,
             image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+            inherited: p.inherited,
         }
     }
 }
@@ -342,7 +344,11 @@ impl Studio {
             views = views.child(shown);
         }
         if let Some(accepted) = &card.accepted {
-            views = views.child(accepted.render("Current accepted"));
+            views = views.child(accepted.render(if accepted.inherited {
+                "Accepted by inheritance"
+            } else {
+                "Current accepted"
+            }));
         }
         section = section.child(views);
         if let Some(error) = &card.issue {

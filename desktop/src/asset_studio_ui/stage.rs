@@ -28,6 +28,7 @@ impl Studio {
         self.asset_studio_ui.cancel_texture_actions();
         self.asset_studio_ui.archive_panel = None;
         self.asset_studio_ui.cancel_assembly_open();
+        self.asset_studio_ui.assembly_unique = None;
         self.asset_studio_ui.image_review_queue = None;
         self.asset_studio_ui.image_prompt_batch = None;
         self.asset_studio_ui.crop_drag = None;

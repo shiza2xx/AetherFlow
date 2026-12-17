@@ -1,4 +1,5 @@
 //! Manual color outputs and explicit human decisions, not generation receipts.
+use super::module_unique::{CopyFile, Edge, Evidence, ImagePair, Inheritance, Pair};
 use super::{
     request::{self, Preview, Target},
     review_queue as queue, *,
@@ -30,6 +31,8 @@ struct Record {
     status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review: Option<HumanReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited_from: Option<Inheritance>,
     #[serde(default, skip_serializing_if = "inactive")]
     active: bool,
 }
@@ -118,6 +121,7 @@ pub(crate) struct Present {
     pub name: String,
     pub dimensions: (u32, u32),
     pub pixels: image::RgbaImage,
+    pub inherited: bool,
 }
 
 pub(crate) struct Import {
@@ -235,13 +239,21 @@ impl Record {
             && self.bytes <= MAX_BYTES
             && within_dimensions(self.width, self.height)
             && match self.status {
-                Status::Pending => self.review.is_none() && !self.active,
-                Status::Accepted => self
-                    .review
-                    .as_ref()
-                    .is_some_and(|r| r.reviewed_at_unix_ms > 0),
+                Status::Pending => {
+                    self.review.is_none() && self.inherited_from.is_none() && !self.active
+                }
+                Status::Accepted => match (&self.review, &self.inherited_from) {
+                    (Some(r), None) => r.reviewed_at_unix_ms > 0,
+                    (None, Some(origin)) => {
+                        !origin.operation_id.is_nil()
+                            && !origin.source_candidate_id.is_nil()
+                            && origin.source_candidate_id != self.id
+                    }
+                    _ => false,
+                },
                 Status::Rejected => {
                     !self.active
+                        && self.inherited_from.is_none()
                         && self
                             .review
                             .as_ref()
@@ -263,6 +275,16 @@ impl Record {
             name: self.name.clone(),
             dimensions: (self.width, self.height),
             pixels,
+            inherited: self.inherited_from.is_some(),
+        }
+    }
+
+    fn evidence(&self) -> Evidence {
+        Evidence {
+            candidate_id: self.id,
+            lineage_sha256: self.context_sha256.clone(),
+            sha256: self.sha256.clone(),
+            bytes: self.bytes,
         }
     }
 
@@ -293,6 +315,102 @@ impl Record {
 }
 
 impl Records {
+    pub(in crate::asset_studio_jobs::catalog) fn valid_inherited(
+        &self,
+        mut declared: BTreeMap<Uuid, (&str, Edge<'_>)>,
+    ) -> bool {
+        if declared.is_empty() {
+            return self.0.iter().all(|r| r.inherited_from.is_none());
+        }
+        let mut reviewed = BTreeMap::<Uuid, &Record>::new();
+        self.0.iter().all(|row| {
+            if let Some(link) = &row.inherited_from {
+                let Some((role, edge)) = declared.remove(&row.id) else {
+                    return false;
+                };
+                let Some(base) = reviewed.get(&link.source_candidate_id) else {
+                    return false;
+                };
+                row.status == Status::Accepted
+                    && row.review.is_none()
+                    && row.target.item_id == edge.copy_item
+                    && base.target.item_id == edge.source_item
+                    && row.target.role == role
+                    && base.target.role == role
+                    && row.format == base.format
+                    && row.width == base.width
+                    && row.height == base.height
+                    && row.name == base.name
+                    && *link == edge.link()
+                    && row.evidence() == edge.pair.copy
+                    && base.evidence() == edge.pair.original
+            } else {
+                if row.status == Status::Accepted && row.review.is_some() {
+                    reviewed.insert(row.id, row);
+                }
+                true
+            }
+        }) && declared.is_empty()
+    }
+
+    /// This creates metadata only. The caller must stage and prove the original
+    /// bytes before any new row is visible in the atomic Book save.
+    pub(super) fn inherit_one_color(
+        &mut self,
+        job: &str,
+        old: &Preview,
+        new: &Preview,
+        operation: Uuid,
+    ) -> R<(ImagePair, CopyFile)> {
+        if old.target.role != new.target.role
+            || old.target.item_id == new.target.item_id
+            || !matches!(old.target.role.as_str(), "image:front" | "image:side")
+            || old.color_context_sha256 == new.color_context_sha256
+            || self.0.iter().any(|r| r.target == new.target)
+        {
+            return Err("The copied color target is not the exact fresh Module view.".into());
+        }
+        if self.0.iter().any(|r| {
+            r.target == old.target
+                && r.status == Status::Pending
+                && r.context_sha256 == old.color_context_sha256
+        }) {
+            return Err("Review the source Module's pending color view before copying it.".into());
+        }
+        let source = self
+            .queue_current_accepted(old)
+            .filter(|record| record.review.is_some() && record.inherited_from.is_none())
+            .ok_or("Only a current, independently accepted original color view can be copied.")?;
+        let old_id = source.id;
+        let mut copied = source.clone();
+        copied.id = Uuid::new_v4();
+        if self.0.iter().any(|r| r.id == copied.id) {
+            return Err("Cannot reserve a fresh Module color identity.".into());
+        }
+        copied.target = new.target.clone();
+        copied.context_sha256 = new.color_context_sha256.clone();
+        copied.review = None;
+        copied.inherited_from = Some(Inheritance {
+            operation_id: operation,
+            source_candidate_id: old_id,
+        });
+        let file = CopyFile {
+            from: source.path(job),
+            to: copied.path(job),
+            bytes: source.bytes,
+            sha256: source.sha256.clone(),
+        };
+        let proof = ImagePair {
+            role: copied.target.role.clone(),
+            media: Pair {
+                original: source.evidence(),
+                copy: copied.evidence(),
+            },
+        };
+        self.0.push(copied);
+        Ok((proof, file))
+    }
+
     pub(super) fn queue_pending(&self) -> Vec<queue::Pending> {
         self.0
             .iter()
@@ -708,6 +826,7 @@ fn snapshot(
         bytes: opened.len(),
         status: Status::Pending,
         review: None,
+        inherited_from: None,
         active: false,
     };
     if !record.valid() {
