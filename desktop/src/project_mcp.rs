@@ -566,7 +566,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_update",
-            "Update one active Asset Studio Source draft. Edit its brief (name, target, inclusions, exclusions or dimensions), or send a separate sourceCrop object in original image pixels (null explicitly clears it) with expectedSourceSha256 from job.sourceArtifactId. Use the exact project, draft ID and job.revision from asset_job_get. Does not replace the source, approve, change stages, or start generation.",
+            "Update one active Asset Studio Source draft. Edit its brief, set its sourceCrop in original pixels or clear it with null (both require expectedSourceSha256), or attach a first source to an empty draft with a separate sourceGallery object containing the exact Gallery concept, revision and image SHA-256. Use the exact project, draft ID and job.revision from asset_job_get. Does not replace a source, approve, change stages, or start generation.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -575,6 +575,11 @@ fn catalog() -> Vec<Tool> {
                 "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
                 "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
                 "dimensions":{"type":"string","maxLength":500},
+                "sourceGallery":{"type":"object","additionalProperties":false,
+                    "required":["conceptId","conceptRevision","imageSha256"],"properties":{
+                        "conceptId":{"type":"string"},"conceptRevision":{"type":"integer","minimum":1},
+                        "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+                    }},
                 "expectedSourceSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                 "sourceCrop":{"type":["object","null"],"additionalProperties":false,
                     "required":["x","y","width","height"],"properties":{
@@ -1915,6 +1920,14 @@ impl Scope {
         }
         match name {
             "asset_job_update" => {
+                if args.contains_key("sourceGallery") {
+                    let request = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Provide only the exact Gallery source for this empty Asset Studio draft.")?;
+                    return crate::asset_studio_jobs::attach_gallery(&self.root, &self.id, request)
+                        .map_err(|error| {
+                            error.replace(self.root.to_string_lossy().as_ref(), "<project>")
+                        });
+                }
                 if args.contains_key("sourceCrop") {
                     if ["name", "target", "inclusions", "exclusions", "dimensions"]
                         .iter()

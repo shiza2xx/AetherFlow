@@ -210,6 +210,109 @@ fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn asset_job_update_attaches_one_exact_gallery_image_only_to_an_empty_draft_through_real_mcp() {
+    let f = Fixture::new();
+    let root = &f.scope.root;
+    let original_gallery = Gallery::open(root).unwrap();
+    let concept = original_gallery.get(&f.concept).unwrap();
+    let select = json!({"conceptId":f.concept,"conceptRevision":concept.revision,"imageSha256":f.image.sha256});
+    let new = json!({"projectId":f.scope.project,"name":NAME,
+        "target":BRIEF,"mode":"composite","imageGenerationMode":"manual"});
+    let drafted = plan_wire(
+        root,
+        &[("asset_job_create", new.clone()), ("asset_job_create", new)],
+    );
+    let before = &drafted[0]["data"]["job"];
+    let decoy = &drafted[1]["data"]["job"];
+    assert_eq!(drafted[0]["ok"], true, "{drafted:?}");
+    assert_ne!(before["id"], decoy["id"]);
+    assert!(before["source"].is_null() && decoy["source"].is_null());
+    let args = json!({"projectId":f.scope.project,"id":before["id"],
+        "expectedRevision":before["revision"],"sourceGallery":select});
+    let baseline = tree(root);
+    let mut invalid = Vec::new();
+    for (field, value) in [
+        ("id", decoy["id"].clone()),
+        ("projectId", json!("project-otherOwner12")),
+        ("target", json!("unsupported mixed write")),
+        ("sourceCrop", Value::Null),
+        (
+            "sourceGallery",
+            json!({"conceptId":f.concept,"conceptRevision":concept.revision+1,"imageSha256":f.image.sha256}),
+        ),
+        (
+            "sourceGallery",
+            json!({"conceptId":f.concept,"conceptRevision":concept.revision,"imageSha256":"a".repeat(64)}),
+        ),
+        (
+            "sourceGallery",
+            json!({"conceptId":f.concept,"conceptRevision":concept.revision,"path":"external.png"}),
+        ),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        invalid.push(("asset_job_update", bad));
+    }
+    let results = plan_wire(root, &invalid);
+    assert!(
+        results.iter().all(|body| body["ok"] == false),
+        "{results:?}"
+    );
+    assert_eq!(tree(root), baseline);
+
+    let result = plan_wire(root, &[("asset_job_update", args.clone())]);
+    assert_eq!(result[0]["ok"], true, "{result:?}");
+    let attached = &result[0]["data"]["job"];
+    assert_eq!(attached["sourceArtifactId"], f.image.sha256);
+    assert_eq!(attached["source"]["gallery"]["conceptId"], f.concept);
+    assert_eq!(
+        attached["source"]["gallery"]["conceptRevision"],
+        concept.revision
+    );
+    assert_eq!(attached["stage"], "source");
+    assert_eq!(attached["target"], before["target"]);
+    assert_eq!(result[0]["data"]["startsGeneration"], false);
+    let saved = tree(root);
+    let book = Book::load(root).unwrap();
+    let id = attached["id"].as_str().unwrap();
+    let job = book.drafts.iter().find(|job| job.id == id).unwrap();
+    let source = job.source.as_ref().unwrap();
+    let members = source.members(id);
+    assert_eq!(
+        fs::read(root.join(&members[0].0)).unwrap(),
+        fs::read(&f.picked).unwrap()
+    );
+    assert_eq!(saved.len(), baseline.len() + 2);
+    assert!(
+        baseline
+            .iter()
+            .all(|(p, b)| p == Path::new(INDEX) || saved.get(p) == Some(b))
+    );
+    assert_eq!(Gallery::open(root).unwrap(), original_gallery);
+    let later = plan_wire(
+        root,
+        &[(
+            "asset_job_get",
+            json!({"projectId":f.scope.project,"id":decoy["id"]}),
+        )],
+    );
+    assert_eq!(later[0]["data"]["job"], *decoy);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", args.clone())])[0]["ok"],
+        false
+    );
+    let mut exact = args;
+    exact["expectedRevision"] = attached["revision"].clone();
+    assert!(
+        plan_wire(root, &[("asset_job_update", exact)])[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already has a source")
+    );
+    assert_eq!(tree(root), saved);
+}
+
+#[test]
 fn asset_job_update_crops_and_resets_only_the_exact_saved_source_through_real_mcp() {
     let f = Fixture::new();
     let id = f.make(&f.prepare());

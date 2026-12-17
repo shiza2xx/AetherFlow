@@ -945,6 +945,23 @@ pub(crate) struct UpdateCrop {
     source_crop: Option<Rect>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AttachGallery {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    source_gallery: ExplicitGallerySource,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExplicitGallerySource {
+    concept_id: String,
+    concept_revision: u64,
+    image_sha256: String,
+}
+
 fn draft_for_source_update<'a>(
     book: &'a Book,
     project: &str,
@@ -963,6 +980,54 @@ fn draft_for_source_update<'a>(
         return Err("The draft changed. Read the current job revision and retry.".into());
     }
     Ok(draft)
+}
+
+pub(crate) fn attach_gallery(root: &Path, project: &str, req: AttachGallery) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    check_project(root, project)?;
+    let before = Book::load(root)?;
+    let expected = draft_for_source_update(&before, project, &req.id, req.expected_revision)?;
+    if expected.source.is_some() {
+        return Err("This draft already has a source. No source was replaced.".into());
+    }
+    let input = req.source_gallery;
+    let ((_gallery, source), reads) = projects::capture_project_reads(root, || {
+        let (lease, reference) = crate::gallery::Gallery::locked_source(
+            root,
+            &input.concept_id,
+            input.concept_revision,
+            &input.image_sha256,
+        )?;
+        let source = LocalSource::from_gallery(root, &reference)?;
+        Ok((lease, source))
+    })?;
+    let _book = projects::lease(root, LOCK)
+        .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
+    check_project(root, project)?;
+    let mut book = Book::load(root)?;
+    let current = draft_for_source_update(&book, project, &req.id, req.expected_revision)?;
+    if current != expected {
+        return Err("The selected draft changed while choosing the source. Reopen it.".into());
+    }
+    reads.recheck(root)?;
+    source.save(root, &req.id, |installed| {
+        check_project(root, project)?;
+        reads.recheck(root)?;
+        if Book::load(root)? != book {
+            return Err("Asset Studio drafts changed. Choose the source again.".into());
+        }
+        let draft = book
+            .drafts
+            .iter_mut()
+            .find(|row| row.id == req.id)
+            .ok_or("The selected draft no longer exists.")?;
+        draft.source = Some(installed);
+        let detail = draft.detail(project);
+        book.save(root)?;
+        Ok(detail)
+    })
 }
 
 pub(crate) fn update_crop(root: &Path, project: &str, req: UpdateCrop) -> R<Value> {
