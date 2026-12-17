@@ -6,6 +6,9 @@ use super::{
 };
 use serde_json::json;
 
+mod registry;
+pub(crate) use registry::{INDEX as FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
+
 const SCRIPT: &str = "stage16_final.py";
 const MAX_REVISIONS: usize = 12;
 
@@ -259,30 +262,67 @@ impl Route {
         self.verify_final(dir)?;
         let c = self.final_candidate().unwrap();
         let master = &self.weight_candidate().unwrap().model;
-        let bundle = tempfile::Builder::new()
-            .prefix("Character-Final-")
-            .tempdir_in(&target)
-            .map_err(err)?;
-        let mut checked = Vec::new();
-        for (name, a) in [
-            ("character.glb", &c.glb),
-            ("character-source.blend", master),
-            ("final-validation-report.json", &c.report),
-        ] {
-            copy_checked(&a.path(dir), &bundle.path().join(name), a)?;
-            checked.push(json!({"path":name,"sha256":a.sha256,"bytes":a.bytes}));
-        }
-        write_json(
-            &bundle.path().join("manifest.json"),
-            &json!({
-                "format":1,"files":checked,"gameCandidate":"character.glb",
-                "editableSource":"character-source.blend","unityImportVerified":false,
-                "exportEvidence":"Blender reimport and independent glTF checks; not a Unity editor test."
-            }),
-        )?;
-        sync_dir(bundle.path());
-        let p = bundle.keep();
-        sync_dir(&target);
-        Ok(p)
+        copy_final_package(&target, dir, [&c.glb, master, &c.report])
     }
+
+    /// The detached delivery registry admits this only for an already issued
+    /// receipt. A candidate in history is not proof of approval on its own.
+    pub(super) fn registered_package_members(
+        &self,
+        members: &[Artifact; 3],
+    ) -> R<()> {
+        let [glb, blend, report] = members;
+        if !artifact_shape(glb, "glb")
+            || !artifact_shape(blend, "blend")
+            || !artifact_shape(report, "json")
+            || !self.delivery.versions.iter().any(|c| {
+                &c.glb == glb && &c.report == report && c.master == blend.sha256
+            })
+            || !self.weight_artifacts().any(|master| master == blend)
+        {
+            return Err("The previously exported model or editable source was not retained.".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn copy_final_package(
+    target: &Path,
+    dir: &Path,
+    [glb, master, report]: [&Artifact; 3],
+) -> R<PathBuf> {
+    let bundle = tempfile::Builder::new()
+        .prefix("Character-Final-")
+        .tempdir_in(target)
+        .map_err(err)?;
+    write_final_package(bundle.path(), dir, [glb, master, report])?;
+    let p = bundle.keep();
+    sync_dir(target);
+    Ok(p)
+}
+
+fn write_final_package(
+    bundle: &Path,
+    dir: &Path,
+    [glb, master, report]: [&Artifact; 3],
+) -> R<()> {
+    let mut checked = Vec::new();
+    for (name, a) in [
+        ("character.glb", glb),
+        ("character-source.blend", master),
+        ("final-validation-report.json", report),
+    ] {
+        copy_checked(&a.path(dir), &bundle.join(name), a)?;
+        checked.push(json!({"path":name,"sha256":a.sha256,"bytes":a.bytes}));
+    }
+    write_json(
+        &bundle.join("manifest.json"),
+        &json!({
+            "format":1,"files":checked,"gameCandidate":"character.glb",
+            "editableSource":"character-source.blend","unityImportVerified":false,
+            "exportEvidence":"Blender reimport and independent glTF checks; not a Unity editor test."
+        }),
+    )?;
+    sync_dir(bundle);
+    Ok(())
 }

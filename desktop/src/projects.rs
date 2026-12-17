@@ -1042,7 +1042,8 @@ fn allowed_payload(path: &Path) -> bool {
                 },
             ) && (*file == "review.json"
                 || preview(file)
-                || (*base == "characters" && *file == crate::production::INDEX))
+                || (*base == "characters"
+                    && matches!(*file, crate::production::INDEX | crate::production::FINAL_DELIVERY_INDEX)))
         }
         ["characters", id, capture, file] if capture.starts_with("viewer-capture-") => {
             crate::viewer_capture::allowed(id, capture, file)
@@ -1229,6 +1230,10 @@ fn plan(root: &Path) -> Result<Plan> {
             add(&mut out, root, &root.join(path), false, Some(&sha))?;
         }
         safe_storage_dir(root, &dir.join(crate::production::FILES))?;
+        let saved_route = crate::production::Route::open(&dir)?;
+        if let Some((path, sha)) = crate::production::final_delivery_backup(root, &c.id, &saved_route)? {
+            add(&mut out, root, &root.join(path), false, Some(&sha))?;
+        }
         for path in crate::production::Route::backup_paths(&dir)? {
             let hash = path
                 .file_stem()

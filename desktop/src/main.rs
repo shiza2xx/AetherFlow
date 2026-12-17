@@ -175,6 +175,7 @@ enum PathAction {
     CharacterWorkbenchSubmit,
     ProductionWeightsEvidence,
     ProductionFinalExport,
+    RecoverFinalBundle,
     ProductionFinalFbx,
     ProductionFinalObj,
     NewProject,
@@ -236,6 +237,7 @@ struct Studio {
     catalog_reviews: characters::ReviewIndex,
     char_search: String,
     character_archive: character_ui::CharacterArchive,
+    final_copies: character_ui::FinalCopies,
     char_search_focus: FocusHandle,
     ref_selected: usize,
     workflow_open: bool,
@@ -375,6 +377,7 @@ impl Studio {
             catalog_reviews,
             char_search: String::new(),
             character_archive: Default::default(),
+            final_copies: Default::default(),
             char_search_focus: cx.focus_handle(),
             ref_selected: 0,
             workflow_open: false,
@@ -1037,6 +1040,7 @@ impl Studio {
             PathAction::CharacterWorkbenchSubmit => "Choose the saved Character-Workbench folder",
             PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::ProductionFinalExport => "Choose final package destination folder",
+            PathAction::RecoverFinalBundle => "Choose folder for this saved delivery",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
             PathAction::ProductionFinalObj => "Choose static OBJ package destination folder",
             PathAction::NewProject => "New project",
@@ -1111,7 +1115,7 @@ impl Studio {
                 } else if is_folder
                     || matches!(
                         entry.action,
-                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::CharacterWorkbenchCopy | PathAction::CharacterWorkbenchSubmit | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
+                        PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::CharacterWorkbenchCopy | PathAction::CharacterWorkbenchSubmit | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::RecoverFinalBundle | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
                     "Paste an absolute folder path. Enter confirms; Esc cancels."
@@ -1231,6 +1235,11 @@ impl Studio {
                                 s.browse_project_path(cx)
                             })
                         }))
+                        .children((entry.action == PathAction::RecoverFinalBundle).then(|| {
+                            button("browse-final-copy-destination", "Browse…", false, cx, |s, cx| {
+                                s.browse_final_copy_destination(cx)
+                            })
+                        }))
                         .children(is_texture_folder.then(|| {
                             button("browse-texture-destination", "Browse…", false, cx, |s, cx| {
                                 s.browse_texture_destination(cx)
@@ -1258,6 +1267,9 @@ impl Studio {
 
     fn cancel_path_entry(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.entry.take() {
+            if entry.action == PathAction::RecoverFinalBundle {
+                self.clear_final_copy_intent();
+            }
             if entry.action == PathAction::ProductionFit {
                 self.cancel_head_fit_draft(cx);
             } else if entry.action == PathAction::WorkbenchMark {
@@ -1406,6 +1418,7 @@ impl Studio {
             }
             PathAction::ProductionWeightsEvidence => self.production_weights_export(path, cx),
             PathAction::ProductionFinalExport => self.production_final_export(path, cx),
+            PathAction::RecoverFinalBundle => self.save_final_bundle_copy(path, cx),
             PathAction::ProductionFinalFbx => self.production_final_fbx(path, cx),
             PathAction::ProductionFinalObj => self.production_final_obj(path, cx),
             PathAction::AssetJobExport => self.export_asset_job(path, cx),

@@ -2290,6 +2290,33 @@ time. A Candidate sampling error preserved the previous picture and
 timestamp, while unsupported pairs still opened at rest. The single-GLB
 Workbench sampler and all 69 Project MCP definitions were unchanged.
 
+## Recover an already registered final character delivery
+
+A managed project's normal Stage 16 **Export final package** registers the
+exact approved GLB, editable BLEND and validation report before copying
+them outside the project. The entry points to immutable already stored
+members rather than that outside folder. In **Characters → Saved deliveries**,
+choose the recorded revision and **Save copy…**, then explicitly confirm
+an existing outside folder. This recovers the same package and manifest
+even after the original copy is lost or the production route is reopened.
+The app verifies the members and publishes a complete new folder without
+overwriting another. It does not rerun Blender, open an earlier stage,
+change which version is approved, or touch an existing outside copy.
+
+The history is per character, does not store destination paths, and retains
+up to twelve distinct issued final packages without duplicating the source
+models. Portable backups include the exact receipt and verify the referenced
+project files. A cancelled or failed outside copy does not erase the ready
+entry. Existing unregistered exports and FBX/OBJ packages are not recovered
+by this screen; the legacy generic export API is not enabled by this change.
+
+An extended Blender 5.3.1 run checked deletion of the synthetic outside
+package, reissue after reopening an earlier stage, and byte-identical
+portable recovery in a different project ID. The native Linux pointer
+run at 1040×650 checked cancel and explicit copy from the restored project,
+all three file digests, and no change to the production or delivery index.
+Windows and Unity were not exercised.
+
 ## Native Character Model Review viewport capture
 
 **Save viewport PNG** saves only the fully presented **Material** viewport

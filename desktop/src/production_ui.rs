@@ -1084,8 +1084,14 @@ impl Studio {
                     if !file.matches(&scene.bytes) {return Err("Saved final GLB checksum mismatch.".into());}
                     Ok(Output::FinalPreview(Box::new(scene)))
                 },
-                Job::ExportFinal(path) => initial.export_final(&root,&path).map(|p|
-                    Output::State(initial,format!("Final GLB, editable BLEND and audit saved: {}",p.display()))),
+                Job::ExportFinal(path) => {
+                    let result = if let Some((project, pid, cid)) = managed.as_ref() {
+                        initial.issue_final_delivery(project, pid, cid, &path)
+                    } else {
+                        initial.export_final(&root, &path)
+                    };
+                    result.map(|p| Output::State(initial, format!("Final GLB, editable BLEND and audit saved: {}", p.display())))
+                },
                 Job::ExportFinalFbx(path) => initial.export_final_fbx(&root,&path).map(|p|
                     Output::State(initial,format!("Verified FBX and PBR map reference saved: {}",p.display()))),
                 Job::ExportFinalObj(path) => initial.export_final_obj(&root,&path).map(|p|

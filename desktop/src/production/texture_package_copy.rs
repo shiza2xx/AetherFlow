@@ -244,8 +244,11 @@ struct Stage {
 
 impl Stage {
     fn start(destination: TextureCopyDestination, group: &str) -> R<Self> {
+        Self::start_with_leaf(destination, format!("Texture-{group}-{}", Uuid::new_v4()))
+    }
+
+    fn start_with_leaf(destination: TextureCopyDestination, leaf: String) -> R<Self> {
         destination.recheck(&destination.project)?;
-        let leaf = format!("Texture-{group}-{}", Uuid::new_v4());
         let hidden = format!(".{leaf}");
         let mut builder = tempfile::Builder::new();
         builder.prefix(&hidden).rand_bytes(0);
@@ -317,6 +320,21 @@ impl Drop for Stage {
             let _ = temp.keep();
         }
     }
+}
+
+/// Share the no-replace handoff and guarded cleanup with final delivery.
+pub(in crate::production) fn publish_final_copy(
+    project: &Path,
+    selected: &Path,
+    write: impl FnOnce(&Path) -> R<()>,
+) -> R<PathBuf> {
+    let destination = TextureCopyDestination::choose(project, selected)?;
+    let stage = Stage::start_with_leaf(destination, format!("Character-Final-{}", Uuid::new_v4()))
+        .map_err(|_| "Cannot stage the final bundle in the chosen folder.")?;
+    write(&stage.copy.anchored())?;
+    stage.publish().map_err(|_| {
+        "The final bundle could not be published without replacing or redirecting it.".into()
+    })
 }
 
 struct FileSeal {

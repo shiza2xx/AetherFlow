@@ -1535,12 +1535,28 @@ mod tests {
         assert_eq!(proof["unityImportVerified"], false);
         assert!(ready.prepare_final(&dir).is_err());
 
+        let cid = &cat.selected().unwrap().id;
+        assert!(ready.issue_final_delivery(&project.root, &project.info.id, cid, &base).is_err());
+        let issued = done.issue_final_delivery(&project.root, &project.info.id, cid, &base).unwrap();
+        let receipt = super::final_deliveries(&project.root, &project.info.id, cid).unwrap().remove(0);
+        assert!(done.recover_final_delivery(&project.root, &project.info.id, cid, &receipt.id, &project.root).is_err());
+        let check_package = |a: &Path, b: &Path| {
+            for f in ["character.glb", "character-source.blend", "final-validation-report.json", "manifest.json"] {
+                assert_eq!(fs::read(a.join(f)).unwrap(), fs::read(b.join(f)).unwrap(), "{f}");
+            }
+        };
+        check_package(&package, &issued);
+        fs::remove_dir_all(issued).unwrap(); // disposable exact target which we just created
+
         let snap = lib.backup(&project, None).unwrap();
-        let restored = lib.restore(&snap).unwrap();
-        let restore_dir = cat.selected().unwrap().path(&restored.root);
+        let portable = lib.restore(&snap).unwrap();
+        let restore_dir = cat.selected().unwrap().path(&portable.root);
         let restored = Route::open(&restore_dir).unwrap();
         assert_eq!(restored, done);
         restored.verify_final(&restore_dir).unwrap();
+        let from_backup = restored.recover_final_delivery(&portable.root, &portable.info.id, cid, &receipt.id, &base).unwrap();
+        check_package(&package, &from_backup);
+
         let reopened = done.reopen(&dir, 7).unwrap();
         assert!(reopened.final_candidate().is_none());
         assert!(
@@ -1549,6 +1565,10 @@ mod tests {
                 .any(|a| a.original == "final-validation-report.json")
         );
         assert!(reopened.export_final(&dir, &base).is_err());
+        assert!(done.recover_final_delivery(&project.root, &project.info.id, cid, &receipt.id, &base).is_err());
+        let from_history = reopened.recover_final_delivery(&project.root, &project.info.id, cid, &receipt.id, &base).unwrap();
+        check_package(&package, &from_history);
+        assert_eq!(Route::open(&dir).unwrap(), reopened);
         assert!(reopened.group_run().is_none());
         assert!(reopened.get(Slot::Texture(0, Face::Front)).is_none());
         assert_eq!(reopened.component_count(), Some(4));

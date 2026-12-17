@@ -20,6 +20,23 @@ pub(crate) struct CharacterArchive {
     note: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct FinalCopies {
+    panel: Option<Result<Vec<crate::production::FinalDelivery>, String>>,
+    pending: Option<FinalCopyTarget>,
+    note: Option<String>,
+}
+
+struct FinalCopyTarget {
+    intent: uuid::Uuid,
+    root: PathBuf,
+    project: String,
+    card: String,
+    generation: u64,
+    id: String,
+    route: crate::production::Route,
+}
+
 impl Studio {
     pub fn open_characters(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Characters;
@@ -117,6 +134,7 @@ impl Studio {
         self.workspace = Some(path);
         self.review_state = state;
         self.archive_ui = Default::default();
+        self.final_copies = Default::default();
         self.viewport_capture.retire();
         self.asset_comparison.clear();
         if let Some(surface) = self.surface.take() {
@@ -540,7 +558,11 @@ impl Studio {
             content = content.child(small(note.clone()));
         }
         if !self.character_archive.showing {
-            return content.child(self.character_details(cx));
+            return if self.final_copies.panel.is_some() {
+                content.child(self.saved_final_copies(cx))
+            } else {
+                content.child(self.character_details(cx))
+            };
         }
         let mut archived = div().id("archived-character-roster").flex().flex_col().gap_2()
             .min_h_0().overflow_y_scroll();
@@ -556,6 +578,126 @@ impl Studio {
             archived = archived.child(small("No archived characters in this project."));
         }
         content.child(title("Archived characters")).child(archived)
+    }
+
+    fn browse_final_copies(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() { return; }
+        let (Some(project), Some(card)) = (&self.project, self.catalog.selected()) else { return; };
+        if !self.in_character_scope() { return; }
+        self.final_copies = FinalCopies {
+            panel: Some(crate::production::final_deliveries(&project.root, &project.info.id, &card.id)),
+            ..Default::default()
+        };
+        cx.notify();
+    }
+
+    fn choose_saved_final_copy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || !self.in_character_scope() { return; }
+        let (Some(project), Some(card), Some(Ok(rows))) = (
+            &self.project, self.catalog.selected(), &self.final_copies.panel
+        ) else { return; };
+        if !rows.iter().any(|r| r.id == id) { return; }
+        let route = match crate::production::Route::open(&card.path(&project.root)) {
+            Ok(route) => route,
+            Err(error) => {
+                self.final_copies.note = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.final_copies.pending = Some(FinalCopyTarget {
+            intent: uuid::Uuid::new_v4(),
+            root: project.root.clone(), project: project.info.id.clone(), card: card.id.clone(),
+            generation: card.generation(), id: id.into(), route,
+        });
+        self.show_path(PathAction::RecoverFinalBundle, cx);
+    }
+
+    pub(crate) fn browse_final_copy_destination(&mut self, cx: &mut Context<Self>) {
+        let Some(pin) = &self.final_copies.pending else { return; };
+        let exact = pin.intent;
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: false, directories: true, multiple: false,
+            prompt: Some("Choose an existing folder for the saved delivery".into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let reply = reply.await;
+            let _ = entity.update(cx, |s, cx| {
+                if s.final_copies.pending.as_ref().map(|p| p.intent) != Some(exact) { return; }
+                let Some(entry) = s.entry.as_mut().filter(|e| e.action == PathAction::RecoverFinalBundle) else { return; };
+                if let Ok(Ok(Some(paths))) = reply && let Some(path) = paths.first() {
+                    entry.value = path.to_string_lossy().into_owned();
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    pub(crate) fn clear_final_copy_intent(&mut self) {
+        self.final_copies.pending = None;
+    }
+
+    pub(crate) fn save_final_bundle_copy(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || self.page != Page::Characters || !self.in_character_scope() {
+            return;
+        }
+        let Some(pin) = self.final_copies.pending.take() else { return; };
+        if !self.project.as_ref().is_some_and(|p| p.root == pin.root && p.info.id == pin.project)
+            || !self.catalog.selected().is_some_and(|c| c.id == pin.card && c.generation() == pin.generation)
+        {
+            self.final_copies.note = Some("The character changed. Choose the saved delivery again.".into());
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.final_copies.note = Some("Verifying and copying this exact delivery…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                s.import_busy = false;
+                s.final_copies.note = Some(match result {
+                    Ok(path) => format!("Saved the exact delivery: {}", path.display()),
+                    Err(error) => error,
+                });
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn saved_final_copies(&self, cx: &mut Context<Self>) -> Div {
+        let mut panel = div().flex().flex_col().gap_2().min_h_0().flex_1()
+            .child(title("Saved deliveries"))
+            .child(small("Copy the same GLB, editable BLEND and validation report. No model is rebuilt."))
+            .child(button("close-saved-final-deliveries","Back to character",false,cx,|s,cx| {
+                if !s.import_busy {
+                    s.final_copies = Default::default();
+                    s.entry = None;
+                    cx.notify();
+                }
+            }));
+        if let Some(note) = &self.final_copies.note { panel = panel.child(small(note.clone())); }
+        let mut rows = div().id("recorded-final-delivery-list").flex().flex_col().gap_2().min_h_0().overflow_y_scroll();
+        match self.final_copies.panel.as_ref() {
+            Some(Ok(deliveries)) if deliveries.is_empty() => {
+                rows = rows.child(small("No registered final deliveries for this character."));
+            }
+            Some(Ok(deliveries)) => {
+                for row in deliveries {
+                    let id = row.id.clone();
+                    rows = rows.child(div().flex().flex_wrap().gap_2().items_center()
+                        .child(small(format!("Revision {} · GLB {}", row.revision, &row.glb().sha256[..10])))
+                        .child(button(SharedString::from(format!("save-final-copy-{id}")), "Save copy…", false, cx,
+                            move |s,cx| s.choose_saved_final_copy(&id,cx))));
+                }
+            }
+            Some(Err(error)) => rows = rows.child(small(error.clone())),
+            None => (),
+        }
+        panel.child(rows)
     }
 
     pub fn characters_page(&self, cx: &mut Context<Self>) -> Div {
@@ -871,6 +1013,10 @@ impl Studio {
                         cx,
                         |s, cx| s.open_production(cx),
                     ))
+                    .children(self.project.as_ref().map(|_| button(
+                        "saved-final-deliveries", "Saved deliveries…", false, cx,
+                        |s,cx| s.browse_final_copies(cx),
+                    )))
                     .children(
                         (self.production_ui.card_final.as_ref() == Some(&dir)).then(|| {
                             button(

@@ -165,6 +165,7 @@ pub(crate) use assembly::{
     preview_textured_assembly, reject_texture_return, restore_return_history, save_head_fit,
 };
 mod final_export;
+pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 mod final_fbx;
 mod final_obj;
 mod local_blender_editor;
