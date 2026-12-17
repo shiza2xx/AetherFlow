@@ -468,7 +468,85 @@ pub(crate) fn save_head_fit(
     transform: FitTransform,
 ) -> R<Route> {
     let (scope, route) = review.load(root, project, card, source)?;
-    route.fit_head(&scope.folder, transform)
+    route.fit_head_checked(&scope.folder, transform, || scope.lock_for_commit(&route))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HeadFitMcpRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_assembly_sha256: String,
+    translation: [f64; 3],
+    rotation_degrees: [f64; 3],
+    scale: f64,
+}
+
+pub(crate) fn prepare_head_fit(
+    root: &Path,
+    project: &str,
+    req: HeadFitMcpRequest,
+) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let initial = super::rig::RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
+    let (source, before) = initial.load()?;
+    if before.completed != 9 || !before.assembly_accepted() {
+        return Err("Use the active Assembly stage after manually accepting the textured assembly.".into());
+    }
+    let assembly = before.assembly().ok_or("Missing accepted textured assembly.")?;
+    if assembly.model.sha256 != req.expected_assembly_sha256 {
+        return Err("Select the exact approved textured assembly SHA-256.".into());
+    }
+    let scope = staged_return::Scope::new(
+        root, project, &req.project_id, &req.id, req.expected_revision, &source,
+    )?;
+    if scope.load()? != before {
+        return Err("The textured assembly or source changed. Read the workflow again.".into());
+    }
+    let transform = FitTransform {
+        translation: req.translation,
+        rotation: req.rotation_degrees,
+        scale: req.scale,
+    };
+    let next = before.fit_head_checked(&scope.folder, transform, || scope.lock_for_commit(&before))?;
+    let fit = next.fitted().ok_or("The head-fit candidate was not saved.")?;
+    Ok(json!({
+        "projectId":project,"id":req.id,"status":"pending-review","workflowRevision":next.revision,
+        "completed":next.completed,"assemblySha256":assembly.model.sha256,
+        "modelSha256":fit.model.sha256,"previewSha256":fit.preview.sha256,"auditSha256":fit.proof.sha256,
+        "reviewApproved":false,"stageAdvanced":false
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_head_fit_does_not_run_on_an_unreviewed_character() {
+    let temp = tempfile::tempdir().unwrap();
+    let lib = crate::projects::Library::at(temp.path().join("projects"));
+    let project = lib.create("Head fit scope").unwrap();
+    let catalog = crate::characters::Catalog::default()
+        .create(&project.root, "Aster")
+        .unwrap();
+    let id = catalog.active.unwrap();
+    let req = |project_id| HeadFitMcpRequest {
+        project_id,
+        id: id.clone(),
+        expected_revision: 0,
+        expected_assembly_sha256: "a".repeat(64),
+        translation: [0.03125, 0., 0.],
+        rotation_degrees: [0.; 3],
+        scale: 1.,
+    };
+    assert!(prepare_head_fit(
+        &project.root, &project.info.id, req("project-anotherScope".into())
+    ).unwrap_err().contains("does not match"));
+    assert!(prepare_head_fit(
+        &project.root, &project.info.id, req(project.info.id.clone())
+    ).unwrap_err().contains("manually accepting"));
+    assert!(!project.root.join("characters").join(&id).join(INDEX).exists());
 }
 
 pub(crate) fn accept_textured_assembly(
@@ -1198,7 +1276,17 @@ impl Route {
         next.save(dir)?;
         Ok(next)
     }
+    #[cfg(test)]
     pub fn fit_head(&self, dir: &Path, transform: FitTransform) -> R<Self> {
+        self.fit_head_checked(dir, transform, || self.guard(dir))
+    }
+
+    fn fit_head_checked<G>(
+        &self,
+        dir: &Path,
+        transform: FitTransform,
+        lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         transform.check()?;
         if self.completed != 9 {
             return Err("Open the active Assembly and head fit stage.".into());
@@ -1262,20 +1350,32 @@ impl Route {
                 );
             }
         }
-        let _lock = self.guard(dir)?;
-        let model = store_output(
-            dir,
-            &work,
-            &json!({"path":output,"hash":report["outputHash"]}),
-            "blend",
-        )?;
-        let (preview, _) = preview(dir, &work, &model, &groups)?;
+        // A slow worker and its derivative must not hold the project/catalog
+        // lock. Independently validate both only in scratch before publication.
+        let staged = work.join("head-fit-verified");
+        fs::create_dir(&staged).map_err(err)?;
+        let output_pin = json!({"path":output,"hash":report["outputHash"]});
+        let model = store_output(&staged, &work, &output_pin, "blend")?;
+        let (preview, _) = preview(&staged, &work, &model, &groups)?;
         if preview.triangles != source.preview.triangles {
             return Err("Fitted preview changed surface counts.".into());
         }
         let mut report = report;
         report["surfaceMappingReportHash"] = json!(source.proof.sha256);
         report["previewHash"] = json!(preview.sha256);
+        let _lock = lock_for_commit()?;
+        self.require_reviewed_assembly(dir)?;
+        if store_output(dir, &work, &output_pin, "blend")? != model {
+            return Err("Verified fitted BLEND changed before publication.".into());
+        }
+        let saved_preview = store_output(
+            dir, &work,
+            &json!({"path":work.join("outputs").join("review.glb"),"hash":preview.sha256}),
+            "glb",
+        )?;
+        if saved_preview.sha256 != preview.sha256 || saved_preview.bytes != preview.bytes {
+            return Err("Verified fitted preview changed before publication.".into());
+        }
         let proof = store_json(dir, "head-fit-report.json", &report)?;
         let mut next = self.clone();
         next.assembly.fit = Some(next.assembly.fits.len());

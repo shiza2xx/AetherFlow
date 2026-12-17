@@ -3292,7 +3292,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Not yet |
-| `guided_head_fit_run` | Not yet |
+| `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
 | `guided_validate` | Legacy independent runner not ported. Separate read-only `guided_rig_return_verify` verifies one saved returned-rig record and its managed files. |
 | `guided_correction_submit` | Not yet |
 | `guided_export_prepare` | Native stage 16 candidate only: prepares and independently reopens one exact GLB from the approved weight master, with an audit report. Get exact arguments from `guided_workflow_get.finalExportPrepare`. Does not approve, issue a delivery, or run Unity. |

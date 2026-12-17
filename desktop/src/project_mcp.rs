@@ -934,6 +934,20 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_head_fit_run",
+            "Use local Blender to stage a head-placement candidate from the exact already accepted textured Character assembly. Get current arguments from guided_workflow_get headFitPrepare; supply translation, XYZ rotation in degrees and uniform scale explicitly. Does not accept the fit or advance to rigging.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedAssemblySha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "translation":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10000,"maximum":10000}},
+                    "rotationDegrees":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-360,"maximum":360}},
+                    "scale":{"type":"number","minimum":0.01,"maximum":100}}),
+                &["projectId","id","expectedRevision","expectedAssemblySha256","translation","rotationDegrees","scale"],
+            ),
+        ),
+        tool(
             "guided_export_prepare",
             "Use local Blender to prepare the final native Character GLB candidate from the exact approved weight master. Get the arguments from guided_workflow_get finalExportPrepare. Final export stage only, with no existing final candidate. Does not approve, advance, write a user delivery folder, or run Unity.",
             false,
@@ -1885,6 +1899,13 @@ impl Scope {
                 .map_err(|_| "Invalid color view staging arguments.")?;
             return crate::production::stage_color_view(&self.root, &self.id, request);
         }
+        if name == "guided_head_fit_run" {
+            let req: crate::production::HeadFitMcpRequest =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact native head-fit arguments.")?;
+            return crate::production::prepare_head_fit(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_export_prepare" {
             let request: crate::production::PrepareFinalRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -2322,6 +2343,18 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 9 && route.assembly_accepted()
+                        && let Some(assembly) = route.assembly()
+                        && route.check_source(&references).is_ok()
+                    {
+                        out["headFitPrepare"] = json!({
+                            "tool":"guided_head_fit_run",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedAssemblySha256":assembly.model.sha256},
+                            "currentCandidateSha256":route.fitted().map(|f| &f.model.sha256),
+                            "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
                     if route.completed == 15 && route.final_candidate().is_none()
                         && let Some(weights) = route.weight_candidate()
                         && route.check_source(&references).is_ok()
@@ -3999,6 +4032,7 @@ mod tests {
         assert!(names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_handoff_prepare"));
         assert!(names.contains(&"guided_export_prepare"));
+        assert!(names.contains(&"guided_head_fit_run"));
         assert!(names.contains(&"guided_material_audit"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));

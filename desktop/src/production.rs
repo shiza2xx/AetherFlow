@@ -159,10 +159,11 @@ pub(crate) use asset_copy_audit::{
 pub(crate) use asset_fbx::export_asset_fbx;
 pub(crate) use asset_working_copy::export_asset_working_copy;
 mod assembly;
+pub(crate) use assembly::HeadFitMcpRequest;
 pub(crate) use assembly::{
     AssemblyReview, HeadFitPreview, ReturnHistory, ReturnReview, accept_texture_return,
     accept_textured_assembly, open_head_fit_draft, preview_return_history, preview_texture_return,
-    preview_textured_assembly, reject_texture_return, restore_return_history, save_head_fit,
+    prepare_head_fit, preview_textured_assembly, reject_texture_return, restore_return_history, save_head_fit,
 };
 mod final_export;
 mod uv_mask;
