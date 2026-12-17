@@ -77,6 +77,7 @@ pub(crate) struct Ui {
     image_review_queue: Option<image_queue::Queue>,
     shared_sheet: Option<shared_sheet::Snapshot>,
     photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
+    photo_restore_offer: Option<uuid::Uuid>,
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
     shared_mapping: Option<shared_mapping::MappingUi>,
@@ -158,6 +159,7 @@ impl Ui {
         self.image_review_queue = None;
         self.shared_sheet = None;
         self.photo_export = None;
+        self.photo_restore_offer = None;
         self.module_rows.clear();
         self.shared_rows.clear();
         self.partition_rows.clear();
@@ -450,6 +452,7 @@ impl Studio {
         self.asset_studio_ui.image_review_queue = None;
         self.asset_studio_ui.shared_sheet = None;
         self.asset_studio_ui.photo_export = None;
+        self.asset_studio_ui.photo_restore_offer = None;
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.partition_rows.clear();

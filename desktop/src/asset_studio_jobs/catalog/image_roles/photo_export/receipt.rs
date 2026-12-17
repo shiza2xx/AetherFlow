@@ -511,3 +511,27 @@ pub(crate) fn recreate(
     projects::sync_dir(&folder);
     Ok(response(true))
 }
+
+/// Explicit recovery is displayed only for a wholly missing saved directory
+/// whose exact current plan can be rebuilt. This probe never creates files.
+pub(crate) fn restore_offer(root:&Path,project:&str,draft:&Draft)->R<Option<Uuid>> {
+    request::check_expected_read(root,project,draft)?;
+    let Some(anchor)=read_anchor(root,project,draft)? else{return Ok(None);};
+    let relative=Path::new(STORE).join(&draft.id).join(anchor.export_id.to_string());
+    if projects::checked(root,&relative)?.is_some(){return Ok(None);}
+    let plan=make_plan(root,project,draft)?;
+    request::check_expected_read(root,project,draft)?;
+    if read_anchor(root,project,draft)?.as_ref()!=Some(&anchor)
+        || projects::checked(root,&relative)?.is_some()
+        || plan.files.is_empty() || plan_digest(&plan)?!=anchor.plan_sha256 {
+        return Ok(None);
+    }
+    Ok(Some(anchor.export_id))
+}
+
+pub(crate) fn recreate_for_desktop(
+    root:&Path,project:&str,draft:&Draft,operation:Uuid,
+)->R<Option<Outcome>> {
+    recreate(root,project,&draft.id,revision(draft,project,b"workflow"),&operation.to_string())?;
+    latest(root,project,draft,Some(operation))
+}

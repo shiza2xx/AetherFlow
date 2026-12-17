@@ -72,6 +72,7 @@ impl Studio {
                             s.asset_studio_ui.image_readiness = None;
                             s.asset_studio_ui.shared_sheet = None;
                             s.asset_studio_ui.photo_export = None;
+                            s.asset_studio_ui.photo_restore_offer = None;
                             s.asset_studio_ui.module_rows.clear();
                             s.asset_studio_ui.shared_rows.clear();
                             s.asset_studio_ui.partition_rows.clear();
@@ -186,6 +187,7 @@ impl Studio {
 
 #[derive(Clone, Copy)]
 enum PhotoAction {
+    Recreate(uuid::Uuid),
     Load,
     LoadLinked,
     Export,
@@ -217,10 +219,15 @@ impl Studio {
         if draft.stage != Stage::Geometry {
             return;
         }
+        if let PhotoAction::Recreate(id)=action
+            && self.asset_studio_ui.photo_restore_offer!=Some(id) {
+            return;
+        }
         let (root, pid, shown) = (project.root.clone(), project.info.id.clone(), draft.clone());
         let target = (root.clone(), pid.clone(), shown.clone());
         self.import_busy = true;
         self.asset_studio_ui.photo_export = None;
+        self.asset_studio_ui.photo_restore_offer = None;
         self.asset_studio_ui.module_rows.clear();
         self.asset_studio_ui.shared_rows.clear();
         self.asset_studio_ui.shared_mapping = None;
@@ -233,6 +240,7 @@ impl Studio {
         self.status = Some(
             match action {
                 PhotoAction::Export => "Verifying accepted references for export…",
+                PhotoAction::Recreate(_) => "Restoring the exact saved photo package…",
                 _ => "Checking the saved photo export…",
             }
             .into(),
@@ -241,6 +249,7 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             let mut active = None;
             let report = match action {
+                PhotoAction::Recreate(id) => photo_export::recreate_for_desktop(&root,&pid,&shown,id),
                 PhotoAction::Load => photo_export::latest(&root, &pid, &shown, None),
                 PhotoAction::LoadLinked => photo_export::latest_linked(&root, &pid, &shown),
                 PhotoAction::Export => photo_export::export(&root, &pid, &shown).map(Some),
@@ -250,6 +259,10 @@ impl Studio {
                         Ok(report)
                     }),
             };
+            let restore = if matches!(action, PhotoAction::Load|PhotoAction::LoadLinked|PhotoAction::Open(_))
+                && !report.as_ref().ok().and_then(|v|v.as_ref()).is_some() {
+                photo_export::restore_offer(&root,&pid,&shown).ok().flatten()
+            } else { None };
             let rows = if matches!(action, PhotoAction::LoadLinked) {
                 module_return::linked_rows(&root, &pid, &shown)
             } else {
@@ -275,11 +288,12 @@ impl Studio {
                 material,
                 foliage,
                 handoff,
+                restore,
                 active,
             )
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, shared_intake, partition, material, foliage, handoff, active) = task.await;
+            let (result, rows, shared, shared_intake, partition, material, foliage, handoff, restore, active) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -296,6 +310,7 @@ impl Studio {
                     s.asset_studio_ui.material_rows = material;
                     s.asset_studio_ui.foliage_rows = foliage;
                     s.asset_studio_ui.texture_handoff = Some(handoff);
+                    s.asset_studio_ui.photo_restore_offer=restore;
                     match result {
                         Ok(report) => {
                             if let PhotoAction::Open(_) = action {
@@ -309,7 +324,11 @@ impl Studio {
                                 }
                             }
                             s.asset_studio_ui.photo_export = report;
+                            if matches!(action,PhotoAction::Recreate(_)) {
+                                s.status=Some("Restored the saved photo package. Its receipt did not change.".into());
+                            }
                         }
+                        Err(_) if restore.is_some()=>(),
                         Err(error) => {
                             s.status = Some(match action {
                                 PhotoAction::Export => error,
@@ -361,6 +380,12 @@ impl Studio {
             .child(small(
                 "Photo handoff: export current accepted photos for geometry and texturing.",
             ));
+        if let Some(id)=self.asset_studio_ui.photo_restore_offer.filter(|_|!self.import_busy) {
+            page=page.child(div().flex().flex_col().gap_1()
+                .child(small("The saved photo folder is missing. Its exact original inputs are still available."))
+                .child(button("studio-restore-photos","Restore saved photo export",false,cx,move |s,cx|
+                    s.studio_photo_action(PhotoAction::Recreate(id),cx))));
+        }
         if let Some(report) = &self.asset_studio_ui.photo_export {
             page = page.child(title(
                 match (&report.directory, report.current, report.waiting.is_empty()) {
