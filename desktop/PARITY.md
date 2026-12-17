@@ -2986,6 +2986,26 @@ workflow or review changes. Backups retain the inputs and approvals, not
 the package folder. It does not launch Blender, send anything to Tripo,
 make a ZIP, advance the stage, or verify any external delivery.
 
+**Save group package copy…** is a separate native action for the currently
+selected, already verified Stage 9 group. Choose one ordinary existing
+folder outside the project and its backups. The app copies the exact group
+FBX and the two accepted paint images without converting their format.
+The new child folder also contains `handoff.json` with the group and workflow
+identity, each file's role, size and SHA-256, and no absolute paths.
+Canceling or losing the selected group's scope publishes nothing. A changed
+source, changed destination or existing child does not overwrite any files.
+The managed package and decisions stay intact; the stage does not advance.
+When display names collide, the group selector and export row also show
+the exact group key, so identically named entries remain distinguishable.
+This does not launch Blender, open the destination or implement the legacy
+MCP export command or ZIP registry.
+Linux verification: 298 passed, 78 ignored; three independent native GPUI
+scenarios at 1040×650, plus a separate Blender 5.3.1 fixture. The copied
+FBX reopened with the selected group's geometry, UV and material. Both
+paint files matched their accepted originals byte for byte. Native tests
+drive the application through the directory picker boundary; the system
+picker and Windows were not tested.
+
 At **Prepare texture references**, the same native prompt tools accept
 `purpose: "texture-reference"` and the exact `groupId` for context, then
 that group ID and exact front/back slot lineage on save. The recipe pins the
@@ -3088,7 +3108,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_candidates_list` | Native active manual mesh slot history (four head/body slots); exact project/card/source/revision and native candidate IDs. Manifest metadata only. |
 | `guided_candidate_restore` | Native manual mesh version restore with slot-bound ID and SHA-256; one new pending version, preserves original FBX/OBJ/glTF provenance and prior records; immediate exact replay only. |
 | `guided_handoff_inspect` | Native read-only checks for current mesh-generation (16 color/depth inputs), segmentation (two original GLBs), or one exact texture-reference group. Reports verified bytes and blockers. Checks only the matching project-local package (missing, verified, unverified); does not attest external exports or delivery. Separate `guided_rig_handoff_verify` checks managed rig receipts; early external export and delivery are not checked. |
-| `guided_handoff_export_directory` | Not yet |
+| `guided_handoff_export_directory` | Native **Save group package copy…** for one current verified Stage 9 group. No legacy MCP command, registry lookup, or ZIP. |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |

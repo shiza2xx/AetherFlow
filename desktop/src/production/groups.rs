@@ -6,6 +6,7 @@ mod handoff_inspect;
 pub(crate) use handoff_inspect::{
     HandoffInspection, HandoffPreparation, inspect_handoff, prepare_handoff,
 };
+pub(super) use handoff_inspect::texture_binding;
 mod list;
 pub(crate) use list::{ComponentList, list_components};
 mod texture_return;

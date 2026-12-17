@@ -19,6 +19,7 @@ mod character_reference_plan;
 mod color_correction;
 mod depth_views;
 mod session_header;
+mod texture_package_copy;
 
 #[derive(Default)]
 pub struct ProductionUi {
@@ -64,6 +65,7 @@ pub struct ProductionUi {
     group_package_busy: bool,
     group_package_status: Option<Result<Vec<Result<LocalReferenceFiles, String>>, String>>,
     group_package_note: Option<String>,
+    group_package_copy: texture_package_copy::State,
 }
 
 struct ViewHistory {
@@ -126,6 +128,7 @@ impl ProductionUi {
         self.group_package_busy = false;
         self.group_package_status = None;
         self.group_package_note = None;
+        self.group_package_copy = Default::default();
         self.close_view_history();
         self.close_depth_review();
         self.depth_path = None;
@@ -2636,8 +2639,10 @@ impl Studio {
                                 let count = status
                                     .and_then(|status| status.as_ref().ok())
                                     .map(|rows| rows.iter().filter(|row| row.is_ok()).count());
-                                let waiting =
-                                    ui.group_package_busy || self.import_busy || status.is_none();
+                                let waiting = ui.group_package_busy
+                                    || ui.group_package_copy.busy()
+                                    || self.import_busy
+                                    || status.is_none();
                                 let can_continue = !waiting
                                     && count == Some(groups.len())
                                     && ui.view_prompt_draft.is_none();
@@ -2661,6 +2666,7 @@ impl Studio {
                                             cx,
                                             |s, cx| {
                                                 if !s.production_ui.group_package_busy
+                                                    && !s.production_ui.group_package_copy.busy()
                                                     && let Some(scope) =
                                                         s.active_view_prompt_scope()
                                                 {
@@ -3079,6 +3085,7 @@ impl Studio {
         if self.active_view_prompt_scope().as_ref() != Some(&scope)
             || self.production_ui.view_prompt_draft.is_some()
             || self.production_ui.group_package_busy
+            || self.production_ui.group_package_copy.busy()
         {
             return;
         }
@@ -3139,11 +3146,26 @@ impl Studio {
             return view.child(small("Complete the component partition first."));
         };
         let group_index = ui.group.min(run.groups.len().saturating_sub(1));
+        let group_titles = run
+            .groups
+            .iter()
+            .map(|group| {
+                if run
+                    .groups
+                    .iter()
+                    .any(|other| other.id != group.id && other.name == group.name)
+                {
+                    format!("{} · {}", group.name, group.id)
+                } else {
+                    group.name.clone()
+                }
+            })
+            .collect::<Vec<_>>();
         let mut tabs = div().flex().flex_wrap().gap_2();
-        for (i, g) in run.groups.iter().enumerate() {
+        for (i, label) in group_titles.iter().enumerate() {
             tabs = tabs.child(button(
                 ("texture-group", i),
-                g.name.clone(),
+                label.clone(),
                 group_index == i,
                 cx,
                 move |s, cx| {
@@ -3213,6 +3235,14 @@ impl Studio {
             if ready {
                 let scope = scope.clone();
                 let partition = run.manifest.sha256.clone();
+                let copy = package.and_then(|row| row.as_ref().ok()).map(|files| {
+                    production::TextureCopyTarget {
+                        scope: scope.clone(),
+                        index: i,
+                        partition: partition.clone(),
+                        lineage: files.lineage.clone(),
+                    }
+                });
                 view = view.child(
                     div()
                         .flex()
@@ -3220,9 +3250,10 @@ impl Studio {
                         .items_center()
                         .gap_2()
                         .flex_shrink_0()
-                        .child(small(format!("Selected group: {}", g.name)))
+                        .child(small(format!("Selected group: {}", group_titles[group_index])))
                         .children(
-                            (!ui.group_package_busy && ui.group_package_status.is_some()).then(
+                            (!ui.group_package_busy && !ui.group_package_copy.busy()
+                                && ui.group_package_status.is_some()).then(
                                 || {
                                     button(
                                         "texture-group-package",
@@ -3251,13 +3282,17 @@ impl Studio {
                                 .then(|| small("Verifying package files…")),
                         )
                         .children(prepared.then(|| small("Group package ready. Stage unchanged.")))
+                        .children(copy.filter(|_| !ui.group_package_busy)
+                            .and_then(|target| self.texture_package_copy_button(target, cx)))
                         .children(
                             ui.group_package_note
                                 .as_ref()
                                 .or(reason)
                                 .map(|note| small(note.clone())),
                         ),
-                );
+                ).children(ui.group_package_copy.notice().map(|note| {
+                    small(note.to_owned()).id("texture-group-copy-status").flex_shrink_0()
+                }));
             }
         }
         for (label, face, guide) in [

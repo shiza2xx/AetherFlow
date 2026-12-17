@@ -48,7 +48,7 @@ pub(super) fn exact_texture_group<'a>(
     Ok((i as u8, run, group))
 }
 
-fn texture_binding<'a>(
+pub(in crate::production) fn texture_binding<'a>(
     scope: &RigMcpScope<'_>,
     route: &'a Route,
     run: &'a GroupRun,
