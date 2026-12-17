@@ -25,6 +25,12 @@ pub(crate) struct Ui {
     request_note: Option<String>,
 }
 
+impl Ui {
+    pub(crate) fn camera_change_blocked(&self) -> bool {
+        self.running || self.arm_action.is_some() || self.armed.is_some()
+    }
+}
+
 struct Armed {
     epoch: Arc<()>,
     _resize: Subscription,

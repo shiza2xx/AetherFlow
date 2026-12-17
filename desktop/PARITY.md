@@ -2417,8 +2417,8 @@ Character Model Review exposes distinct orthographic **Front**, **Right**,
 old positive-X Side view; left looks from negative X. Top looks straight
 down +Y and fits X/Z without using the model's height to frame the view.
 These controls change the displayed camera, not the current model,
-candidate, review outcome, or production stage. The legacy remote
-`viewer_set_view` command still needs a live renderer acknowledgment.
+candidate, review outcome, or production stage. The native `viewer_set_view` command waits for a verified painted frame
+in the separately opted-in Character Review window.
 
 **Save viewport PNG** saves only the fully presented **Material** viewport
 of the selected character in Model Review. It uses the pixels already
@@ -2912,10 +2912,19 @@ launch Codex, call Unity or grant an MCP client any additional project
 write authority. Use the existing explicit read-only viewer APIs for
 durable asset metadata.
 
+For camera control, choose **Copy temporary camera-control config**
+separately. A read-only live-UI config cannot control the camera.
+Read `ui_get_context` and pass the exact `viewer.cameraTarget`, a
+`commandId` UUID and one of `front`, `right`, `left`, `back`, `top` to
+`viewer_set_view`. Control is limited to the currently presented Character
+Model Review Material viewport. An old frame or changed model does not
+authorize a new command. Acknowledgment includes the currently painted
+target, not just a queued UI change. Orbit, zoom, navigation, capture,
+asset updates and approvals are not granted by this feature.
+
 If no live connection or paint arrives, report that rather than claiming
-the user saw a given card. This is native read-only parity; legacy remote
-navigation and camera commands are still not advertised until separately
-ported and validated.
+the user saw a given card. Remote navigation and the remaining viewer
+commands are not advertised.
 
 ### Character Production chat: metadata, not live continuation
 
@@ -3273,7 +3282,7 @@ copies never overwrite an existing folder. No provider is started.
 | `export_create` | Not yet |
 | `export_recreate` | Not yet |
 | `viewer_inspect` | Native saved card GLB inspection; not legacy live viewer state or command results |
-| `viewer_set_view` | Not yet |
+| `viewer_set_view` | Separate temporary opt-in; strict current Character Model Review paint proof, literal orthographic presets, checked acknowledgment. No capture, navigation, or model changes. |
 | `viewer_select_part` | Not yet |
 | `viewer_play_animation` | Not yet |
 | `viewer_pause_animation` | Not yet |

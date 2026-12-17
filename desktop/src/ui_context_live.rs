@@ -1,10 +1,13 @@
-use crate::{Page, Studio, Tab, projects};
-use gpui::{AnyElement, Context, IntoElement, Styled, Task, canvas, px};
+use crate::{Camera, Page, Studio, Tab, projects, model_surface::{CaptureStamp, ModelSurface}};
+use gpui::{AnyElement, Context, Entity, EntityId, IntoElement, Styled, Task, Window, canvas, px};
 use serde_json::{Value, json};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+mod camera;
 mod transport;
+use camera::{Command, Preset, Witness};
 pub(crate) use transport::{Capability, scope_tag};
 
 const SESSION: Duration = Duration::from_secs(30 * 60);
@@ -15,16 +18,50 @@ struct Live {
     endpoint: transport::Endpoint,
     _receiver: Task<()>,
     pending: Option<transport::NativeQuery>,
+    camera_enabled: bool,
+    proof: Rc<RefCell<Option<PaintProof>>>,
+    awaiting: Option<AwaitingCamera>,
+}
+
+#[derive(Clone)]
+struct PaintProof {
+    witness: Witness,
+    stamp: CaptureStamp,
+    surface: EntityId,
+    view_serial: u64,
+    character_generation: u64,
+}
+
+struct AwaitingCamera {
+    query: transport::NativeQuery,
+    command: Command,
+    before: CaptureStamp,
+    surface: EntityId,
+    view_serial: u64,
+    character_generation: u64,
+    desired: crate::raster::View,
+}
+
+struct FrameTarget {
+    witness: Witness,
+    surface: Entity<ModelSurface>,
+    generation: u64,
 }
 
 #[derive(Default)]
-pub(crate) struct State(Option<Live>);
+pub(crate) struct State(Option<Live>, Cell<u64>);
 impl State {
     pub(crate) fn enabled(&self) -> bool {
         self.0.as_ref().is_some_and(|s| s.endpoint.current_capability().is_some())
     }
     pub(crate) fn stop(&mut self) {
         self.0.take();
+    }
+    pub(crate) fn changed_view(&self) {
+        self.1.set(self.1.get().wrapping_add(1));
+        if let Some(state) = &self.0 {
+            state.proof.borrow_mut().take();
+        }
     }
 }
 
@@ -46,6 +83,12 @@ fn screen(page: Page) -> &'static str {
 
 impl Studio {
     pub(crate) fn temporary_ui_context_config(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
+        self.temporary_viewer_config(false, cx)
+    }
+
+    pub(crate) fn temporary_viewer_config(&mut self, camera_enabled: bool, cx: &mut Context<Self>)
+        -> Result<String, String>
+    {
         self.live_ui_context.stop();
         let active = self.project.as_ref().ok_or("Open a managed project first.")?;
         let (root, info) = projects::inspect_project(&active.root)?;
@@ -53,7 +96,7 @@ impl Studio {
             return Err("The exact project window changed. Reopen Projects.".into());
         }
         let base = crate::project_mcp::command_config(&root)?;
-        let (endpoint, rx) = transport::Endpoint::start(info.id.clone(), scope_tag(&root,&info.id), SESSION)
+        let (endpoint, rx) = transport::Endpoint::start_scoped(info.id.clone(), scope_tag(&root,&info.id), SESSION, camera_enabled)
             .map_err(str::to_string)?;
         let cap = endpoint.current_capability().ok_or(transport::NOT_LIVE)?;
         let (port, proof) = cap.values();
@@ -63,7 +106,7 @@ impl Studio {
                 let updated = entity.update(cx, |studio, cx| {
                     let Some(state) = studio.live_ui_context.0.as_mut() else { return; };
                     if state.instance != instance || state.project != request.requested_project
-                        || Instant::now() >= request.expires || state.pending.is_some() {
+                        || Instant::now() >= request.expires || state.pending.is_some() || state.awaiting.is_some() {
                         return;
                     }
                     state.pending = Some(request);
@@ -78,9 +121,125 @@ impl Studio {
             endpoint,
             _receiver: task,
             pending: None,
+            camera_enabled,
+            proof: Default::default(),
+            awaiting: None,
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
+    }
+
+    fn camera_target(&self, project: &str, instance: Uuid) -> Option<FrameTarget> {
+        if self.page != Page::Review || self.tab != Tab::Review || !self.in_character_scope()
+            || self.asset_comparison.active() || self.import_busy || self.chat.busy()
+            || self.entry.is_some() || self.drag.is_some() || self.glb.is_none()
+            || self.viewport_capture.camera_change_blocked() || self.look != crate::raster::Look::Material
+            || self.archive_ui.open
+        {
+            return None;
+        }
+        let card = self.catalog.selected()?;
+        let root = self.catalog_root.as_ref()?;
+        if !self.project.as_ref().is_some_and(|p| p.root == *root && p.info.id == project) {
+            return None;
+        }
+        let slot = self.slot?;
+        let revision = self.review_state.get(slot)?;
+        let slot = match slot {
+            crate::workspace::Slot::Current => camera::Slot::Current,
+            crate::workspace::Slot::Candidate => camera::Slot::Candidate,
+            crate::workspace::Slot::Previous => camera::Slot::Previous,
+        };
+        Some(FrameTarget {
+            witness: Witness { project_id: project.into(), window_instance: instance,
+                owner_id: card.id.clone(), slot, revision_sha256: revision.id().into(),
+                presented_view_id: Uuid::nil() },
+            surface: self.surface.clone()?,
+            generation: card.generation(),
+        })
+    }
+
+    pub(crate) fn service_live_camera(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(state) = self.live_ui_context.0.as_ref() else { return; };
+        let target = self.camera_target(&state.project, state.instance);
+        let view_serial = self.live_ui_context.1.get();
+        let state = self.live_ui_context.0.as_mut().unwrap();
+
+        if let Some(action) = state.awaiting.take() {
+            if Instant::now() >= action.query.expires { return; }
+            let Some(mut target) = target else { return; };
+            if view_serial != action.view_serial || target.surface.entity_id() != action.surface
+                || target.generation != action.character_generation
+                || !Command::is_same_source(&action.command.target, &target.witness)
+            {
+                return;
+            }
+            if let Some(frame) = target.surface.read(cx).capture_frame(window)
+                && frame.stamp != action.before && frame.view() == action.desired
+            {
+                target.witness.presented_view_id = Uuid::new_v4();
+                if action.command.verify_ack(&target.witness, Some(action.command.preset), false).is_ok() {
+                    let result = camera_result(&action.command, &target.witness, false);
+                    *state.proof.borrow_mut() = Some(PaintProof {
+                        witness: target.witness, stamp: frame.stamp, surface: action.surface,
+                        view_serial, character_generation: target.generation,
+                    });
+                    action.query.reply(Some(result));
+                    return;
+                }
+            }
+            // Even when a GPU result has not arrived yet, keep at most this
+            // one bounded pending acknowledgement alive in this window.
+            state.awaiting = Some(action);
+            window.request_animation_frame();
+            return;
+        }
+
+        if !state.pending.as_ref().is_some_and(|q| q.camera.is_some()) { return; }
+        let mut query = state.pending.take().unwrap();
+        let command = query.camera.take().unwrap();
+        if Instant::now() >= query.expires || !state.camera_enabled { return; }
+        let Some(mut target) = target else { return; };
+        let Some(frame) = target.surface.read(cx).capture_frame(window) else { return; };
+        let Some(proof) = state.proof.borrow().as_ref().cloned() else { return; };
+        if !Command::is_same_source(&target.witness, &proof.witness)
+            || target.generation != proof.character_generation || frame.stamp != proof.stamp
+            || view_serial != proof.view_serial || target.surface.entity_id() != proof.surface
+            || command.authorize(state.camera_enabled, false, Some(&proof.witness)).is_err()
+            || Instant::now() >= query.expires
+        {
+            return;
+        }
+        state.proof.borrow_mut().take();
+
+        let desired = match command.preset {
+            Preset::Front => Camera::Front, Preset::Right => Camera::Side,
+            Preset::Left => Camera::Left, Preset::Back => Camera::Back, Preset::Top => Camera::Top,
+        };
+        let (yaw,pitch) = desired.angles(0.,0.);
+        let wanted = crate::raster::View { yaw, pitch, pan: glam::Vec2::ZERO, ..frame.view() };
+        // Selecting an equivalent preset from Orbit may alter the button
+        // state without changing the existing valid rendered camera.
+        if wanted == frame.view() {
+            self.camera = desired;
+            target.witness.presented_view_id = Uuid::new_v4();
+            let result = camera_result(&command, &target.witness, true);
+            *state.proof.borrow_mut() = Some(PaintProof {
+                witness: target.witness, stamp: frame.stamp, surface: proof.surface,
+                view_serial, character_generation: target.generation,
+            });
+            query.reply(Some(result));
+            return;
+        }
+        self.camera = desired;
+        self.pan = glam::Vec2::ZERO;
+        self.adjust(cx);
+        let serial = self.live_ui_context.1.get();
+        self.live_ui_context.0.as_mut().unwrap().awaiting = Some(AwaitingCamera {
+            query, command, before: frame.stamp, surface: proof.surface,
+            view_serial: serial, character_generation: target.generation, desired: wanted,
+        });
+        window.request_animation_frame();
     }
 
     pub(crate) fn live_ui_paint(&mut self) -> Option<AnyElement> {
@@ -88,6 +247,10 @@ impl Studio {
         let query = state.pending.take()?;
         let project_id = state.project.clone();
         let instance = state.instance;
+        let camera_enabled = state.camera_enabled;
+        let proof = state.proof.clone();
+        let view_serial = self.live_ui_context.1.get();
+        let camera_target = camera_enabled.then(|| self.camera_target(&project_id, instance)).flatten();
         if !self.project.as_ref().is_some_and(|p| {
             p.info.id == project_id && self.catalog_root.as_ref() == Some(&p.root)
         }) || Instant::now() >= query.expires
@@ -108,7 +271,7 @@ impl Studio {
                 Page::Review=>"model-review",_=>"screen",
             },
             "characterId":character.map(|c|c.id.clone()),"assetId":asset.map(|a|a.id.clone()),
-            "viewer":null, "viewerStatus":"not-verified",
+            "viewer":null, "viewerStatus":"not-verified","cameraControl":camera_enabled,
         });
         if self.page == Page::Production && exposed_character {
             context["production"] = self.production_ui.live_steps(self.workspace.as_deref());
@@ -137,6 +300,18 @@ impl Studio {
                                 "width":w,"height":h,"yaw":frame.view().yaw,"pitch":frame.view().pitch
                             });
                             context["viewerStatus"]=json!("presented");
+                            if let Some(mut target) = camera_target {
+                                let surface_id = surface.entity_id();
+                                let mut proof = proof.borrow_mut();
+                                target.witness.presented_view_id = proof.as_ref()
+                                    .filter(|old| old.stamp == frame.stamp && old.surface == surface_id
+                                        && old.view_serial == view_serial && old.character_generation == target.generation
+                                        && Command::is_same_source(&old.witness, &target.witness))
+                                    .map(|old| old.witness.presented_view_id).unwrap_or_else(Uuid::new_v4);
+                                context["viewer"]["cameraTarget"] = json!(target.witness);
+                                *proof = Some(PaintProof {witness: target.witness, stamp:frame.stamp,
+                                    surface:surface_id, view_serial, character_generation:target.generation});
+                            }
                         }
                     }
                 }
@@ -145,6 +320,34 @@ impl Studio {
         ).absolute().top_0().left_0().w(px(1.)).h(px(1.)).into_any_element())
     }
 }
+
+fn camera_result(command: &Command, shown: &Witness, no_op: bool) -> Value {
+    json!({"projectId":shown.project_id,"commandId":command.id,"preset":command.preset,
+        "viewerStatus":"presented","alreadyInView":no_op,"cameraTarget":shown})
+}
+
+pub(crate) fn request_camera(cap: Option<Capability>, root: &std::path::Path, project: &str, command: Command)
+    -> Result<Value, String>
+{
+    if command.target.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let value = cap.ok_or(transport::NOT_LIVE)
+        .and_then(|cap| cap.camera(project, scope_tag(root,project), command.clone()))
+        .map_err(str::to_owned)?;
+    if value["commandId"] != json!(command.id) || value["preset"] != json!(command.preset)
+        || value["viewerStatus"] != "presented"
+    {
+        return Err(transport::NOT_LIVE.into());
+    }
+    let shown = serde_json::from_value::<Witness>(value["cameraTarget"].clone())
+        .map_err(|_| transport::NOT_LIVE)?;
+    let no_op = value["alreadyInView"].as_bool().ok_or(transport::NOT_LIVE)?;
+    command.verify_ack(&shown, Some(command.preset), no_op)?;
+    Ok(value)
+}
+
+pub(crate) use camera::Command as CameraCommand;
 
 pub(crate) fn request(cap: Option<Capability>, root: &std::path::Path, project: &str) -> Result<Value, String> {
     cap.ok_or(transport::NOT_LIVE)

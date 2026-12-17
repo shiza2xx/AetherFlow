@@ -424,6 +424,26 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"projectId":{"type":"string","maxLength":96}}), &["projectId"]),
         ),
         tool(
+            "viewer_set_view",
+            "Set a literal orthographic preset on the exact painted Character Model Review frame. Requires the separately enabled temporary camera-control config and cameraTarget from ui_get_context. No capture, navigation, or model edits. Success means the target frame was painted.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},
+                "commandId":{"type":"string","format":"uuid"},
+                "preset":{"type":"string","enum":["front","right","left","back","top"]},
+                "cameraTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","ownerId","slot","revisionSha256","presentedViewId"],
+                    "properties":{
+                        "projectId":{"type":"string","maxLength":96},
+                        "windowInstance":{"type":"string","format":"uuid"},
+                        "ownerId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                        "slot":{"type":"string","enum":["current","candidate","previous"]},
+                        "revisionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "presentedViewId":{"type":"string","format":"uuid"}
+                    }}
+            }), &["projectId","commandId","preset","cameraTarget"]),
+        ),
+        tool(
             "project_get_status",
             "Read totals and pending model reviews in this native project.",
             true,
@@ -3963,13 +3983,19 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if t.name != "ui_get_context" {
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
                                         return Err("The requested project does not match this session.".into());
                                     }
-                                    crate::ui_context_live::request(ui, &scope.root, &scope.id)
+                                    if t.name == "ui_get_context" {
+                                        return crate::ui_context_live::request(ui, &scope.root, &scope.id);
+                                    }
+                                    let command = serde_json::from_value::<crate::ui_context_live::CameraCommand>(
+                                        json!({"id":a["commandId"],"preset":a["preset"],"target":a["cameraTarget"]}),
+                                    ).map_err(|_| "Pass the exact camera target, a command UUID, and a supported preset.".to_string())?;
+                                    crate::ui_context_live::request_camera(ui, &scope.root, &scope.id, command)
                                 }) {
                                     Ok(data) => (json!({"ok":true,"data":data}), false),
                                     Err(message) => {

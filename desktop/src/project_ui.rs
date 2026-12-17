@@ -367,6 +367,20 @@ impl Studio {
                                     cx.notify();
                                 }
                             ))
+                            .child(button(
+                                "project-ui-camera-config", "Copy temporary camera-control config", false, cx,
+                                move |s,cx| {
+                                    if !enabled { return; }
+                                    s.project_note = Some(match s.temporary_viewer_config(true, cx) {
+                                        Ok(cfg) => {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(cfg));
+                                            "Copied a private config for preset camera control in Character Model Review. No capture, model edits, or navigation. Expires in 30 minutes.".into()
+                                        }
+                                        Err(e) => e,
+                                    });
+                                    cx.notify();
+                                }
+                            ))
                             .children(self.live_ui_context.enabled().then(|| button(
                                 "project-ui-context-disconnect", "Disconnect live UI", false, cx,
                                 |s,cx| {

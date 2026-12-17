@@ -1,4 +1,5 @@
-//! Opt-in local request/reply transport. No cached renderer state and no path or UI command input.
+//! Opt-in local transport for fresh context and separately authorized camera presets.
+use super::camera::Command;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,9 +16,10 @@ use std::{
 };
 use uuid::Uuid;
 
-const REQUEST_MAX: usize = 512;
+const REQUEST_MAX: usize = 1024;
 const REPLY_MAX: usize = 16 * 1024;
 const REQUEST_TIME: Duration = Duration::from_millis(800);
+const CAMERA_TIME: Duration = Duration::from_secs(4);
 const CLIENT_TIME: Duration = Duration::from_millis(1100);
 const IDLE: Duration = Duration::from_millis(20);
 
@@ -45,15 +47,25 @@ impl Capability {
     }
 
     pub fn request(self, project: &str, scope_tag: [u8; 32]) -> R<serde_json::Value> {
+        self.call(project, scope_tag, None)
+    }
+
+    pub fn camera(self, project: &str, scope_tag: [u8; 32], action: Command) -> R<serde_json::Value> {
+        self.call(project, scope_tag, Some(action))
+    }
+
+    fn call(self, project: &str, scope_tag: [u8; 32], camera: Option<Command>) -> R<serde_json::Value> {
         if project.is_empty() || project.len() > 96 {
             return Err(NOT_LIVE);
         }
-        let deadline = Instant::now() + CLIENT_TIME;
+        let wait = if camera.is_some() { CAMERA_TIME + Duration::from_millis(300) } else { CLIENT_TIME };
+        let deadline = Instant::now() + wait;
         let addr = self.address().into();
         let mut io = TcpStream::connect_timeout(&addr, CLIENT_TIME).map_err(|_| NOT_LIVE)?;
         let identity = Uuid::new_v4();
-        let mac = challenge_mac(self.proof, identity, project, &scope_tag);
-        let request = WireRequest { schema: 2, identity, project: project.into(), scope_tag, mac };
+        let mac = request_mac(self.proof, identity, project, &scope_tag, camera.as_ref())?;
+        let schema = if camera.is_some() { 3 } else { 2 };
+        let request = WireRequest { schema, identity, project: project.into(), scope_tag, mac, camera };
         write_value(&mut io, &request, REQUEST_MAX, deadline)?;
         let response: Reply = read_value(&mut io, REPLY_MAX, deadline)?;
         let expected = reply_mac(self.proof, identity, &scope_tag, &response.context)?;
@@ -74,6 +86,8 @@ struct WireRequest {
     project: String,
     scope_tag: [u8; 32],
     mac: [u8; 32],
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    camera: Option<Command>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +142,17 @@ fn challenge_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32]) -> 
     mac(proof, b"AetherFlow Live UI challenge v2", &[identity.as_bytes(),project.as_bytes(),tag])
 }
 
+fn request_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32],
+               camera: Option<&Command>) -> R<[u8; 32]> {
+    if let Some(camera) = camera {
+        let packed = serde_json::to_vec(camera).map_err(|_| NOT_LIVE)?;
+        Ok(mac(proof, b"AetherFlow exact camera preset v3",
+               &[identity.as_bytes(), project.as_bytes(), tag, &packed]))
+    } else {
+        Ok(challenge_mac(proof, identity, project, tag))
+    }
+}
+
 fn reply_mac(proof: Uuid, identity: Uuid, tag: &[u8; 32],
     context: &Option<serde_json::Value>) -> R<[u8; 32]> {
     let packed = serde_json::to_vec(context).map_err(|_| NOT_LIVE)?;
@@ -137,6 +162,7 @@ fn reply_mac(proof: Uuid, identity: Uuid, tag: &[u8; 32],
 pub struct NativeQuery {
     pub requested_project: String,
     pub expires: Instant,
+    pub camera: Option<Command>,
     reply: SyncSender<Option<serde_json::Value>>,
 }
 impl NativeQuery {
@@ -154,7 +180,14 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    #[cfg(test)]
     pub fn start(project: String, tag: [u8; 32], lifetime: Duration) -> R<(Self, async_channel::Receiver<NativeQuery>)> {
+        Self::start_scoped(project, tag, lifetime, false)
+    }
+
+    pub fn start_scoped(project: String, tag: [u8; 32], lifetime: Duration, camera_enabled: bool)
+        -> R<(Self, async_channel::Receiver<NativeQuery>)>
+    {
         if project.is_empty() || project.len() > 96 || lifetime.is_zero() {
             return Err(NOT_LIVE);
         }
@@ -170,10 +203,10 @@ impl Endpoint {
             while !stop.load(Ordering::Acquire) && !tx.is_closed() && Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut io, addr)) if addr.ip().is_loopback() => {
-                        let until = (Instant::now() + REQUEST_TIME).min(deadline);
+                        let accepted_at = Instant::now();
                         // Explicitly override any inherited nonblocking listener property.
                         if io.set_nonblocking(false).is_ok() {
-                            let _ = handle(&mut io, capability, &project, &tag, &tx, &stop, until);
+                            let _ = handle(&mut io, capability, &project, &tag, &tx, &stop, accepted_at, deadline, camera_enabled);
                         }
                     }
                     Ok(_) => {}
@@ -199,16 +232,20 @@ impl Drop for Endpoint {
 
 fn handle(io: &mut TcpStream,
           cap: Capability, project: &str, tag: &[u8; 32], tx: &async_channel::Sender<NativeQuery>,
-          stop: &AtomicBool, deadline: Instant) -> R<()>
+          stop: &AtomicBool, accepted: Instant, lease: Instant, camera_enabled: bool) -> R<()>
 {
-    let request: WireRequest = read_value(io, REQUEST_MAX, deadline)?;
-    let expected = challenge_mac(cap.proof, request.identity, project, tag);
+    let request: WireRequest = read_value(io, REQUEST_MAX, (accepted + REQUEST_TIME).min(lease))?;
+    let expected = request_mac(cap.proof, request.identity, project, tag, request.camera.as_ref())?;
     if request.identity.is_nil() || !equal_mac(&expected, &request.mac) || request.project != project
-        || &request.scope_tag != tag || request.schema != 2 || stop.load(Ordering::Acquire) {
+        || &request.scope_tag != tag || stop.load(Ordering::Acquire)
+        || (request.camera.is_none() && request.schema != 2)
+        || (request.camera.is_some() && (request.schema != 3 || !camera_enabled)) {
         return Err(NOT_LIVE);
     }
+    let wait = if request.camera.is_some() { CAMERA_TIME } else { REQUEST_TIME };
+    let deadline = (accepted + wait).min(lease);
     let (rtx, rrx) = mpsc::sync_channel(1);
-    let query = NativeQuery { requested_project: request.project, expires: deadline, reply: rtx };
+    let query = NativeQuery { requested_project: request.project, expires: deadline, camera: request.camera, reply: rtx };
     tx.try_send(query).map_err(|_| NOT_LIVE)?;
     let context = rrx.recv_timeout(time_left(deadline)?).map_err(|_| NOT_LIVE)?;
     if stop.load(Ordering::Acquire) {
@@ -334,6 +371,27 @@ mod tests {
         assert_eq!(cap.request("project-closed",TAG),Err(NOT_LIVE));
         fake.join().unwrap();
         assert_ne!(scope_tag(Path::new("/a"),"same"),scope_tag(Path::new("/b"),"same"));
+    }
+
+
+    #[test]
+    fn read_only_connection_drops_even_a_correctly_authenticated_camera_operation() {
+        use super::super::camera::{Preset, Slot, Witness};
+        let project="project-explicit1".to_string();
+        let (endpoint, rx)=Endpoint::start(project.clone(), TAG, Duration::from_secs(8)).unwrap();
+        let cap=endpoint.current_capability().unwrap();
+        let action=Command { id:Uuid::new_v4(), preset:Preset::Left, target:Witness {
+            project_id:project.clone(),window_instance:Uuid::new_v4(),owner_id:"character-CaMeRa".into(),
+            slot:Slot::Candidate,revision_sha256:"d".repeat(64),presented_view_id:Uuid::new_v4()
+        }};
+        assert_eq!(cap.camera(&project,TAG,action),Err(NOT_LIVE));
+        assert!(rx.try_recv().is_err());
+        let requested=project.clone();
+        let client=thread::spawn(move ||cap.request(&requested,TAG));
+        let query=rx.recv_blocking().unwrap();
+        assert!(query.camera.is_none());
+        query.reply(Some(json!({"projectId":project,"cameraControl":false})));
+        assert_eq!(client.join().unwrap().unwrap()["cameraControl"],false);
     }
 
 }

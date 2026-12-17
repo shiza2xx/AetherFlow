@@ -968,6 +968,7 @@ impl Studio {
     }
 
     fn adjust(&self, cx: &mut Context<Self>) {
+        self.live_ui_context.changed_view();
         if let Some(surface) = self.asset_comparison.surface() {
             let view = raster::View {
                 look: raster::Look::Material,
@@ -2467,6 +2468,7 @@ impl Render for Studio {
         self.production_ui.release_view_history_images(window);
         self.sync_asset_comparison(window, cx);
         self.sync_viewport_capture(window, cx);
+        self.service_live_camera(window, cx);
         let capture_page = if self.page == Page::Review && self.in_character_scope() {
             Some(self.capture_page_settled.clone())
         } else {
