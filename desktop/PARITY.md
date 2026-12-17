@@ -2276,8 +2276,30 @@ older PNG when verification fails. Each capture has its own folder with
 a PNG and a receipt. Verified project backups include both. Captures
 retained after restoring a portable copy are historical records of their
 original source; opening one never restores a slot or grants permission
-to save a new frame from that historical revision. This feature is not
-the legacy `viewer_capture` MCP command.
+to save a new frame from that historical revision.
+
+The local Project MCP tool `viewer_capture_read` can read an existing
+capture. Call `mode: "latest"` with the exact `projectId` and
+`characterId` for validated metadata only. Call `mode: "read"` with
+those IDs, the selected `captureId` and `expectedPngSha256`. Read returns
+metadata followed by one standard MCP image containing the original PNG
+(up to 12 MiB before encoding). An earlier capture can be read explicitly;
+neither mode silently substitutes another valid capture for a damaged
+one. Discovery uses only packages still in the character's saved capture
+directory; it cannot detect an entire package erased outside the app.
+A portable project's current ID scopes the call. The original project,
+source slot, and revision SHA are shown as history, not permissions.
+Neither mode opens Model Review, asks it to render or capture, writes to
+disk, or returns any filesystem path. Agent-triggered live
+`viewer_capture` remains unported.
+
+The MCP retrieval rollout passed 290 Linux tests (78 ignored) and 61
+independent assertions with real stock stdio processes. These checks used
+native captures from original and portable projects, matched original
+PNG bytes, and rejected changed PNGs, receipts, and mismatched scopes.
+The prior 69 descriptors were unchanged; the catalog adds only the
+read-only retrieval tool. No GUI or external provider was launched.
+
 
 The final Linux suite passed 287 tests (78 ignored). Five independent
 1040×650 GPUI checks compared every pixel of the saved 328×422 Front
@@ -2734,9 +2756,9 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 69 tools, including two
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 70 tools, including two
 native Review queries. Of these, 53 share a name with the Electron registry
-and 16 are native-only. These counts exclude the separate Review endpoint
+and 17 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
 For native manual mesh intake, read `guided_workflow_get` for current
@@ -2992,7 +3014,7 @@ copies never overwrite an existing folder. No provider is started.
 | `viewer_pause_animation` | Not yet |
 | `viewer_seek_animation` | Not yet |
 | `viewer_rest_pose` | Not yet |
-| `viewer_capture` | Not yet |
+| `viewer_capture` | Live capture not yet. Local `viewer_capture_read` verifies and returns an already saved Character PNG by exact project, character, capture ID and PNG SHA. |
 | `unity_report_create` | Native draft with scoped Planner links (not a recorded report) |
 | `unity_report_attach` | Native revision-guarded draft slots; staged PNG/MP4 basenames only |
 | `unity_report_publish` | Native endpoint (see scope below) |

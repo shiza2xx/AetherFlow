@@ -9,6 +9,7 @@ license = "MIT"
 async_zip = { version = "=0.0.17", features = ["deflate"] }
 futures-lite = "=2.7.0"
 async-channel = "=2.5.0"
+base64 = "=0.22.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
 sha2 = "=0.10.9"

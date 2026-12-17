@@ -22,6 +22,8 @@ const MAX_CAPTURES: usize = 64;
 const MAX_CARD_CHILDREN: usize = 4096;
 const MAX_EDGE: u32 = 1600;
 const MAX_PNG: u64 = 16 * 1024 * 1024;
+// A single standard MCP image block is at most 16 MiB after base64.
+const MAX_MCP_PNG: u64 = 12 * 1024 * 1024;
 const MAX_RECEIPT: u64 = 8 * 1024;
 const NO_CAPTURES: &str = "This character has no saved viewport captures.";
 const SAVE_FAILED: &str = "Could not write this character’s viewport capture.";
@@ -72,11 +74,17 @@ fn name(id: Uuid) -> String {
     format!("{PREFIX}{id}")
 }
 
-fn parse_name(raw: &str) -> Option<Uuid> {
-    let raw = raw.strip_prefix(PREFIX)?;
+fn parse_id(raw: &str) -> Option<Uuid> {
+    if raw.len() != 36 {
+        return None;
+    }
     Uuid::parse_str(raw)
         .ok()
         .filter(|id| !id.is_nil() && id.to_string() == raw)
+}
+
+fn parse_name(raw: &str) -> Option<Uuid> {
+    parse_id(raw.strip_prefix(PREFIX)?)
 }
 
 pub(crate) fn allowed(card: &str, package: &str, file: &str) -> bool {
@@ -496,13 +504,30 @@ fn read_receipt(root: &Path, path: &Path, card: &str, id: Uuid) -> R<Record> {
 }
 
 fn read_package(root: &Path, path: &Path, card: &str, id: Uuid) -> R<Record> {
+    read_package_bytes(root, path, card, id, MAX_PNG, None).map(|(record, _)| record)
+}
+
+fn read_package_bytes(
+    root: &Path,
+    path: &Path,
+    card: &str,
+    id: Uuid,
+    png_limit: u64,
+    expected_png: Option<&str>,
+) -> R<(Record, Vec<u8>)> {
     let row = read_receipt(root, path, card, id)?;
     let r = &row.receipt;
-    let png = read_file(root, &path.join(FRAME), MAX_PNG)?;
+    if expected_png.is_some_and(|expected| expected != r.png_sha256) {
+        return Err("The saved capture does not match the expected PNG SHA-256.".into());
+    }
+    if r.png_bytes > png_limit {
+        return Err("The saved capture exceeds the 12 MiB local MCP image limit.".into());
+    }
+    let png = read_file(root, &path.join(FRAME), png_limit)?;
     if png.len() as u64 != r.png_bytes || sha(&png) != r.png_sha256 {
         return Err(UNSAFE.into());
     }
-    let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
+    let mut reader = ImageReader::with_format(Cursor::new(&png), ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(r.width);
     limits.max_image_height = Some(r.height);
@@ -519,7 +544,7 @@ fn read_package(root: &Path, path: &Path, card: &str, id: Uuid) -> R<Record> {
         return Err(UNSAFE.into());
     }
     check_package_directory(root, path, &row.directory)?;
-    Ok(row)
+    Ok((row, png))
 }
 
 fn packages(root: &Path, card: &str) -> R<Vec<(Uuid, PathBuf)>> {
@@ -591,6 +616,19 @@ pub(crate) struct Opened {
 }
 
 pub(crate) fn latest(owner: Owner) -> R<Opened> {
+    verify_capture(owner, Target::Latest, MAX_PNG).map(|(opened, _, _)| opened)
+}
+
+enum Target<'a> {
+    Latest,
+    Exact { id: Uuid, expected_png: &'a str },
+}
+
+fn verify_capture(
+    owner: Owner,
+    target: Target<'_>,
+    png_limit: u64,
+) -> R<(Opened, Receipt, Vec<u8>)> {
     owner.check()?;
     let folder = owner.root.join(owner.folder());
     let parent = projects::checked(&owner.root, &owner.folder())
@@ -599,36 +637,129 @@ pub(crate) fn latest(owner: Owner) -> R<Opened> {
     if !parent.is_dir() {
         return Err(UNSAFE.into());
     }
-    let (row, stamp) = projects::capture_project_reads(&owner.root, || {
-        // Capture the current card and its namespace as well as both files;
-        // a checked Open cannot substitute a later or damaged capture.
+    let ((row, png), stamp) = projects::capture_project_reads(&owner.root, || {
+        // Pin the live project/card as well as both saved members. The
+        // original project and slot in the receipt are historical data only.
         owner.check()?;
-        let last = all_receipts(&owner.root, &owner.card)?
-            .into_iter()
-            .max_by_key(|r| r.receipt.ordinal)
-            .ok_or(NO_CAPTURES)?;
-        let checked = read_package(&owner.root, &last.path, &owner.card, last.receipt.capture)?;
-        if last.receipt_sha != checked.receipt_sha {
-            return Err(UNSAFE.into());
+        match target {
+            Target::Latest => {
+                let last = all_receipts(&owner.root, &owner.card)?
+                    .into_iter()
+                    .max_by_key(|r| r.receipt.ordinal)
+                    .ok_or(NO_CAPTURES)?;
+                let (checked, png) = read_package_bytes(
+                    &owner.root,
+                    &last.path,
+                    &owner.card,
+                    last.receipt.capture,
+                    png_limit,
+                    None,
+                )?;
+                if last.receipt_sha != checked.receipt_sha {
+                    return Err(UNSAFE.into());
+                }
+                Ok((checked, png))
+            }
+            Target::Exact { id, expected_png } => read_package_bytes(
+                &owner.root,
+                &owner.folder().join(name(id)),
+                &owner.card,
+                id,
+                png_limit,
+                Some(expected_png),
+            ),
         }
-        Ok(checked)
     })
     .map_err(capture_proof_error)?;
     check_parent(&folder, &parent)?;
-    Ok(Opened {
-        owner,
-        id: row.receipt.capture,
-        stamp,
-        parent,
-    })
+    Ok((
+        Opened {
+            owner,
+            id: row.receipt.capture,
+            stamp,
+            parent,
+        },
+        row.receipt,
+        png,
+    ))
 }
 
 impl Opened {
-    pub(crate) fn path_for_dispatch(&self) -> R<PathBuf> {
+    fn recheck(&self) -> R<()> {
         self.stamp.recheck(&self.owner.root).map_err(|_| UNSAFE)?;
-        let folder = self.owner.root.join(self.owner.folder());
-        check_parent(&folder, &self.parent)?;
-        Ok(folder.join(name(self.id)).join(FRAME))
+        check_parent(&self.owner.root.join(self.owner.folder()), &self.parent)
+    }
+
+    pub(crate) fn path_for_dispatch(&self) -> R<PathBuf> {
+        self.recheck()?;
+        Ok(self
+            .owner
+            .root
+            .join(self.owner.folder())
+            .join(name(self.id))
+            .join(FRAME))
+    }
+}
+
+pub(crate) struct McpCapture {
+    proof: Opened,
+    receipt: Receipt,
+    png: Option<Vec<u8>>,
+}
+
+pub(crate) fn verify_for_mcp(owner: Owner, exact: Option<(&str, &str)>) -> R<McpCapture> {
+    let target = match exact {
+        None => Target::Latest,
+        Some((id, expected_png)) => {
+            let id = parse_id(id).ok_or("Pass a canonical saved capture ID.")?;
+            if !characters::valid_digest(expected_png) {
+                return Err("Pass the exact lowercase 64-character PNG SHA-256.".into());
+            }
+            Target::Exact { id, expected_png }
+        }
+    };
+    let (proof, receipt, png) = verify_capture(owner, target, MAX_MCP_PNG).map_err(|error| {
+        if error == STALE {
+            "The scoped project or Character card could not be verified.".into()
+        } else {
+            error
+        }
+    })?;
+    Ok(McpCapture {
+        proof,
+        receipt,
+        png: exact.is_some().then_some(png),
+    })
+}
+
+impl McpCapture {
+    pub(crate) fn metadata(&self) -> serde_json::Value {
+        let origin = &self.receipt;
+        serde_json::json!({
+            "scope":"savedCharacterViewportCapture",
+            "projectId":self.proof.owner.project,
+            "characterId":self.proof.owner.card,
+            "captureId":origin.capture,
+            "ordinal":origin.ordinal,
+            "width":origin.width,
+            "height":origin.height,
+            "pngBytes":origin.png_bytes,
+            "pngSha256":origin.png_sha256,
+            "mimeType":"image/png",
+            "origin":{
+                "projectId":origin.project_at_capture,
+                "slot":origin.slot_at_capture,
+                "revisionSha256":origin.revision,
+            },
+        })
+    }
+
+    pub(crate) fn png(&self) -> Option<&[u8]> {
+        self.png.as_deref()
+    }
+
+    pub(crate) fn recheck(&self) -> R<()> {
+        self.proof.recheck()
     }
 }
 

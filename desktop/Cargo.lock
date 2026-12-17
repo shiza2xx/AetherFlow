@@ -26,6 +26,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "async_zip",
+ "base64",
  "embed-resource",
  "futures-lite 2.7.0",
  "glam",

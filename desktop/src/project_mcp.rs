@@ -13,6 +13,7 @@ const MAX_REQUEST: u64 = 512 * 1024;
 // explicitly assigned face indices of the legacy contract cannot fit 512 KiB.
 const MAX_PARTITION_REQUEST: u64 = 4 * 1024 * 1024;
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const VIEWER_CAPTURE_READ: &str = "viewer_capture_read";
 
 #[derive(Clone)]
 struct Scope {
@@ -29,6 +30,26 @@ struct Tool {
 
 fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+fn viewer_capture_read_schema() -> J {
+    let mut result = schema(
+        json!({
+            "projectId":{"type":"string"},
+            "characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+            "mode":{"enum":["latest","read"]},
+            "captureId":{"type":"string","format":"uuid",
+                "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+            "expectedPngSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        }),
+        &["projectId", "characterId", "mode"],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"mode":{"const":"latest"}},
+         "not":{"anyOf":[{"required":["captureId"]},{"required":["expectedPngSha256"]}]}},
+        {"properties":{"mode":{"const":"read"}},"required":["captureId","expectedPngSha256"]},
+    ]);
+    result
 }
 
 fn manual_prompt_target_schema() -> J {
@@ -888,6 +909,12 @@ fn catalog() -> Vec<Tool> {
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId", "id", "slot", "expectedSha256"],
             ),
+        ),
+        tool(
+            VIEWER_CAPTURE_READ,
+            "Read a human-saved Character Model Review viewport capture in this local project. Use mode latest for checked metadata, then mode read with the exact captureId and expectedPngSha256 for its PNG image (up to 12 MiB). The recorded role and revision are historical; this never operates a live viewer or creates a capture.",
+            true,
+            viewer_capture_read_schema(),
         ),
         tool(
             "plan_list",
@@ -2734,6 +2761,51 @@ fn error(id: &J, code: i32, message: &str) -> J {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn viewer_capture_reply(scope: &Scope, id: &J, args: &Map<String, J>) -> R<J> {
+    use base64::Engine as _;
+    if required(args, "projectId")? != scope.id {
+        return Err("The requested project does not match this session.".into());
+    }
+    let character = required(args, "characterId")?;
+    if !characters::valid_id(character) {
+        return Err("Provide an exact Character card ID.".into());
+    }
+    let exact = match required(args, "mode")? {
+        "latest" if args.contains_key("captureId") || args.contains_key("expectedPngSha256") => {
+            return Err("Latest metadata does not take a capture ID or PNG SHA-256.".into());
+        }
+        "latest" => None,
+        "read" => Some((
+            required(args, "captureId")?,
+            required(args, "expectedPngSha256")?,
+        )),
+        _ => return Err("Choose latest metadata or an exact read.".into()),
+    };
+    let verified = crate::viewer_capture::verify_for_mcp(
+        crate::viewer_capture::Owner {
+            root: scope.root.clone(),
+            project: scope.id.clone(),
+            card: character.into(),
+        },
+        exact,
+    )?;
+    let metadata = json!({"ok":true,"data":verified.metadata()});
+    let mut content = vec![json!({"type":"text","text":metadata.to_string()})];
+    if let Some(png) = verified.png() {
+        // The capture reader checked the wire budget and original PNG before
+        // allocating this base64. Do not re-encode the image or embed it in text.
+        content.push(json!({
+            "type":"image",
+            "mimeType":"image/png",
+            "data":base64::engine::general_purpose::STANDARD.encode(png),
+        }));
+    }
+    let reply = response(id, json!({"isError":false,"content":content}));
+    // Keep custody alive across PNG wrapping, right before the stdio reply.
+    verified.recheck()?;
+    Ok(reply)
+}
+
 fn extended_partition_request(request: &J) -> bool {
     request["jsonrpc"] == "2.0"
         && (request["id"].is_number() || request["id"].is_string())
@@ -2804,7 +2876,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if t.name == VIEWER_CAPTURE_READ || matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2831,6 +2903,9 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                                 if let Some(key) =
                                     a.keys().find(|k| t.schema["properties"].get(*k).is_none())
                                 {
+                                    if t.name == VIEWER_CAPTURE_READ {
+                                        return Err("Unknown viewport capture argument.".into());
+                                    }
                                     return Err(format!("Unknown argument: {key}."));
                                 }
                                 if let Some(key) = t.schema["required"]
@@ -2842,16 +2917,32 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                                 {
                                     return Err(format!("Missing argument: {key}."));
                                 }
-                                scope.call(t.name, a)
+                                Ok(a)
                             });
-                        let (payload, failed) = match checked {
-                            Ok(data) => (json!({"ok":true,"data":data}), false),
-                            Err(message) => (json!({"ok":false,"error":{"message":message}}), true),
-                        };
-                        response(
-                            id,
-                            json!({"isError":failed,"content":[{"type":"text","text":payload.to_string()}]}),
-                        )
+                        if t.name == VIEWER_CAPTURE_READ {
+                            match checked.and_then(|a| viewer_capture_reply(&scope, id, a)) {
+                                Ok(reply) => reply,
+                                Err(message) => {
+                                    let payload = json!({"ok":false,"error":{"message":message}});
+                                    response(
+                                        id,
+                                        json!({"isError":true,"content":[{"type":"text","text":payload.to_string()}]}),
+                                    )
+                                }
+                            }
+                        } else {
+                            let (payload, failed) =
+                                match checked.and_then(|a| scope.call(t.name, a)) {
+                                    Ok(data) => (json!({"ok":true,"data":data}), false),
+                                    Err(message) => {
+                                        (json!({"ok":false,"error":{"message":message}}), true)
+                                    }
+                                };
+                            response(
+                                id,
+                                json!({"isError":failed,"content":[{"type":"text","text":payload.to_string()}]}),
+                            )
+                        }
                     }
                     _ => error(id, -32601, "Unsupported MCP method."),
                 }
@@ -2867,6 +2958,10 @@ fn send(w: &mut impl Write, body: &J) -> R<()> {
         .and_then(|_| w.flush())
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "project_mcp_viewer_capture_tests.rs"]
+mod viewer_capture_tests;
 
 #[cfg(test)]
 mod tests {
