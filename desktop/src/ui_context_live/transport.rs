@@ -1,5 +1,5 @@
 //! Opt-in local transport for fresh context and separately authorized camera presets.
-use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand};
+use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand, scene_part::SelectPart};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,6 +62,10 @@ impl Capability {
         self.call(project, scope_tag, None, Some(Navigation::Module(action)), None)
     }
 
+    pub fn select_part(self, project:&str, scope_tag:[u8;32], command:SelectPart) -> R<serde_json::Value> {
+        self.call(project,scope_tag,None,Some(Navigation::Part(command)),None)
+    }
+
     pub fn playback(self, project: &str, scope_tag: [u8; 32], action: PlaybackCommand) -> R<serde_json::Value> {
         self.call(project,scope_tag,None,None,Some(action))
     }
@@ -95,6 +99,7 @@ impl Capability {
 pub(super) enum Navigation {
     Screen(OpenScreen),
     Module(OpenModule),
+    Part(SelectPart),
 }
 
 #[derive(Serialize, Deserialize)]

@@ -9,6 +9,8 @@ mod camera;
 mod navigation;
 mod module_panel;
 mod playback;
+mod scene_part;
+pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
 pub(crate) use module_panel::OpenModule as ModulePanelCommand;
 use module_panel::GeometryTarget;
@@ -38,6 +40,8 @@ struct Live {
     playback_enabled: bool,
     playback_proof: Rc<RefCell<Option<playback::Proof>>>,
     playback_wait: Option<playback::Waiting>,
+    scene_proof: Rc<RefCell<Option<scene_part::Proof>>>,
+    scene_awaiting: Rc<RefCell<Option<scene_part::Awaiting>>>,
 }
 
 struct AwaitingModule {
@@ -80,6 +84,46 @@ impl State {
     pub(crate) fn stop(&mut self) {
         self.0.take();
     }
+    pub(crate) fn scene_observe(&self, owner:Option<&crate::model_parts::Owner>) {
+        if let Some(state)=&self.0 {
+            if state.scene_proof.borrow().as_ref().is_some_and(|p|Some(&p.owner)!=owner) {
+                state.scene_proof.borrow_mut().take();
+            }
+            if state.scene_awaiting.borrow().as_ref().is_some_and(|w|Some(&w.owner)!=owner) {
+                state.scene_awaiting.borrow_mut().take();
+            }
+        }
+    }
+
+    pub(crate) fn scene_changed(&self) {
+        if let Some(state)=&self.0 {
+            state.scene_proof.borrow_mut().take();
+            state.scene_awaiting.borrow_mut().take();
+        }
+    }
+
+    pub(crate) fn scene_selection_paint(&self,owner:&crate::model_parts::Owner,
+        row:&crate::model_parts::PartRow) -> Option<AnyElement> {
+        let state=self.0.as_ref()?;
+        let pending=state.scene_awaiting.clone();
+        if !pending.borrow().as_ref().is_some_and(|w|w.owner==*owner && w.cmd.node_index==row.node) {
+            return None;
+        }
+        let owner=owner.clone();
+        let node=row.node;
+        let label=row.label.clone();
+        Some(canvas(|_,_,_|(),move |bounds,(),window,_|{
+            if crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none()
+                || !pending.borrow().as_ref().is_some_and(|w|w.owner==owner && w.cmd.node_index==node)
+            {
+                return;
+            }
+            if let Some(w)=pending.borrow_mut().take() {
+                w.query.reply(Some(w.cmd.receipt(&label)));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
+    }
+
     pub(crate) fn module_paint(&self, panel: &Arc<()>) -> Option<AnyElement> {
         let state = self.0.as_ref()?;
         let awaiting = state.module_awaiting.clone();
@@ -170,7 +214,11 @@ impl Studio {
                     if state.playback_wait.as_ref().is_some_and(|w|Instant::now() >= w.query.expires) {
                         state.playback_wait.take();
                     }
-                    if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some() { return; }
+                    if state.scene_awaiting.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
+                        state.scene_awaiting.borrow_mut().take();
+                    }
+                    if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
+                        || state.scene_awaiting.borrow().is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -195,6 +243,8 @@ impl Studio {
             playback_enabled,
             playback_proof: Default::default(),
             playback_wait: None,
+            scene_proof: Default::default(),
+            scene_awaiting: Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -335,6 +385,9 @@ impl Studio {
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
         let current = Screen::from_page(self.page);
+        let part_owner = self.live_ui_context.0.as_ref()
+            .filter(|s| s.navigation_enabled && s.pending.is_some())
+            .and_then(|_|self.selectable_scene());
         let geometry = self.live_ui_context.0.as_ref()
             .filter(|s| s.navigation_enabled && (s.geometry.borrow().is_some() || s.pending.is_some()))
             .and_then(|_| self.remote_module_geometry());
@@ -366,6 +419,20 @@ impl Studio {
             let Some(panel) = self.open_remote_module_panel(command.item_id, &command.artifact_id, cx) else { return; };
             let Some(state) = self.live_ui_context.0.as_mut() else { return; };
             *state.module_awaiting.borrow_mut() = Some(AwaitingModule { query, command, panel });
+            return;
+        }
+        if let Some(Navigation::Part(cmd))=next {
+            let proof=state.scene_proof.borrow_mut().take();
+            let Some(proof)=proof else {return;};
+            if Instant::now()>=query.expires || !state.navigation_enabled
+                || cmd.scene.window_instance!=state.instance || cmd.scene.project_id!=state.project
+                || !cmd.exact(Some(&proof.target)) || part_owner.as_ref()!=Some(&proof.owner)
+            {
+                return;
+            }
+            if !self.choose_remote_scene_node(&proof.owner,cmd.node_index,cx) {return;}
+            let state=self.live_ui_context.0.as_mut().unwrap();
+            *state.scene_awaiting.borrow_mut()=Some(scene_part::Awaiting { query,cmd,owner:proof.owner });
             return;
         }
         let Some(Navigation::Screen(command)) = next else { return; };
@@ -418,6 +485,13 @@ impl Studio {
         let playback_scope = self.live_ui_context.0.as_ref()
             .filter(|s| s.playback_enabled && s.pending.is_some())
             .and_then(|_| self.exact_playback_scope());
+        let scene_options=self.live_ui_context.0.as_ref()
+            .filter(|s|s.navigation_enabled && s.pending.is_some())
+            .and_then(|_|self.selectable_scene())
+            .map(|owner| {
+                let rows=self.scene_page_rows(&owner);
+                (owner,rows)
+            });
         let safe_navigation = self.remote_can_leave_screen(cx);
         let geometry_target = self.live_ui_context.0.as_ref()
             .filter(|s| s.navigation_enabled && s.pending.is_some())
@@ -474,6 +548,7 @@ impl Studio {
         let nav_screen = (navigation_enabled && safe_navigation).then(|| Screen::from_page(self.page)).flatten();
         let nav = state.nav.clone();
         let geometry = state.geometry.clone();
+        let scene_proof=state.scene_proof.clone();
         let playback_proof=state.playback_proof.clone();
         let playback_enabled=state.playback_enabled;
         let proof = state.proof.clone();
@@ -556,6 +631,9 @@ impl Studio {
                 if playback_enabled {
                     let live_project=context["projectId"].as_str().unwrap_or_default().to_owned();
                     playback::paint_context(&mut context,&playback_proof,playback_scope,&live_project,instance,window,cx);
+                }
+                if navigation_enabled {
+                    scene_part::paint_context(&mut context,&scene_proof,scene_options,instance);
                 }
                 if let Some((job_id, revision)) = geometry_target {
                     let issued = GeometryTarget { project_id, window_instance:instance,

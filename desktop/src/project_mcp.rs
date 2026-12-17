@@ -478,6 +478,26 @@ fn catalog() -> Vec<Tool> {
                     }}
             }), &["projectId","commandId","preset","cameraTarget"]),
         ),
+        tool(
+            "viewer_select_part",
+            "Select an exact visible mesh-node row in an already-open managed Character or Asset Model Review. Use sceneParts.target and the displayed nodeIndex from ui_get_context with explicit temporary navigation access. Does not hide or edit a mesh.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},
+                "commandId":{"type":"string","format":"uuid"},
+                "nodeIndex":{"type":"integer","minimum":0},
+                "sceneTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","ownerId","slot","revisionSha256","proof"],
+                    "properties":{
+                        "projectId":{"type":"string","maxLength":96},
+                        "windowInstance":{"type":"string","format":"uuid"},
+                        "ownerId":{"type":"string","maxLength":96},
+                        "slot":{"type":"string","enum":["current","candidate","previous"]},
+                        "revisionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "proof":{"type":"string","format":"uuid"}
+                    }}
+            }), &["projectId","commandId","nodeIndex","sceneTarget"]),
+        ),
         playback_tool("viewer_play_animation","Play the exact shared clip in an already open, opted-in managed Current/Candidate comparison. Provide comparisonPlayback.target from ui_get_context. Confirms actual paired rendering; never opens a model or edits the project.",Some("animation")),
         playback_tool("viewer_pause_animation","Pause an opted-in live managed Current/Candidate comparison on the last actually rendered shared sample. Requires the fresh comparison target.",None),
         playback_tool("viewer_seek_animation","Pause and seek to an exact time in seconds in the opted-in live managed Current/Candidate comparison. Requires the fresh comparison target and confirms the actual rendered pair.",Some("time")),
@@ -4118,7 +4138,7 @@ fn run_with_ui(
                             let (payload, failed) =
                                 match checked.and_then(|a| {
                                     if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
-                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose") {
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4139,6 +4159,12 @@ fn run_with_ui(
                                             json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name == "viewer_select_part" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::ScenePartCommand>(
+                                            json!({"commandId":a["commandId"],"scene":a["sceneTarget"],"nodeIndex":a["nodeIndex"]})
+                                        ).map_err(|_| "Pass a fresh scene target for the exact live model and node index.".to_string())?;
+                                        return crate::ui_context_live::request_scene_part(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "model_workbench_open" {
                                         let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(

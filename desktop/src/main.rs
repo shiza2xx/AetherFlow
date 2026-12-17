@@ -27,6 +27,7 @@ mod glb_animation;
 mod layout_glb;
 mod mesh;
 mod model_surface;
+mod model_parts;
 mod motion;
 mod notebook;
 mod notebook_ui;
@@ -219,6 +220,8 @@ struct Studio {
     viewport_capture: viewer_capture_ui::Ui,
     capture_page_settled: Rc<Cell<bool>>,
     asset_comparison: asset_version_compare::Ui,
+    scene_part: Option<model_parts::Selection>,
+    scene_part_page: Option<(model_parts::Owner,usize)>,
     slot: Option<Slot>,
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
@@ -355,6 +358,8 @@ impl Studio {
             viewport_capture: Default::default(),
             capture_page_settled: Default::default(),
             asset_comparison: Default::default(),
+            scene_part: None,
+            scene_part_page: None,
             retired: None,
             entry: None,
             entry_focus: cx.focus_handle(),
@@ -1995,22 +2000,7 @@ impl Studio {
                 "{} triangles",
                 scene_model.map_or(self.model.tris.len(), |m| m.triangles)
             )))
-            .children(scene_model.map(|m| {
-                div()
-                    .id("mesh-list")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .max_h(px(180.))
-                    .overflow_y_scroll()
-                    .children(m.nodes.iter().map(|n| {
-                        div()
-                            .text_size(px(11.))
-                            .truncate()
-                            .text_color(rgb(MUTED))
-                            .child(n.replace('_', " "))
-                    }))
-            }));
+            .children(scene_model.map(|m|self.review_scene_parts(m,cx)));
         let inner = div()
             .flex()
             .flex_col()
@@ -2467,6 +2457,7 @@ impl Render for Studio {
         self.release_workbench_map_images(window);
         self.production_ui.release_view_history_images(window);
         self.sync_asset_comparison(window, cx);
+        self.retire_stale_scene_selection();
         self.sync_viewport_capture(window, cx);
         self.service_live_navigation(cx);
         self.service_live_camera(window, cx);
