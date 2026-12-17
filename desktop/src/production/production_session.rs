@@ -26,6 +26,40 @@ pub(crate) struct Owner {
     pub(crate) sources: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct BindingStatusRequest {
+    project_id:String,
+    character_id:String,
+    expected_revision:u64,
+    expected_source_sha256s:Vec<String>,
+}
+
+pub(crate) fn binding_status_mcp(root:&Path,project:&str,req:BindingStatusRequest)->R<serde_json::Value>{
+    binding_status(root,project,req,Store::native().as_ref())
+}
+
+fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<&Store>)->R<serde_json::Value>{
+    if req.project_id!=project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.expected_source_sha256s.len()>40 || !req.expected_source_sha256s.iter().all(|h|valid_digest(h)) {
+        return Err("Use the exact current Character reference SHA-256 list.".into());
+    }
+    let owner=Owner{root:root.into(),project:project.into(),card:req.character_id,
+        revision:req.expected_revision,sources:req.expected_source_sha256s};
+    let proof=owner.live()?;
+    let (state,origin)=match store {
+        Some(store)=>store.local_binding(&proof)?,
+        None=>("metadata-store-unavailable",None),
+    };
+    proof.recheck()?;
+    Ok(serde_json::json!({"projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
+        "status":state,"originMatchesCurrentRoute":origin,
+        "backendThreadVerified":false,"accountVerified":false,"runningStateKnown":false,
+        "opensProvider":false,"mutatesProject":false,"repairsBinding":false}))
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     data: PathBuf,
@@ -321,6 +355,22 @@ impl Store {
         }
     }
 
+    fn local_binding(&self,proof:&Proof)->R<(&'static str,Option<bool>)>{
+        let Some(slot)=self.slot(&proof.owner,false)? else {return Ok(("no-saved-binding",None));};
+        let identity=seal_path(&slot,true)?;
+        let Some(header)=Header::read(&slot)? else {return Ok(("no-saved-binding",None));};
+        if header.owner!=proof.key {
+            return Err("The saved production session belongs to another project or character.".into());
+        }
+        let work=private_dir(&slot,"work",false)?.ok_or(UNSAFE)?;
+        let profile=private_dir(&slot,"profile",false)?.ok_or(UNSAFE)?;
+        if seal_path(&work,true)?!=header.work || seal_path(&profile,true)?!=header.profile
+            || seal_path(&slot,true)?!=identity || Header::read(&slot)?.as_ref()!=Some(&header) {
+            return Err(UNSAFE.into());
+        }
+        Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
+    }
+
     pub(crate) fn verify(
         &self,
         owner: &Owner,
@@ -488,6 +538,82 @@ mod tests {
                 .collect(),
         };
         (t, Store::fixture(data), owner(&a), owner(&b))
+    }
+
+    #[test]
+    #[ignore = "uses an isolated synthetic Codex metadata peer before read-only status checks"]
+    fn local_session_binding_diagnostic_only_reports_scoped_saved_metadata() {
+        use serde_json::{Value,json};
+        let (temp,_,a,b)=sample();
+        let xdg=temp.path().join("test-app-data");
+        let data=xdg.join("aetherflow-native");
+        fs::create_dir_all(&data).unwrap();
+        let store=Store::fixture(data.clone());
+        let args=|owner:&Owner|json!({"projectId":owner.project,"characterId":owner.card,
+            "expectedRevision":owner.revision,"expectedSourceSha256s":owner.sources});
+        let call=|owner:&Owner|binding_status(&owner.root,&owner.project,
+            serde_json::from_value(args(owner)).unwrap(),Some(&store));
+        assert_eq!(call(&a).unwrap()["status"],"no-saved-binding");
+        assert!(!data.join(STORE).exists(),"a read cannot create private session folders");
+        let executable=temp.path().join("diagnostic-test-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let prepared=store.verify(&a,&Adapter::fixture(executable.clone()),Intent::Start,&AtomicBool::new(false)).unwrap();
+        let trace=prepared.profile.join("fixture-methods.log");
+        let header=prepared.slot.join(HEADER);
+        assert_eq!(prepared.dispatch().unwrap(),Idle::Verified);
+        let saved=fs::read(&header).unwrap();
+        let calls=fs::read(&trace).unwrap();
+        fs::remove_file(executable).unwrap();
+        let show=|owner:&Owner| -> Value {
+            let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY")else{return call(owner).unwrap();};
+            use std::io::Write;
+            use std::process::{Command,Stdio};
+            let mut child=Command::new(bin).arg("--project-mcp").arg(&owner.root)
+                .env("XDG_DATA_HOME",&xdg).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let frames=[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"guided_workflow_get","arguments":{"id":owner.card}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                    "name":"guided_session_binding_get","arguments":args(owner)}}),
+            ];
+            let mut input=child.stdin.take().unwrap();
+            for f in frames {writeln!(input,"{f}").unwrap();}
+            drop(input);
+            let raw=child.wait_with_output().unwrap();
+            assert!(raw.status.success());
+            let replies=String::from_utf8(raw.stdout).unwrap().lines()
+                .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(replies.len(),3);
+            let body=|i:usize|serde_json::from_str::<Value>(replies[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let discovery=body(1);
+            assert_eq!(discovery["data"]["localSessionBindingStatus"]["arguments"],args(owner));
+            let status=body(2);
+            assert_eq!(status["ok"],true,"{status}");
+            status["data"].clone()
+        };
+        let result=show(&a);
+        assert_eq!(result["status"],"saved-binding-not-verified-with-provider");
+        assert_eq!(result["originMatchesCurrentRoute"],true);
+        assert_eq!(result["backendThreadVerified"],false);
+        assert_eq!(result["accountVerified"],false);
+        assert_eq!(result["runningStateKnown"],false);
+        assert_eq!(result["opensProvider"],false);
+        let wire=result.to_string();
+        assert!(!wire.contains("test-private-owner") && !wire.contains("sessionId") && !wire.contains("profile"));
+        assert!(!wire.contains(a.root.to_string_lossy().as_ref()));
+        assert_eq!(show(&b)["status"],"no-saved-binding");
+        let mut route=Route::default();
+        route.save(&a.root.join(a.relative())).unwrap();
+        assert!(call(&a).is_err());
+        let mut advanced=a.clone();advanced.revision=route.revision;
+        assert_eq!(show(&advanced)["originMatchesCurrentRoute"],false);
+        assert_eq!(fs::read(&trace).unwrap(),calls);
+        assert_eq!(fs::read(&header).unwrap(),saved);
+        let mut forged=advanced.clone();forged.sources=vec!["0".repeat(64)];
+        assert!(call(&forged).is_err());
     }
 
     #[test]
