@@ -566,15 +566,21 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_update",
-            "Update only the Source brief of one active Asset Studio draft: name, target, inclusions, exclusions or dimensions. Use the exact project, draft ID and current job.revision from asset_job_get. Omitted fields are unchanged. Does not replace the source, approve anything, change stages, or start generation.",
+            "Update one active Asset Studio Source draft. Edit its brief (name, target, inclusions, exclusions or dimensions), or send a separate sourceCrop object in original image pixels (null explicitly clears it) with expectedSourceSha256 from job.sourceArtifactId. Use the exact project, draft ID and job.revision from asset_job_get. Does not replace the source, approve, change stages, or start generation.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "expectedRevision":{"type":"integer","minimum":0},
-                    "name":{"type":"string","maxLength":240},"target":{"type":"string","maxLength":4000},
-                    "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
-                    "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
-                    "dimensions":{"type":"string","maxLength":500}}),
+                "expectedRevision":{"type":"integer","minimum":0},
+                "name":{"type":"string","maxLength":240},"target":{"type":"string","maxLength":4000},
+                "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
+                "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
+                "dimensions":{"type":"string","maxLength":500},
+                "expectedSourceSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "sourceCrop":{"type":["object","null"],"additionalProperties":false,
+                    "required":["x","y","width","height"],"properties":{
+                        "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
+                        "width":{"type":"integer","minimum":2},"height":{"type":"integer","minimum":2}
+                    }}}),
                 &["projectId", "id", "expectedRevision"],
             ),
         ),
@@ -1909,6 +1915,20 @@ impl Scope {
         }
         match name {
             "asset_job_update" => {
+                if args.contains_key("sourceCrop") {
+                    if ["name", "target", "inclusions", "exclusions", "dimensions"]
+                        .iter()
+                        .any(|key| args.contains_key(*key))
+                    {
+                        return Err("Submit sourceCrop separately from brief changes.".into());
+                    }
+                    let request = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Invalid Asset Studio Source crop arguments.")?;
+                    return crate::asset_studio_jobs::update_crop(&self.root, &self.id, request)
+                        .map_err(|error| {
+                            error.replace(self.root.to_string_lossy().as_ref(), "<project>")
+                        });
+                }
                 if args.values().any(J::is_null) {
                     return Err("Omit unchanged fields rather than sending null.".into());
                 }

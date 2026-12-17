@@ -935,6 +935,54 @@ pub(crate) struct UpdateBrief {
     dimensions: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UpdateCrop {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_source_sha256: String,
+    source_crop: Option<Rect>,
+}
+
+fn draft_for_source_update<'a>(
+    book: &'a Book,
+    project: &str,
+    id: &str,
+    expected_revision: u64,
+) -> R<&'a Draft> {
+    let draft = book.drafts.iter().find(|row| row.id == id).ok_or_else(|| {
+        if book.archived_drafts.iter().any(|row| row.draft.id == id) {
+            archive::RESTORE_FIRST
+        } else {
+            "Asset Studio draft not found in this project."
+        }
+    })?;
+    draft.require_source_stage()?;
+    if expected_revision != catalog::revision(draft, project, b"job") {
+        return Err("The draft changed. Read the current job revision and retry.".into());
+    }
+    Ok(draft)
+}
+
+pub(crate) fn update_crop(root: &Path, project: &str, req: UpdateCrop) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = draft_for_source_update(&book, project, &req.id, req.expected_revision)?;
+    if !crate::characters::valid_digest(&req.expected_source_sha256)
+        || !draft
+            .source
+            .as_ref()
+            .is_some_and(|s| s.image.sha256 == req.expected_source_sha256)
+    {
+        return Err("Pass the exact current job sourceArtifactId as expectedSourceSha256.".into());
+    }
+    Ok(save_crop(root, project, draft, req.source_crop)?.detail(project))
+}
+
 pub(crate) fn update_brief(root: &Path, project: &str, req: UpdateBrief) -> R<Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
@@ -949,25 +997,7 @@ pub(crate) fn update_brief(root: &Path, project: &str, req: UpdateBrief) -> R<Va
     }
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let draft = book
-        .drafts
-        .iter()
-        .find(|row| row.id == req.id)
-        .ok_or_else(|| {
-            if book
-                .archived_drafts
-                .iter()
-                .any(|row| row.draft.id == req.id)
-            {
-                archive::RESTORE_FIRST
-            } else {
-                "Asset Studio draft not found in this project."
-            }
-        })?;
-    draft.require_source_stage()?;
-    if req.expected_revision != catalog::revision(draft, project, b"job") {
-        return Err("The draft changed. Read the current job revision and retry.".into());
-    }
+    let draft = draft_for_source_update(&book, project, &req.id, req.expected_revision)?;
     let fields = SourceFields {
         name: req.name.as_deref().map(str::trim),
         target: req

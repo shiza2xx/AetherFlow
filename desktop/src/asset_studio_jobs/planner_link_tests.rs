@@ -210,6 +210,104 @@ fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn asset_job_update_crops_and_resets_only_the_exact_saved_source_through_real_mcp() {
+    let f = Fixture::new();
+    let id = f.make(&f.prepare());
+    let sibling = f.decoy();
+    let root = &f.scope.root;
+    let get = json!({"projectId":f.scope.project,"id":id});
+    let details = plan_wire(root, &[("asset_job_get", get.clone())]);
+    let start = &details[0]["data"]["job"];
+    let selected = start["sourceArtifactId"].clone();
+    let initial = tree(root);
+    let args = json!({"projectId":f.scope.project,"id":id,"expectedRevision":start["revision"],
+        "expectedSourceSha256":selected,"sourceCrop":{"x":7,"y":3,"width":20,"height":18}});
+    let mut invalid = Vec::new();
+    for (field, value) in [
+        ("projectId", json!("project-otherOwner12")),
+        ("id", json!(sibling.id)),
+        ("expectedSourceSha256", json!("1".repeat(64))),
+        ("target", json!("must not save a mixed request")),
+        ("sourceCrop", json!({"x":50,"y":2,"width":99,"height":18})),
+        (
+            "sourceCrop",
+            json!({"x":4294967295u64,"y":2,"width":2,"height":18}),
+        ),
+        ("sourceCrop", json!({"x":0,"y":0,"width":1,"height":18})),
+        (
+            "sourceCrop",
+            json!({"x":0,"y":0,"width":2,"height":18,"path":"outside.png"}),
+        ),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        invalid.push(("asset_job_update", bad));
+    }
+    let results = plan_wire(root, &invalid);
+    assert!(
+        results.iter().all(|body| body["ok"] == false),
+        "{results:?}"
+    );
+    assert_eq!(tree(root), initial);
+    let results = plan_wire(root, &[("asset_job_update", args.clone())]);
+    assert_eq!(results[0]["ok"], true, "{results:?}");
+    let cropped = &results[0]["data"]["job"];
+    assert_eq!(cropped["sourceCrop"], args["sourceCrop"]);
+    assert_eq!(cropped["source"], start["source"]);
+    assert_eq!(cropped["target"], start["target"]);
+    assert_eq!(cropped["stage"], "source");
+    assert_eq!(results[0]["data"]["startsGeneration"], false);
+    let after_crop = tree(root);
+    assert_eq!(after_crop.len(), initial.len());
+    assert!(
+        initial
+            .iter()
+            .all(|(p, b)| p == Path::new(INDEX) || after_crop.get(p) == Some(b))
+    );
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", args.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), after_crop);
+    let mut exact = args;
+    exact["expectedRevision"] = cropped["revision"].clone();
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact.clone())])[0]["data"]["job"]["revision"],
+        cropped["revision"]
+    );
+    assert_eq!(tree(root), after_crop);
+
+    exact["sourceCrop"] = Value::Null;
+    let draft = open(&f.scope, &id).unwrap().draft;
+    let preview = draft.source.as_ref().unwrap().preview(root, &id);
+    let preview_bytes = fs::read(&preview).unwrap();
+    fs::write(&preview, b"wrong bytes").unwrap();
+    let damaged = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), damaged);
+    fs::write(preview, preview_bytes).unwrap();
+    let cleared = plan_wire(root, &[("asset_job_update", exact.clone())]);
+    assert_eq!(cleared[0]["ok"], true, "{cleared:?}");
+    assert!(cleared[0]["data"]["job"]["sourceCrop"].is_null());
+    assert_eq!(tree(root), initial);
+
+    // At Composition, even an exact revision/source cannot change the crop.
+    let draft = open(&f.scope, &id).unwrap().draft;
+    jobs::set_stage(root, &f.scope.project, &draft, Stage::Composition).unwrap();
+    let active = plan_wire(root, &[("asset_job_get", get)]);
+    exact["expectedRevision"] = active[0]["data"]["job"]["revision"].clone();
+    let composed = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact)])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), composed);
+}
+
+#[test]
 fn asset_job_update_edits_only_one_exact_source_brief_through_real_mcp() {
     let f = Fixture::new();
     let id = f.make(&f.prepare());
