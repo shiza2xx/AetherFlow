@@ -460,6 +460,13 @@ fn catalog() -> Vec<Tool> {
                             "expectedRevision":{"type":"integer","minimum":0},
                             "stepKey":{"type":"string","minLength":1,"maxLength":40}
                         }},
+                    "assetTarget":{"type":"object","additionalProperties":false,
+                        "required":["assetJobId","expectedWorkflowRevision","savedStage"],
+                        "properties":{
+                            "assetJobId":{"type":"string","maxLength":160},
+                            "expectedWorkflowRevision":{"type":"integer","minimum":0},
+                            "savedStage":{"type":"string","enum":["source","composition","images"]}
+                        }},
                     "navigationTarget":{"type":"object","additionalProperties":false,
                         "required":["projectId","windowInstance","screen","screenProof"],
                         "properties":{
@@ -4022,7 +4029,7 @@ fn run_with_ui(
                                     }
                                     if t.name == "ui_navigate" {
                                         let command = serde_json::from_value::<crate::ui_context_live::NavigationCommand>(
-                                            json!({"id":a["commandId"],"target":a["screen"],"from":a["navigationTarget"],"production":a.get("productionTarget")}),
+                                            json!({"id":a["commandId"],"target":a["screen"],"from":a["navigationTarget"],"production":a.get("productionTarget"),"asset":a.get("assetTarget")}),
                                         ).map_err(|_| "Pass the exact navigation target, a command UUID, and a supported screen.".to_string())?;
                                         return crate::ui_context_live::request_navigation(ui, &scope.root, &scope.id, command);
                                     }

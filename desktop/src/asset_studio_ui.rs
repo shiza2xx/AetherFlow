@@ -212,6 +212,38 @@ impl Ui {
 }
 
 impl Studio {
+    /// Mount the selected saved job in a clean Assets panel. Only early
+    /// stages whose native view does not launch any readiness worker.
+    pub(crate) fn mount_checked_studio_job(
+        &mut self, id: &str, expected_revision: u64, stage: Stage, cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.page != Page::Assets || self.asset_studio_ui.open || self.import_busy || self.chat.busy()
+            || self.entry.is_some() || self.asset_studio_ui.picker.is_some()
+            || !matches!(stage, Stage::Source | Stage::Composition | Stage::Images)
+        {
+            return Err("Open a clean Assets screen and request a saved early stage.".into());
+        }
+        let project = self.project.as_ref().ok_or("Project is closed.")?;
+        let rows = asset_studio_jobs::open_drafts(&project.root, &project.info.id)?;
+        let exact = rows.iter().find(|job| job.id == id && job.stage == stage
+            && job.exact_view_revision(&project.info.id) == expected_revision)
+            .cloned().ok_or("The exact active Asset Studio job or saved stage changed.")?;
+        let crop = if stage == Stage::Source { crop::Prepared::load(&project.root,&exact)? } else { None };
+        self.asset_studio_ui = Ui { open:true, rows, selected:Some(exact),
+            crop_view:crop.map(|p|crop::View::new(p,cx)),..Default::default() };
+        self.status = None;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn painted_studio_job(&self) -> Option<(String, Stage, u64)> {
+        let project = self.project.as_ref()?;
+        let draft = self.asset_studio_ui.selected.as_ref()?;
+        (self.page == Page::Assets && self.asset_studio_ui.open
+         && self.asset_studio_ui.archive_panel.is_none() && self.asset_studio_ui.new_job.is_none())
+            .then(|| (draft.id.clone(),draft.stage,draft.exact_view_revision(&project.info.id)))
+    }
+
     pub(crate) fn open_asset_studio(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() || !self.can_leave_studio_color_prompt(cx) {
             return;

@@ -69,12 +69,43 @@ impl ProductionTarget {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(super) struct AssetTarget {
+    pub(super) asset_job_id: String,
+    pub(super) expected_workflow_revision: u64,
+    pub(super) saved_stage: crate::asset_studio_jobs::Stage,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(super) struct AssetReceipt {
+    pub(super) asset_job_id: String,
+    pub(super) workflow_revision: u64,
+    pub(super) saved_stage: crate::asset_studio_jobs::Stage,
+}
+
+impl AssetTarget {
+    pub(super) fn confirm_receipt(&self, value: &AssetReceipt) -> Result<(), &'static str> {
+        use crate::asset_studio_jobs::Stage;
+        if !matches!(self.saved_stage,Stage::Source|Stage::Composition|Stage::Images)
+            || self.asset_job_id != value.asset_job_id
+            || self.expected_workflow_revision != value.workflow_revision
+            || self.saved_stage != value.saved_stage {
+            return Err("The exact early-stage Asset Studio job was not painted.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
 pub(crate) struct OpenScreen {
     pub(super) id: Uuid,
     pub(super) from: NavWitness,
     pub(super) target: Screen,
     #[serde(default, skip_serializing_if="Option::is_none")]
     pub(super) production: Option<ProductionTarget>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub(super) asset: Option<AssetTarget>,
 }
 
 impl OpenScreen {
@@ -84,6 +115,9 @@ impl OpenScreen {
         if !can_leave { return Err("Finish or close the current edit before navigating."); }
         if self.production.is_some() && (self.target != Screen::Characters || self.from.screen != Screen::Characters) {
             return Err("Open the exact active Character in Characters first.");
+        }
+        if self.asset.is_some() && (self.production.is_some() || self.target != Screen::Assets || self.from.screen != Screen::Assets) {
+            return Err("Open the plain Assets screen before requesting a saved job.");
         }
         if self.id.is_nil() || current != Some(&self.from) {
             return Err("Live screen changed. Read the current context first.");
@@ -107,7 +141,7 @@ impl OpenScreen {
 fn same_name_or_a_saved_screen_does_not_authorize_navigation() {
     let source=NavWitness { project_id:"project-own".into(), window_instance:Uuid::new_v4(),
         screen:Screen::Notebook, screen_proof:Uuid::new_v4() };
-    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:None };
+    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:None, asset:None };
     assert!(command.confirm_input(false,Some(&source),true).is_err());
     assert!(command.confirm_input(true,Some(&source),false).is_err());
     assert!(command.confirm_input(true,None,true).is_err());
@@ -126,10 +160,10 @@ fn production_navigation_cannot_claim_earlier_step_rewound_the_saved_route() {
     let source=NavWitness { project_id:"project-own".into(), window_instance:Uuid::new_v4(),
         screen:Screen::Characters, screen_proof:Uuid::new_v4() };
     let production=ProductionTarget {character_id:"character-exact".into(), expected_revision:3, step_key:"source".into()};
-    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:Some(production.clone()) };
+    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:Some(production.clone()), asset:None };
     let mut origin=source.clone();
     origin.screen=Screen::Notebook;
-    let wrong=OpenScreen { id:Uuid::new_v4(), from:origin.clone(), target:Screen::Characters, production:Some(production.clone()) };
+    let wrong=OpenScreen { id:Uuid::new_v4(), from:origin.clone(), target:Screen::Characters, production:Some(production.clone()), asset:None };
     assert!(wrong.confirm_input(true,Some(&origin),true).is_err());
     assert!(command.confirm_input(true,Some(&source),true).is_ok());
     let mut receipt=ProductionReceipt {character_id:production.character_id.clone(), route_revision:3,
@@ -140,4 +174,28 @@ fn production_navigation_cannot_claim_earlier_step_rewound_the_saved_route() {
     receipt.route_revision=3;
     receipt.visible_step_key="views".into();
     assert!(production.confirm_receipt(&receipt).is_err());
+}
+
+#[test]
+fn same_name_or_a_stale_saved_asset_revision_never_substitutes_another_job() {
+    use crate::asset_studio_jobs::Stage;
+    let origin=NavWitness {project_id:"project-own".into(), window_instance:Uuid::new_v4(),
+        screen:Screen::Assets, screen_proof:Uuid::new_v4()};
+    let exact=AssetTarget {asset_job_id:"job-a".into(),expected_workflow_revision:42,saved_stage:Stage::Images};
+    let cmd=OpenScreen {id:Uuid::new_v4(),from:origin.clone(),target:Screen::Assets,
+        production:None,asset:Some(exact.clone())};
+    assert!(cmd.confirm_input(true,Some(&origin),true).is_ok());
+    let mut both=cmd.clone();
+    both.production=Some(ProductionTarget {character_id:"character-exact".into(),expected_revision:5,step_key:"source".into()});
+    assert!(both.confirm_input(true,Some(&origin),true).is_err());
+    let mut shown=AssetReceipt {asset_job_id:"job-a".into(),workflow_revision:42,saved_stage:Stage::Images};
+    assert!(exact.confirm_receipt(&shown).is_ok());
+    shown.asset_job_id="job-b".into();
+    assert!(exact.confirm_receipt(&shown).is_err());
+    shown.asset_job_id="job-a".into();
+    shown.workflow_revision=43;
+    assert!(exact.confirm_receipt(&shown).is_err());
+    shown.workflow_revision=42;
+    shown.saved_stage=Stage::Geometry;
+    assert!(exact.confirm_receipt(&shown).is_err());
 }

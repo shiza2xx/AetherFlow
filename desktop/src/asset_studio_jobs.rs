@@ -491,6 +491,10 @@ impl Draft {
             })
     }
 
+    pub(crate) fn exact_view_revision(&self, project: &str) -> u64 {
+        catalog::revision(self,project,b"workflow")
+    }
+
     fn detail(&self, project: &str) -> Value {
         let mut detail = json!({
             "contract":CONTRACT,"projectId":project,
