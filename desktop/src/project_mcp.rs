@@ -261,6 +261,41 @@ fn tool(name: &'static str, description: &'static str, read_only: bool, schema: 
         schema,
     }
 }
+fn playback_tool(name:&'static str,description:&'static str,option:Option<&str>) -> Tool {
+    let target=json!({"type":"object","additionalProperties":false,
+        "required":["projectId","windowInstance","assetId","currentSha256","candidateSha256","clip","durationMs","proof"],
+        "properties":{
+            "projectId":{"type":"string","maxLength":96},"windowInstance":{"type":"string","format":"uuid"},
+            "assetId":{"type":"string","maxLength":96},"currentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+            "candidateSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+            "clip":{"type":"string","minLength":1,"maxLength":120},
+            "durationMs":{"type":"integer","minimum":1},"proof":{"type":"string","format":"uuid"}
+        }});
+    let mut fields=json!({"projectId":{"type":"string","maxLength":96},
+        "commandId":{"type":"string","format":"uuid"},"comparisonTarget":target});
+    let mut keys=vec!["projectId","commandId","comparisonTarget"];
+    match option {
+        Some("animation") => {
+            keys.push("animation");
+            fields["animation"]=json!({"type":"string","minLength":1,"maxLength":120});
+            fields["speed"]=json!({"type":"number","minimum":0.25,"maximum":2,"default":1});
+        }
+        Some("time") => {
+            keys.push("time");
+            fields["time"]=json!({"type":"number","minimum":0,"description":"Absolute seconds with millisecond precision."});
+        }
+        _ => {}
+    }
+    tool(name,description,false,schema(fields,&keys))
+}
+
+fn playback_milli(value:&J, max:u32) -> R<u32> {
+    let value=value.as_f64().map(|v|v*1000.)
+        .filter(|n| n.is_finite() && *n>=0. && *n<=f64::from(max) && (*n - n.round()).abs()<=0.000_001)
+        .ok_or("Supply a bounded number with at most three decimal places.")?;
+    Ok(value.round() as u32)
+}
+
 fn catalog_submit_schema() -> J {
     let uuid = json!({"type":"string","format":"uuid"});
     let vec3 = |positive: bool| {
@@ -443,6 +478,10 @@ fn catalog() -> Vec<Tool> {
                     }}
             }), &["projectId","commandId","preset","cameraTarget"]),
         ),
+        playback_tool("viewer_play_animation","Play the exact shared clip in an already open, opted-in managed Current/Candidate comparison. Provide comparisonPlayback.target from ui_get_context. Confirms actual paired rendering; never opens a model or edits the project.",Some("animation")),
+        playback_tool("viewer_pause_animation","Pause an opted-in live managed Current/Candidate comparison on the last actually rendered shared sample. Requires the fresh comparison target.",None),
+        playback_tool("viewer_seek_animation","Pause and seek to an exact time in seconds in the opted-in live managed Current/Candidate comparison. Requires the fresh comparison target and confirms the actual rendered pair.",Some("time")),
+        playback_tool("viewer_rest_pose","Show the authored rest pose, not animation time zero, in the opted-in live managed Current/Candidate comparison. Requires the fresh comparison target.",None),
         tool(
             "model_workbench_open",
             "Open the exact approved Module's native Workbench panel from the currently visible Geometry stage. Requires temporary navigation access and the fresh moduleGeometryTarget from ui_get_context. Does not launch Blender, edit a project or confirm a rendered model.",
@@ -4078,7 +4117,8 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open") {
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4086,6 +4126,19 @@ fn run_with_ui(
                                     }
                                     if t.name == "ui_get_context" {
                                         return crate::ui_context_live::request(ui, &scope.root, &scope.id);
+                                    }
+                                    if matches!(t.name,"viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose") {
+                                        let action=match t.name {
+                                            "viewer_play_animation"=>json!({"kind":"play","animation":required(a,"animation")?,
+                                                "speedPermille":a.get("speed").map(|v|playback_milli(v,2000)).transpose()?.unwrap_or(1000)}),
+                                            "viewer_pause_animation"=>json!({"kind":"pause"}),
+                                            "viewer_seek_animation"=>json!({"kind":"seek","timeMs":playback_milli(&a["time"],u32::MAX)?}),
+                                            _=>json!({"kind":"rest"}),
+                                        };
+                                        let command=serde_json::from_value::<crate::ui_context_live::PlaybackCommand>(
+                                            json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
+                                        ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
+                                        return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "model_workbench_open" {
                                         let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(

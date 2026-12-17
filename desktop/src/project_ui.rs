@@ -395,6 +395,20 @@ impl Studio {
                                     cx.notify();
                                 }
                             ))
+                            .child(button(
+                                "project-ui-playback-config", "Copy temporary comparison playback config", false, cx,
+                                move |s,cx| {
+                                    if !enabled { return; }
+                                    s.project_note = Some(match s.temporary_playback_config(cx) {
+                                        Ok(cfg) => {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(cfg));
+                                            "Copied a private config for playback of the already open, verified Current/Candidate comparison. No navigation, camera, capture, Blender or project changes. Expires in 30 minutes.".into()
+                                        }
+                                        Err(e) => e,
+                                    });
+                                    cx.notify();
+                                }
+                            ))
                             .children(self.live_ui_context.enabled().then(|| button(
                                 "project-ui-context-disconnect", "Disconnect live UI", false, cx,
                                 |s,cx| {

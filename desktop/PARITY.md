@@ -3317,10 +3317,10 @@ copies never overwrite an existing folder. No provider is started.
 | `viewer_inspect` | Native saved card GLB inspection; not legacy live viewer state or command results |
 | `viewer_set_view` | Separate temporary opt-in; strict current Character Model Review paint proof, literal orthographic presets, checked acknowledgment. No capture, navigation, or model changes. |
 | `viewer_select_part` | Not yet |
-| `viewer_play_animation` | Not yet |
-| `viewer_pause_animation` | Not yet |
-| `viewer_seek_animation` | Not yet |
-| `viewer_rest_pose` | Not yet |
+| `viewer_play_animation` | Partial: explicitly opted-in, already open managed Asset Current/Candidate comparison only. Exact shared clip and speed in 0.25–2.0×. Confirms a later painted paired sample, never file changes. |
+| `viewer_pause_animation` | Partial: pauses the same opted-in comparison on its last truly painted paired sample, not a queued frame. |
+| `viewer_seek_animation` | Partial: exact absolute time in seconds (millisecond precision) in the same verified live comparison. Out-of-range positions are refused, not clamped. |
+| `viewer_rest_pose` | Partial: confirms the authored rest of both visible managed versions, distinct from time zero. Character and arbitrary local Workbench sources are not covered by these live playback tools. |
 | `viewer_capture` | Consent-gated native alternative: arm an already visible Character viewport and accept one exact `viewer_capture_request`; retrieve the committed PNG through `viewer_capture_read`. No unattended capture or legacy command IDs. |
 | `unity_report_create` | Native draft with scoped Planner links (not a recorded report) |
 | `unity_report_attach` | Native revision-guarded draft slots; staged PNG/MP4 basenames only |

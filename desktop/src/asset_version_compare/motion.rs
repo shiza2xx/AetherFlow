@@ -1,6 +1,6 @@
 //! Shared playback is a narrower use of the existing Workbench GLB decoder.
 //! One exact comparison frame contains both poses or neither.
-use super::{Active, Studio};
+use super::{Active, Studio, control};
 use crate::{button, glb, glb_animation, small};
 use gpui::{Context, Div, ParentElement, Styled, div};
 use std::{
@@ -87,6 +87,7 @@ impl Studio {
             return;
         };
         let was_playing = active.clock.take().is_some();
+        active.control_epoch = active.control_epoch.wrapping_add(1);
         let surface = &active.surface;
         let visible_time = surface.read(cx).comparison_painted_time();
         let base = if was_playing || surface.read(cx).motion_error() {
@@ -107,57 +108,86 @@ impl Studio {
             }
             Command::PlayPause => {
                 let anchor = visible_time.filter(|ms| *ms < duration).unwrap_or(0);
-                let token = Arc::new(());
-                active.clock = Some(token.clone());
-                surface.update(cx, |s, cx| s.set_comparison_sample(Some(anchor), true, cx));
-                let start = Instant::now();
-                let timer = cx.background_executor().clone();
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        timer.timer(Duration::from_millis(50)).await;
-                        let continuation = this.update(cx, |s, cx| {
-                            let Some(active) = s.asset_comparison.active.as_mut() else {
-                                return false;
-                            };
-                            if !active
-                                .clock
-                                .as_ref()
-                                .is_some_and(|clock| Arc::ptr_eq(clock, &token))
-                            {
-                                return false;
-                            }
-                            if active.surface.read(cx).motion_error() {
-                                active.clock = None;
-                                cx.notify();
-                                return false;
-                            }
-                            // Never enqueue a second pose while the previous
-                            // pair is computing or waiting for actual paint.
-                            if !active.surface.read(cx).comparison_clock_ready() {
-                                return true;
-                            }
-                            let time = (u128::from(anchor) + start.elapsed().as_millis())
-                                .min(u128::from(duration))
-                                as u32;
-                            let playing = time < duration;
-                            active.surface.update(cx, |surface, cx| {
-                                surface.set_comparison_sample(Some(time), playing, cx);
-                            });
-                            if !playing {
-                                active.clock = None;
-                                cx.notify();
-                            }
-                            playing
-                        });
-                        if !matches!(continuation, Ok(true)) {
-                            break;
-                        }
-                    }
-                })
-                .detach();
+                self.start_exact_comparison_clock(anchor,duration,1000,cx);
             }
         }
         cx.notify();
+    }
+
+    fn start_exact_comparison_clock(&mut self, anchor: u32, duration: u32, speed: u16,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.asset_comparison.active.as_mut() else { return; };
+        let surface = &active.surface;
+        let token = Arc::new(());
+        active.clock = Some(token.clone());
+        surface.update(cx, |s, cx| s.set_comparison_sample(Some(anchor), true, cx));
+        let start = Instant::now();
+        let timer = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                timer.timer(Duration::from_millis(50)).await;
+                let continuation = this.update(cx, |s, cx| {
+                    let Some(active) = s.asset_comparison.active.as_mut() else {
+                        return false;
+                    };
+                    if !active
+                        .clock
+                        .as_ref()
+                        .is_some_and(|clock| Arc::ptr_eq(clock, &token))
+                    {
+                        return false;
+                    }
+                    if active.surface.read(cx).motion_error() {
+                        active.clock = None;
+                        cx.notify();
+                        return false;
+                    }
+                    // Never enqueue a second pose while the previous
+                    // pair is computing or waiting for actual paint.
+                    if !active.surface.read(cx).comparison_clock_ready() {
+                        return true;
+                    }
+                    let elapsed = start.elapsed().as_millis().saturating_mul(u128::from(speed)) / 1000;
+                    let time = u128::from(anchor).saturating_add(elapsed)
+                        .min(u128::from(duration))
+                        as u32;
+                    let playing = time < duration;
+                    active.surface.update(cx, |surface, cx| {
+                        surface.set_comparison_sample(Some(time), playing, cx);
+                    });
+                    if !playing {
+                        active.clock = None;
+                        cx.notify();
+                    }
+                    playing
+                });
+                if !matches!(continuation, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_verified_motion(&mut self, decision: control::Decision,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64,u64)> {
+        let active = self.asset_comparison.active.as_mut()?;
+        let motion = active.motion.as_ref().ok()?;
+        if decision.duration.get() != motion.duration_ms || !active.shown { return None; }
+        let surface=active.surface.clone();
+        active.clock = None;
+        active.control_epoch = active.control_epoch.checked_add(1)?;
+        let epoch=active.control_epoch;
+        if decision.playing {
+            self.start_exact_comparison_clock(decision.sample?, decision.duration.get(), decision.speed_permille,cx);
+        } else {
+            surface.update(cx, |s,cx| s.set_comparison_sample(decision.sample,false,cx));
+        }
+        cx.notify();
+        let generation=surface.read(cx).comparison_generation()?;
+        Some((epoch,generation))
     }
 
     pub(super) fn comparison_motion_controls(

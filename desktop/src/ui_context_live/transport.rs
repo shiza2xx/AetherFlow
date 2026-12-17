@@ -1,5 +1,5 @@
 //! Opt-in local transport for fresh context and separately authorized camera presets.
-use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen};
+use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,33 +47,37 @@ impl Capability {
     }
 
     pub fn request(self, project: &str, scope_tag: [u8; 32]) -> R<serde_json::Value> {
-        self.call(project, scope_tag, None, None)
+        self.call(project, scope_tag, None, None, None)
     }
 
     pub fn camera(self, project: &str, scope_tag: [u8; 32], action: Command) -> R<serde_json::Value> {
-        self.call(project, scope_tag, Some(action), None)
+        self.call(project, scope_tag, Some(action), None, None)
     }
 
     pub fn navigate(self, project: &str, scope_tag: [u8; 32], action: OpenScreen) -> R<serde_json::Value> {
-        self.call(project, scope_tag, None, Some(Navigation::Screen(action)))
+        self.call(project, scope_tag, None, Some(Navigation::Screen(action)), None)
     }
 
     pub fn open_module(self, project: &str, scope_tag: [u8; 32], action: OpenModule) -> R<serde_json::Value> {
-        self.call(project, scope_tag, None, Some(Navigation::Module(action)))
+        self.call(project, scope_tag, None, Some(Navigation::Module(action)), None)
     }
 
-    fn call(self, project: &str, scope_tag: [u8; 32], camera: Option<Command>, navigation: Option<Navigation>) -> R<serde_json::Value> {
+    pub fn playback(self, project: &str, scope_tag: [u8; 32], action: PlaybackCommand) -> R<serde_json::Value> {
+        self.call(project,scope_tag,None,None,Some(action))
+    }
+
+    fn call(self, project: &str, scope_tag: [u8; 32], camera: Option<Command>, navigation: Option<Navigation>, playback: Option<PlaybackCommand>) -> R<serde_json::Value> {
         if project.is_empty() || project.len() > 96 {
             return Err(NOT_LIVE);
         }
-        let wait = if camera.is_some() || navigation.is_some() { CAMERA_TIME + Duration::from_millis(300) } else { CLIENT_TIME };
+        let wait = if camera.is_some() || navigation.is_some() || playback.is_some() { CAMERA_TIME + Duration::from_millis(300) } else { CLIENT_TIME };
         let deadline = Instant::now() + wait;
         let addr = self.address().into();
         let mut io = TcpStream::connect_timeout(&addr, CLIENT_TIME).map_err(|_| NOT_LIVE)?;
         let identity = Uuid::new_v4();
-        let mac = request_mac(self.proof, identity, project, &scope_tag, camera.as_ref(), navigation.as_ref())?;
-        let schema = if navigation.is_some() { 4 } else if camera.is_some() { 3 } else { 2 };
-        let request = WireRequest { schema, identity, project: project.into(), scope_tag, mac, camera, navigation };
+        let mac = request_mac(self.proof, identity, project, &scope_tag, camera.as_ref(), navigation.as_ref(), playback.as_ref())?;
+        let schema = if playback.is_some() { 5 } else if navigation.is_some() { 4 } else if camera.is_some() { 3 } else { 2 };
+        let request = WireRequest { schema, identity, project: project.into(), scope_tag, mac, camera, navigation, playback };
         write_value(&mut io, &request, REQUEST_MAX, deadline)?;
         let response: Reply = read_value(&mut io, REPLY_MAX, deadline)?;
         let expected = reply_mac(self.proof, identity, &scope_tag, &response.context)?;
@@ -105,6 +109,8 @@ struct WireRequest {
     camera: Option<Command>,
     #[serde(default, skip_serializing_if="Option::is_none")]
     navigation: Option<Navigation>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    playback: Option<PlaybackCommand>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +166,13 @@ fn challenge_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32]) -> 
 }
 
 fn request_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32],
-               camera: Option<&Command>, navigation: Option<&Navigation>) -> R<[u8; 32]> {
+               camera: Option<&Command>, navigation: Option<&Navigation>, playback: Option<&PlaybackCommand>) -> R<[u8; 32]> {
+    if let Some(action) = playback {
+        if camera.is_some() || navigation.is_some() { return Err(NOT_LIVE); }
+        let packed = serde_json::to_vec(action).map_err(|_| NOT_LIVE)?;
+        return Ok(mac(proof,b"AetherFlow exact model playback v5",
+            &[identity.as_bytes(),project.as_bytes(),tag,&packed]));
+    }
     if let Some(nav) = navigation {
         if camera.is_some() { return Err(NOT_LIVE); }
         let packed = serde_json::to_vec(nav).map_err(|_| NOT_LIVE)?;
@@ -186,6 +198,7 @@ pub struct NativeQuery {
     pub expires: Instant,
     pub camera: Option<Command>,
     pub(super) navigation: Option<Navigation>,
+    pub(super) playback: Option<PlaybackCommand>,
     reply: SyncSender<Option<serde_json::Value>>,
 }
 impl NativeQuery {
@@ -211,6 +224,13 @@ impl Endpoint {
     pub fn start_scoped(project: String, tag: [u8; 32], lifetime: Duration, camera_enabled: bool, navigation_enabled: bool)
         -> R<(Self, async_channel::Receiver<NativeQuery>)>
     {
+        Self::start_with_playback(project,tag,lifetime,camera_enabled,navigation_enabled,false)
+    }
+
+    pub fn start_with_playback(project: String, tag: [u8; 32], lifetime: Duration,
+        camera_enabled: bool, navigation_enabled: bool, playback_enabled: bool)
+        -> R<(Self, async_channel::Receiver<NativeQuery>)>
+    {
         if project.is_empty() || project.len() > 96 || lifetime.is_zero() {
             return Err(NOT_LIVE);
         }
@@ -229,7 +249,7 @@ impl Endpoint {
                         let accepted_at = Instant::now();
                         // Explicitly override any inherited nonblocking listener property.
                         if io.set_nonblocking(false).is_ok() {
-                            let _ = handle(&mut io, capability, &project, &tag, &tx, &stop, accepted_at, deadline, camera_enabled, navigation_enabled);
+                            let _ = handle(&mut io, capability, &project, &tag, &tx, &stop, accepted_at, deadline, camera_enabled, navigation_enabled, playback_enabled);
                         }
                     }
                     Ok(_) => {}
@@ -255,24 +275,25 @@ impl Drop for Endpoint {
 
 fn handle(io: &mut TcpStream,
           cap: Capability, project: &str, tag: &[u8; 32], tx: &async_channel::Sender<NativeQuery>,
-          stop: &AtomicBool, accepted: Instant, lease: Instant, camera_enabled: bool, navigation_enabled: bool) -> R<()>
+          stop: &AtomicBool, accepted: Instant, lease: Instant, camera_enabled: bool, navigation_enabled: bool, playback_enabled: bool) -> R<()>
 {
     let request: WireRequest = read_value(io, REQUEST_MAX, (accepted + REQUEST_TIME).min(lease))?;
-    let expected = request_mac(cap.proof, request.identity, project, tag, request.camera.as_ref(), request.navigation.as_ref())?;
+    let expected = request_mac(cap.proof, request.identity, project, tag, request.camera.as_ref(), request.navigation.as_ref(), request.playback.as_ref())?;
     if request.identity.is_nil() || !equal_mac(&expected, &request.mac) || request.project != project
         || &request.scope_tag != tag || stop.load(Ordering::Acquire)
-        || match (request.camera.is_some(), request.navigation.is_some()) {
-            (false,false) => request.schema != 2,
-            (true,false) => request.schema != 3 || !camera_enabled,
-            (false,true) => request.schema != 4 || !navigation_enabled,
-            (true,true) => true,
+        || match (request.camera.is_some(), request.navigation.is_some(), request.playback.is_some()) {
+            (false,false,false) => request.schema != 2,
+            (true,false,false) => request.schema != 3 || !camera_enabled,
+            (false,true,false) => request.schema != 4 || !navigation_enabled,
+            (false,false,true) => request.schema != 5 || !playback_enabled,
+            _ => true,
         } {
         return Err(NOT_LIVE);
     }
-    let wait = if request.camera.is_some() || request.navigation.is_some() { CAMERA_TIME } else { REQUEST_TIME };
+    let wait = if request.camera.is_some() || request.navigation.is_some() || request.playback.is_some() { CAMERA_TIME } else { REQUEST_TIME };
     let deadline = (accepted + wait).min(lease);
     let (rtx, rrx) = mpsc::sync_channel(1);
-    let query = NativeQuery { requested_project: request.project, expires: deadline, camera: request.camera, navigation: request.navigation, reply: rtx };
+    let query = NativeQuery { requested_project: request.project, expires: deadline, camera: request.camera, navigation: request.navigation, playback: request.playback, reply: rtx };
     tx.try_send(query).map_err(|_| NOT_LIVE)?;
     let context = rrx.recv_timeout(time_left(deadline)?).map_err(|_| NOT_LIVE)?;
     if stop.load(Ordering::Acquire) {
@@ -436,4 +457,40 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+}
+
+#[cfg(test)]
+#[test]
+fn playback_is_a_separate_window_capability_from_read_and_navigation() {
+    use super::{navigation::{NavWitness, OpenScreen, Screen}, playback};
+    let tag=[15;32];
+    let project="project-playbackQa".to_string();
+    let target=playback::Target {
+        project_id:project.clone(),window_instance:Uuid::new_v4(),asset_id:"asset-MoTiOn".into(),
+        current_sha256:"b".repeat(64),candidate_sha256:"c".repeat(64),
+        clip:"Walk · снег".into(),duration_ms:4000,proof:Uuid::new_v4(),
+    };
+    let action=PlaybackCommand {id:Uuid::new_v4(),target:target.clone(),action:playback::Action::Seek {time_ms:240}};
+    let life=Duration::from_secs(8);
+    let (only_read,r)=Endpoint::start(project.clone(),tag,life).unwrap();
+    assert_eq!(only_read.current_capability().unwrap().playback(&project,tag,action.clone()),Err(NOT_LIVE));
+    assert!(r.try_recv().is_err());
+    let (navigation,n)=Endpoint::start_scoped(project.clone(),tag,life,false,true).unwrap();
+    assert_eq!(navigation.current_capability().unwrap().playback(&project,tag,action.clone()),Err(NOT_LIVE));
+    assert!(n.try_recv().is_err());
+    let (enabled,e)=Endpoint::start_with_playback(project.clone(),tag,life,false,false,true).unwrap();
+    let cap=enabled.current_capability().unwrap();
+    let nav=OpenScreen {id:Uuid::new_v4(),target:Screen::Projects,production:None,asset:None,from:NavWitness {
+        project_id:project.clone(),window_instance:target.window_instance,screen:Screen::Assets,screen_proof:target.proof,
+    }};
+    assert_eq!(cap.navigate(&project,tag,nav),Err(NOT_LIVE));
+    assert!(e.try_recv().is_err());
+    let project_clone=project.clone();
+    let send=action.clone();
+    let client=thread::spawn(move ||cap.playback(&project_clone,tag,send));
+    let query=e.recv_blocking().unwrap();
+    assert_eq!(query.playback.as_ref(),Some(&action));
+    assert!(query.navigation.is_none() && query.camera.is_none());
+    query.reply(Some(serde_json::json!({"projectId":project,"sampleMs":240})));
+    assert_eq!(client.join().unwrap().unwrap()["sampleMs"],240);
 }

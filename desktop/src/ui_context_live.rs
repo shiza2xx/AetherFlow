@@ -8,6 +8,8 @@ use uuid::Uuid;
 mod camera;
 mod navigation;
 mod module_panel;
+mod playback;
+pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
 pub(crate) use module_panel::OpenModule as ModulePanelCommand;
 use module_panel::GeometryTarget;
 use transport::Navigation;
@@ -33,6 +35,9 @@ struct Live {
     nav_acknowledgement: Option<(transport::NativeQuery, OpenScreen)>,
     geometry: Rc<RefCell<Option<GeometryTarget>>>,
     module_awaiting: Rc<RefCell<Option<AwaitingModule>>>,
+    playback_enabled: bool,
+    playback_proof: Rc<RefCell<Option<playback::Proof>>>,
+    playback_wait: Option<playback::Waiting>,
 }
 
 struct AwaitingModule {
@@ -118,20 +123,25 @@ fn screen(page: Page) -> &'static str {
 
 impl Studio {
     pub(crate) fn temporary_ui_context_config(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
-        self.temporary_ui_config(false, false, cx)
+        self.temporary_ui_config(false, false, false, cx)
     }
 
     pub(crate) fn temporary_viewer_config(&mut self, camera_enabled: bool, cx: &mut Context<Self>)
         -> Result<String, String>
     {
-        self.temporary_ui_config(camera_enabled, false, cx)
+        self.temporary_ui_config(camera_enabled, false, false, cx)
     }
 
     pub(crate) fn temporary_navigation_config(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
-        self.temporary_ui_config(false, true, cx)
+        self.temporary_ui_config(false, true, false, cx)
     }
 
-    fn temporary_ui_config(&mut self, camera_enabled: bool, navigation_enabled: bool, cx: &mut Context<Self>)
+    pub(crate) fn temporary_playback_config(&mut self, cx: &mut Context<Self>) -> Result<String,String> {
+        self.temporary_ui_config(false,false,true,cx)
+    }
+
+    fn temporary_ui_config(&mut self, camera_enabled: bool, navigation_enabled: bool,
+        playback_enabled: bool, cx: &mut Context<Self>)
         -> Result<String, String>
     {
         self.live_ui_context.stop();
@@ -141,7 +151,7 @@ impl Studio {
             return Err("The exact project window changed. Reopen Projects.".into());
         }
         let base = crate::project_mcp::command_config(&root)?;
-        let (endpoint, rx) = transport::Endpoint::start_scoped(info.id.clone(), scope_tag(&root,&info.id), SESSION, camera_enabled, navigation_enabled)
+        let (endpoint, rx) = transport::Endpoint::start_with_playback(info.id.clone(), scope_tag(&root,&info.id), SESSION, camera_enabled, navigation_enabled, playback_enabled)
             .map_err(str::to_string)?;
         let cap = endpoint.current_capability().ok_or(transport::NOT_LIVE)?;
         let (port, proof) = cap.values();
@@ -157,7 +167,10 @@ impl Studio {
                     if state.module_awaiting.borrow().as_ref().is_some_and(|a| Instant::now() >= a.query.expires) {
                         state.module_awaiting.borrow_mut().take();
                     }
-                    if state.module_awaiting.borrow().is_some() { return; }
+                    if state.playback_wait.as_ref().is_some_and(|w|Instant::now() >= w.query.expires) {
+                        state.playback_wait.take();
+                    }
+                    if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -179,6 +192,9 @@ impl Studio {
             nav_acknowledgement: None,
             geometry: Default::default(),
             module_awaiting: Default::default(),
+            playback_enabled,
+            playback_proof: Default::default(),
+            playback_wait: None,
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -399,6 +415,9 @@ impl Studio {
     }
 
     pub(crate) fn live_ui_paint(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let playback_scope = self.live_ui_context.0.as_ref()
+            .filter(|s| s.playback_enabled && s.pending.is_some())
+            .and_then(|_| self.exact_playback_scope());
         let safe_navigation = self.remote_can_leave_screen(cx);
         let geometry_target = self.live_ui_context.0.as_ref()
             .filter(|s| s.navigation_enabled && s.pending.is_some())
@@ -455,6 +474,8 @@ impl Studio {
         let nav_screen = (navigation_enabled && safe_navigation).then(|| Screen::from_page(self.page)).flatten();
         let nav = state.nav.clone();
         let geometry = state.geometry.clone();
+        let playback_proof=state.playback_proof.clone();
+        let playback_enabled=state.playback_enabled;
         let proof = state.proof.clone();
         let view_serial = self.live_ui_context.1.get();
         let camera_target = camera_enabled.then(|| self.camera_target(&project_id, instance)).flatten();
@@ -531,6 +552,10 @@ impl Studio {
                     *last = Some(issued);
                 } else {
                     nav.borrow_mut().take();
+                }
+                if playback_enabled {
+                    let live_project=context["projectId"].as_str().unwrap_or_default().to_owned();
+                    playback::paint_context(&mut context,&playback_proof,playback_scope,&live_project,instance,window,cx);
                 }
                 if let Some((job_id, revision)) = geometry_target {
                     let issued = GeometryTarget { project_id, window_instance:instance,

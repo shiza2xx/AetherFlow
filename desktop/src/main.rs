@@ -2470,6 +2470,7 @@ impl Render for Studio {
         self.sync_viewport_capture(window, cx);
         self.service_live_navigation(cx);
         self.service_live_camera(window, cx);
+        self.service_live_playback(window,cx);
         let capture_page = if self.page == Page::Review && self.in_character_scope() {
             Some(self.capture_page_settled.clone())
         } else {

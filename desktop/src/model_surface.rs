@@ -164,12 +164,20 @@ fn render_size(bounds: Bounds<Pixels>, pixel_ratio: f32, interactive: bool) -> O
     (w > 16. && h > 16.).then(|| ((w * scale).round() as u32, (h * scale).round() as u32))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ComparisonPresentation {
+    request: Request,
+    viewport: gpui::Size<Pixels>,
+    scale: f32,
+}
+
 struct Comparison {
     wire: Arc<raster::ComparisonWire>,
     proof: Arc<crate::asset_version_compare::Proof>,
     motion: Option<Arc<crate::asset_version_compare::SharedMotion>>,
     sample: ComparisonSample,
     painted_request: Rc<Cell<Option<Request>>>,
+    paired_paint: Rc<Cell<Option<ComparisonPresentation>>>,
     shown: bool,
     invalid: bool,
 }
@@ -272,6 +280,7 @@ impl ModelSurface {
             motion,
             sample: ComparisonSample::default(),
             painted_request: Default::default(),
+            paired_paint: Default::default(),
             shown: true,
             invalid: false,
         });
@@ -309,6 +318,28 @@ impl ModelSurface {
             .get()?
             .comparison?
             .time_ms
+    }
+
+    // A painted pair (both versions) is different from the requested time.
+    // Some((None, _)) is authored rest; None is not a qualified visible frame.
+    pub(crate) fn comparison_live_paint(&self, window: &Window) -> Option<(Option<u32>,u64)> {
+        let layer = self.comparison.as_ref()?;
+        let frame = layer.paired_paint.get()?;
+        if !layer.shown || layer.invalid || self.render_error.is_some() || self.interactive
+            || self.requested_view.look != raster::Look::Material
+            || frame.request.interactive != self.playing
+            || frame.request.view != self.requested_view
+            || frame.request.marks_version != self.marks_version
+            || frame.viewport != window.viewport_size() || frame.scale != window.scale_factor()
+        {
+            return None;
+        }
+        let painted = frame.request.comparison?;
+        Some((painted.time_ms,painted.generation))
+    }
+
+    pub(crate) fn comparison_generation(&self) -> Option<u64> {
+        self.comparison.as_ref().map(|layer| layer.sample.generation)
     }
 
     pub(crate) fn comparison_clock_ready(&self) -> bool {
@@ -668,7 +699,8 @@ impl Render for ModelSurface {
         let entity = cx.weak_entity();
         let review = self.review_frame.clone().map(|gate| (gate, entity.clone()));
         let view = self.requested_view;
-        let interactive = self.interactive || self.playing;
+        let pointer_interactive = self.interactive;
+        let interactive = pointer_interactive || self.playing;
         let comparison = self.comparison.is_some();
         let comparison_sample = self.comparison.as_ref().map(|layer| layer.sample);
         let compare_painted = self
@@ -685,6 +717,7 @@ impl Render for ModelSurface {
             // Never flash an old wire when Hide (or a newer Show) was requested.
             .filter(|(req, _)| !comparison || req.marks_version == self.marks_version)
             .map(|(_, image)| image.clone());
+        let paired_paint = self.comparison.as_ref().map(|layer| (layer.paired_paint.clone(), layer.shown, layer.invalid));
         let preparing_comparison = comparison && image.is_none();
         let complete = self.completed.as_ref().map(|(r, _)| *r);
         let compare_displayed = complete.and_then(|req| req.comparison);
@@ -772,6 +805,11 @@ impl Render for ModelSurface {
                             capture.layout(lay);
                             lay
                         });
+                        if let Some((stamp, _, _)) = &paired_paint {
+                            // Clear even when this frame has no image. A stale
+                            // presentation is not restored by a recent layout.
+                            stamp.set(None);
+                        }
                         let Some(image) = &image else {
                             return;
                         };
@@ -809,6 +847,19 @@ impl Render for ModelSurface {
                             && bounds.intersects(&window.content_mask().bounds)
                         {
                             compare.set(complete);
+                        }
+                        if painted && !pointer_interactive && !failed && view.look == raster::Look::Material
+                            && let Some((stamp, true, false)) = paired_paint
+                            && let Some(request) = complete
+                            && request.comparison.is_some() && request.view == view
+                            && request.marks_version == marks_version
+                            && request.interactive == interactive
+                            && render_size(bounds, window.scale_factor(), interactive) == Some(request.size)
+                            && review_clip(bounds, window.content_mask().bounds).is_some()
+                        {
+                            stamp.set(Some(ComparisonPresentation {
+                                request, viewport:window.viewport_size(), scale:window.scale_factor(),
+                            }));
                         }
                         let Some((gate, review_entity)) = review else {
                             return;

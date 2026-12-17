@@ -11,6 +11,7 @@ use gpui::{
 use std::{fs::File, path::PathBuf, sync::Arc};
 
 mod motion;
+pub(crate) mod control;
 pub(crate) use motion::SharedMotion;
 
 const MAX_PAIR_BYTES: u64 = 256 * 1024 * 1024;
@@ -158,6 +159,7 @@ struct Active {
     shown: bool,
     motion: Result<Arc<SharedMotion>, String>,
     clock: Option<Arc<()>>,
+    control_epoch: u64,
 }
 
 #[derive(Default)]
@@ -206,6 +208,51 @@ impl Ui {
         } else {
             false
         }
+    }
+}
+
+pub(crate) struct PlaybackScope {
+    pub project: String,
+    pub asset: String,
+    pub current: String,
+    pub candidate: String,
+    pub clip: String,
+    pub duration_ms: u32,
+    pub surface: Entity<ModelSurface>,
+    pub control_epoch: u64,
+    pub playing: bool,
+}
+
+impl Studio {
+    pub(crate) fn exact_playback_scope(&self) -> Option<PlaybackScope> {
+        let active = self.asset_comparison.active.as_ref()?;
+        let motion = active.motion.as_ref().ok()?;
+        if self.drag.is_some() || self.viewport_capture.camera_change_blocked()
+            || !active.shown || active.proof.recheck().is_err()
+            || self.comparison_origin().as_ref() != Some(active.origin.as_ref())
+        {
+            return None;
+        }
+        let pair = &active.origin.pair;
+        let clip = motion.name();
+        if clip.is_empty() || clip.len() > 120 || clip.chars().any(char::is_control) { return None; }
+        Some(PlaybackScope {
+            project:pair.project.clone(),asset:pair.asset.clone(),
+            current:pair.current.id().into(), candidate:pair.candidate.id().into(),
+            clip:clip.into(),duration_ms:motion.duration_ms(),surface:active.surface.clone(),
+            control_epoch:active.control_epoch,playing:active.clock.is_some(),
+        })
+    }
+
+    pub(crate) fn apply_exact_playback(&mut self, decision:control::Decision, before:&PlaybackScope,
+        cx: &mut Context<Self>) -> Option<(u64,u64)> {
+        let now=self.exact_playback_scope()?;
+        if now.surface!=before.surface || now.control_epoch!=before.control_epoch
+            || now.project!=before.project || now.asset!=before.asset
+            || now.candidate!=before.candidate || now.current!=before.current {
+            return None;
+        }
+        self.apply_verified_motion(decision,cx)
     }
 }
 
@@ -340,6 +387,7 @@ impl Studio {
                             shown: true,
                             motion: loaded.motion,
                             clock: None,
+                            control_epoch: 0,
                         });
                     }
                     Err(error) => s.asset_comparison.notice = Some(error),
@@ -365,6 +413,7 @@ impl Studio {
         }
         if let Some(active) = &mut self.asset_comparison.active {
             active.shown = shown;
+            active.control_epoch = active.control_epoch.wrapping_add(1);
             active
                 .surface
                 .update(cx, |s, cx| s.show_comparison_wire(shown, cx));
