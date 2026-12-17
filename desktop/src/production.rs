@@ -211,6 +211,8 @@ pub(crate) use mesh_history::{
 mod manual_view_prompts;
 #[cfg(test)]
 pub(crate) use manual_view_prompts::{texture_handoff_fixture, textured_triangle};
+mod texture_correction;
+pub(crate) use texture_correction::{TextureCorrectionRequest,stage_texture_correction};
 mod view_history;
 pub(crate) use manual_view_prompts::{
     ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
@@ -475,6 +477,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     texture_approvals: BTreeMap<String, view_history::TextureApproval>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    texture_corrections: BTreeMap<String, BTreeMap<usize, texture_correction::Correction>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     return_approvals: BTreeMap<String, assembly::ReturnBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     return_rejections: BTreeMap<String, BTreeMap<usize, String>>,
@@ -517,6 +521,7 @@ impl Default for Route {
             mesh_rejections: Vec::new(),
             texture_rejections: BTreeMap::new(),
             texture_approvals: BTreeMap::new(),
+            texture_corrections: BTreeMap::new(),
             return_approvals: BTreeMap::new(),
             return_rejections: BTreeMap::new(),
             return_restores: BTreeMap::new(),
@@ -674,6 +679,7 @@ impl Route {
         self.validate_mesh_restores()?;
         self.validate_mesh_rejections()?;
         self.validate_texture_rejections()?;
+        self.validate_texture_corrections()?;
         self.validate_texture_approvals()?;
         self.validate_view_prompts()?;
         self.validate_depth_parents()?;

@@ -1193,6 +1193,22 @@ fn catalog() -> Vec<Tool> {
                 &["projectId","id","expectedRevision","artifactId","expectedPreviewSha256"]),
         ),
         tool(
+            "guided_correction_submit",
+            "Propose a distinct project-inbox image for one exact accepted native Texture reference. Retains original bytes and the correction note. Exact group, partition, source and revision required; no approval or stage advance.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                    "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "textureGroup":{"type":"string","maxLength":128},
+                "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "slot":{"type":"string","maxLength":64},"expectedApprovedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "fileName":{"type":"string","maxLength":160},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "note":{"type":"string","minLength":1,"maxLength":2000}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","textureGroup",
+                    "expectedPartitionSha256","slot","expectedApprovedSha256","fileName","expectedSha256","note"]),
+        ),
+        tool(
             "guided_material_audit",
             "Read saved native Texture repair evidence for the exact active BLEND. Reports the recorded Base Color/Normal slot scan and any independently saved texture-repair audit. Does not cover the legacy derived-preview report, diagnose visual quality, or run Blender.",
             true,
@@ -2440,6 +2456,12 @@ impl Scope {
             return crate::production::retry_saved_rig_preview(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
+        if name == "guided_correction_submit" {
+            let request:crate::production::TextureCorrectionRequest=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use one exact accepted Texture reference and a verified inbox correction.")?;
+            return crate::production::stage_texture_correction(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
         if name == "guided_material_audit" {
             let request: crate::production::MaterialEvidenceRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -3034,6 +3056,20 @@ impl Scope {
                     && route.check_source(&references).is_ok()
                     && let Some(groups) = route.group_run()
                 {
+                    let corrections=route.texture_correction_mcp_rows();
+                    if !corrections.is_empty() { out["textureImageCorrections"]=json!(corrections); }
+                    out["textureCorrectionPrepare"]=json!({
+                        "tool":"guided_correction_submit","projectId":self.id,"characterId":ch.id,
+                        "expectedRevision":route.revision,"expectedSourceSha256s":references,
+                        "expectedPartitionSha256":groups.manifest.sha256,
+                        "acceptedSlots":route.stage_slots(8).into_iter().filter_map(|slot|{
+                            let crate::production::Slot::Texture(index,_)=slot else {return None;};
+                            let group=groups.groups.get(index as usize)?;
+                            route.texture_accepted(slot).then(||route.get(slot).map(|a|json!({
+                                "slot":slot.key(),"textureGroup":group.id,"expectedApprovedSha256":a.sha256
+                            }))).flatten()
+                        }).collect::<Vec<_>>(),
+                    });
                     out["manualTexturePromptContext"] = json!({
                         "id":ch.id,"expectedSourceSha256s":references,"purpose":"texture-reference",
                         "groupIds":groups.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
