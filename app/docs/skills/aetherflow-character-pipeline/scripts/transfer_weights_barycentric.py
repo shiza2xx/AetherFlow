@@ -53,10 +53,13 @@ def main():
     else:
         with bpy.data.libraries.load(donor_path,link=False) as (data_from,data_to):
             if cfg['donorObject'] not in data_from.objects: raise ValueError('Donor mesh object was not found in the source scene.')
-            data_to.objects=list(data_from.objects)
+            names=tuple(data_from.objects)
+            data_to.objects=list(names)
         donor_objects=[o for o in data_to.objects if o is not None]
         for o in donor_objects: bpy.context.scene.collection.objects.link(o)
-        donor=next((o for o in donor_objects if o.name.split('.')[0]==cfg['donorObject']),None)
+        # Library objects must be evaluated before reading world-space matrix values.
+        bpy.context.view_layer.update()
+        donor=dict(zip(names,data_to.objects))[cfg['donorObject']]
     if not donor or donor.type!='MESH': raise ValueError('Donor mesh object was not found.')
     donor_skeleton=target_skeleton if cfg['donorHash']==cfg['targetHash'] else skeleton(donor_objects)
     if target_skeleton!=donor_skeleton: raise ValueError('Donor and target armature/rest hierarchy differs; transfer is refused.')

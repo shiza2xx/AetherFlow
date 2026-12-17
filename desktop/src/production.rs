@@ -235,8 +235,10 @@ pub(crate) use mesh_zip_return::{UserMeshZip, list_mesh_zip, open_user_mesh_zip,
 mod staged_return;
 mod view_return;
 pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
+mod weight_transfer_worker;
 mod weights;
-pub(crate) use weights::{WeightPrepareMcp, prepare_weight_candidate};
+pub(crate) use weight_transfer_worker::contract::Request as WeightTransferMcp;
+pub(crate) use weights::{WeightPrepareMcp, prepare_weight_candidate, prepare_weight_transfer};
 pub use assembly::FitTransform;
 mod groups;
 pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};

@@ -29,6 +29,8 @@ pub struct WeightCandidate {
     pub after_max: usize,
     source: String,
     texture_audit: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    transfer_donor: Option<String>,
 }
 impl WeightCandidate {
     pub(super) fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
@@ -41,10 +43,13 @@ impl WeightCandidate {
             && valid_digest(&self.source)
             && valid_digest(&self.texture_audit)
             && (1..=4).contains(&self.after_max)
-            && self.before_max >= self.after_max
             && self.vertices > 0
             && self.changed_vertices <= self.vertices
-            && if self.changed_vertices == 0 {
+            && if let Some(donor)=&self.transfer_donor {
+                valid_digest(donor) && donor!=&self.source && donor!=&self.model.sha256
+                    && self.source!=self.model.sha256 && self.changed_vertices>0
+                    && (1..=LIMIT).contains(&self.before_max)
+            } else if self.changed_vertices == 0 {
                 self.before_max == self.after_max && self.source == self.model.sha256
             } else {
                 self.before_max > LIMIT
@@ -113,6 +118,73 @@ pub(crate) fn prepare_weight_candidate(
         "weightedVertices":w.vertices,"approved":false,"stageAdvanced":false,
         "deformationQualityVerified":false,
     }))
+}
+
+pub(crate) fn prepare_weight_transfer(
+    root:&Path,session:&str,req:super::WeightTransferMcp,
+)->R<Value> {
+    if req.project_id!=session {
+        return Err("The requested project does not match this session.".into());
+    }
+    super::weight_transfer_worker::contract::validate(&req).map_err(str::to_owned)?;
+    let initial=super::rig::RigMcpScope::new(root,session,&req.character_id,req.expected_revision)?;
+    let (source,before)=initial.load()?;
+    if before.completed!=14 || before.weight_candidate().is_some() || before.weights.versions.len()>=MAX_REVISIONS {
+        return Err("Use active Weight cleanup with no existing candidate and available history.".into());
+    }
+    let texture=before.texture_candidate().filter(|r|r.model.sha256==req.target_sha)
+        .ok_or("Select the exact approved texture master.")?;
+    let donor=before.returned_rig().filter(|r|r.model.sha256==req.donor_sha)
+        .ok_or("Select the exact retained native returned rig as the distinct donor.")?;
+    if donor.max_influences>LIMIT {return Err("Guarded transfer requires a target already at four influences or fewer.".into());}
+    let scope=super::staged_return::Scope::new(root,session,&req.project_id,&req.character_id,req.expected_revision,&source)?;
+    if scope.load()?!=before {return Err("The approved transfer inputs changed. Read the workflow again.".into());}
+    before.verify_texture(&scope.folder)?;
+    check_artifact(&scope.folder,&donor.model)?;
+    check_artifact(&scope.folder,&donor.proof)?;
+    let work=super::weight_transfer_worker::scoped_worker(&scope.folder,&texture.model,&donor.model,&req)?;
+    let mut audit=work.audit.clone();
+    let before_max=count(&audit,"beforeMax",LIMIT,"The starting weights exceed the limit.")?;
+    let after_max=count(&audit,"afterMax",LIMIT,"The audited weights exceed the limit.")?;
+    let changed=count(&audit,"changedVertices",req.selection.len(),"The edited vertex count is invalid.")?;
+    if changed==0 || before_max==0 || after_max==0 || before_max!=donor.max_influences
+        || audit["vertices"]!=donor.weighted_vertices || audit["bones"]!=donor.bones
+        || audit["triangles"]!=donor.triangles {
+        return Err("The exact scoped transfer did not preserve the approved rig shape.".into());
+    }
+    let preview_scene=glb::load_stream(work.preview.clone(),marked(&work.preview)?,None)?;
+    if preview_scene.triangles!=donor.triangles || preview_scene.bones!=donor.bones
+        || !preview_scene.parts.iter().any(|p|preview_scene.materials.get(p.mat).is_some_and(|m|m.albedo.is_some())) {
+        return Err("The new rest preview must preserve the approved rig and its embedded color maps.".into());
+    }
+    let preview=Artifact{sha256:text(&audit,"previewHash")?.to_owned(),original:"transfer-rest-preview.glb".into(),
+        extension:"glb".into(),bytes:preview_scene.bytes.len() as u64,triangles:Some(preview_scene.triangles)};
+    let _guard=scope.lock_for_commit(&before)?;
+    before.verify_texture(&scope.folder)?;
+    check_artifact(&scope.folder,&donor.model)?;
+    check_artifact(&scope.folder,&donor.proof)?;
+    let model=store_output(&scope.folder,&work.work,&json!({"path":work.model,"hash":audit["outputHash"]}),"blend")?;
+    store_bytes(&scope.folder,&preview,&preview_scene.bytes)?;
+    audit["inputTextureAuditSha256"]=json!(texture.report.sha256);
+    audit["inputRigAuditSha256"]=json!(donor.proof.sha256);
+    audit["weightMode"]=json!("guarded-transfer");
+    let report=store_json(&scope.folder,"weight-transfer-audit.json",&audit)?;
+    let candidate=WeightCandidate{
+        model,preview,report,changed_vertices:changed,vertices:donor.weighted_vertices,before_max,after_max,
+        source:texture.model.sha256.clone(),texture_audit:texture.report.sha256.clone(),
+        transfer_donor:Some(donor.model.sha256.clone()),
+    };
+    if !candidate.valid(){return Err("The candidate transfer receipt is not valid.".into());}
+    let mut next=before.clone();
+    next.weights.current=Some(next.weights.versions.len());
+    next.weights.versions.push(candidate);
+    next.save(&scope.folder)?;
+    let saved=next.weight_candidate().ok_or("The transfer candidate was not saved.")?;
+    Ok(json!({"projectId":session,"id":req.character_id,"workflowRevision":next.revision,
+        "status":"pending-review","weightMode":"guarded-transfer","sourceSha256":req.target_sha,
+        "donorSha256":req.donor_sha,"weightModelSha256":saved.model.sha256,"previewSha256":saved.preview.sha256,
+        "auditSha256":saved.report.sha256,"changedVertices":changed,"stageAdvanced":false,
+        "approved":false,"deformationQualityVerified":false}))
 }
 
 impl Route {
@@ -305,6 +377,7 @@ impl Route {
             after_max,
             source: texture.model.sha256.clone(),
             texture_audit: texture.report.sha256.clone(),
+            transfer_donor: None,
         };
         next.weights.current = Some(next.weights.versions.len());
         next.weights.versions.push(candidate);
@@ -319,6 +392,17 @@ impl Route {
             .ok_or("Create or audit a four-influence weight candidate before approval.")?;
         for a in w.artifacts() {
             check_artifact(dir, a)?;
+        }
+        if let Some(sha)=&w.transfer_donor {
+            let rig=self.returned_rig().filter(|r|&r.model.sha256==sha)
+                .ok_or("The transfer no longer belongs to this exact native donor rig.")?;
+            check_artifact(dir,&rig.model)?;
+            let audit=json_read(&w.report.path(dir),2*1024*1024)?;
+            if audit["sourceHash"]!=w.source || audit["donorHash"]!=*sha
+                || audit["outputHash"]!=w.model.sha256 || audit["previewHash"]!=w.preview.sha256
+                || audit["weightMode"]!="guarded-transfer" || audit["deformationQualityVerified"]!=false {
+                return Err("The saved transfer evidence does not match this reviewed candidate.".into());
+            }
         }
         Ok(())
     }
@@ -349,5 +433,129 @@ impl Route {
         let p = bundle.keep();
         sync_dir(&target);
         Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod guarded_transfer_acceptance {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::time::Duration;
+
+    #[test]
+    #[ignore = "reopens a real portable rig fixture and verifies a distinct actual Stage 15 candidate in Blender 5.3"]
+    fn managed_stage15_weight_transfer_keeps_accepted_master_and_exact_other_rows() {
+        let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_APPROVED_BACKUP").expect("approved test fixture backup"));
+        let tmp=tempfile::tempdir().unwrap();
+        let work=tmp.path().canonicalize().unwrap();
+        let library=crate::projects::Library::at(work.join("private-app"));
+        let project=library.restore(&seed).unwrap();
+        let catalog=crate::characters::Catalog::open(&project.root).unwrap();
+        let card=catalog.selected().or_else(||catalog.entries.first()).unwrap();
+        let dir=card.path(&project.root);
+        let source=card.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+        let review=Route::open(&dir).unwrap().reopen(&dir,12).unwrap();
+        let exported=review.rig_source().unwrap().mesh.path(&dir);
+        let out=work.join("synthetic-return");fs::create_dir(&out).unwrap();
+        let script=include_str!("../../tools/fixture_rig_return.py");
+        let marker="    if multi:\n        subset =";
+        assert_eq!(script.matches(marker).count(),1);
+        let script=script.replace(marker,concat!(
+            "    if obj.name == 'Atelier_upper_body':\n",
+            "        vg.add([1], 0.75, 'REPLACE')\n",
+            "        obj.vertex_groups.new(name='QA_Head').add([1], 0.25, 'REPLACE')\n",
+            "    if multi:\n        subset ="
+        ));
+        fs::write(work.join("owned-transfer-qa.py"),script).unwrap();
+        let mut args=["--background","--factory-startup","--disable-autoexec","--python-exit-code","2","--python","owned-transfer-qa.py","--"].map(OsStr::new).to_vec();
+        args.extend([exported.as_os_str(),out.as_os_str()]);
+        run_blender(&work,&args,"synthetic-transfer-return.log",Duration::from_secs(65)).unwrap();
+        let taken=review.capture_rig_return(&dir,&out.join("offline-rig-return.fbx")).unwrap();
+        let restored=taken.verify_staged_rig(&dir,&taken.staged_rig_fbx().unwrap().sha256).unwrap()
+            .advance(&dir,&source).unwrap();
+        let scanned=restored.repair_texture(&dir,None).unwrap().scan_textures(&dir).unwrap();
+        let i=scanned.texture_targets().unwrap().iter()
+            .position(|t|t.material=="OfflineTexture_head" && t.channel=="base-color").unwrap();
+        let png=work.join("isolated-accepted-color.png");
+        image::RgbImage::from_pixel(16,16,image::Rgb([203,66,31])).save(&png).unwrap();
+        let ready=scanned.repair_texture(&dir,Some((i,&png))).unwrap().advance(&dir,&source).unwrap();
+        assert_eq!(ready.completed,14);
+        let target=ready.texture_candidate().unwrap().model.clone();
+        let donor=ready.returned_rig().unwrap().model.clone();
+        assert_ne!(target.sha256,donor.sha256);
+        fs::write(work.join("probe-transfer-topology.py"),r#"
+import bpy, hashlib, json, pathlib, struct, sys
+source, output=sys.argv[sys.argv.index("--")+1:]
+bpy.ops.wm.open_mainfile(filepath=source,load_ui=False)
+m=bpy.data.objects["Atelier_upper_body"].data
+raw=b"".join(struct.pack("<3d",*v.co) for v in m.vertices)
+raw+=b"".join(struct.pack("<2I",*e.vertices) for e in m.edges)
+raw+=b"".join(struct.pack("<I",i) for p in m.polygons for i in p.vertices)
+raw+=b"".join(struct.pack("<I",i) for p in m.polygons for i in p.loop_indices)
+pathlib.Path(output).write_text(json.dumps({"sha":hashlib.sha256(raw).hexdigest(),"vertices":len(m.vertices)}))
+"#).unwrap();
+        let proof=work.join("topology-qa.json");
+        let target_path=target.path(&dir);
+        let mut probe=["--background","--factory-startup","--disable-autoexec","--python-exit-code","2","--python","probe-transfer-topology.py","--"].map(OsStr::new).to_vec();
+        probe.extend([target_path.as_os_str(),proof.as_os_str()]);
+        run_blender(&work,&probe,"probe-topology.log",Duration::from_secs(45)).unwrap();
+        let topology=json_read(&proof,4096).unwrap();
+        assert_eq!(topology["vertices"],3);
+        let arguments=|project_id:&str,rev:u64,distance:f64| json!({"projectId":project_id,"characterId":card.id,"expectedRevision":rev,
+                "targetSha":target.sha256,"donorSha":donor.sha256,"targetObject":"Atelier_upper_body",
+                "donorObject":"Atelier_head","targetVertexCount":3,
+                "topologySha":topology["sha"],
+                "groups":[{"donorGroup":"QA_Head","targetGroup":"QA_Head"}],
+                "selection":[{"vertex":0,"allowGroups":["QA_Head"]}],"maximumDistance":distance});
+        let call=|project_id,rev,distance| serde_json::from_value::<super::super::WeightTransferMcp>(arguments(project_id,rev,distance)).unwrap();
+        let base_route=fs::read(dir.join(INDEX)).unwrap();
+        assert!(prepare_weight_transfer(&project.root,&project.info.id,call("project-no-owner",ready.revision,0.25)).is_err());
+        assert!(prepare_weight_transfer(&project.root,&project.info.id,call(&project.info.id,ready.revision+1,0.25)).is_err());
+        assert!(prepare_weight_transfer(&project.root,&project.info.id,call(&project.info.id,ready.revision,0.001)).is_err());
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(),base_route);
+        let answer=if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
+            use std::io::Write;
+            use std::process::{Command,Stdio};
+            let mut child=Command::new(bin).arg("--project-mcp").arg(&project.root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let frames=[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"guided_workflow_get","arguments":{"id":card.id}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                    "name":"blender_weight_transfer","arguments":arguments(&project.info.id,ready.revision,0.25)}}),
+            ];
+            let mut input=child.stdin.take().unwrap();
+            for frame in frames { writeln!(input,"{frame}").unwrap(); }
+            drop(input);
+            let result=child.wait_with_output().unwrap();
+            assert!(result.status.success());
+            let replies=String::from_utf8(result.stdout).unwrap().lines()
+                .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(replies.len(),3);
+            let payload=|index:usize|serde_json::from_str::<Value>(
+                replies[index]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let discovery=payload(1);
+            assert_eq!(discovery["data"]["weightTransferPrepare"]["commonArguments"]["targetSha"],target.sha256);
+            assert_eq!(discovery["data"]["weightTransferPrepare"]["commonArguments"]["donorSha"],donor.sha256);
+            let staged=payload(2);
+            assert_eq!(staged["ok"],true,"{staged}");
+            staged["data"].clone()
+        } else {
+            prepare_weight_transfer(&project.root,&project.info.id,call(&project.info.id,ready.revision,0.25)).unwrap()
+        };
+        assert_eq!(answer["status"],"pending-review");
+        assert_eq!(answer["stageAdvanced"],false);
+        assert_eq!(answer["deformationQualityVerified"],false);
+        assert_eq!(answer["changedVertices"],1);
+        let check=Route::open(&dir).unwrap();
+        check.verify_weights(&dir).unwrap();
+        assert_eq!(check.completed,14);
+        assert_eq!(check.texture_candidate().unwrap().model,target);
+        assert_eq!(check.returned_rig().unwrap().model,donor);
+        assert_eq!(digest(&fs::read(target.path(&dir)).unwrap()),target.sha256);
+        assert_eq!(digest(&fs::read(donor.path(&dir)).unwrap()),donor.sha256);
+        assert_eq!(check.advance(&dir,&source).unwrap().completed,15);
     }
 }

@@ -1321,6 +1321,19 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "blender_weight_transfer",
+            "Stage a guarded weight-transfer Candidate at exact Character Weight cleanup. The distinct donor is the exact retained native returned rig, not an arbitrary file; require named meshes, pinned target topology, explicit vertices/groups and bounded distance. Independently reopens and verifies the candidate. No approval, stage advance, or deformation-quality claim.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"targetSha":{"type":"string"},
+                "donorSha":{"type":"string"},"targetObject":{"type":"string"},"donorObject":{"type":"string"},
+                "targetVertexCount":{"type":"integer"},"topologySha":{"type":"string"},
+                "groups":{"type":"array","minItems":1,"maxItems":128,"items":schema(json!({"donorGroup":{"type":"string"},"targetGroup":{"type":"string"}}),&["donorGroup","targetGroup"])},
+                "selection":{"type":"array","minItems":1,"maxItems":512,"items":schema(json!({"vertex":{"type":"integer"},"allowGroups":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}}}),&["vertex","allowGroups"])},
+                "maximumDistance":{"type":"number","exclusiveMinimum":0,"maximum":10}}),
+                &["projectId","characterId","expectedRevision","targetSha","donorSha","targetObject","donorObject","targetVertexCount","topologySha","groups","selection","maximumDistance"]),
+        ),
+        tool(
             "guided_weight_prepare",
             "Use local Blender to prepare the native Character Weight cleanup candidate from the exact already approved texture master. Get pins in guided_workflow_get weightPrepare and explicitly choose keep or cap. Keep verifies existing compliant weights; cap edits only the candidate to at most four influences. No approval, stage advance, visual deformation certification or Unity.",
             false,
@@ -2471,6 +2484,12 @@ impl Scope {
             return crate::production::prepare_head_fit(&self.root, &self.id, req)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
+        if name=="blender_weight_transfer" {
+            let request:crate::production::WeightTransferMcp=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Supply the exact native Weight cleanup scope, target, donor and selected vertices.")?;
+            return crate::production::prepare_weight_transfer(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
         if name == "guided_weight_prepare" {
             let req: crate::production::WeightPrepareMcp =
                 serde_json::from_value(J::Object(args.clone()))
@@ -3164,6 +3183,18 @@ impl Scope {
                                 "expectedRevision":route.revision,"expectedTextureMasterSha256":texture.model.sha256},
                             "choices":["keep","cap"],"byteVerification":"notCheckedUntilPreparation",
                         });
+                        if let Some(donor)=route.returned_rig()
+                            && donor.model.sha256!=texture.model.sha256 && donor.max_influences<=4 {
+                            out["weightTransferPrepare"]=json!({"tool":"blender_weight_transfer",
+                                "commonArguments":{"projectId":self.id,"characterId":ch.id,
+                                    "expectedRevision":route.revision,"targetSha":texture.model.sha256,
+                                    "donorSha":donor.model.sha256},
+                                "explicitEvidenceRequired":["targetObject","donorObject","targetVertexCount",
+                                    "topologySha","groups","selection","maximumDistance"],
+                                "byteVerification":"notCheckedUntilPreparation",
+                                "deformationQualityVerified":false,
+                            });
+                        }
                     }
                     if route.completed == 15 && route.final_candidate().is_none()
                         && let Some(weights) = route.weight_candidate()
