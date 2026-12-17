@@ -12,7 +12,7 @@ pub use map_preview::{
 };
 pub(crate) use map_preview::{ManagedMap, managed_maps};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -45,6 +45,8 @@ pub struct Inspection {
     pub bones: Vec<BoneRow>,
     pub actions: Vec<ActionRow>,
     fbx_playback: Option<FbxPlayback>,
+    #[serde(default)]
+    pub(crate) fbx_choices: Vec<FbxChoice>,
     #[serde(skip)]
     fbx_source: Option<FbxSourceSeal>,
     #[serde(skip)]
@@ -526,6 +528,7 @@ pub(crate) fn describe_managed_glb(scene: &crate::glb::Scene, digest: &str) -> R
         bones: Vec::new(),
         actions: Vec::new(),
         fbx_playback: None,
+        fbx_choices: Vec::new(),
         fbx_source: None,
         fbx_media: MediaBindings::new(),
         preflight: Preflight {
@@ -641,10 +644,13 @@ impl Inspection {
 
     fn valid_playback_profile(&self) -> bool {
         if self.source_format != "fbx" {
-            return self.fbx_playback.is_none();
+            return self.fbx_playback.is_none() && self.fbx_choices.is_empty();
         }
         if self.actions.iter().any(|a| a.sample_rig.is_some()) {
             return false;
+        }
+        if !self.fbx_choices.is_empty() {
+            return self.valid_projected_playback_profile();
         }
         let Some(binding) = &self.fbx_playback else {
             return self.actions.iter().all(|a| !a.playable);
@@ -661,6 +667,50 @@ impl Inspection {
                     && a.inventory_range() == Some(binding.frame_range)
             })
             && binding.valid()
+    }
+
+    fn valid_projected_playback_profile(&self) -> bool {
+        let Some(first) = self.fbx_choices.first().map(|c| &c.binding) else {
+            return false;
+        };
+        if self.fbx_playback.is_some()
+            || !self.rest_pose
+            || self.sampled.is_some()
+            || !(2..=8).contains(&self.fbx_choices.len())
+            || self.action_count != self.fbx_choices.len()
+            || !(1..=240_000).contains(&self.triangles)
+            || !(1..=256).contains(&self.bone_count)
+            || !self.bones.iter().all(|b| b.rig == first.rig)
+            || self.actions.iter().any(|a| a.playable)
+        {
+            return false;
+        }
+        let mut ids = BTreeSet::new();
+        let mut source_ranges = Vec::new();
+        for c in &self.fbx_choices {
+            if !c.valid()
+                || !ids.insert(c.binding.stack_id)
+                || !ids.insert(c.binding.layer_id)
+                || c.binding.rig != first.rig
+                || c.binding.slot != first.slot
+                || c.binding.fps != first.fps
+                || c.binding.geometry_sha256 != first.geometry_sha256
+            {
+                return false;
+            }
+            source_ranges.push(c.frame_range());
+        }
+        let Some(mut inventory_ranges) = self
+            .actions
+            .iter()
+            .map(ActionRow::inventory_range)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        source_ranges.sort_unstable();
+        inventory_ranges.sort_unstable();
+        source_ranges == inventory_ranges
     }
 }
 
@@ -741,6 +791,7 @@ fn inspect_obj(path: &Path) -> R<(Inspection, Scene)> {
         bones: vec![],
         actions: vec![],
         fbx_playback: None,
+        fbx_choices: Vec::new(),
         fbx_source: None,
         fbx_media: MediaBindings::new(),
         preflight: Preflight {
@@ -915,7 +966,7 @@ fn inspect_inner(path: &Path, request: Option<(&str, FrameRequest)>) -> R<(Inspe
     }
     if let Some(seal) = fbx_source {
         seal.reopen(path)?;
-        if inspection.fbx_playback.is_some() {
+        if inspection.fbx_playback.is_some() || !inspection.fbx_choices.is_empty() {
             inspection.fbx_media = media_bindings(&scene)?;
             inspection.fbx_source = Some(seal);
         }
@@ -958,6 +1009,44 @@ impl FbxPlayback {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FbxChoice {
+    pub(crate) caption: String,
+    tick_range: (i64, i64),
+    binding: FbxPlayback,
+}
+
+impl FbxChoice {
+    pub(crate) fn ids(&self) -> (i64, i64) {
+        (self.binding.stack_id, self.binding.layer_id)
+    }
+
+    pub(crate) fn frame_range(&self) -> (i32, i32) {
+        self.binding.frame_range
+    }
+
+    fn valid(&self) -> bool {
+        const TICKS: i128 = 46_186_158_000;
+        let frame = |t: i64| -> Option<i32> {
+            let n = i128::from(t) * i128::from(self.binding.fps);
+            if n < 0 || n % TICKS != 0 {
+                return None;
+            }
+            i32::try_from(n / TICKS + 1).ok()
+        };
+        self.binding.valid()
+            && label(&self.caption)
+            && self.caption.chars().count() <= 96
+            && frame(self.tick_range.0) == Some(self.binding.frame_range.0)
+            && frame(self.tick_range.1) == Some(self.binding.frame_range.1)
+    }
+
+    fn proof_name(&self) -> String {
+        format!("FBX clip #{:x}", self.binding.stack_id)
+    }
+}
+
 type MediaBindings = BTreeMap<[Option<[u8; 32]>; 5], usize>;
 
 fn media_bindings(scene: &Scene) -> R<MediaBindings> {
@@ -995,6 +1084,7 @@ fn media_bindings(scene: &Scene) -> R<MediaBindings> {
 #[derive(Clone)]
 struct FbxMotion {
     binding: FbxPlayback,
+    choice: Option<FbxChoice>,
     preflight: Preflight,
     source: FbxSourceSeal,
     media: MediaBindings,
@@ -1020,6 +1110,7 @@ pub struct MotionProof {
     schema: u8,
     kind: String,
     fbx_binding: Option<FbxPlayback>,
+    fbx_choice: Option<FbxChoice>,
     fbx_preflight: Option<Preflight>,
     pub source_sha256: String,
     preview_sha256: String,
@@ -1039,6 +1130,10 @@ impl MotionProof {
     pub(crate) fn is_fbx(&self) -> bool {
         self.kind == "fbx-motion"
     }
+
+    pub(crate) fn fbx_choice(&self) -> Option<&FbxChoice> {
+        self.fbx_choice.as_ref()
+    }
 }
 
 impl MotionRequest {
@@ -1053,6 +1148,13 @@ impl MotionRequest {
 
     pub(crate) fn source_hash(&self) -> &str {
         &self.hash
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        self.fbx
+            .as_ref()
+            .and_then(|f| f.choice.as_ref())
+            .map_or(self.name.as_str(), |c| c.caption.as_str())
     }
 }
 
@@ -1073,14 +1175,53 @@ impl Inspection {
         let (rig, range) = self.playback_range(index)?;
         let fbx = match self.source_format.as_str() {
             "blend" => None,
-            "fbx" if index == 0 => Some(FbxMotion {
-                binding: self.fbx_playback.clone()?,
-                preflight: self.preflight.clone(),
-                source: self.fbx_source.clone()?,
-                media: self.fbx_media.clone(),
-            }),
+            "fbx" if index == 0 => Some(self.fbx_motion(self.fbx_playback.clone()?, None)?),
             _ => return None,
         };
+        Some(self.checked_motion(
+            index,
+            a.name.chars().take(96).collect(),
+            rig.to_owned(),
+            range,
+            fbx,
+        ))
+    }
+
+    pub(crate) fn fbx_stack_request(&self, wanted: (i64, i64)) -> Option<MotionRequest> {
+        if self.source_format != "fbx" || self.fbx_playback.is_some() {
+            return None;
+        }
+        let c = self.fbx_choices.iter().find(|c| c.ids() == wanted)?;
+        let fbx = self.fbx_motion(c.binding.clone(), Some(c.clone()))?;
+        // Index zero is the sole action AFTER projection only. The exact
+        // numeric pair, never a position in the inventory, selects the take.
+        Some(self.checked_motion(
+            0,
+            c.proof_name(),
+            c.binding.rig.clone(),
+            c.frame_range(),
+            Some(fbx),
+        ))
+    }
+
+    fn fbx_motion(&self, binding: FbxPlayback, choice: Option<FbxChoice>) -> Option<FbxMotion> {
+        Some(FbxMotion {
+            binding,
+            choice,
+            preflight: self.preflight.clone(),
+            source: self.fbx_source.clone()?,
+            media: self.fbx_media.clone(),
+        })
+    }
+
+    fn checked_motion(
+        &self,
+        index: usize,
+        name: String,
+        rig: String,
+        range: (i32, i32),
+        fbx: Option<FbxMotion>,
+    ) -> MotionRequest {
         let mut meshes: Vec<_> = self
             .objects
             .iter()
@@ -1088,18 +1229,18 @@ impl Inspection {
             .map(|o| o.name.clone())
             .collect();
         meshes.sort();
-        Some(MotionRequest {
+        MotionRequest {
             hash: self.source_sha256.clone(),
             index,
-            name: a.name.chars().take(96).collect(),
-            rig: rig.to_owned(),
+            name,
+            rig,
             range,
             bones: self.bone_count,
             triangles: self.triangles,
             meshes,
             drivers: self.preflight.driver_lists_disabled,
             fbx,
-        })
+        }
     }
 }
 
@@ -1125,6 +1266,9 @@ pub fn prepare_motion(
                 || request.range != f.binding.frame_range
                 || request.rig != f.binding.rig
                 || !f.binding.valid()
+                || f.choice.as_ref().is_some_and(|c| {
+                    !c.valid() || c.binding != f.binding || c.proof_name() != request.name
+                })
                 || request.drivers != 0
         })
     {
@@ -1156,7 +1300,11 @@ pub fn prepare_motion(
     let mut wire = serde_json::json!({"actionIndex":request.index,"frameRange":request.range});
     if let Some(fbx) = fbx {
         fs::write(work.join("fbx.py"), include_str!("workbench/fbx.py")).map_err(err)?;
-        wire["actionName"] = serde_json::json!(request.name);
+        if let Some(choice) = &fbx.choice {
+            wire["fbxChoice"] = serde_json::json!(choice);
+        } else {
+            wire["actionName"] = serde_json::json!(request.name);
+        }
         wire["fbxBinding"] = serde_json::json!(fbx.binding);
         wire["fbxPreflight"] = serde_json::json!(fbx.preflight);
     }
@@ -1186,6 +1334,7 @@ pub fn prepare_motion(
     if proof.schema != 1
         || proof.kind != kind
         || proof.fbx_binding.as_ref() != fbx.map(|p| &p.binding)
+        || proof.fbx_choice.as_ref() != fbx.and_then(|p| p.choice.as_ref())
         || proof.fbx_preflight.as_ref() != fbx.map(|p| &p.preflight)
         || fbx.is_some_and(|p| proof.fps != p.binding.fps || len != p.preflight.expanded_bytes)
         || proof.source_saved
@@ -1309,6 +1458,162 @@ mod tests {
     }
 
     #[test]
+    fn projected_fbx_ticks_are_exact_and_captions_do_not_define_identity() {
+        let binding = FbxPlayback {
+            stack_id: 11,
+            layer_id: 12,
+            rig: "Rig".into(),
+            slot: "OBSlot".into(),
+            fps: 24,
+            frame_range: (1, 25),
+            geometry_sha256: "a".repeat(64),
+        };
+        let a = FbxChoice {
+            caption: "Same visible name".into(),
+            tick_range: (0, 46_186_158_000),
+            binding,
+        };
+        let mut b = a.clone();
+        b.binding.stack_id = 13;
+        b.binding.layer_id = 14;
+        assert!(a.valid() && b.valid());
+        assert_eq!(a.caption, b.caption);
+        assert_eq!(a.frame_range(), b.frame_range());
+        assert_ne!(a.ids(), b.ids());
+        assert_ne!(a.proof_name(), b.proof_name());
+        b.tick_range.1 += 1;
+        assert!(!b.valid());
+        b.tick_range.1 -= 1;
+        b.binding.frame_range.1 += 1;
+        assert!(!b.valid());
+    }
+
+    #[test]
+    #[ignore = "requires real Stage16-generated FBX and fixture_workbench_fbx_motion.py outputs"]
+    fn real_binary_fbx_selects_two_exact_projected_skinned_clips() {
+        let fixtures = PathBuf::from(
+            std::env::var_os("AETHERFLOW_QA_FBX_MOTION")
+                .expect("absolute motion FBX fixture folder"),
+        );
+        let stage16 = PathBuf::from(
+            std::env::var_os("AETHERFLOW_QA_STAGE16_FBX")
+                .expect("absolute FBX produced and independently verified by Stage16 worker"),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        for (original, stage) in [(stage16, true), (fixtures.join("two-stacks.fbx"), false)] {
+            let dir = tempfile::tempdir_in(temp.path()).unwrap();
+            let selected = dir.path().join("same title.fbx");
+            let bytes = fs::read(&original).unwrap();
+            fs::write(&selected, &bytes).unwrap();
+            let (inspection, rest) = inspect(&selected).unwrap();
+            assert_eq!(
+                (
+                    inspection.source_format.as_str(),
+                    inspection.bone_count,
+                    rest.triangles
+                ),
+                ("fbx", 2, 4)
+            );
+            assert_eq!(
+                (inspection.action_count, inspection.fbx_choices.len()),
+                (2, 2)
+            );
+            assert_eq!(inspection.preflight.packed_file_images, 1);
+            assert!(inspection.fbx_playback.is_none());
+            assert!(
+                inspection.motion_request(0).is_none() && inspection.motion_request(1).is_none()
+            );
+            assert!(
+                inspection
+                    .actions
+                    .iter()
+                    .all(|a| a.sample_rig.is_none() && !a.playable)
+            );
+            let (a, b) = (&inspection.fbx_choices[0], &inspection.fbx_choices[1]);
+            let mut ranges = vec![a.frame_range(), b.frame_range()];
+            ranges.sort_unstable();
+            assert_eq!(
+                ranges,
+                if stage {
+                    [(1, 17), (1, 19)]
+                } else {
+                    [(1, 49), (1, 49)]
+                }
+            );
+            assert_ne!(a.ids(), b.ids());
+            assert!(
+                inspection
+                    .fbx_stack_request((a.ids().0, b.ids().1))
+                    .is_none()
+            );
+            assert!(
+                inspection
+                    .fbx_stack_request((i64::MAX, b.ids().1))
+                    .is_none()
+            );
+            let pick_a = inspection.fbx_stack_request(a.ids()).unwrap();
+            let pick_b = inspection.fbx_stack_request(b.ids()).unwrap();
+            let (proof_a, clip_a) = prepare_motion(&selected, &pick_a).unwrap();
+            let (proof_b, clip_b) = prepare_motion(&selected, &pick_b).unwrap();
+            assert_eq!(proof_a.fbx_choice(), Some(a));
+            assert_eq!(proof_b.fbx_choice(), Some(b));
+            assert_ne!(clip_a.source_sha256, clip_b.source_sha256);
+            assert_ne!(clip_a.name, clip_b.name);
+            assert_eq!((proof_a.fps, proof_b.fps), (24, 24));
+            assert_eq!(proof_a.source_sha256, proof_b.source_sha256);
+            assert_eq!(proof_a.source_sha256, inspection.source_sha256);
+            for (_, clip) in [(&proof_a, &clip_a), (&proof_b, &clip_b)] {
+                assert_eq!((clip.base.bones, clip.base.triangles), (2, 4));
+                let zero = clip.pose(0).unwrap();
+                let next = clip.pose(250).unwrap();
+                assert!(zero.parts.iter().zip(&next.parts).any(|(x, y)| {
+                    x.verts
+                        .iter()
+                        .zip(&y.verts)
+                        .any(|(i, j)| i.pos.distance(j.pos) > 0.05)
+                }));
+                assert_eq!(
+                    media_bindings(&next).unwrap(),
+                    media_bindings(&rest).unwrap()
+                );
+            }
+            let a_mid = clip_a.pose(500).unwrap();
+            let b_mid = clip_b.pose(500).unwrap();
+            assert!(a_mid.parts.iter().zip(&b_mid.parts).any(|(x, y)| {
+                x.verts
+                    .iter()
+                    .zip(&y.verts)
+                    .any(|(i, j)| i.pos.distance(j.pos) > 0.1)
+            }));
+
+            let mut wrong = pick_a.clone();
+            let f = wrong.fbx.as_mut().unwrap();
+            f.binding.layer_id = b.ids().1;
+            f.choice.as_mut().unwrap().binding.layer_id = b.ids().1;
+            assert!(
+                prepare_motion(&selected, &wrong)
+                    .err()
+                    .unwrap()
+                    .contains("stack or layer")
+            );
+
+            assert_eq!(fs::read(&selected).unwrap(), bytes);
+            assert_eq!(fs::read(&original).unwrap(), bytes);
+            let replacement = dir.path().join("equal bytes.fbx");
+            fs::write(&replacement, &bytes).unwrap();
+            fs::rename(&selected, dir.path().join("old.fbx")).unwrap();
+            fs::rename(&replacement, &selected).unwrap();
+            assert!(pick_b.check_dispatch(&selected).is_err());
+            assert!(
+                prepare_motion(&selected, &pick_b)
+                    .err()
+                    .unwrap()
+                    .contains("inspected FBX changed")
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires Blender 5.3 and fixture_workbench_fbx_motion.py outputs"]
     fn real_binary_fbx_motion_reopens_exactly_one_skinned_clip() {
         let fixtures = PathBuf::from(
@@ -1388,7 +1693,7 @@ mod tests {
                 .contains("closed source changed")
         );
 
-        for (name, actions) in [("two-stacks.fbx", 2), ("fractional-fps.fbx", 1)] {
+        for (name, actions) in [("two-stacks-fractional.fbx", 2), ("fractional-fps.fbx", 1)] {
             let p = fixtures.join(name);
             let raw = fs::read(&p).unwrap();
             let (i, s) = inspect(&p).unwrap();

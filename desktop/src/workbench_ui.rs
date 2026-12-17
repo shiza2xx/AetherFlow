@@ -22,6 +22,12 @@ enum Details {
     Marks,
 }
 
+#[derive(Clone, Copy)]
+enum ClipSelection {
+    Inspected(usize),
+    FbxStack((i64, i64)),
+}
+
 struct Motion {
     clip: Arc<crate::glb_animation::Clip>,
     anchor_ms: u32,
@@ -1357,6 +1363,10 @@ impl Studio {
     }
 
     fn play_inspected_clip(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.play_workbench_selection(ClipSelection::Inspected(index), cx);
+    }
+
+    fn play_workbench_selection(&mut self, selection: ClipSelection, cx: &mut Context<Self>) {
         if self.page != Page::Workbench
             || self.import_busy
             || self.chat.busy()
@@ -1370,7 +1380,11 @@ impl Studio {
         else {
             return;
         };
-        let Some(request) = proof.motion_request(index) else {
+        let request = match selection {
+            ClipSelection::Inspected(index) => proof.motion_request(index),
+            ClipSelection::FbxStack(ids) => proof.fbx_stack_request(ids),
+        };
+        let Some(request) = request else {
             return;
         };
         let path = path.clone();
@@ -1378,7 +1392,11 @@ impl Studio {
         let worker_request = request.clone();
         let project = self.catalog_root.clone();
         let origin = surface.clone();
-        let action = proof.actions[index].name.clone();
+        let action = match selection {
+            ClipSelection::Inspected(index) => proof.actions[index].name.as_str(),
+            ClipSelection::FbxStack(_) => request.title(),
+        }
+        .to_owned();
         self.close_workbench_map();
         self.import_busy = true;
         self.status = Some(format!("Preparing a temporary playback copy of {action}…"));
@@ -1394,11 +1412,15 @@ impl Studio {
                     || s.catalog_root != project
                     || s.workbench_ui.preview.as_ref() != Some(&origin)
                     || s.workbench_ui.source.as_deref() != Some(path.as_path())
-                    || !s
-                        .workbench_ui
-                        .inspection
-                        .as_ref()
-                        .is_some_and(|i| i.source_sha256 == request.source_hash())
+                    || !s.workbench_ui.inspection.as_ref().is_some_and(|i| {
+                        i.source_sha256 == request.source_hash()
+                            && match selection {
+                                ClipSelection::Inspected(_) => true,
+                                ClipSelection::FbxStack(ids) => {
+                                    i.fbx_choices.iter().any(|c| c.ids() == ids)
+                                }
+                            }
+                    })
                 {
                     s.status = None;
                     cx.notify();
@@ -1600,7 +1622,11 @@ impl Studio {
                     |s, cx| s.return_from_inspected_clip(cx),
                 )
             }));
-        let source_details = if let Some(proof) = &m.prepared {
+        let choice = m
+            .prepared
+            .as_ref()
+            .and_then(workbench::MotionProof::fbx_choice);
+        let mut source_details = if let Some(proof) = &m.prepared {
             format!(
                 "Frames {}–{} at {} fps · {} SHA-256 {}",
                 proof.frame_range.0,
@@ -1615,12 +1641,15 @@ impl Studio {
                 &m.clip.source_sha256[..12]
             )
         };
+        if let Some(c) = choice {
+            source_details.push_str(&format!(" · Stack #{:x}", c.ids().0));
+        }
         panel()
             .p_2()
             .gap_2()
             .flex_1()
             .min_h_0()
-            .child(title(m.clip.name.clone()))
+            .child(title(choice.map_or(m.clip.name.as_str(), |c| c.caption.as_str()).to_owned()))
             .child(small(format!(
                 "{} · {} bones · {} triangles · {}",
                 self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles,
@@ -2079,6 +2108,35 @@ impl Studio {
                 }
                 proof.bone_count
             }
+            Details::Actions if !proof.fbx_choices.is_empty() => {
+                rows = rows.child(small(
+                    "Choose a verified FBX clip. The original is not edited.",
+                ));
+                for choice in &proof.fbx_choices {
+                    let (stack, layer) = choice.ids();
+                    let (lo, hi) = choice.frame_range();
+                    let mut entry = row(
+                        choice.caption.clone(),
+                        format!("Frames {lo}–{hi} · Stack #{stack:x}"),
+                    );
+                    if !self.import_busy && !self.chat.busy() {
+                        entry = entry.child(div().flex().flex_wrap().gap_1().child(button(
+                            gpui::SharedString::from(format!("play-fbx-stack-{stack}-{layer}")),
+                            "Play clip",
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.play_workbench_selection(
+                                    ClipSelection::FbxStack((stack, layer)),
+                                    cx,
+                                )
+                            },
+                        )));
+                    }
+                    rows = rows.child(entry);
+                }
+                proof.action_count
+            }
             Details::Actions => {
                 rows = rows.child(small(match proof.source_format.as_str() {
                     "blend" => "Sample an exact frame or play an eligible single-rig clip.",
@@ -2086,7 +2144,7 @@ impl Studio {
                         "Play the verified FBX clip without editing the original."
                     }
                     "fbx" => {
-                        "Inventory only. FBX playback needs one supported clip bound to one skinned rig."
+                        "Inventory only. These FBX clips do not match the verified single-rig playback profile."
                     }
                     "obj" => "OBJ polygon files do not contain rig animation.",
                     _ => "Source action inventory only.",

@@ -2406,25 +2406,33 @@ verified embedded data through controlled paths in the disposable folder.
 Missing or ambiguous sidecars, ASCII FBX, and other image formats fail
 closed. The FBX inspector starts in a static rest pose, lists the source
 rig and clip ranges, and does not promise authoring-tool shader parity.
-For an eligible local FBX, **Actions → Play clip** opens one checked
-skeletal animation through a temporary GLB. The selected source must
-contain one unambiguous FBX animation stack and layer, one actual rig
-action, and supported skinning and integer frame timing. Unsupported
-animation can stay inspectable without being playable. In particular,
-multi-clip FBX exports can keep all their clips while opening statically
-in this one-clip player. Binary and embedded
+For an eligible local FBX, **Actions → Play clip** opens the selected
+skeletal animation through a temporary GLB. For files with several eligible
+clips, select the row by name, frame range and displayed Stack ID. Up to
+eight clips are supported under this strict profile: one layer per stack,
+separate animation channels, one skinned rig and supported integer frame
+timing. Only the selected clip is prepared, and duplicate labels do not
+select a clip by name. Unsupported animation stays inspectable without
+being playable; no clips are removed from the original file. Binary and embedded
 media checks are unchanged. This is a read-only preview, not an export.
 **Back to inspection** returns to the original rest pose. The original
 FBX, review slots and ordinary BLEND and GLB playback are not changed.
 FBX does not expose the BLEND-only **Sample frame** action.
 Fixture generators: `desktop/tools/fixture_workbench_fbx.py` and
 `desktop/tools/fixture_workbench_fbx_motion.py`.
-Blender 5.3.1 reopened a genuine skinned clip and a generated preview;
+The original single-clip rollout used Blender 5.3.1 to reopen a genuine
+skinned clip and a generated preview;
 independent pose and UV witnesses agreed at five sample times. Three
 native checks on Linux covered Play/Pause, seek and return, changed-file
 refusal, and existing BLEND/GLB behavior at 1040×650. The Linux suite
 passed 277 tests (77 ignored); the actual packed BLEND map regression
 also passed separately. The Project MCP definitions remain unchanged.
+The multi-clip rollout re-opened both clips from the ordinary Stage 16 FBX
+export and a separate equal-range two-clip file in Blender 5.3.1. Five
+independent native checks covered distinct poses, exact selection and
+return, late file replacement refusal, unsupported timing or clip count,
+and the old playback paths. The final Linux suite passed 278 tests
+(78 ignored); all 69 Project MCP definitions remain the same.
 For packed BLEND, Actions → Sample frame redraws the mesh at an exact
 integer frame. The sampled snapshot can step ±1 or return to rest pose.
 Only a single armature and a verified active slot or exact dormant slot

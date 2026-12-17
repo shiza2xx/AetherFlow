@@ -272,7 +272,145 @@ def single_bone_animation(parsed):
     return {"stackId": stack, "layerId": layer}
 
 
-def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False):
+# Deliberately smaller than the general Workbench inventory. These are
+# separate, provable single-layer takes, not a layer mixer or a batch bake.
+MAX_PLAYABLE_STACKS = 8
+MAX_PLAYABLE_KEYS = 400_000
+FBX_V7_TICKS = 46_186_158_000
+ANIMATION_IDS = (b"AnimationStack", b"AnimationLayer", b"AnimationCurveNode", b"AnimationCurve")
+
+
+def project_animation(parsed, omitted):
+    """A view of the checked parse tree; no binary FBX is rewritten."""
+    objects = first(parsed, b"Objects")
+    connections = first(parsed, b"Connections")
+    selected_objects = objects._replace(elems=[n for n in objects.elems if n.props[0] not in omitted])
+    selected_connections = connections._replace(
+        elems=[c for c in connections.elems if c.props[1] not in omitted and c.props[2] not in omitted])
+    return parsed._replace(elems=[selected_objects if n is objects else
+                                  selected_connections if n is connections else n
+                                  for n in parsed.elems])
+
+
+def v7_timing(parsed):
+    # Keep the verified stock clock. In particular, do not mistake an
+    # explicitly declared V8/unknown TCDefinition for the default V7 clock.
+    headers = [e for e in parsed.elems if e.id == b"FBXHeaderExtension"]
+    if len(headers) != 1:
+        return False
+    versions = [e for e in headers[0].elems if e.id == b"FBXHeaderVersion"]
+    flags = [e for e in headers[0].elems if e.id == b"OtherFlags"]
+    if len(versions) != 1 or versions[0].props_type != b"I" or len(flags) > 1:
+        return False
+    if not flags:
+        return True
+    tc = [e for e in flags[0].elems if e.id == b"TCDefinition"]
+    return not tc or (len(tc) == 1 and tc[0].props_type == b"I" and tc[0].props[0] == 127)
+
+
+def multi_bone_animations(parsed):
+    """Prove total, disjoint ownership BEFORE any take is projected.
+
+    No shared/dangling/cross-wired layers or curves get silently dropped.
+    A bone Model may legitimately be keyed by more than one distinct take.
+    """
+    import math
+
+    objects = [e for e in parsed.elems if e.id == b"Objects"]
+    connections = [e for e in parsed.elems if e.id == b"Connections"]
+    if len(objects) != 1 or len(connections) != 1:
+        return {}
+    nodes, kind = {}, {}
+    for o in objects[0].elems:
+        if o.props_type != b"LSS" or not 0 < o.props[0] <= 2**63 - 1 or o.props[0] in nodes:
+            return {}
+        nodes[o.props[0]] = o
+        if o.id in ANIMATION_IDS:
+            if o.props[2]:
+                return {}
+            kind[o.props[0]] = o.id
+    stacks = {i for i, k in kind.items() if k == b"AnimationStack"}
+    if not 2 <= len(stacks) <= MAX_PLAYABLE_STACKS or not v7_timing(parsed):
+        return {}
+
+    owner, track_targets = {}, set()
+    for c in connections[0].elems:
+        # Restrict the multi profile to the stock typed object/property
+        # connections, preserving every non-animation connection verbatim.
+        if c.id != b"C" or c.props_type not in (b"SLL", b"SLLS"):
+            return {}
+        method, child, parent = c.props[:3]
+        a, b = kind.get(child), kind.get(parent)
+        if not a and not b:
+            continue
+        if a == b"AnimationCurveNode" and b is None and method == b"OP" and c.props_type == b"SLLS":
+            if child in track_targets or parent not in nodes or nodes[parent].id != b"Model":
+                return {}
+            track_targets.add(child)
+            continue
+        if child in owner or not (
+                c.props_type == b"SLL" and method == b"OO"
+                and (a, b) in ((b"AnimationLayer", b"AnimationStack"),
+                               (b"AnimationCurveNode", b"AnimationLayer"))
+                or c.props_type == b"SLLS" and method == b"OP"
+                and (a, b) == (b"AnimationCurve", b"AnimationCurveNode")):
+            return {}
+        owner[child] = parent
+    if (set(owner) != set(kind) - stacks
+            or track_targets != {i for i, k in kind.items() if k == b"AnimationCurveNode"}):
+        return {}
+
+    members = {i: {i} for i in stacks}
+    layers = {}
+    tick_bounds = {}
+    key_total = 0
+    for i, k in kind.items():
+        if k == b"AnimationStack":
+            continue
+        if k == b"AnimationLayer":
+            stack = owner[i]
+            if stack in layers:
+                return {}
+            layers[stack] = i
+        elif k == b"AnimationCurveNode":
+            stack = owner[owner[i]]
+        else:
+            stack = owner[owner[owner[i]]]
+            curve = nodes[i]
+            time = [e for e in curve.elems if e.id == b"KeyTime"]
+            value = [e for e in curve.elems if e.id == b"KeyValueFloat"]
+            if (len(time) != 1 or time[0].props_type != b"l"
+                    or len(value) != 1 or value[0].props_type != b"f"):
+                return {}
+            ts, vs = time[0].props[0], value[0].props[0]
+            key_total += len(ts)
+            if (not 1 <= len(ts) <= 3601 or key_total > MAX_PLAYABLE_KEYS
+                    or len(vs) != len(ts) or not all(map(math.isfinite, vs))
+                    or ts[0] < 0 or any(a >= b for a, b in zip(ts, ts[1:]))):
+                return {}
+            lo, hi = tick_bounds.get(stack, (ts[0], ts[-1]))
+            tick_bounds[stack] = min(lo, ts[0]), max(hi, ts[-1])
+        members[stack].add(i)
+
+    if set(layers) != stacks or set(tick_bounds) != stacks:
+        return {}
+    result = {}
+    for stack in sorted(stacks):
+        layer = layers[stack]
+        omitted = kind.keys() - members[stack]
+        exact = single_bone_animation(project_animation(parsed, omitted))
+        if exact != {"stackId": stack, "layerId": layer}:
+            return {}
+        raw_name = nodes[stack].props[1].split(b"\0\x01", 1)[0].decode("utf-8", "replace")
+        caption = "".join(c for c in raw_name if c.isprintable()).strip()[:96] or "Clip"
+        result[(stack, layer)] = (
+            {**exact, "tickRange": tick_bounds[stack], "caption": caption},
+            omitted,
+        )
+    return result
+
+
+def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False, motion_stack=None):
     version, blocks = envelope(raw)
     default_inflate = parse_fbx._decompress_and_insert_array
     try:
@@ -284,6 +422,24 @@ def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False):
         raise ValueError("Inconsistent binary FBX version.")
     directory.mkdir()
     media, embedded = collect_media(parsed[0], directory, max_pixels)
+    graph = None
+    choices = {}
+    chosen = None
+    import_tree = parsed
+    if inspect_motion:
+        graph = single_bone_animation(parsed[0])
+        if graph is None:
+            choices = multi_bone_animations(parsed[0])
+    if motion_stack is not None:
+        match = choices.get(motion_stack)
+        if match is None:
+            raise ValueError("The exact FBX stack or layer could not be verified. Reopen the model.")
+        chosen, omitted = match
+        projected = project_animation(parsed[0], omitted)
+        graph = single_bone_animation(projected)
+        if graph != {"stackId": chosen["stackId"], "layerId": chosen["layerId"]}:
+            raise ValueError("The verified FBX animation projection changed.")
+        import_tree = (projected, parsed[1])
     images = {}
 
     def from_embedded(_template, node, _basedir, _settings):
@@ -302,7 +458,7 @@ def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False):
     def checked_tree(path, use_namedtuple=True):
         if path != str(raw) or not use_namedtuple:
             raise ValueError("Unexpected second FBX import source.")
-        return parsed
+        return import_tree
 
     saved_parser = parse_fbx.parse
     saved_texture = import_fbx.blen_read_texture_image
@@ -321,5 +477,7 @@ def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False):
     facts = {"sourceVersion": version, "blocks": blocks, "expandedBytes": raw.stat().st_size,
              "packedFileImages": len(images), "driverListsDisabled": 0}
     if inspect_motion:
-        facts["animationGraph"] = single_bone_animation(parsed[0])
+        facts["animationGraph"] = graph
+        facts["animationChoices"] = [row for row, _ in choices.values()]
+        facts["selectedAnimation"] = chosen
     return facts

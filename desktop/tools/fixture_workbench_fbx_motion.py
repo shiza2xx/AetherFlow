@@ -88,6 +88,8 @@ def author(folder):
     rig.animation_data.action = None
     sweep("Different second sweep", -.2)
     export("two-stacks.fbx", all_actions=True)
+    scene.render.fps_base = 1.001
+    export("two-stacks-fractional.fbx", all_actions=True)
     # An available but different file must never replace the packed image or
     # turn the separate external-texture fixture into a permitted input.
     flat_png(png, (12, 208, 38, 255))

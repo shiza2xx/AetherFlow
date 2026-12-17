@@ -41,19 +41,12 @@ def frame_limits(action, fps):
     return (start, stop) if start >= 0 and stop - start <= 3600 and 0.05 <= duration <= 120 else None
 
 
-def fbx_binding(graph, rig, meshes, actions, scene, label):
-    """Bind the admitted raw FBX graph to Blender's actual sole rig action."""
-    from pose import binding
-    if (not graph or len(actions) != 1 or sum(len(o.data.vertices) for o in meshes) > 240000
-            or not eligible_rig(rig, meshes, scene)):
-        return None, None
-    action = actions[0]
-    slot = binding(rig, action, exact_active_only=True)
-    bounds = frame_limits(action, scene.render.fps)
-    if (slot is None or bounds is None or tuple(action.frame_range) != bounds or bpy.data.shape_keys
+def fbx_geometry(rig, meshes, scene, label):
+    if (sum(len(o.data.vertices) for o in meshes) > 240000 or not eligible_rig(rig, meshes, scene)
+            or bpy.data.shape_keys
             or any(not name or name != label(name) or len(name) > 96
-                   for name in [action.name, slot.identifier, rig.name, *(o.name for o in meshes)])):
-        return None, None
+                   for name in [rig.name, *(o.name for o in meshes)])):
+        return None
 
     # Compare the actual imported rest mesh tables on the two independent
     # opens, not just a name or a total. This is local proof, not a file export.
@@ -79,7 +72,7 @@ def fbx_binding(graph, rig, meshes, actions, scene, label):
         triangles += len(m.loop_triangles)
         if (not m.loop_triangles or triangles > 240000
                 or len(m.loops) > 720000 or len(m.uv_layers) > 1):
-            return None, None
+            return None
         text(o.name)
         table(m.vertices, "co", "f", 3)
         table(m.loops, "vertex_index", "i", 1)
@@ -90,13 +83,79 @@ def fbx_binding(graph, rig, meshes, actions, scene, label):
             text(uv.name)
             table(uv.uv, "vector", "f", 2)
 
+    return h.hexdigest()
+
+
+def fbx_binding(graph, rig, meshes, actions, scene, label, *, projected=False):
+    """Bind an admitted raw take to Blender's actual sole rig action."""
+    from pose import binding
+    if not graph or rig is None or len(actions) != 1 or not 1 <= scene.render.fps <= 120:
+        return None, None
+    action = actions[0]
+    slot = binding(rig, action, exact_active_only=True)
+    bounds = frame_limits(action, scene.render.fps)
+    if (slot is None or bounds is None or tuple(action.frame_range) != bounds
+            or not slot.identifier or slot.identifier != label(slot.identifier) or len(slot.identifier) > 96
+            or not projected and (not action.name or action.name != label(action.name) or len(action.name) > 96)):
+        return None, None
+    geometry = fbx_geometry(rig, meshes, scene, label)
+    if geometry is None:
+        return None, None
     return slot, {**graph, "rig": rig.name, "slot": slot.identifier,
-                  "fps": scene.render.fps, "frameRange": bounds,
-                  "geometrySha256": h.hexdigest()}
+                  "fps": scene.render.fps, "frameRange": bounds, "geometrySha256": geometry}
+
+
+def fbx_choice(raw, binding):
+    return {"caption": raw["caption"], "tickRange": list(raw["tickRange"]),
+            "binding": {**binding, "frameRange": list(binding["frameRange"])}}
+
+
+def multi_fbx_choices(rows, rig, meshes, actions, scene, label):
+    """Publish bounded exact raw selectors, never a name-to-Action match."""
+    from fbx import FBX_V7_TICKS
+    from pose import LIMIT
+    if not rows or len(actions) != len(rows):
+        return []
+    geometry = fbx_geometry(rig, meshes, scene, label)
+    if geometry is None:
+        return []
+    fps = scene.render.fps
+    imported_ranges = []
+    slot_ids = set()
+    for action in actions:
+        if len(action.slots) != 1 or action.slots[0].target_id_type != "OBJECT":
+            return []
+        timing = frame_limits(action, fps)
+        if timing is None or tuple(action.frame_range) != timing:
+            return []
+        imported_ranges.append(timing)
+        slot_ids.add(action.slots[0].identifier)
+    if len(slot_ids) != 1:
+        return []
+    slot, = slot_ids
+    if not slot or slot != label(slot) or len(slot) > 96:
+        return []
+    expected_ranges, choices = [], []
+    for raw in rows:
+        lo, hi = (tick * fps for tick in raw["tickRange"])
+        # Supported exact stock time mapping: one imported start-offset frame.
+        if lo % FBX_V7_TICKS or hi % FBX_V7_TICKS:
+            return []
+        timing = lo // FBX_V7_TICKS + 1, hi // FBX_V7_TICKS + 1
+        span = timing[1] - timing[0]
+        if timing[1] > LIMIT or span > 3600 or not 0.05 <= span / fps <= 120.:
+            return []
+        expected_ranges.append(timing)
+        binding = {k: raw[k] for k in ("stackId", "layerId")}
+        binding.update(rig=rig.name, slot=slot, fps=fps, frameRange=timing, geometrySha256=geometry)
+        choices.append(fbx_choice(raw, binding))
+    # This is an unordered coverage check only. No imported action, order,
+    # caption or coincident frame range is used to select a take.
+    return choices if sorted(expected_ranges) == sorted(imported_ranges) else []
 
 
 def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, request, facts, label, digest,
-               fbx_binding=None):
+               fbx_binding=None, projected_choice=None):
     from pose import sample
     index = request["actionIndex"]
     if type(index) is not int or not 0 <= index < len(slots) or slots[index] is None:
@@ -120,7 +179,8 @@ def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, r
         o.select_set(o in chosen, view_layer=layer)
     layer.objects.active = rig
     out = root / "motion-preview.glb"
-    name = label(action.name)[:96]
+    name = (label(action.name)[:96] if projected_choice is None
+            else f"FBX clip #{fbx_binding['stackId']:x}")
     # Active actions is intentionally not ACTIONS, NLA_TRACKS or SCENE.
     # No cameras, lights, morphs, user extras, or scene links are published.
     result = bpy.ops.export_scene.gltf(
@@ -137,6 +197,7 @@ def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, r
         raise ValueError("The temporary clip export failed or its source copy changed.")
     typed_source = {"kind": "blend-motion"} if fbx_binding is None else {
         "kind": "fbx-motion", "fbxBinding": fbx_binding, "fbxPreflight": facts,
+        **({"fbxChoice": projected_choice} if projected_choice is not None else {}),
     }
     return {"schema": 1, **typed_source, "sourceSha256": expected,
             "previewSha256": digest(out), "actionIndex": index, "actionName": name,

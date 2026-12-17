@@ -75,6 +75,20 @@ def inspect_and_preview(root, source_hash):
         raise ValueError("Source copy no longer matches the original hash.")
     if bpy.app.autoexec_fail:
         raise ValueError("The blank Blender session is not ready.")
+    motion_path = root / "motion.json"
+    motion_request = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
+    frame_path = root / "frame.json"
+    request = json.loads(frame_path.read_text(encoding="utf-8")) if frame_path.is_file() else None
+    if request is not None and fmt != "blend":
+        raise ValueError("Frame preview currently requires a packed BLEND.")
+    requested_choice = motion_request.get("fbxChoice") if motion_request is not None else None
+    selector = None
+    if requested_choice is not None:
+        if fmt != "fbx" or not isinstance(requested_choice, dict) or not isinstance(requested_choice.get("binding"), dict):
+            raise ValueError("A verified stack and layer are required for this exact FBX clip.")
+        selector = tuple(requested_choice["binding"].get(key) for key in ("stackId", "layerId"))
+        if any(type(value) is not int or not 0 < value <= 2**63 - 1 for value in selector):
+            raise ValueError("A verified stack and layer are required for this exact FBX clip.")
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     if fmt == "blend":
         from preflight import inspect_closed
@@ -85,7 +99,7 @@ def inspect_and_preview(root, source_hash):
             raise ValueError("Blender refused the checked inspection file.")
     else:
         from fbx import open_closed
-        facts = open_closed(raw, root / "embedded-media", inspect_motion=True)
+        facts = open_closed(raw, root / "embedded-media", inspect_motion=True, motion_stack=selector)
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     if bpy.data.libraries or bpy.data.cache_files or bpy.data.movieclips or bpy.data.sounds or bpy.data.volumes:
         raise ValueError("The opened scene references external data. Only self-contained BLENDs are supported.")
@@ -113,21 +127,23 @@ def inspect_and_preview(root, source_hash):
         raise ValueError("The active view layer needs 1–512 visible mesh objects.")
     actions = sorted(bpy.data.actions, key=lambda a: a.name)
     source_materials = sorted({m for o in all_meshes for m in o.data.materials if m}, key=lambda m: m.name)
-    motion_path = root / "motion.json"
-    motion_request = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
-    frame_path = root / "frame.json"
-    request = json.loads(frame_path.read_text(encoding="utf-8")) if frame_path.is_file() else None
-    if request is not None and fmt != "blend":
-        raise ValueError("Frame preview currently requires a packed BLEND.")
     from pose import isolated_rig, binding, sample
-    from motion import eligible_rig, frame_limits, fbx_binding, write_clip
+    from motion import eligible_rig, frame_limits, fbx_binding, fbx_choice, multi_fbx_choices, write_clip
     rig = isolated_rig(rigs, scene)
-    fbx_clip = fbx_slot = None
+    fbx_clip = fbx_slot = projected_choice = None
+    eligible_choices = []
     if fmt == "blend":
         motion_ok = eligible_rig(rig, visible, scene)
     else:
         motion_ok = False
-        fbx_slot, fbx_clip = fbx_binding(facts.pop("animationGraph"), rig, visible, actions, scene, label)
+        choices = facts.pop("animationChoices")
+        selected = facts.pop("selectedAnimation")
+        fbx_slot, fbx_clip = fbx_binding(facts.pop("animationGraph"), rig, visible, actions, scene, label,
+                                        projected=selected is not None)
+        if motion_request is None:
+            eligible_choices = multi_fbx_choices(choices, rig, visible, actions, scene, label)
+        elif selected is not None and fbx_clip is not None:
+            projected_choice = fbx_choice(selected, fbx_clip)
     clips = []
     slots = []
     for a in actions[:MAX_ROWS]:
@@ -143,13 +159,16 @@ def inspect_and_preview(root, source_hash):
         if fmt == "fbx":
             # Pin the exact original, closed import, slot and timing across both
             # opens; do not select Blender's first action or an NLA substitute.
-            if (fbx_clip is None or motion_request.get("actionIndex") != 0
-                    or motion_request.get("actionName") != actions[0].name
+            if (fbx_clip is None or type(motion_request.get("actionIndex")) is not int
+                    or motion_request["actionIndex"] != 0
+                    or requested_choice != projected_choice
+                    or (projected_choice is None and motion_request.get("actionName") != actions[0].name)
+                    or (projected_choice is not None and "actionName" in motion_request)
                     or motion_request.get("fbxBinding") != {**fbx_clip, "frameRange": list(fbx_clip["frameRange"])}
                     or motion_request.get("fbxPreflight") != facts):
                 raise ValueError("The exact FBX rig, action or closed source changed. Reopen the model.")
         return write_clip(root, raw, source_hash, scene, layer, rig, visible, actions,
-                          slots, motion_request, facts, label, digest, fbx_clip)
+                          slots, motion_request, facts, label, digest, fbx_clip, projected_choice)
     bones = []
     for obj in rigs:
         for bone in obj.data.bones:
@@ -219,7 +238,9 @@ def inspect_and_preview(root, source_hash):
             "boneCount": sum(len(r.data.bones) for r in rigs), "actionCount": len(actions),
             "objects": item_rows, "materials": mat_rows, "bones": bones, "actions": clips, "preflight": facts,
             "blenderVersion": bpy.app.version_string, "scriptsDisabled": True, "restPose": sampled is None, "sampled": sampled,
-            "sourceSaved": False, "sourceFormat": fmt, **({"fbxPlayback": fbx_clip} if fbx_clip else {})}
+            "sourceSaved": False, "sourceFormat": fmt,
+            **({"fbxPlayback": fbx_clip} if fbx_clip else {}),
+            **({"fbxChoices": eligible_choices} if eligible_choices else {})}
 
 
 if __name__ == "__main__":
