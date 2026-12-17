@@ -510,6 +510,8 @@ pub(crate) struct CharacterSurfaceRun {
     expected_partition_sha256: Option<String>,
     expected_returns: Option<Vec<ExactAssemblyReturn>>,
     expected_fit_sha256: Option<String>,
+    expected_rig_return_sha256: Option<String>,
+    expected_handoff_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -547,6 +549,7 @@ enum CharacterSurfaceMode {
     PrepareGroups,
     AssembleReturns,
     RigSource,
+    RestoreRigMaterials,
 }
 
 pub(crate) fn run_character_surface(
@@ -559,6 +562,43 @@ pub(crate) fn run_character_surface(
     }
     let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
     let (source, before) = initial.load()?;
+    if matches!(req.mode, CharacterSurfaceMode::RestoreRigMaterials) {
+        if req.expected_segmented.is_some() || req.expected_inventory_sha256.is_some()
+            || req.assignments.is_some() || req.group_definitions.is_some()
+            || req.expected_partition_sha256.is_some() || req.expected_returns.is_some()
+            || req.expected_fit_sha256.is_some()
+        {
+            return Err("Restoration takes the exact filed FBX and handoff, not earlier-stage inputs.".into());
+        }
+        let fbx = before.staged_rig_fbx()
+            .filter(|_| before.completed == 12 && before.returned_rig().is_none())
+            .ok_or("Use the active returned-rig stage with the filed FBX before auditing it.")?;
+        let handoff = before.rig_handoff_receipt().ok_or("Missing the exact manual rig handoff receipt.")?;
+        if req.expected_rig_return_sha256.as_deref() != Some(fbx.sha256.as_str()) {
+            return Err("Select the exact filed returned FBX SHA-256.".into());
+        }
+        if req.expected_handoff_sha256.as_deref() != Some(handoff.sha256.as_str()) {
+            return Err("Select the exact manual rig handoff SHA-256.".into());
+        }
+        let next = super::restore_rig_return(
+            root, session, &req.id, req.expected_revision, &source, &fbx.sha256,
+        )?;
+        let saved = next.rig_restoration().ok_or("The material restoration was not saved.")?;
+        let after = super::rig::RigMcpScope::new(root, session, &req.id, next.revision)?;
+        let model_stamp = after.verify(&saved.model, io::sink(), "restored rig BLEND")?;
+        let proof_stamp = after.verify(&saved.proof, io::sink(), "rig material mapping report")?;
+        after.recheck(&source, &next, &[(&saved.model, model_stamp), (&saved.proof, proof_stamp)])?;
+        return Ok(json!({
+            "projectId":session,"id":req.id,"mode":"restore-rig-materials",
+            "workflowRevision":next.revision,"completed":next.completed,
+            "returnedFbxSha256":fbx.sha256,"handoffSha256":handoff.sha256,
+            "restoredBlendSha256":saved.model.sha256,"mappingSha256":saved.proof.sha256,
+            "reused":next.revision==before.revision,"auditCompleted":false,"approved":false,"stageAdvanced":false,
+        }));
+    }
+    if req.expected_rig_return_sha256.is_some() || req.expected_handoff_sha256.is_some() {
+        return Err("Only restore-rig-materials takes a filed FBX or handoff pin.".into());
+    }
     if matches!(req.mode, CharacterSurfaceMode::RigSource) {
         if req.expected_segmented.is_some() || req.expected_inventory_sha256.is_some()
             || req.assignments.is_some() || req.group_definitions.is_some()
@@ -678,7 +718,8 @@ fn run_group_or_assembly_surface(
                 "assignments":assignments,"groupDefinitions":definitions,
             })))
         }
-        CharacterSurfaceMode::AssembleReturns | CharacterSurfaceMode::RigSource => {
+        CharacterSurfaceMode::AssembleReturns | CharacterSurfaceMode::RigSource
+            | CharacterSurfaceMode::RestoreRigMaterials => {
             unreachable!("non-group modes are dispatched before component preparation")
         }
     };

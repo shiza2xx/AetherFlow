@@ -935,12 +935,14 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_surface_run",
-            "Use local Blender for exact Character inventory, partition, textured assembly or the mesh-only rig source. Read matching pins in guided_workflow_get. Only rig-source records the next native handoff stage after a human has already approved the fit; no approval, external paths, upload or rigging.",
+            "Use local Blender for exact Character inventory, partition, textured assembly, mesh-only rig source, or material restoration on the already filed FBX. Read matching pins in guided_workflow_get. Only rig-source records the next native handoff stage after manual fit approval; no approval, external paths, upload or rigging. Material restoration does not audit or approve.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["inventory","prepare-groups","assemble-returns","rig-source"]},
+                    "mode":{"enum":["inventory","prepare-groups","assemble-returns","rig-source","restore-rig-materials"]},
+                    "expectedRigReturnSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedHandoffSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedFitSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedReturns":{"type":"array","minItems":1,"maxItems":48,"items":schema(json!({"group":{"type":"string","maxLength":48},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["group","sha256"])},
@@ -2383,6 +2385,19 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 12 && route.returned_rig().is_none()
+                        && route.check_source(&references).is_ok()
+                        && let (Some(raw), Some(handoff)) = (route.staged_rig_fbx(), route.rig_handoff_receipt())
+                    {
+                        out["rigMaterialRestoration"] = json!({
+                            "tool":"guided_surface_run","mode":"restore-rig-materials",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedRigReturnSha256":raw.sha256,
+                                "expectedHandoffSha256":handoff.sha256},
+                            "savedMappingSha256":route.rig_restoration().map(|r| &r.proof.sha256),
+                            "byteVerification":"notCheckedUntilRestoration",
+                        });
+                    }
                     if route.completed == 10 && route.check_source(&references).is_ok()
                         && let Some(fit) = route.fitted()
                     {
