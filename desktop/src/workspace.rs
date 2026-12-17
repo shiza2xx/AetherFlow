@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod checkpoints;
 pub(crate) const INDEX: &str = "review.json";
 pub(crate) const ARCHIVE_LIMIT: usize = 16;
 
@@ -30,6 +31,8 @@ pub struct Review {
     archived: Vec<Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkpoints: Vec<checkpoints::Checkpoint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +241,10 @@ impl Review {
         &self.archived
     }
 
+    pub(crate) fn checkpoints(&self) -> &[checkpoints::Checkpoint] {
+        &self.checkpoints
+    }
+
     pub fn open(root: &Path) -> Result<Self, String> {
         let index = root.join(INDEX);
         let file = match File::open(index) {
@@ -320,6 +327,12 @@ impl Review {
                 .is_some_and(|cur| cur.id() == origin.baseline_sha256)
         {
             return Err("Manual prop Candidate does not match the saved Current baseline.".into());
+        }
+        let mut pinned = HashSet::new();
+        if m.review.checkpoints.len()>checkpoints::MAX_CHECKPOINTS || m.review.checkpoints.iter().any(|r|
+            !r.valid(m.review.card_epoch()) || !pinned.insert(&r.id))
+        {
+            return Err("Invalid or duplicate exact review checkpoints.".into());
         }
         // An archived texture version may be offered again against a different
         // live Current. Only a *new* texture submission requires the approved

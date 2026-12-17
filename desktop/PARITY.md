@@ -3309,9 +3309,9 @@ copies never overwrite an existing folder. No provider is started.
 | `blender_job_list` | Not yet |
 | `blender_job_events` | Not yet |
 | `blender_job_cancel` | Not yet |
-| `checkpoint_create` | Not yet |
-| `checkpoint_list` | Not yet |
-| `checkpoint_restore` | Not yet |
+| `checkpoint_create` | Partial: keep a bounded exact native Review Current or Previous GLB checkpoint. Its source bytes stay in portable backups even if ordinary history compacts. No changes to active selection or approvals. |
+| `checkpoint_list` | Read native checkpoints from one exact managed card, without source paths. |
+| `checkpoint_restore` | Partial: verify one exact retained GLB and stage it only as Candidate when Current matches and no other candidate is pending. Never attach a stale audit or approve. No whole-project rollback. |
 | `export_create` | Partial: prepares the exact currently approved Character final GLB package for a user-selected destination in the native UI. Requires temporary navigation and exact current revision and digest. Does not report a copy or register a receipt before explicit native confirmation. Other legacy artifact export roles are separate. |
 | `export_recreate` | Partial: opens the exact retained Character final-bundle receipt for recovery in the live native UI. Read receipt IDs with guided_workflow_get includeFinalDeliveries. A human still chooses the folder and confirms actual copying; no caller path, no Blender, and no rebuild of a later version. |
 | `viewer_inspect` | Native saved card GLB inspection; not legacy live viewer state or command results |

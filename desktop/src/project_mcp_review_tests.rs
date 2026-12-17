@@ -2798,3 +2798,65 @@ fn scoped_module_workbench_prepares_exact_color_brief_without_writes() {
     let stage=jobs::get(&s.root,&s.id,&current.id).unwrap();
     assert_eq!(stage["workflow"]["revision"],current.exact_view_revision(&s.id));
 }
+
+#[test]
+fn checkpoint_preserves_displaced_exact_glb_and_restores_only_as_candidate() {
+    use crate::{assets_catalog::{Catalog,Kind},asset_studio_jobs::catalog::image_roles::readiness,workspace::{Review,Slot,ARCHIVE_LIMIT}};
+    use std::borrow::Cow;
+    let temp=tempfile::tempdir().unwrap();
+    let library=projects::Library::at(temp.path().join("library"));
+    let project=library.create("Exact checkpoint and portable restore").unwrap();
+    let art=readiness::textured_fixture(false);
+    let (cat,initial)=Catalog::open(&project.root).unwrap().add(&project.root,"Same name.glb",Kind::Prop,&art).unwrap();
+    let original=cat.selected().unwrap().id.clone();
+    let (_,same)=cat.add(&project.root,"Same name.glb",Kind::Prop,&art).unwrap();
+    let catalog=Catalog::open(&project.root).unwrap();
+    let other=catalog.selected().unwrap().id.clone();
+    let folder=catalog.get(&original).unwrap().path(&project.root);
+    let old=initial.current.as_ref().unwrap().clone();
+    assert_eq!(same.current.as_ref().unwrap().id(),old.id());
+    let s=Scope {root:project.root.clone(),id:project.info.id.clone()};
+    let pin=json!({"projectId":s.id,"id":original,"slot":"current",
+        "artifactId":old.id(),"expectedCurrentSha256":old.id()});
+    let receipt=call(&s,"checkpoint_create",pin.clone(),None);
+    assert_eq!(receipt["created"],true);
+    let saved_id=receipt["checkpoint"]["id"].clone();
+    assert_eq!(call(&s,"checkpoint_create",pin,None)["created"],false);
+    let mut live=Review::open(&folder).unwrap();
+    for i in 0..ARCHIVE_LIMIT+3 {
+        let mut glb=gltf::binary::Glb::from_slice(&art).unwrap();
+        let mut doc:J=serde_json::from_slice(&glb.json).unwrap();
+        doc["asset"]["extras"]=json!(i);
+        glb.json=Cow::Owned(serde_json::to_vec(&doc).unwrap());
+        let newer=glb.to_vec().unwrap();
+        live=live.stage(&folder,"Same name.glb",&newer).unwrap().0.accept(&folder).unwrap();
+    }
+    assert!(live.archived().iter().all(|r|r.id()!=old.id()));
+    assert_eq!(live.checkpoints().len(),1);
+    let restore=json!({"projectId":s.id,"id":original,"checkpointId":saved_id,
+        "expectedCurrentSha256":live.current.as_ref().unwrap().id()});
+    let mut wrong=restore.clone(); wrong["id"]=json!(other); wrong["expectedCurrentSha256"]=json!(old.id());
+    call(&s,"checkpoint_restore",wrong,Some("not owned by this active card"));
+    let backup=library.backup(&project,None).unwrap();
+    let portable=library.restore(&backup).unwrap();
+    let ps=Scope {root:portable.root.clone(),id:portable.info.id.clone()};
+    let mut carried=restore.clone(); carried["projectId"]=json!(ps.id);
+    let outcome=call(&ps,"checkpoint_restore",carried.clone(),None);
+    assert_eq!(outcome["staged"],true);
+    assert_eq!(outcome["approved"],false);
+    let restored_folder=portable.root.join("assets").join(&original);
+    let resulting=Review::open(&restored_folder).unwrap();
+    assert_eq!(resulting.candidate.as_ref().unwrap().id(),old.id());
+    assert_eq!(resulting.current,live.current);
+    assert_eq!(resulting.checkpoints(),live.checkpoints());
+    assert_eq!(fs::read(old.path(&restored_folder)).unwrap(),art);
+    assert_eq!(call(&ps,"checkpoint_restore",carried.clone(),None)["staged"],false);
+    let mut tampered=art.clone();
+    *tampered.last_mut().unwrap()^=1;
+    fs::write(old.path(&restored_folder),tampered).unwrap();
+    let before=hashes(&ps.root);
+    let value=rpc(&ps,"tools/call",json!({"name":"checkpoint_restore","arguments":carried}));
+    assert_eq!(value["isError"],true);
+    assert_eq!(hashes(&ps.root),before);
+    assert!(Review::open(&folder).unwrap().candidate.is_none());
+}

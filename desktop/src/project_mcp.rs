@@ -1470,6 +1470,29 @@ fn catalog() -> Vec<Tool> {
             mesh_zip_schema(true),
         ),
         tool(
+            "checkpoint_create",
+            "Keep a portable checkpoint of one exact saved Current or Previous GLB in this project. Verifies its bytes; neither changes the active model nor approves a result.",
+            false,
+            schema(json!({"id":{"type":"string"},"projectId":{"type":"string"},
+                "slot":{"enum":["current","previous"]},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["id","projectId","slot","artifactId","expectedCurrentSha256"]),
+        ),
+        tool(
+            "checkpoint_list",
+            "Read bounded saved checkpoint metadata for one exact native model card. No paths or viewer changes.",
+            true, schema(json!({"id":{"type":"string"},"projectId":{"type":"string"}}),&["id","projectId"]),
+        ),
+        tool(
+            "checkpoint_restore",
+            "Stage an exact retained checkpoint in Candidate for review, preserving Current and existing history. Requires exact current digest and checkpoint ID; never replaces a pending candidate or approves a result.",
+            false,
+            schema(json!({"id":{"type":"string"},"projectId":{"type":"string"},
+               "checkpointId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+               "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+               &["id","projectId","checkpointId","expectedCurrentSha256"]),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -2418,6 +2441,41 @@ impl Scope {
             } else {
                 crate::production::stage_mesh_zip(&self.root, &self.id, request)
             };
+        }
+        if matches!(name,"checkpoint_create"|"checkpoint_list"|"checkpoint_restore") {
+            use crate::workspace::checkpoints;
+            if required(args,"projectId")?!=self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            let id=required(args,"id")?;
+            let owner=if crate::assets_catalog::valid_id(id) {"assets"}
+                else if characters::valid_id(id) {"characters"}
+                else {return Err("Supply one exact managed model card ID.".into());};
+            let folder=self.root.join(owner).join(id);
+            crate::viewer_inspect::check_card_path(&self.root,&self.id,id,&folder)?;
+            return match name {
+                "checkpoint_list" => {
+                    let review=crate::viewer_inspect::review(&self.root,&folder)?;
+                    if review.checkpoints().iter().any(|r|r.owner_id!=id) {
+                        return Err("A checkpoint is owned by another model card.".into());
+                    }
+                    Ok(json!({"projectId":self.id,"ownerId":id,"checkpoints":review.checkpoints()}))
+                }
+                "checkpoint_create" => {
+                    let slot=match required(args,"slot")? {
+                        "current"=>checkpoints::StableSlot::Current,"previous"=>checkpoints::StableSlot::Previous,
+                        _=>return Err("Choose the exact saved Current or Previous slot.".into()),
+                    };
+                    let (row,created)=checkpoints::create(&self.root,&self.id,id,&folder,slot,
+                        required(args,"artifactId")?,required(args,"expectedCurrentSha256")?)?;
+                    Ok(json!({"projectId":self.id,"ownerId":id,"checkpoint":row,"created":created}))
+                }
+                _=>{
+                    let staged=checkpoints::restore(&self.root,&self.id,id,&folder,
+                        required(args,"checkpointId")?,required(args,"expectedCurrentSha256")?)?;
+                    Ok(json!({"projectId":self.id,"ownerId":id,"staged":staged,"approved":false}))
+                }
+            }.map_err(|e: String|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {

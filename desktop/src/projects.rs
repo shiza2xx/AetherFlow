@@ -1171,6 +1171,12 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
     for r in review.archived() {
         add(plan, root, &r.path(folder), false, Some(r.id()))?;
     }
+    for pin in review.checkpoints() {
+        if folder.file_name().and_then(|name|name.to_str())!=Some(&pin.owner_id) {
+            return Err("A Review checkpoint is owned by another card.".into());
+        }
+        add(plan,root,&pin.path(folder),false,Some(&pin.source_sha256))?;
+    }
     Ok(())
 }
 
