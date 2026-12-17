@@ -183,6 +183,7 @@ impl Studio {
 #[derive(Clone, Copy)]
 enum PhotoAction {
     Load,
+    LoadLinked,
     Export,
     Open(uuid::Uuid),
 }
@@ -190,6 +191,10 @@ enum PhotoAction {
 impl Studio {
     pub(super) fn reload_studio_photo_export(&mut self, cx: &mut Context<Self>) {
         self.studio_photo_action(PhotoAction::Load, cx);
+    }
+
+    pub(super) fn reload_linked_studio_geometry(&mut self, cx: &mut Context<Self>) {
+        self.studio_photo_action(PhotoAction::LoadLinked, cx);
     }
 
     fn studio_photo_action(&mut self, action: PhotoAction, cx: &mut Context<Self>) {
@@ -232,10 +237,15 @@ impl Studio {
         let task = cx.background_executor().spawn(async move {
             let report = match action {
                 PhotoAction::Load => photo_export::latest(&root, &pid, &shown, None),
+                PhotoAction::LoadLinked => photo_export::latest_linked(&root, &pid, &shown),
                 PhotoAction::Export => photo_export::export(&root, &pid, &shown).map(Some),
                 PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id)),
             };
-            let rows = module_return::rows(&root, &pid, &shown).unwrap_or_default();
+            let rows = if matches!(action, PhotoAction::LoadLinked) {
+                module_return::linked_rows(&root, &pid, &shown)
+            } else {
+                module_return::rows(&root, &pid, &shown)
+            }.unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &shown).unwrap_or_default();
             let shared_intake = shared_sheet::desktop_shared_model_intake(&root, &pid, &shown);
             let partition =

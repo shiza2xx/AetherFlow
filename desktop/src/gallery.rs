@@ -11,7 +11,7 @@ use std::{
 
 pub const INDEX: &str = "gallery.json";
 const MEDIA: &str = "gallery-media";
-const LOCK: &str = ".gallery.lock";
+pub(crate) const LOCK: &str = ".gallery.lock";
 const MAX_INDEX: u64 = 8 * 1024 * 1024;
 const MAX_IMAGE: u64 = 128 * 1024 * 1024;
 const MAX_GROUP: u64 = 512 * 1024 * 1024;
@@ -166,9 +166,21 @@ impl Gallery {
         if m.len() > MAX_INDEX {
             return Err("Gallery index exceeds its size limit.".into());
         }
+        Self::read_gallery(&root, File::open(index).map_err(|e| format!("Cannot read Gallery: {e}"))?)
+    }
+
+    pub(crate) fn open_owned(root: &Path) -> Result<Self, String> {
+        let path = Path::new(INDEX);
+        if crate::projects::checked(root, path)?.is_none() {
+            return Ok(Self::default());
+        }
+        Self::read_gallery(root, crate::projects::open_regular_member(root, path)?)
+    }
+
+    fn read_gallery(root: &Path, file: File) -> Result<Self, String> {
         let mut bytes = Vec::new();
-        File::open(index)
-            .and_then(|f| f.take(MAX_INDEX + 1).read_to_end(&mut bytes))
+        file.take(MAX_INDEX + 1)
+            .read_to_end(&mut bytes)
             .map_err(|e| format!("Cannot read Gallery: {e}"))?;
         if bytes.len() as u64 > MAX_INDEX {
             return Err("Gallery index exceeds its size limit.".into());
@@ -203,7 +215,7 @@ impl Gallery {
             .iter()
             .any(|c| !c.images.is_empty())
         {
-            media_directory(&root, false)?;
+            media_directory(root, false)?;
         }
         Ok(manifest.gallery)
     }
@@ -748,8 +760,8 @@ pub(crate) fn snapshot_local_image(path: &Path) -> Result<(Image, Vec<u8>, Vec<u
     Ok(snapshot)
 }
 
-/// Decode the managed original, not the cached preview. The caller holds
-/// the Gallery lease and has pinned current membership.
+/// Decode the managed original, not the cached preview. The caller must
+/// pin current membership and own the writer lease if it will publish.
 pub(crate) fn snapshot_managed_image(
     root: &Path,
     expected: &AssetReference,

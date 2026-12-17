@@ -1,3 +1,4 @@
+mod asset_job;
 use crate::gallery::{Concept, Gallery};
 use crate::{
     BG, LINE, MUTED, PANEL, Page, Studio, WHITE, button, panel,
@@ -114,6 +115,7 @@ pub struct PlannerUi {
     source_check: Option<VerifiedSource>,
     create_character: Option<crate::plan::CharacterCreation>,
     workbench_draft: Option<WorkbenchDraft>,
+    asset_job: asset_job::State,
     mark_book: Option<Result<crate::workbench_marks::Book, String>>,
     plan: Option<Id>,
     view: View,
@@ -152,7 +154,7 @@ impl Studio {
         self.planner.view = View::Active;
         self.planner.query.clear();
         self.planner.page = 0;
-        self.planner.inspected = None;
+        self.set_plan_inspection(None);
         self.planner.choose = None;
         self.planner.editor = None;
         cx.notify();
@@ -350,7 +352,7 @@ impl Studio {
             .and_then(|b| b.task(id))
             .is_some()
         {
-            self.planner.inspected = Some(Inspect::Task(id));
+            self.set_plan_inspection(Some(Inspect::Task(id)));
             self.planner.choose = None;
         } else {
             self.planner.note = Some("Task no longer exists in this project.".into());
@@ -475,7 +477,7 @@ impl Studio {
         if let Some(inspect) = result {
             self.planner.editor = None;
             if let Some(inspect) = inspect {
-                self.planner.inspected = Some(inspect);
+                self.set_plan_inspection(Some(inspect));
                 self.planner.choose = None;
                 if let Inspect::Plan(id) = inspect {
                     self.planner.plan = Some(id);
@@ -588,6 +590,7 @@ impl Studio {
 
     pub fn plan_page(&mut self, cx: &mut Context<Self>) -> Div {
         self.ensure_planner();
+        self.maintain_planner_asset_job(cx);
         self.watch_plan(cx);
         let mut page = div().flex().flex_col().size_full().gap_3().child(
             panel()
@@ -701,7 +704,7 @@ impl Studio {
                                         {
                                             d.revision = b.revision();
                                         }
-                                        s.planner.inspected = None;
+                                        s.set_plan_inspection(None);
                                         cx.notify();
                                     },
                                 )
@@ -747,7 +750,7 @@ impl Studio {
                 move |s, cx| {
                     s.planner.plan = Some(id);
                     s.planner.page = 0;
-                    s.planner.inspected = Some(Inspect::Plan(id));
+                    s.set_plan_inspection(Some(Inspect::Plan(id)));
                     s.planner.choose = None;
                     cx.notify();
                 },
@@ -879,7 +882,7 @@ impl Studio {
                                     .then(|| small(clip(&task.description, 120))),
                             )
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.planner.inspected = Some(Inspect::Task(id));
+                                s.set_plan_inspection(Some(Inspect::Task(id)));
                                 s.planner.choose = None;
                                 cx.notify();
                             })),
@@ -955,7 +958,7 @@ impl Studio {
                         false,
                         cx,
                         |s, cx| {
-                            s.planner.inspected = None;
+                            s.set_plan_inspection(None);
                             s.planner.choose = None;
                             cx.notify();
                         },
@@ -1090,7 +1093,7 @@ impl Studio {
         match result {
             Ok(catalog) => {
                 self.catalog = catalog;
-                self.activate_character(card, cx);
+                self.activate_character_from_plan(card, cx);
                 if self.page == Page::Characters
                     && self.in_character_scope()
                     && self.catalog.active.as_deref() == Some(card)
@@ -1511,7 +1514,7 @@ impl Studio {
                         s.planner.board = Some(saved.board);
                         s.planner.note = None;
                         s.catalog = saved.catalog;
-                        s.activate_character(&saved.card_id, cx);
+                        s.activate_character_from_plan(&saved.card_id, cx);
                         if s.page == Page::Characters
                             && s.in_character_scope()
                             && s.catalog.active.as_deref() == Some(&saved.card_id)
@@ -1598,7 +1601,7 @@ impl Studio {
                         let added = prepared.added;
                         s.catalog = prepared.catalog;
                         s.planner.note = None;
-                        s.activate_character(&chosen, cx);
+                        s.activate_character_from_plan(&chosen, cx);
                         if s.page == Page::Characters
                             && s.in_character_scope()
                             && s.catalog.active.as_deref() == Some(&chosen)
@@ -1974,6 +1977,7 @@ impl Studio {
             .child(small(task.description.clone()))
             .children(self.workbench_task_panel(b, task, cx))
             .child(self.production_link_panel(b, task, cx))
+            .children(self.planner_asset_job_panel(b, task, cx))
             .child(self.concept_link_panel(b, task, cx))
             .child(metadata);
         let mut status = div().flex().gap_1().flex_wrap();
@@ -2289,7 +2293,7 @@ impl Studio {
                 item.progress == 100,
                 cx,
                 move |s, cx| {
-                    s.planner.inspected = Some(Inspect::Milestone(id, mid));
+                    s.set_plan_inspection(Some(Inspect::Milestone(id, mid)));
                     s.planner.choose = None;
                     cx.notify();
                 },
@@ -2386,7 +2390,7 @@ impl Studio {
                 false,
                 cx,
                 move |s, cx| {
-                    s.planner.inspected = Some(Inspect::Task(task_id));
+                    s.set_plan_inspection(Some(Inspect::Task(task_id)));
                     s.planner.choose = None;
                     cx.notify();
                 },
@@ -2423,7 +2427,7 @@ impl Studio {
                     false,
                     cx,
                     move |s, cx| {
-                        s.planner.inspected = Some(Inspect::Plan(plan));
+                        s.set_plan_inspection(Some(Inspect::Plan(plan)));
                         s.planner.choose = None;
                         cx.notify();
                     },

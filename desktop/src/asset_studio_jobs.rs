@@ -2,6 +2,7 @@
 pub(crate) mod assembly;
 pub(crate) mod catalog;
 pub(crate) mod composition;
+pub(crate) mod planner_link;
 pub(crate) mod reference_plan;
 use crate::projects;
 use serde::{Deserialize, Serialize};
@@ -370,6 +371,10 @@ struct Book {
         skip_serializing_if = "assembly::delivery::Exports::is_empty"
     )]
     assembly_exports: assembly::delivery::Exports,
+    // One project-local creation receipt per Planner task and per draft.
+    // Keep this outside revisioned Drafts and all production input hashes.
+    #[serde(rename = "plannerLinks", default, skip_serializing_if = "Vec::is_empty")]
+    planner_links: Vec<planner_link::Link>,
 }
 
 fn valid_suffix(s: &str) -> bool {
@@ -534,6 +539,7 @@ impl Book {
                 shared_texture_handoffs: Default::default(),
                 shared_material_sources: Default::default(),
                 assembly_exports: Default::default(),
+                planner_links: Vec::new(),
             });
         }
         let mut bytes = Vec::new();
@@ -563,6 +569,7 @@ impl Book {
             || !book.shared_texture_handoffs.valid(&book.drafts)
             || !book.shared_material_sources.valid(&book)
             || !book.assembly_exports.valid(&book.drafts)
+            || !planner_link::valid_links(&book.planner_links, &book.drafts)
         {
             return Err("Invalid or duplicate Asset Studio draft records.".into());
         }
@@ -581,6 +588,7 @@ fn check_project(root: &Path, project: &str) -> R<()> {
 
 pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let book = Book::load(root)?;
+    planner_link::verify_backup_owners(root, &book.planner_links)?;
     let mut files = book.module_sources.backup_files(root)?;
     files.extend(book.shared_model_sources.backup_files(root)?);
     files.extend(book.shared_inventories.backup_files(root)?);
@@ -891,11 +899,13 @@ impl LocalSource {
         } = self;
         let relative = source.home(id);
         let parent = relative.parent().ok_or("Missing source folder.")?;
+        let mut created_store = false;
         for dir in [Path::new(SOURCES), parent] {
             match projects::checked(root, dir)? {
                 Some(m) if m.is_dir() => (),
                 None => {
-                    fs::create_dir(root.join(dir)).map_err(|_| "Cannot create source folder.")?
+                    fs::create_dir(root.join(dir)).map_err(|_| "Cannot create source folder.")?;
+                    created_store |= dir == Path::new(SOURCES);
                 }
                 _ => return Err("Invalid Asset Studio source folder.".into()),
             }
@@ -936,6 +946,9 @@ impl LocalSource {
         {
             let _ = fs::remove_dir_all(path);
             let _ = fs::remove_dir(root.join(parent));
+            if created_store {
+                let _ = fs::remove_dir(root.join(SOURCES));
+            }
         }
         result
     }
@@ -1034,6 +1047,24 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
     check_project(root, project)?;
     let mut book = Book::load(root)?;
+    let draft = allocate_draft(root, &book, &req)?;
+    let id = draft.id.clone();
+    let save = |source| {
+        check_project(root, project)?;
+        let draft = Draft { source, ..draft };
+        book.drafts.push(draft.clone());
+        book.save(root)?;
+        Ok(draft)
+    };
+    match source {
+        Some(source) => source.save(root, &id, |image| save(Some(image))),
+        None => save(None),
+    }
+}
+
+/// Allocate the same Source-stage record for manual and linked creation.
+/// The caller owns the Book lease, verifies admission and publishes it.
+fn allocate_draft(root: &Path, book: &Book, req: &Create) -> R<Draft> {
     if book.drafts.len() == MAX_JOBS {
         return Err("Asset Studio draft limit reached for this project.".into());
     }
@@ -1049,12 +1080,12 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         .filter(|s| valid_id(s) && !book.drafts.iter().any(|d| d.id == *s))
         .ok_or("Cannot allocate a unique Asset Studio job ID.")?;
     let workflow_id = format!("{WORKFLOW}{}", &id[JOB.len()..]);
-    let draft = Draft {
+    Ok(Draft {
         id: id.into(),
         workflow_id,
-        name: name.into(),
+        name: req.name.trim().into(),
         mode: req.mode,
-        target: target.into(),
+        target: req.target.trim().into(),
         stage: Stage::Source,
         inclusions: vec![],
         exclusions: vec![],
@@ -1078,19 +1109,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
         module_returns: Default::default(),
         foliage_cards: Default::default(),
         scenes: Default::default(),
-    };
-    let id = draft.id.clone();
-    let save = |source| {
-        check_project(root, project)?;
-        let draft = Draft { source, ..draft };
-        book.drafts.push(draft.clone());
-        book.save(root)?;
-        Ok(draft)
-    };
-    match source {
-        Some(source) => source.save(root, &id, |image| save(Some(image))),
-        None => save(None),
-    }
+    })
 }
 
 pub(crate) fn get(root: &Path, project: &str, id: &str) -> R<Value> {

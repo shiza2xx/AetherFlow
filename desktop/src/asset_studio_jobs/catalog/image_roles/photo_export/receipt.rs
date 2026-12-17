@@ -280,6 +280,18 @@ pub(crate) fn latest(
     )
 }
 
+/// Retained Geometry reached from a Planner link is a read, not an export
+/// or a request to open a folder. Keep the explicit actions leased as before.
+pub(crate) fn latest_linked(root: &Path, project: &str, draft: &Draft) -> R<Option<Outcome>> {
+    if draft.stage != Stage::Geometry {
+        return Err("Open Geometry before reading its photo export.".into());
+    }
+    request::check_expected_read(root, project, draft)?;
+    let result = latest_draft(root, project, draft, None, make_plan(root, project, draft).ok())?;
+    request::check_expected_read(root, project, draft)?;
+    Ok(result)
+}
+
 pub(super) fn latest_draft(
     root: &Path,
     project: &str,

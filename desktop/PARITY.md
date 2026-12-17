@@ -294,6 +294,56 @@ which stays usable until its replacement has passed the acceptance scenarios.
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
 
+### Planner task to Asset Studio
+
+For the selected task in the current managed project, link a Gallery concept
+and pin one **PNG** and its verified preview. Choose **Prepare Asset Studio job**.
+The confirmation shows that exact concept/image and preview, prefills the job
+name and brief from the task, and requires a deliberate **Composite** or
+**Prop Set** choice. Adjust the name or brief if needed, then choose
+**Create linked Asset Studio job**. A missing, damaged or no-longer-current
+Gallery source, a changed task or unfinished dependency prevents creation.
+Archived, closed or blocked tasks cannot create a new draft.
+
+Confirmation creates one **Manual** job at Source with a verified
+job-owned image copy and preview; it does not accept the source. The link
+and its admission receipt are committed with that draft in the same Asset
+Studio index. The receipt binds the exact task and job IDs, mode, original
+concept and image/preview digests, and the confirmed request. Planner and
+Gallery records are not rewritten. Resubmitting the same prepared
+confirmation returns the original job ID; changed input cannot attach to
+another job or create a second linked one. If navigation changes during a
+save, a committed draft remains discoverable without redirecting the new view.
+
+**Open linked Asset Studio job** reopens only that saved ID and stage.
+Even a task in Planner Archive can open its existing link, not create a
+replacement. Open verifies the job’s current owned source/crop and checks
+the live task and project again; it does not consult the old Gallery file.
+Later edits, archive or damage to the Gallery source do not invalidate an
+already copied, intact job. A damaged job-owned copy or invalid link is
+reported without substituting another job or image. Opening verifies
+retained status without opening model previews, exporting photos or
+opening folders automatically. Portable backup keeps the link and owned files
+with the task; a restored project uses its own project identity.
+
+This is a native offline task-local handoff, not attaching an arbitrary
+job, the legacy plan-wide `plan_start`, or a new Project MCP action. It
+does not launch Codex, Blender, an image provider or Unity. Any later
+job actions and approval remain separate.
+
+Six independent headless Linux GPUI checks exercised both modes and the
+confirmation at 1040×650. A separate process and a portable restore with
+a new project ID reopened the same job in Composition with its saved crop;
+an archived task could only reopen its link. A late Gallery revision even
+with unchanged PNG bytes, a wrong preview, and a damaged job-owned copy
+were refused without adopting a same-name job. A neighboring human-approved
+scene and its files stayed intact. Opening Character Production retired the
+unconfirmed form and prevented a late redirect: before the save there was
+no linked draft; after the save, explicit Open returned to that one draft.
+Seven focused checks also passed, including a real local Project MCP
+stdio read of the saved job. No Blender or live provider was called;
+Windows and Unity were not tested.
+
 ### Manual Prop batches
 
 **Assets → Prop batches** groups 2–8 saved manual jobs, at most one per
@@ -2552,7 +2602,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_delete` | Not yet |
 | `asset_job_restore` | Not yet |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial user workflow via the task inspector and the separate native `task_prepare_character` for existing cards; the legacy tool is not registered. |
+| `plan_start` | Task-local native flows prepare character production or create/reopen one exact Manual Asset Studio draft. `task_prepare_character` is for an existing linked character only; no legacy tool, plan-wide or session operation. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

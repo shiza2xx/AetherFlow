@@ -54,6 +54,15 @@ pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<S
     )
 }
 
+/// Verify a display-only snapshot without creating a service lease.
+pub(super) fn check_expected_read(root: &Path, project: &str, expected: &Draft) -> R<()> {
+    check_project(root, project)?;
+    if !Book::load(root)?.drafts.iter().any(|draft| draft == expected) {
+        return Err("The selected Asset Studio job changed. Reopen it before retrying.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn lock_job(root: &Path, project: &str, id: &str) -> R<Scope> {
     lock_matching(
         root,

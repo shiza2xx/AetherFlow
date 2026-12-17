@@ -1432,6 +1432,7 @@ impl Studio {
         }
         if self.page == Page::Tasks && page != Page::Tasks {
             self.clear_workbench_task_draft();
+            self.clear_planner_asset_job();
         }
         if self.page == Page::Unity && page != Page::Unity {
             self.unity_ui.pause_for_navigation();
@@ -2332,6 +2333,9 @@ impl Render for Studio {
         }
         self.motion.observe(self.page, self.tab, self.animate);
         self.sync_notebook(window, cx);
+        if self.page == Page::Tasks {
+            self.sync_planner_asset_job(window, cx);
+        }
         if self.page == Page::Unity {
             self.focus_unity_entry(window);
         }

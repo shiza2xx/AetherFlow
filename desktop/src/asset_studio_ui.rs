@@ -11,6 +11,7 @@ mod image_readiness;
 mod image_request;
 mod material_intake;
 mod module_return;
+mod planner_link;
 mod reference_plan;
 mod shared_mapping;
 mod shared_model_intake;
@@ -23,6 +24,7 @@ use crate::{
     button, panel, small, title,
 };
 use std::{path::PathBuf, sync::Arc};
+pub(crate) use planner_link::LinkedView;
 
 use gpui::{Context, Div, PathPromptOptions, RenderImage, SharedString, div, img, prelude::*, px};
 

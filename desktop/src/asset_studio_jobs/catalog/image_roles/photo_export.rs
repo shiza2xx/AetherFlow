@@ -2,7 +2,7 @@
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
 mod receipt;
-pub(crate) use receipt::{export_for_mcp, latest, read, recorded_id};
+pub(crate) use receipt::{export_for_mcp, latest, latest_linked, read, recorded_id};
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()

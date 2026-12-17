@@ -212,6 +212,17 @@ fn guarded_inputs(
 
 pub(crate) fn rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
     let _scope = request::lock_expected(root, project, draft)?;
+    view_rows(root, project, draft)
+}
+
+pub(crate) fn linked_rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
+    request::check_expected_read(root, project, draft)?;
+    let result = view_rows(root, project, draft)?;
+    request::check_expected_read(root, project, draft)?;
+    Ok(result)
+}
+
+fn view_rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
     if draft.stage != Stage::Geometry {
         return Err("Open Geometry before reviewing a module.".into());
     }

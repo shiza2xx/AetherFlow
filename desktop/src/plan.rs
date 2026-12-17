@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 pub const FILE_NAME: &str = "plan.json";
+pub(crate) const LOCK: &str = ".plan.lock";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RECORDS: usize = 4096;
 pub type Id = u64;
@@ -278,9 +279,23 @@ impl Board {
             Err(error) => return Err(format!("Could not inspect plan: {error}")),
             _ => {}
         }
+        Self::read_board(File::open(path).map_err(|error| format!("Could not read plan: {error}"))?)
+    }
+
+    /// Read the project-owned board through the same anchored file handle used
+    /// by artifact custody. Standalone Planner keeps its existing reader.
+    pub(crate) fn load_owned(root: &Path) -> Result<Self, String> {
+        let path = Path::new(FILE_NAME);
+        if crate::projects::checked(root, path)?.is_none() {
+            return Ok(Self::default());
+        }
+        Self::read_board(crate::projects::open_regular_member(root, path)?)
+    }
+
+    fn read_board(file: File) -> Result<Self, String> {
         let mut bytes = vec![];
-        File::open(path)
-            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
             .map_err(|error| format!("Could not read plan: {error}"))?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("The plan file is too large.".into());
@@ -297,7 +312,7 @@ impl Board {
         root: &Path,
         edit: impl FnOnce(&mut Self) -> Result<R, String>,
     ) -> Result<(Self, R), String> {
-        let lock_path = root.join(".plan.lock");
+        let lock_path = root.join(LOCK);
         if let Ok(meta) = symlink_metadata(&lock_path)
             && !meta.file_type().is_file()
         {
@@ -396,6 +411,10 @@ impl Board {
             .collect()
     }
     pub fn check_character_handoff(&self, task: &Task) -> Result<(), String> {
+        self.check_production_handoff(task)
+    }
+
+    pub(crate) fn check_production_handoff(&self, task: &Task) -> Result<(), String> {
         if task.archived {
             return Err("Archived tasks cannot hand off to production.".into());
         }
