@@ -1,6 +1,7 @@
 //! Audit a saved texture-only edit against a re-derived approved Asset baseline.
 use super::{
     polish::{polish_request, setup_polish},
+    static_copy_kernel::{Runner, Step},
     *,
 };
 use crate::{
@@ -426,8 +427,61 @@ fn geometry_audit(
         return Err("The saved working copy changed after audit. Audit it again.".into());
     }
     let working = pins.last().ok_or("Captured working copy disappeared.")?;
-    setup_polish(&work)?;
-    fs::write(work.join("approved.glb"), source.encoded()).map_err(err)?;
+    let steps = audit_geometry_files(
+        &work,
+        source.encoded(),
+        GeometryScope {
+            source_sha: &source.request.digest,
+            baseline_sha: &manifest.baseline_sha256,
+            working_sha: &working.sha256,
+            scene_sha: &manifest.source_scene_sha256,
+            object,
+        },
+        expected.is_some(),
+        false,
+    )?;
+    recheck(source, &package, &pins)?;
+    Ok(GeometryAudit {
+        changed_vertices: steps.changed_vertices,
+        total_vertices: steps.total_vertices,
+        package,
+        pins,
+        object: object.into(),
+        project: source.project_id().into(),
+        asset: source.request.asset.clone(),
+        source_sha: source.request.digest.clone(),
+        node: steps.node,
+        patch: steps.patch,
+        report: steps.report,
+    })
+}
+pub(super) struct GeometryScope<'a> {
+    pub source_sha: &'a str,
+    pub baseline_sha: &'a str,
+    pub working_sha: &'a str,
+    pub scene_sha: &'a str,
+    pub object: &'a str,
+}
+
+pub(super) struct GeometrySteps {
+    pub changed_vertices: u64,
+    pub total_vertices: u64,
+    pub node: Option<usize>,
+    pub patch: Vec<u8>,
+    pub report: Value,
+}
+
+/// The caller must stage the two checked BLENDs at the fixed names. No
+/// project directory, external edit path, or application index enters Blender.
+pub(super) fn audit_geometry_files(
+    work: &Path,
+    data: &[u8],
+    scope: GeometryScope<'_>,
+    positions: bool,
+    isolated: bool,
+) -> R<GeometrySteps> {
+    let runner = Runner::prepare(work, isolated)?;
+    fs::write(work.join("approved.glb"), data).map_err(err)?;
     let script = "asset_copy_geometry_audit.py";
     for (name, body) in [
         (script, include_str!("asset_copy_geometry_audit.py")),
@@ -444,22 +498,21 @@ fn geometry_audit(
     ] {
         fs::write(work.join(name), body).map_err(err)?;
     }
-    let report = polish_request(
-        &work,
-        script,
-        "audit-mesh-positions",
+    let report = runner.step(
+        work,
+        Step::AuditPositions,
         &json!({
-            "inputHash":source.request.digest,"baselineHash":manifest.baseline_sha256,
-            "workingHash":working.sha256,"sourceSceneSha256":manifest.source_scene_sha256,
-            "objectName":object,"prepareReturn":expected.is_some(),
+            "inputHash":scope.source_sha,"baselineHash":scope.baseline_sha,
+            "workingHash":scope.working_sha,"sourceSceneSha256":scope.scene_sha,
+            "objectName":scope.object,"prepareReturn":positions,
         }),
     )?;
     let changed_vertices = report["changedVertices"].as_u64().unwrap_or(0);
     let total_vertices = report["vertexCount"].as_u64().unwrap_or(0);
-    if report["baselineHash"] != manifest.baseline_sha256
-        || report["workingHash"] != working.sha256
-        || report["sourceSceneSha256"] != manifest.source_scene_sha256
-        || report["objectName"] != object
+    if report["baselineHash"] != scope.baseline_sha
+        || report["workingHash"] != scope.working_sha
+        || report["sourceSceneSha256"] != scope.scene_sha
+        || report["objectName"] != scope.object
         || report["protectedGeometryAndBindingsUnchanged"] != true
         || changed_vertices == 0
         || changed_vertices > total_vertices
@@ -470,7 +523,7 @@ fn geometry_audit(
         return Err("Blender audit did not verify the exact selected mesh scope.".into());
     }
     let mut patch = Vec::new();
-    let node = if expected.is_some() {
+    let node = if positions {
         let node = report["sourceNode"]
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
@@ -479,7 +532,7 @@ fn geometry_audit(
             .checked_mul(32)
             .filter(|v| *v <= 24_000_000)
             .ok_or("Position edit exceeds the audit payload budget.")?;
-        let proof = capture(&work, "position-return.bin", limit, &mut patch)?;
+        let proof = capture(work, "position-return.bin", limit, &mut patch)?;
         if proof.bytes != limit {
             return Err("Incorrect audited vertex record count.".into());
         }
@@ -487,16 +540,9 @@ fn geometry_audit(
     } else {
         None
     };
-    recheck(source, &package, &pins)?;
-    Ok(GeometryAudit {
+    Ok(GeometrySteps {
         changed_vertices,
         total_vertices,
-        package,
-        pins,
-        object: object.into(),
-        project: source.project_id().into(),
-        asset: source.request.asset.clone(),
-        source_sha: source.request.digest.clone(),
         node,
         patch,
         report,
@@ -542,51 +588,67 @@ impl GeometryAudit {
             .as_str()
             .filter(|v| valid_digest(v))
             .ok_or("Missing independently audited vertex proof.")?;
-        let tmp = tempfile::Builder::new()
-            .prefix("aetherflow-geometry-return-check-")
-            .tempdir()
-            .map_err(err)?;
-        let work = tmp.path().canonicalize().map_err(err)?;
-        setup_polish(&work)?;
-        fs::write(work.join("approved.glb"), source.encoded()).map_err(err)?;
-        fs::write(work.join("candidate.glb"), candidate).map_err(err)?;
-        let script = "asset_copy_geometry_audit.py";
-        for (name, body) in [
-            (script, include_str!("asset_copy_geometry_audit.py")),
-            (SCRIPT, include_str!("asset_copy_texture_audit.py")),
-            (
-                "asset_working_copy.py",
-                include_str!("asset_working_copy.py"),
-            ),
-            ("preflight.py", include_str!("../workbench/preflight.py")),
-        ] {
-            fs::write(work.join(name), body).map_err(err)?;
-        }
-        let sha = digest(candidate);
-        let report = polish_request(
-            &work,
-            script,
-            "verify-geometry-return",
-            &json!({
-                "inputHash":source.request.digest, "candidateHash":sha,
-                "workingPositionSha256":positions, "objectName":self.object,
-            }),
+        verify_geometry_return(
+            source.encoded(),
+            &source.request.digest,
+            &self.object,
+            positions,
+            candidate,
+            false,
         )?;
-        if report["reopened"] != true
-            || report["candidateHash"] != sha
-            || report["workingPositionSha256"] != positions
-            || report["objectName"] != self.object
-        {
-            return Err(
-                "Independent Blender reopen could not verify the geometry Candidate.".into(),
-            );
-        }
         Ok(())
     }
 
     pub(crate) fn check_geometry_package(&self, source: &Opened) -> R<()> {
         recheck_package(source, &self.package, &self.pins)
     }
+}
+
+pub(super) fn verify_geometry_return(
+    source: &[u8],
+    source_sha: &str,
+    object: &str,
+    positions: &str,
+    candidate: &[u8],
+    isolated: bool,
+) -> R<Value> {
+    let tmp = tempfile::Builder::new()
+        .prefix("aetherflow-geometry-return-check-")
+        .tempdir()
+        .map_err(err)?;
+    let work = tmp.path().canonicalize().map_err(err)?;
+    let runner = Runner::prepare(&work, isolated)?;
+    fs::write(work.join("approved.glb"), source).map_err(err)?;
+    fs::write(work.join("candidate.glb"), candidate).map_err(err)?;
+    let script = "asset_copy_geometry_audit.py";
+    for (name, body) in [
+        (script, include_str!("asset_copy_geometry_audit.py")),
+        (SCRIPT, include_str!("asset_copy_texture_audit.py")),
+        (
+            "asset_working_copy.py",
+            include_str!("asset_working_copy.py"),
+        ),
+        ("preflight.py", include_str!("../workbench/preflight.py")),
+    ] {
+        fs::write(work.join(name), body).map_err(err)?;
+    }
+    let sha = digest(candidate);
+    let report = runner.step(
+        &work,
+        Step::VerifyReturn,
+        &json!({
+            "inputHash":source_sha, "candidateHash":sha,
+            "workingPositionSha256":positions, "objectName":object,
+        }),
+    )?;
+    if report["reopened"] != true
+        || report["candidateHash"] != sha
+        || report["workingPositionSha256"] != positions
+        || report["objectName"] != object
+    {
+        return Err("Independent Blender reopen could not verify the geometry Candidate.".into());
+    }
+    Ok(report)
 }
 
 impl Audit {

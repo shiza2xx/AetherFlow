@@ -90,6 +90,7 @@ impl Studio {
             && ui.reference_preview.is_none()
             && ui.composition_preview.is_none()
             && ui.module_preview.is_none()
+            && ui.module_workbench.is_none()
             && ui.foliage_atlas.is_none()
             && ui.shared_mapping.is_none()
             && ui.material_action.is_none()

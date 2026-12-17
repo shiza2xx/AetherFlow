@@ -303,7 +303,7 @@ pub(crate) fn submit(root: &Path, project: &str, req: SubmitRequest) -> R<Value>
         project,
         scope,
         draft,
-        &binding,
+        PendingAdmission::Photo(&binding),
         (source.name.clone(), source.sha256.clone(), scene),
         recheck,
     )

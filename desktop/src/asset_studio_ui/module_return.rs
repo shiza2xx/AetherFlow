@@ -80,6 +80,10 @@ impl ReviewTarget {
             Self::Foliage(key) => key.can_decide(foliage::ReviewRole::Cards),
         }
     }
+
+    fn is_module_correction(&self) -> bool {
+        matches!(self, Self::Module(key) if key.is_correction())
+    }
 }
 
 impl Studio {
@@ -294,6 +298,7 @@ impl Studio {
         if self.import_busy
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
+            || self.asset_studio_ui.module_workbench.is_some()
             || !self.review_surface_matches(&root, &pid, &expected, shown.kind())
         {
             return;
@@ -464,7 +469,8 @@ impl Studio {
             || !key.can_decide()
             || preview.surface.entity_id() != surface
             || (matches!(decision, Decision::Accept)
-                && !preview.surface.read(cx).review_frame_ready())
+                && (!preview.surface.read(cx).review_frame_ready()
+                    || (key.is_module_correction() && preview.view.look != raster::Look::Material)))
         {
             return;
         }
@@ -683,7 +689,8 @@ impl Studio {
             }
         }
         let surface_id = preview.surface.entity_id();
-        let seen = preview.surface.read(cx).review_frame_ready();
+        let seen = preview.surface.read(cx).review_frame_ready()
+            && (!preview.key.is_module_correction() || preview.view.look == raster::Look::Material);
         let reviewing = preview.key.can_decide();
         let mut decisions = div().flex().flex_wrap().gap_1();
         if !reviewing {
@@ -929,6 +936,8 @@ impl Studio {
             if let Some(name) = &row.pending_name {
                 section = section.child(small(if row.damaged {
                     format!("Saved pending GLB failed verification: {name}")
+                } else if row.pending_correction {
+                    format!("Audited position correction awaiting review: {name}")
                 } else {
                     format!("Pending review: {name}")
                 }));
@@ -954,6 +963,16 @@ impl Studio {
                 } else {
                     format!("Accepted: {name}")
                 }));
+            }
+            if let Some(shown) = &row.workbench {
+                let shown = shown.clone();
+                section = section.child(div().flex().child(button(
+                    SharedString::from(format!("studio-module-workbench-{}", shown.item_id())),
+                    "Correct in Module Workbench",
+                    false,
+                    cx,
+                    move |s, cx| s.open_module_workbench(shown.clone(), cx),
+                )));
             }
             if row.rejected > 0 {
                 section = section.child(small(format!(
@@ -1029,17 +1048,26 @@ impl Studio {
                         row.members,
                         &id[..8],
                     )))
-                    .child(div().flex().flex_wrap().gap_2().child(button(
-                        SharedString::from(format!("studio-review-shared-{id}")),
-                        if accepted {
-                            "View shared model"
-                        } else {
-                            "Review shared model"
-                        },
-                        false,
-                        cx,
-                        move |s, cx| s.open_geometry_preview(ReviewTarget::Shared(key.clone()), cx),
-                    )).children(self.studio_shared_mapping_action(row, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(
+                                SharedString::from(format!("studio-review-shared-{id}")),
+                                if accepted {
+                                    "View shared model"
+                                } else {
+                                    "Review shared model"
+                                },
+                                false,
+                                cx,
+                                move |s, cx| {
+                                    s.open_geometry_preview(ReviewTarget::Shared(key.clone()), cx)
+                                },
+                            ))
+                            .children(self.studio_shared_mapping_action(row, cx)),
+                    )
                     .children(self.studio_shared_mapping_preview(row, cx)),
             );
         }

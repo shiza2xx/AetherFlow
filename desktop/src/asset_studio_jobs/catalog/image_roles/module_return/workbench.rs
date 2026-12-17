@@ -1,0 +1,359 @@
+//! A Workbench copy is bound to the exact approved Module and live Geometry
+//! inputs. Its outside folder is never an Asset Studio project member.
+use super::*;
+use crate::production::{
+    ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination, ModuleWorkTarget,
+    ModuleWorkingCopy, audit_module_working_copy, module_work_note, module_work_targets,
+    select_module_working_copy, stage_module_working_copy,
+};
+
+const CHANGED: &str = "The exact Module or its approved inputs changed. Reopen Geometry.";
+const PENDING: &str = "Review the current pending Module before preparing another correction.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    pub(super) item: Uuid,
+    pub(super) lineage: String,
+    parent: Uuid,
+    sha256: String,
+    bytes: u64,
+}
+
+impl Key {
+    pub(super) fn of(row: &Record) -> Self {
+        Self {
+            item: row.item_id,
+            lineage: row.lineage_sha256.clone(),
+            parent: row.id,
+            sha256: row.sha256.clone(),
+            bytes: row.bytes,
+        }
+    }
+
+    pub(crate) fn item_id(&self) -> Uuid {
+        self.item
+    }
+
+    fn parent<'a>(&self, draft: &'a Draft) -> R<&'a Record> {
+        if draft.stage != Stage::Geometry {
+            return Err(CHANGED.into());
+        }
+        let same_input =
+            |row: &&Record| row.item_id == self.item && row.lineage_sha256 == self.lineage;
+        if draft
+            .module_returns
+            .0
+            .iter()
+            .filter(same_input)
+            .any(|row| row.status == Status::Pending)
+        {
+            return Err(PENDING.into());
+        }
+        draft
+            .module_returns
+            .0
+            .iter()
+            .filter(same_input)
+            .find(|row| {
+                row.id == self.parent
+                    && row.active
+                    && row.status == Status::Accepted
+                    && row.sha256 == self.sha256
+                    && row.bytes == self.bytes
+            })
+            .ok_or_else(|| CHANGED.into())
+    }
+
+    pub(super) fn current_parent<'a>(
+        &self,
+        root: &Path,
+        project: &str,
+        draft: &'a Draft,
+    ) -> R<&'a Record> {
+        let row = self.parent(draft)?;
+        check_lineage(root, project, draft, self.item, &self.lineage)?;
+        row.verify(root, &draft.id)
+            .map_err(|_| "The exact approved Module GLB is missing, damaged or unsafe.")?;
+        Ok(row)
+    }
+}
+
+fn check_lineage(root: &Path, project: &str, draft: &Draft, item: Uuid, lineage: &str) -> R<()> {
+    let current =
+        photo_export::current_module_lineages(root, project, draft).map_err(|_| CHANGED)?;
+    if current.get(&item).map(String::as_str) != Some(lineage) {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
+/// Persist normalized evidence with the candidate; the outside folder/path is
+/// never stored. A new archive generation fences old actions, not old assets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Receipt {
+    pub(super) parent: Uuid,
+    parent_sha256: String,
+    parent_bytes: u64,
+    origin_generation: u64,
+    proof: ModulePositionProof,
+    note: String,
+    pub(super) sha256: String,
+}
+
+impl Receipt {
+    fn seal(&self, job: &str, workflow: &str, row: &Record) -> Option<String> {
+        let wire = serde_json::to_vec(&(
+            "asset-studio/module-position-correction/v1",
+            job,
+            workflow,
+            row.item_id,
+            &row.lineage_sha256,
+            row.id,
+            &row.name,
+            &row.sha256,
+            row.bytes,
+            (
+                self.parent,
+                &self.parent_sha256,
+                self.parent_bytes,
+                self.origin_generation,
+                &self.proof,
+                &self.note,
+            ),
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(wire)))
+    }
+
+    pub(super) fn new(
+        draft: &Draft,
+        row: &Record,
+        key: &Key,
+        proof: ModulePositionProof,
+        note: String,
+    ) -> R<Self> {
+        let mut receipt = Self {
+            parent: key.parent,
+            parent_sha256: key.sha256.clone(),
+            parent_bytes: key.bytes,
+            origin_generation: draft.lifecycle_generation,
+            proof,
+            note,
+            sha256: String::new(),
+        };
+        receipt.sha256 = receipt
+            .seal(&draft.id, &draft.workflow_id, row)
+            .ok_or("Cannot seal the exact Module correction evidence.")?;
+        if !receipt.valid(
+            &draft.id,
+            &draft.workflow_id,
+            draft.lifecycle_generation,
+            row,
+        ) || !receipt.matches(key.parent(draft)?, row)
+        {
+            return Err("The Module correction did not match its approved source.".into());
+        }
+        Ok(receipt)
+    }
+
+    pub(super) fn valid(&self, job: &str, workflow: &str, generation: u64, row: &Record) -> bool {
+        !self.parent.is_nil()
+            && self.parent != row.id
+            && self.parent_sha256 != row.sha256
+            && digest(&self.parent_sha256)
+            && (1..=MAX_BYTES).contains(&self.parent_bytes)
+            && self.origin_generation.is_multiple_of(2)
+            && self.origin_generation <= generation
+            && self.proof.valid()
+            && module_work_note(&self.note) == Ok(self.note.as_str())
+            && self.seal(job, workflow, row).as_ref() == Some(&self.sha256)
+    }
+
+    pub(super) fn matches(&self, parent: &Record, row: &Record) -> bool {
+        parent.id == self.parent
+            && parent.status == Status::Accepted
+            && parent.item_id == row.item_id
+            && parent.lineage_sha256 == row.lineage_sha256
+            && parent.sha256 == self.parent_sha256
+            && parent.bytes == self.parent_bytes
+    }
+}
+
+pub(super) fn check_parent(root: &Path, draft: &Draft, candidate: &Record) -> R<()> {
+    let Some(receipt) = &candidate.correction else {
+        return Ok(());
+    };
+    if !receipt.valid(
+        &draft.id,
+        &draft.workflow_id,
+        draft.lifecycle_generation,
+        candidate,
+    ) {
+        return Err("The saved Module correction evidence could not be verified.".into());
+    }
+    let row = draft
+        .module_returns
+        .0
+        .iter()
+        .find(|row| row.active && receipt.matches(row, candidate))
+        .ok_or("The exact approved base Module changed. Reopen Geometry.")?;
+    row.verify(root, &draft.id).map_err(|_| {
+        "The approved base Module for this correction is missing, damaged or unsafe.".into()
+    })
+}
+
+pub(crate) struct WorkbenchScope {
+    pub root: PathBuf,
+    pub project: String,
+    pub draft: Draft,
+    key: Key,
+    binding: ModuleWorkBinding,
+    pub module_name: String,
+    pub targets: Vec<ModuleWorkTarget>,
+}
+
+fn source_bytes(root: &Path, project: &str, draft: &Draft, key: &Key) -> R<Vec<u8>> {
+    let row = key.parent(draft)?;
+    check_lineage(root, project, draft, key.item, &key.lineage)?;
+    let file = projects::open_regular_member(root, &row.path(&draft.id))
+        .map_err(|_| "Cannot open the exact approved Module GLB.")?;
+    let mut raw = Vec::new();
+    let (bytes, hash) = projects::stream(file, &mut raw, row.bytes)
+        .map_err(|_| "Cannot verify the exact approved Module GLB.")?;
+    if bytes != row.bytes || hash != row.sha256 {
+        return Err("The exact approved Module GLB changed.".into());
+    }
+    Ok(raw)
+}
+
+pub(crate) fn inspect(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    key: &Key,
+) -> R<WorkbenchScope> {
+    request::check_expected_read(root, project, expected)?;
+    let item = retained_items(expected)
+        .iter()
+        .find(|row| row.id == Some(key.item) && row.route == Route::Module)
+        .ok_or(CHANGED)?;
+    let binding = ModuleWorkBinding {
+        project: project.into(),
+        job: expected.id.clone(),
+        workflow: expected.workflow_id.clone(),
+        revision: revision(expected, project, b"workflow"),
+        generation: expected.lifecycle_generation,
+        item: key.item,
+        parent: key.parent,
+        lineage: key.lineage.clone(),
+        source_sha256: key.sha256.clone(),
+        source_bytes: key.bytes,
+    };
+    let (targets, _) = projects::capture_project_reads(root, || {
+        request::check_expected_read(root, project, expected)?;
+        let raw = source_bytes(root, project, expected, key)?;
+        let targets = module_work_targets(&binding, &raw)?;
+        request::check_expected_read(root, project, expected)?;
+        Ok(targets)
+    })?;
+    Ok(WorkbenchScope {
+        root: root.into(),
+        project: project.into(),
+        draft: expected.clone(),
+        key: key.clone(),
+        binding,
+        module_name: item.name.clone(),
+        targets,
+    })
+}
+
+impl WorkbenchScope {
+    fn expected(&self) -> R<()> {
+        request::check_expected_read(&self.root, &self.project, &self.draft)
+            .map_err(|_| CHANGED.into())
+    }
+
+    fn reads(&self) -> R<projects::DeliveryReads> {
+        let (_, reads) = projects::capture_project_reads(&self.root, || {
+            self.expected()?;
+            self.key
+                .current_parent(&self.root, &self.project, &self.draft)?;
+            self.expected()
+        })?;
+        Ok(reads)
+    }
+
+    fn source(&self) -> R<(Vec<u8>, projects::DeliveryReads)> {
+        projects::capture_project_reads(&self.root, || {
+            self.expected()?;
+            let raw = source_bytes(&self.root, &self.project, &self.draft, &self.key)?;
+            self.expected()?;
+            Ok(raw)
+        })
+    }
+
+    pub(crate) fn create(
+        &self,
+        target: &ModuleWorkTarget,
+        note: &str,
+        dest: ModuleWorkDestination,
+        admit: impl FnOnce() -> R<()>,
+    ) -> R<ModuleWorkingCopy> {
+        dest.recheck(&self.root)?;
+        let (raw, reads) = self.source()?;
+        if !self.targets.contains(target) {
+            return Err("Select the exact checked Module mesh first.".into());
+        }
+        let staged =
+            stage_module_working_copy(&self.root, &self.binding, target, note, &raw, dest)?;
+        // Never hold the writer while Blender is running.
+        let _lease = request::lock_expected(&self.root, &self.project, &self.draft)?;
+        staged.publish(|| {
+            reads.recheck(&self.root).map_err(|_| CHANGED)?;
+            admit()
+        })
+    }
+
+    pub(crate) fn select(&self, folder: &Path) -> R<ModuleWorkingCopy> {
+        let reads = self.reads()?;
+        let copy = select_module_working_copy(&self.root, &self.binding, &self.targets, folder)?;
+        reads.recheck(&self.root).map_err(|_| CHANGED)?;
+        Ok(copy)
+    }
+
+    pub(crate) fn check_editor(&self, copy: &ModuleWorkingCopy) -> R<ModuleEditor> {
+        copy.check_editor(&self.root, &self.binding, self.reads()?)
+    }
+
+    pub(crate) fn submit(
+        &self,
+        copy: &ModuleWorkingCopy,
+        admit: impl FnOnce() -> R<()>,
+    ) -> R<Draft> {
+        let (raw, reads) = self.source()?;
+        let audited = audit_module_working_copy(&self.root, &self.binding, &raw, copy)?;
+        audited.recheck()?;
+        let (scene, proof, note, recheck_copy) = audited.split();
+        let hash = format!("{:x}", Sha256::digest(scene.bytes.as_ref()));
+        let scope = request::lock_expected(&self.root, &self.project, &self.draft)?;
+        reads.recheck(&self.root).map_err(|_| CHANGED)?;
+        save_pending(
+            &self.root,
+            &self.project,
+            scope,
+            &self.draft,
+            PendingAdmission::Correction(&self.key, proof, note),
+            (scene.name.clone(), hash, scene),
+            |_| {
+                recheck_copy()?;
+                admit()
+            },
+        )
+        .map(|(draft, _)| draft)
+    }
+}
+
+#[cfg(test)]
+#[path = "workbench_tests.rs"]
+mod tests;

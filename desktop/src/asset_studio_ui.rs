@@ -14,6 +14,7 @@ mod image_readiness;
 mod image_request;
 mod material_intake;
 mod module_return;
+mod module_workbench;
 mod planner_link;
 mod reference_plan;
 mod shared_mapping;
@@ -95,6 +96,10 @@ pub(crate) struct Ui {
         >,
     >,
     module_preview: Option<module_return::ModulePreviewUi>,
+    module_workbench: Option<module_workbench::Panel>,
+    #[cfg(test)]
+    module_workbench_editor_capture:
+        Option<Arc<std::sync::Mutex<Vec<crate::production::TestEditorRequest>>>>,
     assembly: Option<Result<asset_studio_jobs::assembly::Readiness, String>>,
     assembly_placement_page: Option<(uuid::Uuid, usize)>,
     assembly_delivery: Option<Result<asset_studio_jobs::assembly::delivery::Latest, String>>,
@@ -176,6 +181,7 @@ impl Ui {
     }
 
     fn cancel_texture_actions(&mut self) {
+        self.module_workbench = None;
         self.shared_mapping = None;
         for action in [self.material_action.take(), self.shared_model_action.take()]
             .into_iter()
@@ -962,6 +968,8 @@ impl Studio {
             detail = detail.child(self.studio_reference_preview(text, *current, cx));
         } else if let Some(form) = &self.asset_studio_ui.brief {
             detail = detail.child(self.studio_brief_form(form, cx));
+        } else if let Some(workbench) = &self.asset_studio_ui.module_workbench {
+            detail = detail.child(self.studio_module_workbench(workbench, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected
             && draft.stage == Stage::Geometry
         {

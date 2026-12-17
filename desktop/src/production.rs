@@ -162,14 +162,22 @@ pub(crate) use assembly::{
 mod final_export;
 mod final_fbx;
 mod final_obj;
+mod local_blender_editor;
+mod module_workbench;
+pub(crate) use module_workbench::{
+    MODULE_NOTE_BYTES, ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination,
+    ModuleWorkTarget, ModuleWorkingCopy, audit_module_working_copy, module_work_note,
+    module_work_targets, select_module_working_copy, stage_module_working_copy,
+};
 mod polish;
+mod static_copy_kernel;
+#[cfg(test)]
+pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
     MaterialEvidenceRequest, PreviewStatusRequest, begin_character_correction,
     character_workbench_context, read_material_evidence, read_preview_status,
 };
-#[cfg(test)]
-pub(crate) use polish::TestEditorRequest;
 mod rig;
 pub(crate) use rig::{
     audit_rig_return, file_rig_return, restore_rig_return, verify_saved_handoff,

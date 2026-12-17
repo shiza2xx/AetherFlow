@@ -1446,6 +1446,61 @@ processing. Other formats, shared returns, and later stages remain separate.
 A damaged pending GLB cannot be reviewed or backed up. There is no in-app
 repair action for that file yet.
 
+### Asset Studio Geometry: correct an accepted Module locally
+
+In **Individual geometry**, **Correct in Module Workbench** starts from
+one exact currently accepted, supported static Module GLB and its current
+accepted references. It does not need another photo export. With a
+current Pending Module version, review that version first. Shared Props,
+Foliage and standalone Assets are not part of this action.
+
+Choose a listed mesh and enter a short edit note, then use **Create
+working copy** to make a new package outside the project. **Open in
+Blender** explicitly requests the verified local Blender for the fresh
+`working.blend`, not the original. Edit only vertex positions for the
+chosen mesh and save that file; leave the other package members
+unchanged. **Select saved copy** can reopen the exact package for the
+current assignment. Opening the panel or making a copy does not itself
+open the editor or alter the accepted model. Only one Module Workbench
+background creation or submission runs per app process; closing the
+panel does not start a second worker or kill the first.
+
+**Submit saved edit for review** checks the package owner, job lifecycle,
+approved parent, current references and exact files. Blender audits the
+chosen positions and reopens the verified result; the returned GLB
+preserves the original topology, UVs and packed material data.
+Unchanged edits, another mesh, altered topology, UVs or materials,
+and stale or damaged inputs are refused. Submission saves a separate
+Pending correction in the existing Module review and history. The
+editable folder remains outside the project backup.
+
+**Review model** shows that exact correction. A valid visible Material
+frame is required for **Accept candidate**; **Reject** does not need
+one. Reject keeps the prior accepted model. Once accepted, only this
+Module has a new active version; any dependent scene must be rebuilt
+and reviewed separately. Old model, scene and export files are retained.
+Neither action advances the stage. There is no new MCP tool, remote
+provider, or general round-trip importer in this workflow.
+
+Eight independent Linux checks used real Module corrections in stock
+Blender 5.3.1. In two edits of one mesh, the saved positions changed,
+while the original ten triangles, UVs and four packed image maps
+were preserved. A rejected correction did not replace the active model.
+A later correction changed the active model only after a visible
+Material frame and an explicit human Accept. The old scene and delivery
+became outdated only then. Archive and portable restore kept current
+and pending history without rewriting the approved source.
+
+The 1040×650 note field now focuses both on its first line and anywhere
+inside the frame. An exact replaced output directory was refused
+without creating the package there; a second background Blender job
+could not start while the first was still draining after Close.
+Late changes to the saved working file, archive lifecycle or approved
+parent could not publish an old result. The opening check captured the
+exact request, not a visible external Blender window. No Windows, Unity
+or live provider was used. The full native run had 260 passed,
+0 failed and 75 ignored tests.
+
 ### Asset Studio Geometry: build local foliage cards
 
 For one retained Foliage master in Geometry, **Build local foliage cards**

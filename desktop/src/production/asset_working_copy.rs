@@ -1,7 +1,7 @@
 //! Offline, independently verified working copy of one approved static asset.
 use super::{
     groups::{text, write_json},
-    polish::{polish_request, setup_polish},
+    static_copy_kernel::{Runner, Step},
     *,
 };
 use crate::{projects, workbench_asset::Opened};
@@ -60,58 +60,12 @@ fn export_with_hook(
     }
 
     let data = source.encoded();
-    if data.len() as u64 > MAX_MODEL {
-        return Err("Approved GLB exceeds the working-copy source size limit.".into());
-    }
-    closed_static(data)?;
-    let scene = crate::glb::parse_staged_bytes("working-copy.glb".into(), data.to_vec())?;
-    if scene.triangles == 0 || scene.triangles > 250_000 || scene.images.len() > 64 {
-        return Err("Working copy supports up to 250,000 triangles and 64 embedded images.".into());
-    }
-    let triangles = scene.triangles;
-    drop(scene);
-
-    let private = tempfile::Builder::new()
-        .prefix("aetherflow-asset-working-copy-")
-        .tempdir()
-        .map_err(err)?;
-    let work = private.path().canonicalize().map_err(err)?;
-    setup_polish(&work)?;
-    fs::write(work.join(SCRIPT), include_str!("asset_working_copy.py")).map_err(err)?;
-    let input = work.join("approved.glb");
-    fs::write(&input, data).map_err(err)?;
-    let output = work.join("outputs/baseline.blend");
-    let mut request = json!({"input": input, "output": output, "inputHash": source.request.digest,
-                             "triangles": triangles});
-    let generated = polish_request(&work, SCRIPT, "generate-asset-blend", &request)?;
-    let output_hash = text(&generated, "outputHash")?;
-    let scene_hash = text(&generated, "sourceSceneSha256")?;
-    if !valid_digest(output_hash) || !valid_digest(scene_hash) {
-        return Err("Blender did not return valid working-copy digests.".into());
-    }
-    request["outputHash"] = json!(output_hash);
-    request["sourceSceneSha256"] = json!(scene_hash);
-    let proof = polish_request(&work, SCRIPT, "verify-asset-blend", &request)?;
-    if proof["outputHash"] != output_hash
-        || proof["sourceSceneSha256"] != scene_hash
-        || proof["triangles"] != triangles
-        || proof["blenderReopened"] != true
-        || proof["geometryUvNormalsMaterialNamesVerified"] != true
-        || !proof["packedImages"].is_object()
-        || !proof["objectNames"].is_array()
-    {
-        return Err("Independent Blender verification failed for the working copy.".into());
-    }
-    let mut raw = Vec::new();
-    let f = marked(&output)?;
-    let len = f.metadata().map_err(err)?.len();
-    if !(16..=MAX_MODEL).contains(&len)
-        || projects::stream(f, &mut raw, len)?.1 != output_hash
-        || !raw.starts_with(b"BLENDER")
-    {
-        return Err("Verified Blender baseline bytes changed or are not a supported BLEND.".into());
-    }
-
+    let StaticBaseline {
+        raw,
+        output_hash,
+        scene_hash,
+        proof,
+    } = verified_baseline(data, &source.request.digest, false)?;
     let stage = tempfile::Builder::new()
         .prefix(".Asset-Working-Copy-")
         .tempdir_in(&target)
@@ -144,6 +98,83 @@ fn export_with_hook(
             return Err("Working-copy destination changed before publication.".into());
         }
         crate::asset_layout::publish_package(stage, &target)
+    })
+}
+
+/// Stock import/independent reopen evidence, without assuming any particular
+/// catalog, draft, or current slot owns the approved input.
+pub(super) struct StaticBaseline {
+    pub raw: Vec<u8>,
+    pub output_hash: String,
+    pub scene_hash: String,
+    pub proof: Value,
+}
+
+pub(super) fn verified_baseline(
+    data: &[u8],
+    source_sha: &str,
+    isolated: bool,
+) -> R<StaticBaseline> {
+    if !valid_digest(source_sha) || digest(data) != source_sha {
+        return Err("The approved GLB bytes did not match their source digest.".into());
+    }
+    if data.len() as u64 > MAX_MODEL {
+        return Err("Approved GLB exceeds the working-copy source size limit.".into());
+    }
+    closed_static(data)?;
+    let scene = crate::glb::parse_staged_bytes("working-copy.glb".into(), data.to_vec())?;
+    if scene.triangles == 0 || scene.triangles > 250_000 || scene.images.len() > 64 {
+        return Err("Working copy supports up to 250,000 triangles and 64 embedded images.".into());
+    }
+    let triangles = scene.triangles;
+    drop(scene);
+
+    let private = tempfile::Builder::new()
+        .prefix("aetherflow-asset-working-copy-")
+        .tempdir()
+        .map_err(err)?;
+    let work = private.path().canonicalize().map_err(err)?;
+    let runner = Runner::prepare(&work, isolated)?;
+    fs::write(work.join(SCRIPT), include_str!("asset_working_copy.py")).map_err(err)?;
+    let input = work.join("approved.glb");
+    fs::write(&input, data).map_err(err)?;
+    let output = work.join("outputs/baseline.blend");
+    let mut request = json!({"input": input, "output": output, "inputHash": source_sha,
+                             "triangles": triangles});
+    let generated = runner.step(&work, Step::GenerateBaseline, &request)?;
+    let output_hash = text(&generated, "outputHash")?;
+    let scene_hash = text(&generated, "sourceSceneSha256")?;
+    if !valid_digest(output_hash) || !valid_digest(scene_hash) {
+        return Err("Blender did not return valid working-copy digests.".into());
+    }
+    request["outputHash"] = json!(output_hash);
+    request["sourceSceneSha256"] = json!(scene_hash);
+    let proof = runner.step(&work, Step::VerifyBaseline, &request)?;
+    if proof["outputHash"] != output_hash
+        || proof["sourceSceneSha256"] != scene_hash
+        || proof["triangles"] != triangles
+        || proof["blenderReopened"] != true
+        || proof["geometryUvNormalsMaterialNamesVerified"] != true
+        || !proof["packedImages"].is_object()
+        || !proof["objectNames"].is_array()
+    {
+        return Err("Independent Blender verification failed for the working copy.".into());
+    }
+    let mut raw = Vec::new();
+    let f = marked(&output)?;
+    let len = f.metadata().map_err(err)?.len();
+    if !(16..=MAX_MODEL).contains(&len)
+        || projects::stream(f, &mut raw, len)?.1 != output_hash
+        || !raw.starts_with(b"BLENDER")
+    {
+        return Err("Verified Blender baseline bytes changed or are not a supported BLEND.".into());
+    }
+
+    Ok(StaticBaseline {
+        raw,
+        output_hash: output_hash.into(),
+        scene_hash: scene_hash.into(),
+        proof,
     })
 }
 

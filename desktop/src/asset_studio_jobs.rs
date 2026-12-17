@@ -471,7 +471,9 @@ impl Draft {
             && self.color_candidates.valid()
             && self.depth_candidates.valid()
             && self.shared_sheets.valid()
-            && self.module_returns.valid()
+            && self
+                .module_returns
+                .valid(&self.id, &self.workflow_id, self.lifecycle_generation)
             && self.foliage_cards.valid(self)
             && self.scenes.valid()
             && (self.mode == Mode::Composite || self.scenes.is_empty())

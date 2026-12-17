@@ -2,6 +2,7 @@
 use super::{candidate, photo_export, request, *};
 use std::collections::BTreeMap;
 mod registration;
+pub(crate) mod workbench;
 pub(crate) use registration::{Sources, map_return, register, submit};
 
 pub(crate) const STORE: &str = "asset-studio-module-returns";
@@ -25,6 +26,8 @@ struct Record {
     review: Option<HumanReview>,
     #[serde(default, skip_serializing_if = "inactive")]
     active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    correction: Option<workbench::Receipt>,
 }
 
 fn inactive(active: &bool) -> bool {
@@ -65,6 +68,13 @@ pub(crate) struct ReviewKey {
     item: Uuid,
     lineage: String,
     sha256: String,
+    correction_sha256: Option<String>,
+}
+
+impl ReviewKey {
+    pub(crate) fn is_correction(&self) -> bool {
+        self.correction_sha256.is_some()
+    }
 }
 
 pub(crate) struct Preview {
@@ -79,6 +89,8 @@ pub(crate) struct Row {
     pub review: Option<ReviewKey>,
     pub accepted_name: Option<String>,
     pub accepted_damaged: bool,
+    pub workbench: Option<workbench::Key>,
+    pub pending_correction: bool,
     pub rejected: usize,
     pub earlier: usize,
     pub damaged: bool,
@@ -91,6 +103,7 @@ impl Record {
             item: self.item_id,
             lineage: self.lineage_sha256.clone(),
             sha256: self.sha256.clone(),
+            correction_sha256: self.correction.as_ref().map(|proof| proof.sha256.clone()),
         }
     }
 
@@ -128,12 +141,15 @@ impl Records {
         self.0.is_empty()
     }
 
-    pub(crate) fn valid(&self) -> bool {
-        let (mut ids, mut pending, mut active) = (HashSet::new(), HashSet::new(), HashSet::new());
+    pub(crate) fn valid(&self, job: &str, workflow: &str, generation: u64) -> bool {
+        let (mut earlier, mut pending, mut active) = (
+            BTreeMap::<Uuid, &Record>::new(),
+            HashSet::new(),
+            HashSet::new(),
+        );
         self.0.iter().all(|r| {
             !r.id.is_nil()
                 && !r.item_id.is_nil()
-                && ids.insert(r.id)
                 && match r.status {
                     Status::Pending => {
                         !r.active
@@ -149,6 +165,13 @@ impl Records {
                 && (1..=MAX_BYTES).contains(&r.bytes)
                 && digest(&r.lineage_sha256)
                 && digest(&r.sha256)
+                && r.correction.as_ref().is_none_or(|proof| {
+                    proof.valid(job, workflow, generation, r)
+                        && earlier
+                            .get(&proof.parent)
+                            .is_some_and(|parent| proof.matches(parent, r))
+                })
+                && earlier.insert(r.id, r).is_none()
         })
     }
 
@@ -260,7 +283,10 @@ fn view_rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             .iter()
             .filter(|r| r.status == Status::Rejected)
             .count();
-        let damaged = pending.is_some_and(|r| r.verify(root, &draft.id).is_err());
+        let damaged = pending.is_some_and(|r| {
+            r.verify(root, &draft.id).is_err() || workbench::check_parent(root, draft, r).is_err()
+        });
+        let accepted_damaged = accepted.is_some_and(|r| r.verify(root, &draft.id).is_err());
         let binding = if pending.is_none() {
             export.zip(lineage).map(|(export, lineage)| Binding {
                 item: id,
@@ -276,7 +302,11 @@ fn view_rows(root: &Path, project: &str, draft: &Draft) -> R<Vec<Row>> {
             pending_name: pending.map(|r| r.name.clone()),
             review: pending.filter(|_| !damaged).map(|r| r.key()),
             accepted_name: accepted.map(|r| r.name.clone()),
-            accepted_damaged: accepted.is_some_and(|r| r.verify(root, &draft.id).is_err()),
+            accepted_damaged,
+            workbench: accepted
+                .filter(|_| pending.is_none() && !accepted_damaged)
+                .map(|r| workbench::Key::of(r)),
+            pending_correction: pending.is_some_and(|r| r.correction.is_some()),
             rejected,
             earlier: item_rows.len()
                 - rejected
@@ -300,6 +330,7 @@ pub(crate) fn preview(
     let _scope = request::lock_expected(root, project, expected)?;
     check_review_scope(root, project, expected, shown)?;
     let record = pending_record(expected, shown)?;
+    workbench::check_parent(root, expected, record)?;
     let item = retained_items(expected)
         .iter()
         .find(|item| item.id == Some(record.item_id) && item.route == Route::Module)
@@ -312,8 +343,7 @@ pub(crate) fn preview(
         record.bytes,
         &record.sha256,
     )?;
-    check_review_scope(root, project, expected, shown)?;
-    record.verify(root, &expected.id)?;
+    sealed_review(root, project, expected, shown, record)?;
     Ok(Preview {
         name: item.name.clone(),
         model,
@@ -340,6 +370,25 @@ fn pending_record<'a>(draft: &'a Draft, shown: &ReviewKey) -> R<&'a Record> {
         .ok_or_else(|| "The shown pending module changed. Reopen Geometry.".into())
 }
 
+fn sealed_review(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    shown: &ReviewKey,
+    record: &Record,
+) -> R<Option<projects::DeliveryReads>> {
+    let prove = || {
+        check_review_scope(root, project, expected, shown)?;
+        workbench::check_parent(root, expected, record)?;
+        record.verify(root, &expected.id)
+    };
+    if shown.is_correction() {
+        projects::capture_project_reads(root, prove).map(|(_, reads)| Some(reads))
+    } else {
+        prove().map(|_| None)
+    }
+}
+
 pub(crate) fn review_pending(
     root: &Path,
     project: &str,
@@ -351,6 +400,7 @@ pub(crate) fn review_pending(
     check_review_scope(root, project, expected, shown)?;
     let draft = scope.draft_mut();
     let record = pending_record(draft, shown)?;
+    workbench::check_parent(root, draft, record)?;
     record.verify(root, &draft.id)?;
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -359,8 +409,7 @@ pub(crate) fn review_pending(
         reviewed_at_unix_ms: u64::try_from(at.as_millis()).map_err(|e| e.to_string())?,
         reviewed_by: Reviewer::Human,
     };
-    check_review_scope(root, project, expected, shown)?;
-    record.verify(root, &draft.id)?;
+    let reads = sealed_review(root, project, expected, shown, record)?;
     for r in &mut draft.module_returns.0 {
         if r.key() == *shown {
             r.status = match decision {
@@ -374,6 +423,11 @@ pub(crate) fn review_pending(
         }
     }
     let saved = draft.clone();
+    if let Some(reads) = reads {
+        reads
+            .recheck(root)
+            .map_err(|_| "The Module or its exact approved inputs changed. Reopen Geometry.")?;
+    }
     scope.save(root, project)?;
     Ok(saved)
 }
@@ -461,48 +515,104 @@ pub(crate) fn import(
         project,
         scope,
         expected,
-        shown,
+        PendingAdmission::Photo(shown),
         (name, sha256, scene),
         |_| Ok(()),
     )
     .map(|(draft, _)| (draft, true))
 }
 
-// Both an explicit desktop drop and a scoped MCP assignment enter precisely
-// the same review queue, with a new, separately verifiable copy of the model.
+// The same review queue has two closed admission proofs. A photo return
+// cannot claim to be an audited working copy or bypass its verified export.
+enum PendingAdmission<'a> {
+    Photo(&'a Binding),
+    Correction(
+        &'a workbench::Key,
+        crate::production::ModulePositionProof,
+        String,
+    ),
+}
+
+impl PendingAdmission<'_> {
+    fn target(&self) -> (Uuid, &str) {
+        match self {
+            Self::Photo(p) => (p.item, &p.lineage),
+            Self::Correction(p, _, _) => (p.item, &p.lineage),
+        }
+    }
+
+    fn check(&self, root: &Path, project: &str, draft: &Draft) -> R<()> {
+        match self {
+            Self::Photo(p) => p.check(root, project, draft),
+            Self::Correction(p, _, _) => p.current_parent(root, project, draft).map(|_| ()),
+        }
+    }
+}
+
 fn save_pending(
     root: &Path,
     project: &str,
     mut scope: request::Scope,
     expected: &Draft,
-    shown: &Binding,
+    admission: PendingAdmission<'_>,
     (name, sha256, scene): (String, String, crate::glb::Scene),
     recheck_source: impl FnOnce(&Book) -> R<()>,
 ) -> R<(Draft, Uuid)> {
     let id = Uuid::new_v4();
-    let record = Record {
+    let (item_id, lineage) = admission.target();
+    let mut record = Record {
         id,
-        item_id: shown.item,
-        lineage_sha256: shown.lineage.clone(),
+        item_id,
+        lineage_sha256: lineage.into(),
         name,
         sha256,
         bytes: scene.bytes.len() as u64,
         status: Status::Pending,
         review: None,
         active: false,
+        correction: None,
     };
+    if let PendingAdmission::Correction(key, proof, note) = &admission {
+        record.correction = Some(workbench::Receipt::new(
+            expected,
+            &record,
+            key,
+            proof.clone(),
+            note.clone(),
+        )?);
+    }
     let path = record.path(&expected.id);
     candidate::with_candidate_file(root, &path, &scene.bytes, || {
         let draft = scope.draft_mut();
-        record.verify(root, &draft.id)?;
-        shown.check(root, project, draft)?;
-        let disk = Book::load(root)?;
-        if !disk.drafts.contains(expected) {
-            return Err("The job changed during import. Nothing was registered.".into());
-        }
+        let prove = || {
+            record.verify(root, &draft.id)?;
+            admission.check(root, project, draft)?;
+            let disk = Book::load(root)?;
+            if !disk.drafts.contains(expected) {
+                return Err("The job changed during import. Nothing was registered.".into());
+            }
+            Ok(disk)
+        };
+        let (disk, reads) = if matches!(&admission, PendingAdmission::Correction(..)) {
+            let (disk, reads) = projects::capture_project_reads(root, prove)?;
+            (disk, Some(reads))
+        } else {
+            (prove()?, None)
+        };
         recheck_source(&disk)?;
         draft.module_returns.0.push(record);
+        if !draft
+            .module_returns
+            .valid(&draft.id, &draft.workflow_id, draft.lifecycle_generation)
+        {
+            return Err("The Module return did not match the saved ownership history.".into());
+        }
         let saved = draft.clone();
+        if let Some(reads) = reads {
+            reads
+                .recheck(root)
+                .map_err(|_| "The Module or its exact approved inputs changed. Reopen Geometry.")?;
+        }
         scope.save(root, project)?;
         Ok((saved, id))
     })

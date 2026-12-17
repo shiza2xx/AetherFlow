@@ -21,7 +21,12 @@ fn read_position(data: &[u8]) -> R<[f32; 3]> {
     Ok(xyz)
 }
 
-fn candidate_glb(source: &[u8], node_id: usize, object: &str, patch: &[u8]) -> R<Vec<u8>> {
+pub(super) fn candidate_glb(
+    source: &[u8],
+    node_id: usize,
+    object: &str,
+    patch: &[u8],
+) -> R<Vec<u8>> {
     super::asset_working_copy::closed_static(source)?;
     let glb = Glb::from_slice(source).map_err(err)?;
     if source.len() != glb.header.length as usize

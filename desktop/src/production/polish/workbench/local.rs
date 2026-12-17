@@ -1,35 +1,19 @@
 //! Explicit local editor handoff for just the saved Character Workbench copy.
 use super::*;
-use crate::{projects, viewer_inspect::same_object};
-use std::{
-    collections::BTreeSet,
-    ffi::OsString,
-    fs::Metadata,
-    process::{Child, Command, Stdio},
-    sync::{Mutex, OnceLock, mpsc},
-};
+pub(crate) use crate::production::local_blender_editor::EditorOpen;
+#[cfg(test)]
+pub(crate) use crate::production::local_blender_editor::TestEditorRequest;
+use crate::{production::local_blender_editor::Editor, projects, viewer_inspect::same_object};
+use std::{collections::BTreeSet, ffi::OsString, fs::Metadata};
 
 const MANIFEST_LIMIT: u64 = 8192;
 const CHANGED: &str =
     "The Workbench copy changed. Save a fresh copy to open, or submit your edited copy.";
 const STORAGE: &str = "Choose a regular Workbench folder outside projects and backups.";
-const EDITOR: &str = "Choose a local Blender 5.3 executable with AETHERFLOW_BLENDER.";
 const SCOPE: &str = "The character or Workbench source changed. Reload Texture repair.";
 
 pub(super) fn outside_folder(path: &Path, project: &Path) -> R<PathBuf> {
-    let canonical = projects::directory(path).map_err(|_| STORAGE)?;
-    // Reject a symlink, junction or other reparse point even in a selected
-    // folder's parents. A Windows drive prefix itself is not a directory.
-    for parent in path.ancestors().filter(|p| p.is_absolute()) {
-        let meta = fs::symlink_metadata(parent).map_err(|_| STORAGE)?;
-        if !projects::ordinary(&meta) || !meta.is_dir() {
-            return Err(STORAGE.into());
-        }
-    }
-    if canonical.starts_with(project) || projects::reserved_storage(&canonical) {
-        return Err(STORAGE.into());
-    }
-    Ok(canonical)
+    crate::production::local_blender_editor::outside_folder(path, project)
 }
 
 fn member(dir: &Path, name: &str) -> R<File> {
@@ -187,222 +171,44 @@ impl CharacterWorkingCopy {
         if self.seal.checked_stream(&self.directory, io::sink())? != self.pin.source {
             return Err(CHANGED.into());
         }
-        let exe = Executable::resolve(&self.directory)?;
-        // Probe only --version in private scratch. It is still an audited
-        // short CLI check, not the interactive editor process.
-        let private = tempfile::Builder::new()
-            .prefix("aetherflow-editor-")
-            .tempdir()
-            .map_err(|_| "Cannot create private Blender editor settings.")?;
-        let scratch = private.path();
-        super::blender_version_at(&exe.path, scratch).map_err(|_| EDITOR)?;
-        fs::create_dir(scratch.join("user"))
-            .and_then(|_| fs::create_dir(scratch.join("cache")))
-            .map_err(|_| "Cannot create private Blender editor settings.")?;
-        let checked = CheckedEditor {
+        let editor = Editor::prepare(&self.directory)?;
+        CheckedEditor::recheck(self, &project_inputs)?;
+        Ok(CheckedEditor {
             copy: self.clone(),
             project_inputs,
-            exe,
-            private,
-        };
-        checked.recheck()?;
-        Ok(checked)
-    }
-}
-
-struct Executable {
-    path: PathBuf,
-    stamp: Metadata,
-}
-
-impl Executable {
-    fn from_path(candidate: &Path, copy: &Path) -> R<Self> {
-        if !candidate.is_absolute() {
-            return Err(EDITOR.into());
-        }
-        let path = candidate.canonicalize().map_err(|_| EDITOR)?;
-        if path.starts_with(copy) || projects::reserved_storage(&path) {
-            return Err(EDITOR.into());
-        }
-        let meta = fs::symlink_metadata(&path).map_err(|_| EDITOR)?;
-        if !projects::ordinary(&meta) || !meta.is_file() {
-            return Err(EDITOR.into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 {
-                return Err(EDITOR.into());
-            }
-        }
-        #[cfg(windows)]
-        if !path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-        {
-            return Err(EDITOR.into());
-        }
-        Ok(Self { path, stamp: meta })
-    }
-
-    fn resolve(copy: &Path) -> R<Self> {
-        if let Some(path) = std::env::var_os("AETHERFLOW_BLENDER") {
-            return Self::from_path(Path::new(&path), copy);
-        }
-        let path = std::env::var_os("PATH").ok_or(EDITOR)?;
-        let name = if cfg!(windows) {
-            "blender.exe"
-        } else {
-            "blender"
-        };
-        // Never use an empty/relative PATH element or a Blender executable
-        // found by searching inside the editable working directory.
-        std::env::split_paths(&path)
-            .filter(|p| p.is_absolute())
-            .find_map(|p| Self::from_path(&p.join(name), copy).ok())
-            .ok_or_else(|| EDITOR.into())
-    }
-
-    fn recheck(&self) -> R<()> {
-        let meta = fs::symlink_metadata(&self.path).map_err(|_| EDITOR)?;
-        if !projects::ordinary(&meta)
-            || !meta.is_file()
-            || self.path.canonicalize().ok().as_ref() != Some(&self.path)
-            || projects::reserved_storage(&self.path)
-            || !same_object(&self.stamp, &meta)
-        {
-            return Err(EDITOR.into());
-        }
-        Ok(())
+            editor,
+        })
     }
 }
 
 pub(crate) struct CheckedEditor {
     copy: CharacterWorkingCopy,
     project_inputs: projects::DeliveryReads,
-    exe: Executable,
-    private: tempfile::TempDir,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EditorOpen {
-    Started,
-    AlreadyRunning,
+    editor: Editor,
 }
 
 impl CheckedEditor {
-    fn recheck(&self) -> R<()> {
-        self.project_inputs
-            .recheck(&self.copy.root)
-            .map_err(|_| SCOPE)?;
-        self.copy.recheck_fresh()?;
-        self.exe.recheck()
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.exe.path);
-        let home = self.private.path();
-        let user = home.join("user");
-        command
-            .args(["--disable-autoexec", "--threads", "1"])
-            .arg(self.copy.directory.join(COPY))
-            .current_dir(&self.copy.directory)
-            .env("TMPDIR", home)
-            .env("TEMP", home)
-            .env("TMP", home)
-            .env("OMP_NUM_THREADS", "1")
-            .env("BLENDER_USER_RESOURCES", &user)
-            .env("BLENDER_USER_CONFIG", user.join("config"))
-            .env("BLENDER_USER_SCRIPTS", user.join("scripts"))
-            .env("BLENDER_USER_EXTENSIONS", user.join("extensions"))
-            .env("BLENDER_USER_DATAFILES", user.join("datafiles"))
-            .env("XDG_CACHE_HOME", home.join("cache"))
-            .env_remove("BLENDER_SYSTEM_SCRIPTS")
-            .env_remove("BLENDER_SYSTEM_PYTHON")
-            .env_remove("BLENDER_SYSTEM_DATAFILES")
-            .env_remove("BLENDER_SYSTEM_EXTENSIONS")
-            .env_remove("BLENDER_SYSTEM_RESOURCES")
-            .env_remove("PYTHONPATH")
-            .env_remove("PYTHONHOME")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // This is deliberately NOT groups::run_blender, and there is no
-        // CREATE_NO_WINDOW, background flag, completion timeout or kill.
-        command
+    fn recheck(copy: &CharacterWorkingCopy, project_inputs: &projects::DeliveryReads) -> R<()> {
+        project_inputs.recheck(&copy.root).map_err(|_| SCOPE)?;
+        copy.recheck_fresh()
     }
 
     pub(crate) fn launch(self) -> R<EditorOpen> {
-        self.recheck()?;
-        let Some(owned) = EditorLease::take(&self.copy.directory)? else {
-            return Ok(EditorOpen::AlreadyRunning);
-        };
-        let mut command = self.command();
-        // Start the reaper before spawning Blender. A failed command closes
-        // this channel and releases the copy. A successful command survives
-        // navigation and lives until the user closes its editor.
-        let (tx, rx) = mpsc::sync_channel::<(Child, tempfile::TempDir)>(1);
-        std::thread::Builder::new()
-            .name("character-blender-editor".into())
-            .spawn(move || {
-                let _owned = owned;
-                if let Ok((mut child, _runtime)) = rx.recv() {
-                    let _ = child.wait();
-                }
-            })
-            .map_err(|_| "Cannot watch the local Blender editor.")?;
-        self.recheck()?;
-        let child = command
-            .spawn()
-            .map_err(|_| "Could not start Blender. The Workbench copy was kept.")?;
-        tx.send((child, self.private))
-            .map_err(|_| "Could not watch the started Blender editor.")?;
-        Ok(EditorOpen::Started)
+        let Self {
+            copy,
+            project_inputs,
+            editor,
+        } = self;
+        editor.launch(|| Self::recheck(&copy, &project_inputs))
     }
 
     #[cfg(test)]
     pub(crate) fn test_handoff(self) -> R<TestEditorRequest> {
-        self.recheck()?;
-        let command = self.command();
-        Ok(TestEditorRequest {
-            executable: PathBuf::from(command.get_program()),
-            directory: command.get_current_dir().unwrap().to_path_buf(),
-            args: command.get_args().map(|s| s.to_os_string()).collect(),
-        })
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub(crate) struct TestEditorRequest {
-    pub(crate) executable: PathBuf,
-    pub(crate) directory: PathBuf,
-    pub(crate) args: Vec<OsString>,
-}
-
-fn live_editors() -> &'static Mutex<BTreeSet<PathBuf>> {
-    static LIVE: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
-    LIVE.get_or_init(Default::default)
-}
-
-struct EditorLease(PathBuf);
-
-impl EditorLease {
-    fn take(folder: &Path) -> R<Option<Self>> {
-        let mut open = live_editors()
-            .lock()
-            .map_err(|_| "Cannot track the local Blender editor.")?;
-        Ok(open
-            .insert(folder.to_owned())
-            .then(|| Self(folder.to_owned())))
-    }
-}
-
-impl Drop for EditorLease {
-    fn drop(&mut self) {
-        if let Ok(mut live) = live_editors().lock() {
-            live.remove(&self.0);
-        }
+        let Self {
+            copy,
+            project_inputs,
+            editor,
+        } = self;
+        editor.test_handoff(|| Self::recheck(&copy, &project_inputs))
     }
 }
