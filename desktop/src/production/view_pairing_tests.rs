@@ -447,3 +447,82 @@ fn character_depth_batch_rolls_back_own_new_color_when_later_content_is_unsafe()
     );
     assert_eq!(raw_inventory(&f.folder), before);
 }
+
+#[test]
+fn active_native_early_directory_exports_keep_route_and_never_overwrite_package() {
+    let f=fixture_with_source(true);
+    let ready=all_pairs(&f);
+    let reviewing=live_scope(&f,&ready).advance_scoped_views(&ready).unwrap();
+    let depth=live_scope(&f,&reviewing).advance_scoped_views(&reviewing).unwrap();
+    let inspect=|route:&Route|{
+        let req=serde_json::from_value(json!({"projectId":f.scope.project,"id":f.scope.card,
+            "expectedRevision":route.revision})).unwrap();
+        inspect_handoff(&f.root,&f.scope.project,req).unwrap()
+    };
+    let call=|mut args:Value|->R<Value>{
+        if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY"){
+            use std::process::{Command,Stdio};
+            let mut child=Command::new(bin).arg("--project-mcp").arg(&f.root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
+            let mut stdin=child.stdin.take().ok_or("Native stdio input is unavailable.")?;
+            for frame in [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"guided_handoff_export_directory","arguments":args}}),
+            ]{writeln!(stdin,"{frame}").map_err(err)?;}
+            drop(stdin);
+            let out=child.wait_with_output().map_err(err)?;
+            if !out.status.success(){return Err("Native project stdio did not exit cleanly.".into());}
+            let frame:Value=serde_json::from_slice(out.stdout.split(|b|*b==b'\n')
+                .rfind(|line|!line.is_empty()).ok_or("No native early handoff response.")?).map_err(err)?;
+            let result:Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str()
+                .ok_or("Missing native early handoff result.")?).map_err(err)?;
+            return if result["ok"]==true{Ok(result["data"].clone())}
+                else{Err(result["error"]["message"].as_str().unwrap_or("Native handoff rejected.").into())};
+        }
+        args.as_object_mut().unwrap().remove("mode");
+        let req=serde_json::from_value(args).unwrap();
+        super::early_handoff_directory::export_current(&f.root,&f.scope.project,req)
+    };
+    let execute=|route:&Route,count:usize|{
+        let note=inspect(route);
+        assert_eq!(note["inputsReady"],true);
+        assert_eq!(note["directoryExport"]["tool"],"guided_handoff_export_directory");
+        let args=note["directoryExport"]["arguments"].clone();
+        let before=fs::read(f.folder.join(INDEX)).unwrap();
+        let mut stale=args.clone();stale["expectedRevision"]=json!(route.revision-1);
+        assert!(call(stale).is_err());
+        let mut wrong=args.clone();wrong["expectedReceiptSha256"]=json!("a".repeat(64));
+        assert!(call(wrong).unwrap_err().contains("no longer matches"));
+        let package=call(args.clone()).unwrap();
+        assert_eq!(package["status"],"materialized-exact");
+        assert_eq!(package["stageAdvanced"],false);
+        assert_eq!(package["startsBlender"],false);
+        assert_eq!(package["files"].as_array().unwrap().len(),count);
+        let target=f.root.join(package["packageDirectory"].as_str().unwrap());
+        let manifest=fs::read(target.join("handoff.json")).unwrap();
+        assert_eq!(digest(&manifest),args["expectedReceiptSha256"]);
+        for row in package["files"].as_array().unwrap(){
+            let bytes=fs::read(target.join(row["name"].as_str().unwrap())).unwrap();
+            assert_eq!(digest(&bytes),row["sha256"]);
+        }
+        assert_eq!(call(args.clone()).unwrap()["status"],"already-intact");
+        fs::write(target.join("keep.txt"),b"do not replace").unwrap();
+        let unchanged=raw_inventory(&target);
+        assert!(call(args).unwrap_err().contains("no file was overwritten"));
+        assert_eq!(raw_inventory(&target),unchanged);
+        assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),before);
+    };
+    assert_eq!(depth.completed,3);
+    execute(&depth,16);
+    let (mesh,_)=depth.handoff(&f.folder,&f.outside).unwrap();
+    assert_eq!(mesh.completed,4);
+    let model=f._tmp.path().join("native-mesh.glb");
+    fs::write(&model,crate::production::tests::triangles(2)).unwrap();
+    let mesh=mesh.ingest(&f.folder,Slot::Mesh(Part::Head,false),&model).unwrap()
+        .ingest(&f.folder,Slot::Mesh(Part::Body,false),&model).unwrap();
+    let segments=mesh.advance(&f.folder,&f.scope.source).unwrap();
+    assert_eq!(segments.completed,5);
+    execute(&segments,2);
+}

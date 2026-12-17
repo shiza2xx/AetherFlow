@@ -263,6 +263,80 @@ fn verify_local_rig_handoff(
     Ok(())
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct ExportSavedHandoff {
+    project_id:String,
+    id:String,
+    expected_revision:u64,
+    expected_receipt_sha256:String,
+}
+
+/// Materialize the same retained rig handoff from its registered bytes.
+/// Unlike preparing a handoff, this can neither allocate a receipt nor
+/// update the production route. A nonempty damaged destination is a refusal.
+pub(crate) fn export_saved_rig_handoff(
+    root:&Path, session:&str, req:ExportSavedHandoff,
+)->R<Value>{
+    if req.project_id!=session {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !valid_digest(&req.expected_receipt_sha256){
+        return Err("Use the exact saved rig handoff receipt SHA-256.".into());
+    }
+    let scope=RigMcpScope::new(root,session,&req.id,req.expected_revision)?;
+    let (references,before)=scope.load()?;
+    let receipt=before.rig_handoff_receipt()
+        .filter(|r|r.sha256==req.expected_receipt_sha256)
+        .ok_or("The requested SHA-256 is not the active rig handoff receipt.")?;
+    let source=before.rig_source().ok_or("No active saved rig source.")?;
+    let binding=super::staged_return::Scope::new(root,session,&req.project_id,
+        &req.id,req.expected_revision,&references)?;
+    let _locks=binding.lock_for_commit(&before)?;
+    before.verify_package_source(&binding.folder,source)?;
+    let recipe_stamp=scope.receipt(receipt,source)?;
+    let input_stamp=scope.verify(&source.mesh,io::sink(),"rig-source FBX")?;
+    let guard=||scope.recheck(&references,&before,&[(receipt,recipe_stamp.clone()),(&source.mesh,input_stamp.clone())]);
+    let readme=LOCAL_RIG_HANDOFF_README.as_bytes();
+    let readme_sha=digest(readme);
+    let files=[
+        ("rig-source.fbx",source.mesh.bytes,source.mesh.sha256.as_str()),
+        ("handoff.json",receipt.bytes,receipt.sha256.as_str()),
+        ("README.txt",readme.len() as u64,readme_sha.as_str()),
+    ];
+    let parent=binding.folder.join("rig-handoffs");
+    let directory=parent.join(&receipt.sha256);
+    let relative=directory.strip_prefix(root).map_err(err)?;
+    let existed=crate::projects::checked(root,relative)?.is_some();
+    if existed{
+        verify_local_rig_handoff(root,&directory,files)
+            .map_err(|_|"The existing rig handoff directory is not exact; no file was overwritten.")?;
+        guard()?;
+    }else{
+        owned_dir(&parent,true)?;
+        let temp=tempfile::Builder::new().prefix(".rig-handoff-reissue-").tempdir_in(&parent).map_err(err)?;
+        copy_checked(&source.mesh.path(&binding.folder),&temp.path().join("rig-source.fbx"),&source.mesh)?;
+        copy_checked(&receipt.path(&binding.folder),&temp.path().join("handoff.json"),receipt)?;
+        let mut readme_file=OpenOptions::new().write(true).create_new(true).open(temp.path().join("README.txt")).map_err(err)?;
+        readme_file.write_all(readme).and_then(|_|readme_file.sync_all()).map_err(err)?;
+        drop(readme_file);
+        verify_local_rig_handoff(root,temp.path(),files)?;
+        sync_dir(temp.path());
+        guard()?;
+        owned_dir(&parent,false)?;
+        super::publish_reference_folder(temp.path(),&directory).map_err(err)?;
+        sync_dir(&parent);
+        verify_local_rig_handoff(root,&directory,files)?;
+    }
+    let path=relative.to_str().ok_or("Invalid project-relative rig handoff path.")?
+        .replace(std::path::MAIN_SEPARATOR,"/");
+    Ok(json!({"projectId":session,"characterId":req.id,"revision":before.revision,
+        "scope":"savedLocalRigHandoff","receiptSha256":receipt.sha256,"packageDirectory":path,
+        "files":files.into_iter().map(|(name,bytes,sha)|json!({"name":name,"bytes":bytes,"sha256":sha})).collect::<Vec<_>>(),
+        "status":if existed{"already-intact"}else{"reissued-exact"},
+        "stageAdvanced":false,"newReceiptRegistered":false,"startsBlender":false}))
+}
+
 pub(crate) fn prepare_local_rig_handoff(
     root: &Path,
     session: &str,
@@ -828,5 +902,77 @@ mod tests {
             report["groups"][0]["fbxMaxError"] = json!(0.000026);
             assert!(verify(&report).is_err(), "group error above tolerance");
         }
+    }
+}
+
+#[cfg(test)]
+mod reissue_tests {
+    use super::*;
+
+    #[test]
+    #[ignore="requires the approved Stage16 portable Character fixture"]
+    fn saved_rig_handoff_reissue_copies_exact_receipt_without_advancing_or_replacing() {
+        let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_APPROVED_BACKUP").unwrap());
+        let temp=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(temp.path().join("library"));
+        let project=lib.restore(&seed).unwrap();
+        let roster=crate::characters::Catalog::open(&project.root).unwrap();
+        let card=roster.selected().or_else(||roster.entries.first()).unwrap();
+        let folder=card.path(&project.root);
+        let route=Route::open(&folder).unwrap();
+        let receipt=route.rig_handoff_receipt().unwrap();
+        let source=route.rig_source().unwrap();
+        let original_recipe=fs::read(receipt.path(&folder)).unwrap();
+        let original_mesh=fs::read(source.mesh.path(&folder)).unwrap();
+        let original_route=fs::read(folder.join(INDEX)).unwrap();
+        let parent=folder.join("rig-handoffs");
+        let target=parent.join(&receipt.sha256);
+        if target.exists(){fs::rename(&target,temp.path().join("known-detached-fixture")).unwrap();}
+        let request=|sha:&str,rev:u64|ExportSavedHandoff{project_id:project.info.id.clone(),
+            id:card.id.clone(),expected_revision:rev,expected_receipt_sha256:sha.into()};
+        let run=|r:ExportSavedHandoff|->R<Value>{
+            if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY"){
+                use std::process::{Command,Stdio};
+                let mut child=Command::new(bin).arg("--project-mcp").arg(&project.root)
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
+                let mut input=child.stdin.take().ok_or("Native stdio input is unavailable.")?;
+                for frame in [
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                    json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                        "name":"guided_handoff_export_directory","arguments":r}}),
+                ]{writeln!(input,"{frame}").map_err(err)?;}
+                drop(input);
+                let result=child.wait_with_output().map_err(err)?;
+                if !result.status.success(){return Err("Native stdio command did not exit cleanly.".into());}
+                let frame:Value=serde_json::from_slice(result.stdout.split(|b|*b==b'\n')
+                    .rfind(|frame|!frame.is_empty()).ok_or("No native handoff response.")?).map_err(err)?;
+                let result:Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str()
+                    .ok_or("Missing native handoff result.")?).map_err(err)?;
+                if result["ok"]==true {Ok(result["data"].clone())}
+                else {Err(result["error"]["message"].as_str().unwrap_or("Native handoff rejected.").into())}
+            }else{
+                export_saved_rig_handoff(&project.root,&project.info.id,r)
+            }
+        };
+        assert!(run(request(&"a".repeat(64),route.revision)).is_err());
+        assert!(run(request(&receipt.sha256,route.revision-1)).is_err());
+        assert!(!target.exists());
+        let one=run(request(&receipt.sha256,route.revision)).unwrap();
+        assert_eq!(one["status"],"reissued-exact");
+        assert_eq!(one["stageAdvanced"],false);
+        assert_eq!(one["newReceiptRegistered"],false);
+        assert_eq!(one["startsBlender"],false);
+        assert_eq!(one["files"].as_array().unwrap().len(),3);
+        assert_eq!(fs::read(target.join("handoff.json")).unwrap(),original_recipe);
+        assert_eq!(fs::read(target.join("rig-source.fbx")).unwrap(),original_mesh);
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(),original_route);
+        assert_eq!(run(request(&receipt.sha256,route.revision)).unwrap()["status"],"already-intact");
+        fs::write(target.join("keep.txt"),b"unrelated partial directory").unwrap();
+        assert!(run(request(&receipt.sha256,route.revision)).unwrap_err().contains("no file was overwritten"));
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(),b"unrelated partial directory");
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(),original_route);
+        assert_eq!(fs::read(receipt.path(&folder)).unwrap(),original_recipe);
+        assert_eq!(fs::read(source.mesh.path(&folder)).unwrap(),original_mesh);
     }
 }

@@ -1140,6 +1140,15 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_handoff_export_directory",
+            "Materialize the exact active mesh/segmentation handoff with mode early, or reissue the already-registered Rig handoff. Uses the prepared receipt SHA-256, not a path. Never overwrites a partial or changed directory, advances the stage, runs Blender, or uploads.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "mode":{"enum":["early"]}}),
+                &["projectId","id","expectedRevision","expectedReceiptSha256"]),
+        ),
+        tool(
             "guided_rig_handoff_verify",
             "Verify the registered local Rig handoff receipt and FBX for one native character. Use guided_workflow_get for revision and receipt SHA-256. No provider, export folder or rig-quality checks; read only.",
             true,
@@ -2424,6 +2433,20 @@ impl Scope {
                     .map_err(|_| "Invalid exact local rig handoff arguments.")?;
             return crate::production::prepare_local_rig_handoff(&self.root, &self.id, req)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name=="guided_handoff_export_directory" {
+            if let Some(mode)=args.get("mode"){
+                if mode.as_str()!=Some("early"){return Err("Use an exact early handoff or omit mode for saved Rig.".into());}
+                let mut exact=args.clone(); exact.remove("mode");
+                let req=serde_json::from_value(J::Object(exact))
+                    .map_err(|_|"Use the prepared receipt from guided_handoff_inspect.")?;
+                return crate::production::early_handoff_directory::export_current(&self.root,&self.id,req)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+            }
+            let req=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact current Character rig handoff receipt and revision.")?;
+            return crate::production::export_saved_rig_handoff(&self.root,&self.id,req)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "guided_rig_handoff_verify" {
             if required(args, "projectId")? != self.id {

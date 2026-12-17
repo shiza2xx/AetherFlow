@@ -176,6 +176,7 @@ pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, s
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 pub(crate) use final_export::{PrepareFinalRequest, prepare_final_candidate};
 pub(crate) mod blender_jobs;
+pub(crate) mod early_handoff_directory;
 pub(crate) mod stage_artifact_read;
 pub(crate) mod blender_job_control;
 mod final_fbx;
@@ -200,7 +201,7 @@ pub(crate) use polish::{
 };
 mod rig;
 pub(crate) use rig::{
-    AuditReceiveRigMcp, PrepareRigHandoffMcp, StageRigReturnMcp, prepare_local_rig_handoff, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, stage_rig_return_mcp, verify_saved_handoff,
+    AuditReceiveRigMcp, PrepareRigHandoffMcp, StageRigReturnMcp, export_saved_rig_handoff, prepare_local_rig_handoff, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, stage_rig_return_mcp, verify_saved_handoff,
     verify_saved_return,
 };
 mod mesh_fbx;

@@ -3426,3 +3426,5 @@ copies never overwrite an existing folder. No provider is started.
 | `storage_migration_plan` | Not yet |
 | `storage_migration_apply` | Not yet |
 | `storage_migration_rollback` | Not yet |
+
+The native `guided_handoff_export_directory` reissues the exact saved Rig receipt and FBX, or materializes the active early mesh/segmentation handoff from an explicit exact receipt offered by inspection. It does not overwrite partial or changed directories, register a new Rig receipt, or advance the route. Texture group preparation stays separate.

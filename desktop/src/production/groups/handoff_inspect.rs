@@ -242,12 +242,17 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
         } else {
             scope.recheck(&references, &route, &stamps)?;
         }
-        return Ok(json!({
+        let mut result=json!({
             "projectId":project,"characterId":req.id,"workflowRevision":route.revision,
             "currentStepKey":STEPS[route.completed].0,"inputsReady":blockers.is_empty(),
             "localPackage":{"status":"notChecked"},"deliveryVerification":"notChecked",
             "files":files,"blockers":blockers,
-        }));
+        });
+        if blockers.is_empty(){
+            let args=crate::production::early_handoff_directory::prepare_arguments(project,&req.id,&route,&references)?;
+            result["directoryExport"]=json!({"tool":"guided_handoff_export_directory","arguments":args});
+        }
+        return Ok(result);
     }
     if route.completed != 8 {
         return Err(
