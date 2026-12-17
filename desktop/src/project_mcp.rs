@@ -499,6 +499,15 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","commandId","expectedRevision","finalGlbSha256","deliveryIssueTarget"]),
         ),
         tool(
+            "blender_export",
+            "Open the exact approved Character's FBX or OBJ export confirmation in the live native window. The person chooses the folder; the call does not export, start Blender or supply a path. For the existing GLB and editable BLEND bundle use export_create.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"commandId":{"type":"string","format":"uuid"},
+                "deliveryIssueTarget":{"type":"object"},"expectedRevision":{"type":"integer","minimum":1},
+                "finalGlbSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"format":{"enum":["fbx","obj"]}}),
+                &["projectId","commandId","deliveryIssueTarget","expectedRevision","finalGlbSha256","format"]),
+        ),
+        tool(
             "export_recreate",
             "Prepare recovery of one exact previously issued Character final bundle in the live native UI. Read its saved ID from guided_workflow_get with includeFinalDeliveries. Requires temporary navigation access and the fresh deliveryRecoveryTarget. The user chooses the folder and verifies/copies; the tool never copies, rebuilds, opens a folder picker or accepts a path.",
             false,
@@ -4601,7 +4610,7 @@ fn run_with_ui(
                             let (payload, failed) =
                                 match checked.and_then(|a| {
                                     if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
-                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create") {
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4623,11 +4632,16 @@ fn run_with_ui(
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
                                     }
-                                    if t.name == "export_create" {
-                                        let command = serde_json::from_value::<crate::ui_context_live::IssueFinalDelivery>(
-                                            json!({"commandId":a["commandId"],"target":a["deliveryIssueTarget"],
-                                                "expectedRevision":a["expectedRevision"],"finalGlbSha256":a["finalGlbSha256"]})
-                                        ).map_err(|_| "Pass the exact live character target and approved final revision and GLB SHA-256.".to_string())?;
+                                    if matches!(t.name,"export_create"|"blender_export") {
+                                        let mut request=json!({"commandId":a["commandId"],"target":a["deliveryIssueTarget"],
+                                            "expectedRevision":a["expectedRevision"],"finalGlbSha256":a["finalGlbSha256"]});
+                                        if t.name=="blender_export" {
+                                            let format=serde_json::from_value::<crate::ui_context_live::FinalSeparateFormat>(a["format"].clone())
+                                                .map_err(|_|"Choose FBX or OBJ for a separate approved Character export.".to_string())?;
+                                            request["separateFormat"]=json!(format);
+                                        }
+                                        let command = serde_json::from_value::<crate::ui_context_live::IssueFinalDelivery>(request)
+                                            .map_err(|_| "Pass the exact live character target and approved final revision and GLB SHA-256.".to_string())?;
                                         return crate::ui_context_live::request_final_issue(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "export_recreate" {
@@ -5066,6 +5080,38 @@ mod tests {
         );
     }
     #[test]
+    fn separate_blender_export_over_stdio_never_writes_without_live_native_confirmation() {
+        let root=tempfile::tempdir().unwrap();
+        let lib=projects::Library::at(root.path().join("projects"));
+        let project=lib.create("Headless export refusal").unwrap();
+        let existing=std::fs::read_dir(&project.root).unwrap().map(|p|p.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        let target=json!({"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
+            "characterId":"character-Test01","cardGeneration":2,"proof":uuid::Uuid::new_v4()});
+        let args=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),"expectedRevision":21,
+            "finalGlbSha256":"a".repeat(64),"deliveryIssueTarget":target,"format":"fbx"});
+        let mut invalid=args.clone();invalid["format"]=json!("glb");
+        let mut forged=args.clone();forged["targetPath"]=json!("/never/write");
+        let frames=[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blender_export","arguments":args}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"blender_export","arguments":invalid}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"blender_export","arguments":forged}}),
+        ];
+        let input=frames.iter().map(|x|x.to_string()+"\n").collect::<String>();
+        let mut output=Vec::new();
+        run(scope(&project),input.as_bytes(),&mut output).unwrap();
+        let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
+            .map(|s|serde_json::from_str::<J>(s).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replies.len(),3);
+        for (r,error) in replies.iter().zip(["","Choose FBX or OBJ","Unknown argument: targetPath"]) {
+            assert_eq!(r["result"]["isError"],true,"{r}");
+            if !error.is_empty(){assert!(r.to_string().contains(error),"{r}");}
+        }
+        assert_eq!(std::fs::read_dir(&project.root).unwrap().map(|p|p.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>(),existing);
+    }
+
+    #[test]
     fn registered_asset_glb_over_stdio_preserves_selection_and_exact_receipt() {
         use crate::assets_catalog::{Catalog,Kind,tests::triangle};
         use std::fs;
@@ -5284,7 +5330,7 @@ mod tests {
         assert!(names.contains(&"asset_job_restore"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
-        assert!(!names.contains(&"blender_export"));
+        assert!(names.contains(&"blender_export"));
         assert_eq!(replies[2]["result"]["isError"], true);
         assert_eq!(replies[3]["error"]["code"], -32602);
         let result =

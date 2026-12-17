@@ -96,6 +96,16 @@ fn staged_recovery_never_claims_copy_or_accepts_a_path() {
     assert!(shown.get("path").is_none());
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="lowercase")]
+pub(crate) enum SeparateFormat { Fbx, Obj }
+
+impl SeparateFormat {
+    pub(crate) fn label(self)->&'static str {
+        match self {Self::Fbx=>"FBX",Self::Obj=>"OBJ"}
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
 pub(crate) struct Issue {
@@ -103,6 +113,8 @@ pub(crate) struct Issue {
     pub target: Target,
     pub expected_revision: u64,
     pub final_glb_sha256: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub separate_format: Option<SeparateFormat>,
 }
 
 impl Issue {
@@ -114,10 +126,12 @@ impl Issue {
     }
 
     pub(super) fn shown(&self) -> Value {
-        json!({"projectId":self.target.project_id,"commandId":self.command_id,
+        let mut response=json!({"projectId":self.target.project_id,"commandId":self.command_id,
             "characterId":self.target.character_id,"routeRevision":self.expected_revision,
             "finalGlbSha256":self.final_glb_sha256,"status":"awaiting-destination",
-            "copied":false,"registered":false,"startsBlender":false})
+            "copied":false,"registered":false,"startsBlender":false});
+        if let Some(format)=self.separate_format {response["format"]=json!(format);}
+        response
     }
 }
 
@@ -141,7 +155,7 @@ fn approved_export_request_does_not_register_or_copy() {
     let target=Target {project_id:"project-issue".into(),window_instance:Uuid::new_v4(),
         character_id:"character-SameXX".into(),card_generation:6,proof:Uuid::new_v4()};
     let cmd=Issue {command_id:Uuid::new_v4(),expected_revision:89,
-        final_glb_sha256:"a".repeat(64),target:target.clone()};
+        final_glb_sha256:"a".repeat(64),target:target.clone(),separate_format:None};
     assert!(cmd.valid(Some(&target)));
     assert!(!cmd.valid(None));
     let unknown=Issue {expected_revision:0,..cmd.clone()};
@@ -150,4 +164,27 @@ fn approved_export_request_does_not_register_or_copy() {
     assert_eq!(result["registered"],false);
     assert_eq!(result["copied"],false);
     assert!(result.get("path").is_none());
+}
+
+#[test]
+fn separate_format_requests_wait_for_user_native_picker_and_report_no_export() {
+    let target=Target {project_id:"project-issue".into(),window_instance:Uuid::new_v4(),
+        character_id:"character-SameXX".into(),card_generation:6,proof:Uuid::new_v4()};
+    let cmd=Issue {command_id:Uuid::new_v4(),expected_revision:89,final_glb_sha256:"a".repeat(64),
+        target:target.clone(),separate_format:Some(SeparateFormat::Fbx)};
+    for format in [SeparateFormat::Fbx,SeparateFormat::Obj] {
+        let exact=Issue {separate_format:Some(format),..cmd.clone()};
+        assert!(exact.valid(Some(&target)));
+        assert!(!exact.valid(None));
+        let result=exact.shown();
+        assert_eq!(result["format"],json!(format));
+        assert_eq!(result["status"],"awaiting-destination");
+        assert_eq!(result["copied"],false);
+        assert_eq!(result["registered"],false);
+        assert_eq!(result["startsBlender"],false);
+        assert!(result.get("path").is_none());
+    }
+    let mut wire=json!(cmd);
+    wire["path"]=json!("arbitrary");
+    assert!(serde_json::from_value::<Issue>(wire).is_err());
 }

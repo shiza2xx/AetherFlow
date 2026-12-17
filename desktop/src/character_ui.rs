@@ -37,6 +37,7 @@ impl FinalCopies {
 struct FinalIssue {
     revision:u64,
     sha256:String,
+    separate_format:Option<crate::ui_context_live::FinalSeparateFormat>,
 }
 
 struct FinalCopyTarget {
@@ -47,6 +48,7 @@ struct FinalCopyTarget {
     generation: u64,
     id: String,
     issue: bool,
+    separate_format:Option<crate::ui_context_live::FinalSeparateFormat>,
     route: crate::production::Route,
 }
 
@@ -658,7 +660,7 @@ impl Studio {
     }
 
     pub(crate) fn prepare_remote_final_issue(&mut self, expected_revision:u64, sha256:&str,
-        cx:&mut Context<Self>) -> Result<(),String> {
+        separate_format:Option<crate::ui_context_live::FinalSeparateFormat>,cx:&mut Context<Self>) -> Result<(),String> {
         let (_,card,_)=self.remote_final_copy_owner().ok_or("Open the exact active Character first.")?;
         let root=&self.project.as_ref().ok_or("Project is closed.")?.root;
         let character=self.catalog.get(&card).ok_or("Character is closed.")?;
@@ -671,8 +673,11 @@ impl Studio {
         }
         self.final_copies=FinalCopies {
             panel:Some(Ok(Vec::new())),
-            issue:Some(FinalIssue {revision:expected_revision,sha256:sha256.into()}),
-            note:Some("Choose Save approved package and a folder to verify, register and copy this exact version.".into()),
+            issue:Some(FinalIssue {revision:expected_revision,sha256:sha256.into(),separate_format}),
+            note:Some(match separate_format {
+                Some(format)=>format!("Choose a folder to export the approved {} package. No export has started.",format.label()),
+                None=>"Choose Save approved package and a folder to verify, register and copy this exact version.".into(),
+            }),
             ..Default::default()
         };
         cx.notify();
@@ -692,7 +697,7 @@ impl Studio {
         }
         self.final_copies.pending=Some(FinalCopyTarget {
             intent:uuid::Uuid::new_v4(),root:p.root.clone(),project:p.info.id.clone(),
-            card:card.id.clone(),generation:card.generation(),id:issue.sha256.clone(),issue:true,route,
+            card:card.id.clone(),generation:card.generation(),id:issue.sha256.clone(),issue:true,separate_format:issue.separate_format,route,
         });
         self.show_path(PathAction::RecoverFinalBundle,cx);
     }
@@ -725,7 +730,7 @@ impl Studio {
         self.final_copies.pending = Some(FinalCopyTarget {
             intent: uuid::Uuid::new_v4(),
             root: project.root.clone(), project: project.info.id.clone(), card: card.id.clone(),
-            generation: card.generation(), id: id.into(), issue:false, route,
+            generation: card.generation(), id: id.into(), issue:false, separate_format:None, route,
         });
         self.show_path(PathAction::RecoverFinalBundle, cx);
     }
@@ -779,7 +784,22 @@ impl Studio {
                     || !pin.route.final_candidate().is_some_and(|candidate|candidate.glb.sha256==pin.id) {
                     return Err("The pinned final GLB or its source changed. Request export again.".into());
                 }
-                pin.route.issue_final_delivery(&pin.root,&pin.project,&pin.card,&path)
+                if let Some(format)=pin.separate_format {
+                    let (_,info)=crate::projects::inspect_project(&pin.root)?;
+                    if info.id!=pin.project {return Err("The export project changed.".into());}
+                    if !path.is_absolute() {return Err("Choose an absolute export folder outside the project or backup.".into());}
+                    let destination=path.canonicalize().map_err(|e|e.to_string())?;
+                    if destination.starts_with(&pin.root) || crate::projects::reserved_storage(&destination) {
+                        return Err("Choose an existing export folder outside the project or backup.".into());
+                    }
+                    let dir=current.path(&pin.root);
+                    match format {
+                        crate::ui_context_live::FinalSeparateFormat::Fbx=>pin.route.export_final_fbx(&dir,&destination),
+                        crate::ui_context_live::FinalSeparateFormat::Obj=>pin.route.export_final_obj(&dir,&destination),
+                    }
+                } else {
+                    pin.route.issue_final_delivery(&pin.root,&pin.project,&pin.card,&path)
+                }
             } else {
                 pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
             }
@@ -800,7 +820,11 @@ impl Studio {
     fn saved_final_copies(&self, cx: &mut Context<Self>) -> Div {
         let mut panel = div().flex().flex_col().gap_2().min_h_0().flex_1()
             .child(title(if self.final_copies.issue.is_some() {"Approved delivery"} else {"Saved deliveries"}))
-            .child(small("Copy the same GLB, editable BLEND and validation report. No model is rebuilt."))
+            .child(small(match self.final_copies.issue.as_ref().and_then(|i|i.separate_format) {
+                Some(crate::ui_context_live::FinalSeparateFormat::Fbx)=>"Export the approved version as FBX using local Blender after you choose a folder.",
+                Some(crate::ui_context_live::FinalSeparateFormat::Obj)=>"Export the approved model as an OBJ package after you choose a folder.",
+                None=>"Copy the same GLB, editable BLEND and validation report. No model is rebuilt.",
+            }))
             .child(button("close-saved-final-deliveries","Back to character",false,cx,|s,cx| {
                 if !s.import_busy {
                     s.final_copies = Default::default();
@@ -814,8 +838,12 @@ impl Studio {
             return panel.child(div().relative().flex().flex_col().gap_2()
                 .child(small(format!("Approved revision {} · GLB {}",issue.revision,&issue.sha256[..10])))
                 .children(self.catalog.selected().and_then(|card|
-                    self.live_ui_context.final_issue_paint(issue.revision,&issue.sha256,&card.id,card.generation())))
-                .child(button("save-current-final-package","Save approved package…",true,cx,
+                    self.live_ui_context.final_issue_paint(issue.revision,&issue.sha256,&card.id,card.generation(),issue.separate_format)))
+                .child(button("save-current-final-package",match issue.separate_format {
+                    Some(crate::ui_context_live::FinalSeparateFormat::Fbx)=>"Export FBX package…",
+                    Some(crate::ui_context_live::FinalSeparateFormat::Obj)=>"Export OBJ package…",
+                    None=>"Save approved package…",
+                },true,cx,
                     |s,cx|s.choose_final_issue_destination(cx))));
         }
         let mut rows = div().id("recorded-final-delivery-list").flex().flex_col().gap_2().min_h_0().overflow_y_scroll();

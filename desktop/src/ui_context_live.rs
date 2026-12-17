@@ -11,7 +11,7 @@ mod module_panel;
 mod playback;
 mod scene_part;
 mod delivery;
-pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDelivery,
+pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDelivery, SeparateFormat as FinalSeparateFormat,
     request as request_final_delivery, request_issue as request_final_issue};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
@@ -98,12 +98,13 @@ impl State {
         }
     }
 
-    pub(crate) fn final_issue_paint(&self,revision:u64,sha256:&str,card:&str,generation:u64)->Option<AnyElement> {
+    pub(crate) fn final_issue_paint(&self,revision:u64,sha256:&str,card:&str,generation:u64,
+        separate_format:Option<FinalSeparateFormat>)->Option<AnyElement> {
         let state=self.0.as_ref()?;
         let pending=state.delivery_issue_wait.clone();
         if !pending.borrow().as_ref().is_some_and(|w|w.cmd.expected_revision==revision
             && w.cmd.final_glb_sha256==sha256 && w.cmd.target.character_id==card
-            && w.cmd.target.card_generation==generation)
+            && w.cmd.target.card_generation==generation && w.cmd.separate_format==separate_format)
         {
             return None;
         }
@@ -532,7 +533,7 @@ impl Studio {
             {
                 return;
             }
-            if self.prepare_remote_final_issue(cmd.expected_revision,&cmd.final_glb_sha256,cx).is_err() {
+            if self.prepare_remote_final_issue(cmd.expected_revision,&cmd.final_glb_sha256,cmd.separate_format,cx).is_err() {
                 return;
             }
             let state=self.live_ui_context.0.as_mut().unwrap();
