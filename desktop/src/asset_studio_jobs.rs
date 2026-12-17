@@ -865,7 +865,35 @@ pub(crate) fn save_brief(
     if !valid_dimensions(&edit.dimensions) {
         return Err("Dimensions must be a single line of up to 500 characters.".into());
     }
+    save_source_fields(
+        root,
+        project,
+        expected,
+        SourceFields {
+            name: None,
+            target,
+            inclusions,
+            exclusions,
+            dimensions: edit.dimensions,
+        },
+    )
+}
 
+struct SourceFields<'a> {
+    name: Option<&'a str>,
+    target: &'a str,
+    inclusions: Vec<String>,
+    exclusions: Vec<String>,
+    dimensions: String,
+}
+
+fn save_source_fields(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    fields: SourceFields<'_>,
+) -> R<Draft> {
+    expected.require_source_stage()?;
     check_project(root, project)?;
     let _lease = projects::lease(root, LOCK)
         .map_err(|_| "Cannot lock Asset Studio drafts; retry after the other edit.")?;
@@ -879,16 +907,90 @@ pub(crate) fn save_brief(
     if let Some(source) = &draft.source {
         source.verify(root, &draft.id)?;
     }
-    draft.target = target.into();
-    draft.inclusions = inclusions;
-    draft.exclusions = exclusions;
-    draft.dimensions = edit.dimensions;
+    if let Some(name) = fields.name {
+        draft.name = name.to_owned();
+    }
+    draft.target = fields.target.into();
+    draft.inclusions = fields.inclusions;
+    draft.exclusions = fields.exclusions;
+    draft.dimensions = fields.dimensions;
     let saved = draft.clone();
     if &saved != expected {
         check_project(root, project)?;
         book.save(root)?;
     }
     Ok(saved)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UpdateBrief {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    name: Option<String>,
+    target: Option<String>,
+    inclusions: Option<Vec<String>>,
+    exclusions: Option<Vec<String>>,
+    dimensions: Option<String>,
+}
+
+pub(crate) fn update_brief(root: &Path, project: &str, req: UpdateBrief) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.name.is_none()
+        && req.target.is_none()
+        && req.inclusions.is_none()
+        && req.exclusions.is_none()
+        && req.dimensions.is_none()
+    {
+        return Err("Pass at least one editable Source brief field.".into());
+    }
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = book
+        .drafts
+        .iter()
+        .find(|row| row.id == req.id)
+        .ok_or_else(|| {
+            if book
+                .archived_drafts
+                .iter()
+                .any(|row| row.draft.id == req.id)
+            {
+                archive::RESTORE_FIRST
+            } else {
+                "Asset Studio draft not found in this project."
+            }
+        })?;
+    draft.require_source_stage()?;
+    if req.expected_revision != catalog::revision(draft, project, b"job") {
+        return Err("The draft changed. Read the current job revision and retry.".into());
+    }
+    let fields = SourceFields {
+        name: req.name.as_deref().map(str::trim),
+        target: req
+            .target
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(&draft.target),
+        inclusions: req.inclusions.unwrap_or_else(|| draft.inclusions.clone()),
+        exclusions: req.exclusions.unwrap_or_else(|| draft.exclusions.clone()),
+        dimensions: req.dimensions.unwrap_or_else(|| draft.dimensions.clone()),
+    };
+    if fields.name.is_some_and(|s| !valid_text(s, 240, false))
+        || !valid_text(fields.target, 4000, true)
+        || !valid_brief_lines(&fields.inclusions)
+        || !valid_brief_lines(&fields.exclusions)
+        || !valid_dimensions(&fields.dimensions)
+    {
+        return Err(
+            "Provide a valid name, target, dimensions or single-line brief entries.".into(),
+        );
+    }
+    let saved = save_source_fields(root, project, draft, fields)?;
+    Ok(saved.detail(project))
 }
 
 struct LocalSource {

@@ -210,6 +210,101 @@ fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn asset_job_update_edits_only_one_exact_source_brief_through_real_mcp() {
+    let f = Fixture::new();
+    let id = f.make(&f.prepare());
+    let decoy = f.decoy();
+    let root = &f.scope.root;
+    let get = json!({"projectId":f.scope.project,"id":id});
+    let original = plan_wire(root, &[("asset_job_get", get.clone())]);
+    let brief = &original[0]["data"];
+    let before = tree(root);
+    let args = json!({"projectId":f.scope.project,"id":id,"expectedRevision":brief["job"]["revision"],
+        "name":"New arch","target":"Keep the northern arch and its two supports.",
+        "inclusions":["Left support","Right support"],"dimensions":"4 m × 2 m"});
+    let mut invalid = Vec::new();
+    for (field, value) in [
+        ("projectId", json!("project-otherOwner12")),
+        ("id", json!(decoy.id)),
+        ("stage", json!("composition")),
+        ("sourceArtifactId", json!(f.image.sha256)),
+        ("inclusions", json!(["Left\nRight"])),
+        ("name", Value::Null),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        invalid.push(("asset_job_update", bad));
+    }
+    let results = plan_wire(root, &invalid);
+    assert!(
+        results.iter().all(|body| body["ok"] == false),
+        "{results:?}"
+    );
+    assert_eq!(tree(root), before);
+
+    let output = plan_wire(root, &[("asset_job_update", args.clone())]);
+    assert_eq!(output[0]["ok"], true, "{output:?}");
+    let changed = &output[0]["data"];
+    assert_eq!(changed["job"]["name"], "New arch");
+    assert_eq!(changed["job"]["target"], args["target"]);
+    assert_eq!(changed["job"]["inclusions"], args["inclusions"]);
+    assert_eq!(changed["job"]["exclusions"], brief["job"]["exclusions"]);
+    assert_eq!(changed["job"]["dimensions"], args["dimensions"]);
+    assert_eq!(changed["job"]["stage"], "source");
+    assert_eq!(changed["job"]["source"], brief["job"]["source"]);
+    assert_eq!(changed["job"]["sourceCrop"], brief["job"]["sourceCrop"]);
+    assert_ne!(changed["job"]["revision"], brief["job"]["revision"]);
+    assert_eq!(changed["startsGeneration"], false);
+    let after = tree(root);
+    assert!(
+        before
+            .iter()
+            .all(|(p, bytes)| p == Path::new(INDEX) || after.get(p) == Some(bytes))
+    );
+    assert_eq!(after.len(), before.len());
+    assert_eq!(
+        Book::load(root)
+            .unwrap()
+            .drafts
+            .iter()
+            .find(|job| job.id == decoy.id),
+        Some(&decoy)
+    );
+    assert_eq!(linked_job(&f.scope).unwrap().unwrap().id, id);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", args.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), after);
+    let mut exact = args;
+    exact["expectedRevision"] = changed["job"]["revision"].clone();
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact.clone())])[0]["data"]["job"]["revision"],
+        changed["job"]["revision"]
+    );
+    assert_eq!(tree(root), after);
+
+    let current = open(&f.scope, &id).unwrap().draft;
+    let composing = jobs::set_stage(root, &f.scope.project, &current, Stage::Composition).unwrap();
+    let as_composition = plan_wire(root, &[("asset_job_get", get.clone())]);
+    exact["expectedRevision"] = as_composition[0]["data"]["job"]["revision"].clone();
+    let saved = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), saved);
+    let archive_ticket = jobs::archive::prepare(root, &f.scope.project, &composing).unwrap();
+    jobs::archive::confirm(&archive_ticket, || Ok(())).unwrap();
+    let archived = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", exact)])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), archived);
+}
+
+#[test]
 fn plan_asset_create_stores_only_exact_manual_drafts_through_real_mcp() {
     let mut f = Fixture::new();
     let decoy = f.decoy();

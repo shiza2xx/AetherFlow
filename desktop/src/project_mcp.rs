@@ -565,6 +565,20 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_update",
+            "Update only the Source brief of one active Asset Studio draft: name, target, inclusions, exclusions or dimensions. Use the exact project, draft ID and current job.revision from asset_job_get. Omitted fields are unchanged. Does not replace the source, approve anything, change stages, or start generation.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "name":{"type":"string","maxLength":240},"target":{"type":"string","maxLength":4000},
+                    "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
+                    "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
+                    "dimensions":{"type":"string","maxLength":500}}),
+                &["projectId", "id", "expectedRevision"],
+            ),
+        ),
+        tool(
             "asset_job_manual_image_prompts_save",
             "Save text only in Manual Images. Omit mode for one strict module/shared-prop image:front output. Explicit mode:'batch' accepts 1–8 exact required color, foliage or eligible depth outputs, reporting each result and committing eligible new text once. Use both current revisions and the exact lineage from a checked local packet or asset_job_get promptTarget. Does not overwrite current text or generate/import/review images or change stages.",
             false,
@@ -1894,6 +1908,17 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "asset_job_update" => {
+                if args.values().any(J::is_null) {
+                    return Err("Omit unchanged fields rather than sending null.".into());
+                }
+                let request = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid Asset Studio Source brief arguments.")?;
+                return crate::asset_studio_jobs::update_brief(&self.root, &self.id, request)
+                    .map_err(|error| {
+                        error.replace(self.root.to_string_lossy().as_ref(), "<project>")
+                    });
+            }
             "asset_job_create" => {
                 let request = serde_json::from_value(J::Object(args.clone()))
                     .map_err(|_| "Invalid Asset Studio draft arguments.")?;
