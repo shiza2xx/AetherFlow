@@ -74,6 +74,11 @@ impl Route {
             .then_some((rig.model.sha256.as_str(),rig.preview.sha256.as_str()))
     }
 
+    pub(crate) fn saved_texture_preview_retry_pins(&self) -> Option<(&str,&str)> {
+        let b=self.saved_preview_binding()?;
+        matches!(b.kind,PreviewKind::Texture).then_some((b.model.sha256.as_str(),b.preview.sha256.as_str()))
+    }
+
     pub(crate) fn saved_preview_source(&self) -> Option<&Artifact> {
         self.saved_preview_binding().map(|b| b.model)
     }
@@ -189,24 +194,47 @@ pub(crate) fn retry_saved_rig_preview(root:&Path,project:&str,req:PreviewRetryRe
     }
     let rig_scope=RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
     let (references,route)=rig_scope.load()?;
-    let r=route.returned_rig().filter(|r|{
-        route.saved_rig_preview_retry_pins()==Some((req.artifact_id.as_str(),req.expected_preview_sha256.as_str()))
-            && r.model.sha256==req.artifact_id && r.preview.sha256==req.expected_preview_sha256
-    }).ok_or("Only the current returned-rig preview can be recovered; refresh the saved route.")?;
+    let rig=route.returned_rig().ok_or("No current returned rig.")?;
+    let required=Some((req.artifact_id.as_str(),req.expected_preview_sha256.as_str()));
+    let (model,preview,proof,texture)=if route.saved_rig_preview_retry_pins()==required {
+        (&rig.model,&rig.preview,&rig.proof,false)
+    } else if route.saved_texture_preview_retry_pins()==required {
+        let t=route.texture_candidate().ok_or("No active audited texture candidate.")?;
+        (&t.model,&t.preview,&t.report,true)
+    } else {return Err("Choose the exact registered rest preview of the current rig or active Texture repair.".into());};
     let relative=Path::new("characters").join(&req.id);
-    let expected_file=r.preview.path(&relative);
-    let check=||crate::production::rig::verify_saved_return(root,project,&req.id,req.expected_revision,&r.proof.sha256);
+    let expected_file=preview.path(&relative);
+    let present=||Ok::<bool,String>(crate::projects::checked(root,&expected_file)?.is_some());
+    let check=|missing:bool|->R<()> {
+        if texture {
+            let req=MaterialEvidenceRequest {project_id:project.to_owned(),id:req.id.clone(),
+                expected_revision:route.revision,artifact_id:model.sha256.clone()};
+            let evidence=if missing {
+                super::material_evidence::read_texture_preview_repair_evidence(root,project,req,preview)?
+            } else { read_material_evidence(root,project,req)? };
+            if evidence["audit"]["auditSha256"]!=proof.sha256 || evidence["audit"]["previewSha256"]!=preview.sha256 {
+                return Err("The saved Texture repair audit does not bind this exact preview.".into());
+            }
+        } else {
+            let evidence=crate::production::rig::verify_saved_return(root,project,&req.id,req.expected_revision,&proof.sha256)?;
+            if evidence["preview"]["sha256"]!=preview.sha256 {
+                return Err("The saved rig audit does not bind this exact preview.".into());
+            }
+        }
+        Ok(())
+    };
     let response=|restored:bool,worker:bool|json!({"projectId":project,"characterId":req.id,
-        "workflowRevision":route.revision,"sourceHash":r.model.sha256,"previewHash":r.preview.sha256,
-        "previewBytes":r.preview.bytes,"status":if restored {"restoredExactSavedPreview"}else{"verifiedSavedPreview"},
+        "workflowRevision":route.revision,"sourceHash":model.sha256,"previewHash":preview.sha256,
+        "sourceKind":if texture {"texture-repair"} else {"returned-rig"},
+        "previewBytes":preview.bytes,"status":if restored {"restoredExactSavedPreview"}else{"verifiedSavedPreview"},
         "restored":restored,"blenderRan":worker,"stageAdvanced":false,"approvalChanged":false,
         "deformationQualityVerified":false});
-    if crate::projects::checked(root,&expected_file)?.is_some() {
-        check()?;
-        rig_scope.verify(&r.preview,io::sink(),"active saved preview GLB")?;
+    if present()? {
+        check(false)?;
+        rig_scope.verify(preview,io::sink(),"active saved preview GLB")?;
         return Ok(response(false,false));
     }
-    check()?;
+    check(true)?;
     let scope=crate::production::staged_return::Scope::new(root,project,&req.project_id,&req.id,
         req.expected_revision,&references)?;
     if scope.load()?!=route { return Err("The saved rig changed. Read the workflow again.".into()); }
@@ -218,37 +246,69 @@ pub(crate) fn retry_saved_rig_preview(root:&Path,project:&str,req:PreviewRetryRe
     fs::write(work.join(script),include_str!("../retry_rig_preview.py")).map_err(err)?;
     let input=work.join("frozen.blend");
     let mut copy=fs::OpenOptions::new().write(true).create_new(true).open(&input).map_err(err)?;
-    let source_stamp=rig_scope.verify(&r.model,&mut copy,"registered restored rig BLEND")?;
+    let source_stamp=rig_scope.verify(model,&mut copy,"registered restored rig BLEND")?;
     copy.sync_all().map_err(err)?;
     drop(copy);
-    let preview=work.join("outputs").join("recovered-rest.glb");
-    let proof=polish_request(&work,script,"rest-preview-retry",&json!({"source":input,"inputHash":r.model.sha256,
-        "preview":preview,"expectedSha":r.preview.sha256,"expectedBytes":r.preview.bytes,
-        "triangles":r.triangles,"bones":r.bones}))
+    let scratch_preview=work.join("outputs").join("recovered-rest.glb");
+    let proof=polish_request(&work,script,"rest-preview-retry",&json!({"source":input,"inputHash":model.sha256,
+        "preview":scratch_preview,"expectedSha":preview.sha256,"expectedBytes":preview.bytes,
+        "triangles":rig.triangles,"bones":rig.bones}))
         .map_err(|_|"Blender could not reproduce the exact saved rest preview. No file was replaced.".to_owned())?;
-    if proof["previewHash"]!=r.preview.sha256 || proof["previewBytes"]!=r.preview.bytes
+    if proof["previewHash"]!=preview.sha256 || proof["previewBytes"]!=preview.bytes
         || proof["previewIsRestPose"]!=true || proof["deformationQualityVerified"]!=false {
         return Err("The rebuilt preview did not match the existing saved rig receipt.".into());
     }
-    let output=glb::load_stream(preview.clone(),marked(&preview)?,None)?;
-    if !r.preview.matches(&output.bytes) || output.triangles!=r.triangles || output.bones!=r.bones {
+    let output=glb::load_stream(scratch_preview.clone(),marked(&scratch_preview)?,None)?;
+    if !preview.matches(&output.bytes) || output.triangles!=rig.triangles || output.bones!=rig.bones {
         return Err("The rebuilt rest GLB differs from the exact registered preview.".into());
     }
     let _lock=scope.lock_for_commit(&route)?;
-    rig_scope.recheck(&references,&route,&[(&r.model,source_stamp)])?;
-    check()?;
-    if crate::projects::checked(root,&expected_file)?.is_some() {
-        rig_scope.verify(&r.preview,io::sink(),"active saved preview GLB")?;
+    rig_scope.recheck(&references,&route,&[(model,source_stamp)])?;
+    if present()? {
+        check(false)?;
+        rig_scope.verify(preview,io::sink(),"active saved preview GLB")?;
         return Ok(response(false,true));
     }
-    store_bytes(&scope.folder,&r.preview,&output.bytes)?;
-    rig_scope.verify(&r.preview,io::sink(),"recovered saved preview GLB")?;
+    check(true)?;
+    store_bytes(&scope.folder,preview,&output.bytes)?;
+    rig_scope.verify(preview,io::sink(),"recovered saved preview GLB")?;
     Ok(response(true,true))
 }
 
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    fn retry_over_stock(root:&Path,id:&str,discovery:&str,arguments:Value)->Option<Value> {
+        let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY")?;
+            use std::io::Write;
+            use std::process::{Command,Stdio};
+            let mut child=Command::new(bin).arg("--project-mcp").arg(root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let frames=[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"guided_workflow_get","arguments":{"id":id}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                    "name":"guided_asset_preview_retry","arguments":arguments.clone()}}),
+            ];
+            let mut input=child.stdin.take().unwrap();
+            for f in frames { writeln!(input,"{f}").unwrap(); }
+            drop(input);
+            let result=child.wait_with_output().unwrap();
+            assert!(result.status.success());
+            let replies=String::from_utf8(result.stdout).unwrap().lines()
+                .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+            assert_eq!(replies.len(),3);
+            let payload=|i:usize|serde_json::from_str::<Value>(
+                replies[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let discovered=payload(1);
+        assert_eq!(discovered["data"][discovery]["arguments"],arguments);
+        let recovered=payload(2);
+        assert_eq!(recovered["ok"],true,"{recovered}");
+        Some(recovered["data"].clone())
+    }
 
     #[test]
     #[ignore = "requires real local Blender 5.3 and portable returned-rig fixture"]
@@ -291,36 +351,8 @@ mod retry_tests {
         assert!(call(reopened.revision+1,&rig.preview.sha256).is_err());
         assert!(call(reopened.revision,&"0".repeat(64)).is_err());
         assert!(!expected.exists());
-        let restored=if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
-            use std::io::Write;
-            use std::process::{Command,Stdio};
-            let mut child=Command::new(bin).arg("--project-mcp").arg(&project.root)
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-            let frames=[
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
-                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-                    "name":"guided_workflow_get","arguments":{"id":card.id}}}),
-                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
-                    "name":"guided_asset_preview_retry","arguments":args(reopened.revision,&rig.preview.sha256)}}),
-            ];
-            let mut input=child.stdin.take().unwrap();
-            for f in frames { writeln!(input,"{f}").unwrap(); }
-            drop(input);
-            let result=child.wait_with_output().unwrap();
-            assert!(result.status.success());
-            let replies=String::from_utf8(result.stdout).unwrap().lines()
-                .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
-            assert_eq!(replies.len(),3);
-            let payload=|i:usize|serde_json::from_str::<Value>(
-                replies[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-            let discovered=payload(1);
-            assert_eq!(discovered["data"]["savedPreviewRetry"]["arguments"],
-                args(reopened.revision,&rig.preview.sha256));
-            let recovered=payload(2);
-            assert_eq!(recovered["ok"],true,"{recovered}");
-            recovered["data"].clone()
-        } else { call(reopened.revision,&rig.preview.sha256).unwrap() };
+        let restored=retry_over_stock(&project.root,&card.id,"savedPreviewRetry",args(reopened.revision,&rig.preview.sha256))
+            .unwrap_or_else(||call(reopened.revision,&rig.preview.sha256).unwrap());
         assert_eq!(restored["status"],"restoredExactSavedPreview");
         assert_eq!(restored["restored"],true);
         assert_eq!(restored["stageAdvanced"],false);
@@ -335,4 +367,67 @@ mod retry_tests {
         assert!(earlier.texture_candidate().is_none());
         assert_eq!(call(earlier.revision,&rig.preview.sha256).unwrap()["status"],"verifiedSavedPreview");
     }
+    #[test]
+    #[ignore = "requires Blender 5.3, a real saved rig, and a verified Texture repair preview"]
+    fn exact_texture_preview_retry_preserves_saved_ancestors_and_material_audit() {
+        let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_APPROVED_BACKUP").unwrap());
+        let temp=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(temp.path().join("texture-fixture"));
+        let project=lib.restore(&seed).unwrap();
+        let catalog=crate::characters::Catalog::open(&project.root).unwrap();
+        let card=catalog.selected().or_else(||catalog.entries.first()).unwrap();
+        let folder=card.path(&project.root);
+        let earlier=Route::open(&folder).unwrap().reopen(&folder,13).unwrap();
+        let scanned=earlier.repair_texture(&folder,None).unwrap().scan_textures(&folder).unwrap();
+        let target=scanned.texture_targets().unwrap().iter()
+            .position(|t|t.material=="OfflineTexture_head" && t.channel=="base-color").unwrap();
+        let png=temp.path().join("legitimate-texture-change.png");
+        image::RgbImage::from_pixel(16,16,image::Rgb([197,87,161])).save(&png).unwrap();
+        let saved=scanned.repair_texture(&folder,Some((target,&png))).unwrap();
+        let candidate=saved.texture_candidate().unwrap();
+        let expected=candidate.preview.path(&folder);
+        let ancestor=candidate.before_preview.path(&folder);
+        assert_ne!(expected,ancestor);
+        let rec=fs::read(folder.join(INDEX)).unwrap();
+        let wanted=fs::read(&expected).unwrap();
+        let previous=fs::read(&ancestor).unwrap();
+        let master=fs::read(candidate.model.path(&folder)).unwrap();
+        let proof=fs::read(candidate.report.path(&folder)).unwrap();
+        let call=||retry_saved_rig_preview(&project.root,&project.info.id,PreviewRetryRequest {
+            project_id:project.info.id.clone(),id:card.id.clone(),expected_revision:saved.revision,
+            artifact_id:candidate.model.sha256.clone(),expected_preview_sha256:candidate.preview.sha256.clone(),
+        });
+        let evidence=||read_material_evidence(&project.root,&project.info.id,MaterialEvidenceRequest {
+            project_id:project.info.id.clone(),id:card.id.clone(),expected_revision:saved.revision,
+            artifact_id:candidate.model.sha256.clone(),
+        });
+        assert!(evidence().is_ok());
+        assert_eq!(call().unwrap()["blenderRan"],false);
+        fs::remove_file(&expected).unwrap();
+        fs::remove_file(&ancestor).unwrap();
+        assert!(call().is_err());
+        assert!(!expected.exists());
+        assert!(!ancestor.exists());
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(),rec);
+        fs::write(&ancestor,&previous).unwrap();
+        assert!(evidence().is_err());
+        let arguments=json!({"projectId":project.info.id,"id":card.id,"expectedRevision":saved.revision,
+            "artifactId":candidate.model.sha256,"expectedPreviewSha256":candidate.preview.sha256});
+        let result=retry_over_stock(&project.root,&card.id,"savedTexturePreviewRetry",arguments)
+            .unwrap_or_else(||call().unwrap());
+        assert_eq!(result["sourceKind"],"texture-repair");
+        assert_eq!(result["restored"],true);
+        assert_eq!(result["stageAdvanced"],false);
+        assert_eq!(fs::read(&expected).unwrap(),wanted);
+        assert_eq!(fs::read(&ancestor).unwrap(),previous);
+        assert_eq!(fs::read(candidate.model.path(&folder)).unwrap(),master);
+        assert_eq!(fs::read(candidate.report.path(&folder)).unwrap(),proof);
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(),rec);
+        assert_eq!(evidence().unwrap()["audit"]["previewSha256"],candidate.preview.sha256);
+        let mut corrupt=wanted; corrupt[12]^=1;
+        fs::write(&expected,&corrupt).unwrap();
+        assert!(call().is_err());
+        assert_eq!(fs::read(&expected).unwrap(),corrupt);
+    }
+
 }

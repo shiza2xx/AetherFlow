@@ -1184,7 +1184,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_asset_preview_retry",
-            "Recover a wholly missing rest-pose GLB for the current registered returned Character rig. Uses the saved audit and the original preview SHA-256; a differing export or existing corrupt file is refused. No stage or approval change.",
+            "Recover a wholly missing rest-pose GLB for the current returned Character rig or active audited Texture repair. Uses the saved audit and the original preview SHA-256; a differing export or existing corrupt file is refused. No stage or approval change.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
@@ -3085,6 +3085,13 @@ impl Scope {
                 if route.check_source(&references).is_ok()
                     && let Some((model,preview))=route.saved_rig_preview_retry_pins() {
                     out["savedPreviewRetry"]=json!({"tool":"guided_asset_preview_retry",
+                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
+                            "artifactId":model,"expectedPreviewSha256":preview},
+                        "onlyRestoresMissingExactPreview":true});
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some((model,preview))=route.saved_texture_preview_retry_pins() {
+                    out["savedTexturePreviewRetry"]=json!({"tool":"guided_asset_preview_retry",
                         "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
                             "artifactId":model,"expectedPreviewSha256":preview},
                         "onlyRestoresMissingExactPreview":true});

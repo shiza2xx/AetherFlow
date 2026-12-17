@@ -61,6 +61,18 @@ pub(crate) fn read_material_evidence(
     project: &str,
     req: MaterialEvidenceRequest,
 ) -> R<Value> {
+    read_material_evidence_inner(root, project, req, None)
+}
+
+pub(super) fn read_texture_preview_repair_evidence(
+    root:&Path, project:&str, req:MaterialEvidenceRequest, missing:&Artifact,
+)->R<Value>{
+    read_material_evidence_inner(root,project,req,Some(missing))
+}
+
+fn read_material_evidence_inner(
+    root:&Path, project:&str, req:MaterialEvidenceRequest, missing:Option<&Artifact>,
+)->R<Value>{
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
@@ -69,6 +81,14 @@ pub(crate) fn read_material_evidence(
     }
     let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
     let (references, route) = scope.load()?;
+    if let Some(missing)=missing {
+        let relative = Path::new("characters").join(&req.id);
+        if route.completed!=13
+            || route.texture_candidate().is_none_or(|c| c.preview!=*missing || c.model.sha256!=req.artifact_id)
+            || crate::projects::checked(root,&missing.path(&relative))?.is_some() {
+            return Err("Only the exact absent active Texture repair preview may be excluded from preview verification.".into());
+        }
+    }
     let model = route
         .material_evidence_source()
         .filter(|a| a.sha256 == req.artifact_id)
@@ -112,6 +132,9 @@ pub(crate) fn read_material_evidence(
         .into_iter()
         .chain(c.png.as_ref().map(|a| (a, "audited replacement PNG")))
         {
+            if label=="audited texture preview" && Some(index)==route.polish.current && missing==Some(a) {
+                continue;
+            }
             stamps.push((a, scope.verify(a, io::sink(), label)?));
         }
         if evidence.is_null() {

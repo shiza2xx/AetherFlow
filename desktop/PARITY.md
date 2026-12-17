@@ -3397,7 +3397,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_session_binding_get` | Not yet |
 | `guided_session_binding_repair` | Not yet |
 | `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig or Texture repair BLEND. No live conversion, legacy processing identity or general artifact job status. |
-| `guided_asset_preview_retry` | Partial: restore a wholly missing returned-rig rest GLB only if the exact saved audit, source BLEND, workflow revision and regenerated preview all match. No overwrite, new approval or live deformation checks. Other preview kinds are separate. |
+| `guided_asset_preview_retry` | Partial: restore a wholly missing returned-rig or active Texture repair rest GLB only if the audited lineage, exact BLEND, workflow revision and regenerated preview all match. No overwrite, new approval or live deformation checks. Other preview kinds are separate. |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
 | `blender_assembly_transform` | Not yet |
