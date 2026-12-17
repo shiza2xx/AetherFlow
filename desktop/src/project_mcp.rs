@@ -935,12 +935,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_surface_run",
-            "Use local Blender to inventory the exact segmented pair, prepare a full partition, or stage an assembly from exact accepted textured returns. Get pins in guided_workflow_get componentPreparation or assemblyPreparation. No external paths, approval or stage advance.",
+            "Use local Blender for exact Character inventory, partition, textured assembly or the mesh-only rig source. Read matching pins in guided_workflow_get. Only rig-source records the next native handoff stage after a human has already approved the fit; no approval, external paths, upload or rigging.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["inventory","prepare-groups","assemble-returns"]},
+                    "mode":{"enum":["inventory","prepare-groups","assemble-returns","rig-source"]},
+                    "expectedFitSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedReturns":{"type":"array","minItems":1,"maxItems":48,"items":schema(json!({"group":{"type":"string","maxLength":48},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["group","sha256"])},
                     "expectedSegmented":schema(json!({"head":{"type":"string","pattern":"^[a-f0-9]{64}$"},"body":{"type":"string","pattern":"^[a-f0-9]{64}$"} }), &["head","body"]),
@@ -2382,6 +2383,16 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 10 && route.check_source(&references).is_ok()
+                        && let Some(fit) = route.fitted()
+                    {
+                        out["rigSourcePreparation"] = json!({
+                            "tool":"guided_surface_run","mode":"rig-source",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedFitSha256":fit.model.sha256},
+                            "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
                     if route.check_source(&references).is_ok()
                         && let Ok((partition, returns)) = route.surface_assembly_prepare_pins()
                     {

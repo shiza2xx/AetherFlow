@@ -387,6 +387,12 @@ impl Route {
     }
 
     pub fn prepare_rig_source(&self, dir: &Path) -> R<Self> {
+        self.prepare_rig_source_checked(dir, || self.guard(dir))
+    }
+
+    pub(in crate::production) fn prepare_rig_source_checked<G>(
+        &self, dir: &Path, lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         if self.completed != 10 {
             return Err("Approve the fitted assembly before generating the mesh-only FBX.".into());
         }
@@ -498,9 +504,8 @@ impl Route {
         {
             return Err("Surface baseline is not tied to this approved fit.".into());
         }
-        let _lock = self.guard(dir)?;
-        check_artifact(dir, &fit.model)?;
-        check_artifact(dir, &fit.proof)?;
+        let _lock = lock_for_commit()?;
+        self.verify_fitted(dir)?;
         let mesh = store_output(dir, &work, mesh, "fbx")?;
         let baseline = store_output(dir, &work, baseline, "blend")?;
         let surface = store_output(dir, &work, surface, "json")?;

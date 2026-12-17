@@ -509,6 +509,7 @@ pub(crate) struct CharacterSurfaceRun {
     group_definitions: Option<Vec<ExactGroupDefinition>>,
     expected_partition_sha256: Option<String>,
     expected_returns: Option<Vec<ExactAssemblyReturn>>,
+    expected_fit_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -545,6 +546,7 @@ enum CharacterSurfaceMode {
     Inventory,
     PrepareGroups,
     AssembleReturns,
+    RigSource,
 }
 
 pub(crate) fn run_character_surface(
@@ -557,6 +559,49 @@ pub(crate) fn run_character_surface(
     }
     let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
     let (source, before) = initial.load()?;
+    if matches!(req.mode, CharacterSurfaceMode::RigSource) {
+        if req.expected_segmented.is_some() || req.expected_inventory_sha256.is_some()
+            || req.assignments.is_some() || req.group_definitions.is_some()
+            || req.expected_partition_sha256.is_some() || req.expected_returns.is_some()
+        {
+            return Err("Rig source takes an approved head-fit pin, not inventory or assembly inputs.".into());
+        }
+        let fit = before.fitted().filter(|_| before.completed == 10)
+            .ok_or("Manually approve the fitted assembly before preparing a rig source.")?;
+        if req.expected_fit_sha256.as_deref() != Some(fit.model.sha256.as_str()) {
+            return Err("Select the exact approved head-fit BLEND SHA-256.".into());
+        }
+        let scope = super::staged_return::Scope::new(
+            root, session, &req.project_id, &req.id, req.expected_revision, &source,
+        )?;
+        if scope.load()? != before {
+            return Err("The approved head fit changed. Read the workflow again.".into());
+        }
+        let next = before.prepare_rig_source_checked(&scope.folder, || scope.lock_for_commit(&before))?;
+        let source = next.rig_source().ok_or("The mesh-only rig source was not saved.")?;
+        Ok(json!({
+            "projectId":session,"id":req.id,"mode":"rig-source","workflowRevision":next.revision,
+            "completed":next.completed,"stageAdvanced":true,"fitSha256":fit.model.sha256,
+            "fbxSha256":source.mesh.sha256,"baselineSha256":source.baseline.sha256,
+            "geometryAuditSha256":source.geometry.sha256,"surfaceBaselineSha256":source.surface.sha256,
+            "triangles":source.triangles,"groups":source.groups,
+            "handoffPrepared":false,"uploaded":false,"rigCreated":false
+        }))
+    } else {
+        run_group_or_assembly_surface(root,session,req,source,before)
+    }
+}
+
+fn run_group_or_assembly_surface(
+    root: &Path,
+    session: &str,
+    req: CharacterSurfaceRun,
+    source: Vec<String>,
+    before: Route,
+) -> R<Value> {
+    if req.expected_fit_sha256.is_some() {
+        return Err("Only rig-source takes an approved head-fit pin.".into());
+    }
     if matches!(req.mode, CharacterSurfaceMode::AssembleReturns) {
         if req.expected_segmented.is_some() || req.expected_inventory_sha256.is_some()
             || req.assignments.is_some() || req.group_definitions.is_some()
@@ -633,7 +678,9 @@ pub(crate) fn run_character_surface(
                 "assignments":assignments,"groupDefinitions":definitions,
             })))
         }
-        CharacterSurfaceMode::AssembleReturns => unreachable!("assembly dispatched above"),
+        CharacterSurfaceMode::AssembleReturns | CharacterSurfaceMode::RigSource => {
+            unreachable!("non-group modes are dispatched before component preparation")
+        }
     };
     let scope = super::staged_return::Scope::new(
         root, session, &req.project_id, &req.id, req.expected_revision, &source,
