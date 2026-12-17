@@ -12,6 +12,7 @@ mod asset_sets;
 mod asset_studio_jobs;
 mod asset_studio_ui;
 mod asset_ui;
+mod asset_version_compare;
 mod assets_catalog;
 mod character_ui;
 mod characters;
@@ -210,6 +211,7 @@ struct Studio {
     workspace: Option<PathBuf>,
     review_state: Review,
     archive_ui: review_archive_ui::Ui,
+    asset_comparison: asset_version_compare::Ui,
     slot: Option<Slot>,
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
@@ -340,6 +342,7 @@ impl Studio {
             drag: None,
             import_busy: false,
             archive_ui: Default::default(),
+            asset_comparison: Default::default(),
             retired: None,
             entry: None,
             entry_focus: cx.focus_handle(),
@@ -399,26 +402,39 @@ impl Studio {
                     if studio.import_busy || studio.chat.busy() {
                         None
                     } else {
-                        studio
-                            .workspace
-                            .clone()
-                            .map(|root| (root, studio.review_state.clone()))
+                        studio.workspace.clone().map(|root| {
+                            (
+                                root,
+                                studio.review_state.clone(),
+                                studio.asset_comparison.proof(),
+                            )
+                        })
                     }
                 });
-                let Ok(Some((root, expected))) = query else {
+                let Ok(Some((root, expected, comparison))) = query else {
                     if query.is_err() {
                         break;
                     }
                     continue;
                 };
                 let scope = root.clone();
-                let read = worker.spawn(async move { Review::open(&root) }).await;
-                if let Ok(revision) = read
-                    && revision != expected
-                {
-                    if this
+                let (read, changed_comparison) = worker
+                    .spawn(async move {
+                        let stale = comparison.filter(|proof| proof.recheck().is_err());
+                        (Review::open(&root), stale)
+                    })
+                    .await;
+                let changed = read.ok().filter(|rev| rev != &expected);
+                if (changed.is_some() || changed_comparison.is_some())
+                    && this
                         .update(cx, |studio, cx| {
-                            if !studio.import_busy
+                            if let Some(proof) = changed_comparison
+                                && studio.asset_comparison.retire_changed(&proof)
+                            {
+                                studio.adjust(cx);
+                            }
+                            if let Some(revision) = changed
+                                && !studio.import_busy
                                 && !studio.chat.busy()
                                 && studio.review_state == expected
                                 && studio.workspace.as_ref() == Some(&scope)
@@ -427,9 +443,8 @@ impl Studio {
                             }
                         })
                         .is_err()
-                    {
-                        break;
-                    }
+                {
+                    break;
                 }
             }
         })
@@ -577,6 +592,7 @@ impl Studio {
     }
 
     fn show_revision(&mut self, slot: Slot, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
+        self.asset_comparison.clear();
         if self.compare_frame.is_none() {
             self.camera = Camera::Front;
             self.compare_frame = Some((model.min, model.max));
@@ -626,6 +642,9 @@ impl Studio {
     }
 
     fn select(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        if self.asset_comparison.clear() {
+            self.adjust(cx);
+        }
         if self.import_busy || self.slot == Some(slot) {
             return;
         }
@@ -670,6 +689,7 @@ impl Studio {
     fn decide(&mut self, decision: Decision, cx: &mut Context<Self>) {
         if self.import_busy
             || self.chat.busy()
+            || self.asset_comparison.active()
             || match decision {
                 Decision::Accept | Decision::Keep => self.slot != Some(Slot::Candidate),
                 Decision::Restore => {
@@ -908,7 +928,13 @@ impl Studio {
     }
 
     fn adjust(&self, cx: &mut Context<Self>) {
-        if let Some(surface) = &self.surface {
+        if let Some(surface) = self.asset_comparison.surface() {
+            let view = raster::View {
+                look: raster::Look::Material,
+                ..self.view()
+            };
+            surface.update(cx, |s, cx| s.set_view(view, self.drag.is_some(), cx));
+        } else if let Some(surface) = &self.surface {
             surface.update(cx, |s, cx| s.set_view(self.view(), self.drag.is_some(), cx));
         }
         cx.notify();
@@ -1427,6 +1453,7 @@ impl Studio {
             self.asset_studio_ui.leave_assets();
         }
         if self.page == Page::Review && page != Page::Review {
+            self.asset_comparison.clear();
             self.archive_ui = Default::default();
         }
         if self.page == Page::Workbench && page != Page::Workbench {
@@ -1895,6 +1922,12 @@ impl Studio {
     }
 
     fn review(&self, cx: &mut Context<Self>) -> Div {
+        let comparing = self.asset_comparison.active();
+        let compared = self
+            .asset_comparison
+            .surface()
+            .map(|surface| surface.read(cx).snapshot());
+        let scene_model = compared.as_ref().or(self.glb.as_ref());
         let scene = panel()
             .p_3()
             .w_full()
@@ -1908,11 +1941,9 @@ impl Studio {
             .children(self.is_demo.then(|| small("   Stone / arch / pillars")))
             .child(small(format!(
                 "{} triangles",
-                self.glb
-                    .as_ref()
-                    .map_or(self.model.tris.len(), |m| m.triangles)
+                scene_model.map_or(self.model.tris.len(), |m| m.triangles)
             )))
-            .children(self.glb.as_ref().map(|m| {
+            .children(scene_model.map(|m| {
                 div()
                     .id("mesh-list")
                     .flex()
@@ -1937,6 +1968,7 @@ impl Studio {
             .child(scene)
             .children(
                 self.slot
+                    .filter(|_| !comparing)
                     .and_then(|slot| self.review_state.get(slot))
                     .and_then(|revision| revision.prop_return.as_ref())
                     .map(|origin| {
@@ -1956,6 +1988,7 @@ impl Studio {
             )
             .children(
                 self.slot
+                    .filter(|_| !comparing)
                     .and_then(|slot| self.review_state.get(slot))
                     .and_then(|revision| revision.texture_edit.as_ref())
                     .map(|edit| {
@@ -1974,6 +2007,7 @@ impl Studio {
             )
             .children(
                 self.slot
+                    .filter(|_| !comparing)
                     .and_then(|slot| self.review_state.get(slot))
                     .and_then(|revision| revision.geometry_edit.as_ref())
                     .map(|edit| {
@@ -2007,11 +2041,41 @@ impl Studio {
                 (raster::Look::Clay, "Clay"),
                 (raster::Look::Wire, "Wire"),
             ] {
-                controls =
-                    controls.child(button(label, label, self.look == look, cx, move |s, cx| {
-                        s.look = look;
-                        s.adjust(cx);
-                    }));
+                if comparing {
+                    // Comparison always uses Material for Current. Keep the
+                    // same header geometry, but do not offer dead controls.
+                    let (id, fixed) = match look {
+                        raster::Look::Material => ("review-compare-fixed-material", true),
+                        raster::Look::Clay => ("review-compare-unavailable-clay", false),
+                        raster::Look::Wire => ("review-compare-unavailable-wire", false),
+                    };
+                    controls = controls.child(
+                        div()
+                            .id(id)
+                            .px_2()
+                            .py_1()
+                            .flex_shrink_0()
+                            .border_1()
+                            .border_color(rgb(if fixed { WHITE } else { 0x303030 }))
+                            .text_size(px(12.))
+                            .bg(rgb(if fixed { WHITE } else { PANEL }))
+                            .text_color(rgb(if fixed { BG } else { 0x7a7a7a }))
+                            .child(label),
+                    );
+                } else {
+                    controls = controls.child(button(
+                        label,
+                        label,
+                        self.look == look,
+                        cx,
+                        move |s, cx| {
+                            if !s.asset_comparison.active() {
+                                s.look = look;
+                                s.adjust(cx);
+                            }
+                        },
+                    ));
+                }
             }
             controls = controls.child(button("fit-view", "Fit", false, cx, |s, cx| {
                 s.zoom = 1.;
@@ -2118,13 +2182,19 @@ impl Studio {
                         s.zoom = (s.zoom * delta.clamp(-2., 2.).exp()).clamp(0.35, 7.);
                         s.adjust(cx);
                     }))
-                    .child(match &self.surface {
-                        Some(m) => m.clone().into_any_element(),
-                        None => {
-                            viewport(self.model.clone(), self.camera, self.angle, self.wire, true)
-                                .into_any_element()
-                        }
-                    }),
+                    .child(
+                        match self.asset_comparison.surface().or(self.surface.as_ref()) {
+                            Some(m) => m.clone().into_any_element(),
+                            None => viewport(
+                                self.model.clone(),
+                                self.camera,
+                                self.angle,
+                                self.wire,
+                                true,
+                            )
+                            .into_any_element(),
+                        },
+                    ),
             );
         let mut tabs = div().flex().gap_1();
         for (tab, label) in [
@@ -2133,6 +2203,9 @@ impl Studio {
             (Tab::Tools, "Tools"),
         ] {
             tabs = tabs.child(button(label, label, self.tab == tab, cx, move |s, cx| {
+                if tab != Tab::Review && s.asset_comparison.clear() {
+                    s.adjust(cx);
+                }
                 s.tab = tab;
                 if tab == Tab::Codex {
                     s.ensure_chat_history();
@@ -2144,12 +2217,14 @@ impl Studio {
             Tab::Tools => self.mcp_panel(cx).into_any_element(),
             Tab::Codex => self.codex_panel(cx).into_any_element(),
             Tab::Review if self.archive_ui.open => self.archive_panel(cx).into_any_element(),
+            Tab::Review if comparing => self.comparison_dock(cx).into_any_element(),
             Tab::Review => div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .p_2()
                 .child(title("Read-only review"))
+                .children(self.comparison_entry(cx))
                 .children(
                     (self.in_asset_scope()
                         && matches!(self.slot, Some(Slot::Current | Slot::Candidate))
@@ -2264,6 +2339,7 @@ impl Studio {
                         div()
                             .flex()
                             .gap_1()
+                            .when(comparing, |d| d.opacity(0.45))
                             .child(button(
                                 "review-import",
                                 if self.review_state.candidate.is_some() {
@@ -2276,6 +2352,9 @@ impl Studio {
                                 false,
                                 cx,
                                 |s, cx| {
+                                    if s.asset_comparison.active() {
+                                        return;
+                                    }
                                     if s.review_state.candidate.is_some() {
                                         s.select(Slot::Candidate, cx);
                                     } else {
@@ -2305,7 +2384,9 @@ impl Studio {
                     .h(px(31.))
                     .px_2()
                     .justify_center()
-                    .child(small(if self.is_demo {
+                    .child(small(if comparing {
+                        "LOCAL GLB  /  read-only comparison  /  no saved changes"
+                    } else if self.is_demo {
                         "DEMO GEOMETRY  /  no GLB loaded"
                     } else if self.glb.is_some() {
                         match self.slot {
@@ -2327,6 +2408,7 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.release_workbench_map_images(window);
         self.production_ui.release_view_history_images(window);
+        self.sync_asset_comparison(window, cx);
         if let Some(old) = self.retired.take() {
             old.read(cx).clear_gpu_cache(window);
         }

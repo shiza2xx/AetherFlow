@@ -541,6 +541,17 @@ pub(crate) fn render_review(
 
 fn rasterize(scene: &Scene, view: View, w: u32, h: u32, background_alpha: u8) -> image::RgbaImage {
     let proj = Projection::new(scene, view, w, h);
+    solid_frame(scene, view, proj, w, h, background_alpha).color
+}
+
+fn solid_frame(
+    scene: &Scene,
+    view: View,
+    proj: Projection,
+    w: u32,
+    h: u32,
+    background_alpha: u8,
+) -> Frame<'_> {
     let Projection {
         right, up, face, ..
     } = proj;
@@ -586,7 +597,128 @@ fn rasterize(scene: &Scene, view: View, w: u32, h: u32, background_alpha: u8) ->
     for (_, a, b, c, m) in transparent {
         surface.triangle(a, b, c, m);
     }
-    surface.color
+    surface
+}
+
+/// Static comparison deliberately ignores Candidate materials. Cache only its
+/// authored world-space triangle edges, not a second set of textures or bytes.
+pub(crate) struct ComparisonWire(Vec<WirePart>);
+
+struct WirePart {
+    vertices: Vec<Vec3>,
+    edges: Vec<[u32; 2]>,
+}
+
+impl ComparisonWire {
+    pub(crate) fn from_scene(scene: Scene) -> Self {
+        Self(
+            scene
+                .parts
+                .into_iter()
+                .map(|part| {
+                    let mut edges: Vec<_> = part
+                        .tris
+                        .into_iter()
+                        .flat_map(|[a, b, c]| {
+                            [
+                                [a.min(b), a.max(b)],
+                                [b.min(c), b.max(c)],
+                                [c.min(a), c.max(a)],
+                            ]
+                        })
+                        .filter(|[a, b]| a != b)
+                        .collect();
+                    edges.sort_unstable();
+                    edges.dedup();
+                    WirePart {
+                        vertices: part.verts.into_iter().map(|v| v.pos).collect(),
+                        edges,
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+pub(crate) const COMPARISON_BLUE: u32 = 0x65b9ff;
+const COMPARE_WIRE_PIXEL_STEPS: usize = 20_000_000;
+const COMPARE_WIRE_LIMIT: &str =
+    "Too much candidate wire at this zoom. Zoom out, hide the wire, or close comparison.";
+
+pub(crate) fn render_comparison(
+    current: &Scene,
+    candidate: &ComparisonWire,
+    view: View,
+    w: u32,
+    h: u32,
+) -> Result<image::RgbaImage, String> {
+    // Reuse precisely the same projection and depth buffer as Current. The
+    // candidate cannot recenter, rescale or change the lighting of Current.
+    let projection = Projection::new(current, view, w, h);
+    let mut frame = solid_frame(current, view, projection, w, h, 255);
+    let tolerance = projection.scale.recip() * 0.85;
+    let mut remaining = COMPARE_WIRE_PIXEL_STEPS;
+    // RenderImage stores BGRA. Duplicate edges never accumulate opacity.
+    let blue = image::Rgba([
+        COMPARISON_BLUE as u8,
+        (COMPARISON_BLUE >> 8) as u8,
+        (COMPARISON_BLUE >> 16) as u8,
+        255,
+    ]);
+    for part in &candidate.0 {
+        let vertices: Vec<_> = part.vertices.iter().map(|&p| projection.pos(p)).collect();
+        for &[i, j] in &part.edges {
+            let (a, za) = vertices[i as usize];
+            let (b, zb) = vertices[j as usize];
+            let a = a.as_dvec2();
+            let delta = b.as_dvec2() - a;
+            // Clip before sampling; an authored edge can extend vastly
+            // outside Current's framing. No work scales with offscreen length.
+            let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
+            for (start, step, edge) in [(a.x, delta.x, f64::from(w)), (a.y, delta.y, f64::from(h))]
+            {
+                if step == 0. {
+                    if start < 0. || start > edge {
+                        exit = -1.;
+                        break;
+                    }
+                } else {
+                    let t0 = -start / step;
+                    let t1 = (edge - start) / step;
+                    enter = enter.max(t0.min(t1));
+                    exit = exit.min(t0.max(t1));
+                }
+            }
+            if enter > exit {
+                continue;
+            }
+            let steps = (delta.abs().max_element() * (exit - enter)).ceil() as usize;
+            remaining = remaining.checked_sub(steps + 1).ok_or(COMPARE_WIRE_LIMIT)?;
+            let tap = if delta.x.abs() >= delta.y.abs() {
+                (0, 1)
+            } else {
+                (1, 0)
+            };
+            for step in 0..=steps {
+                let t = enter + (exit - enter) * (step as f64 / steps.max(1) as f64);
+                let p = (a + delta * t).floor();
+                let z = f64::from(za) + (f64::from(zb) - f64::from(za)) * t;
+                for (x, y) in [
+                    (p.x as i64, p.y as i64),
+                    (p.x as i64 + tap.0, p.y as i64 + tap.1),
+                ] {
+                    if (0..i64::from(w)).contains(&x)
+                        && (0..i64::from(h)).contains(&y)
+                        && z <= f64::from(frame.depth[y as usize * frame.width + x as usize])
+                            + f64::from(tolerance)
+                    {
+                        frame.color.put_pixel(x as u32, y as u32, blue);
+                    }
+                }
+            }
+        }
+    }
+    Ok(frame.color)
 }
 
 #[cfg(test)]
@@ -664,6 +796,60 @@ mod tests {
             frame: None,
         };
         (scene, view)
+    }
+
+    #[test]
+    fn comparison_is_a_shared_projection_with_hollow_opaque_depth_tested_edges() {
+        let (mut current, view) = review_fixture();
+        current.parts.truncate(1);
+        let plain = render(&current, view, 200, 200);
+        let candidate = |dx: f32, scale: f32, z: f32| {
+            let mut scene = current.clone();
+            for v in &mut scene.parts[0].verts {
+                v.pos = v.pos * scale + Vec3::new(dx, 0., 0.);
+                v.pos.z = z;
+            }
+            // These bounds belong to Candidate, not to the camera framing.
+            scene.min = Vec3::new(dx - scale, -scale, z);
+            scene.max = Vec3::new(dx + scale, scale, z);
+            ComparisonWire::from_scene(scene)
+        };
+        let layer =
+            render_comparison(&current, &candidate(1.35, 0.36, 2.), view, 200, 200).unwrap();
+        let blue = image::Rgba([255, 185, 101, 255]);
+        let wire: Vec<_> = layer
+            .enumerate_pixels()
+            .filter(|(_, _, p)| **p == blue)
+            .collect();
+        assert!(wire.len() >= 20);
+        // Independent front projection using Current extents: scale =
+        // min(200*.91/2,200*.92/sqrt(2^2+2^2)), offset=(100,100).
+        assert!(wire.iter().all(|(x, _, _)| *x >= 163));
+        assert!(wire.iter().any(|(x, y, _)| *x > 184 && *y < 85));
+        assert_eq!(layer.get_pixel(100, 100), plain.get_pixel(100, 100));
+        assert_eq!(layer.get_pixel(189, 101), plain.get_pixel(189, 101));
+        let hidden = render_comparison(&current, &candidate(0., 0.12, 0.), view, 200, 200).unwrap();
+        assert_eq!(hidden, plain);
+        let in_front =
+            render_comparison(&current, &candidate(0., 0.12, 2.), view, 200, 200).unwrap();
+        assert!(in_front.pixels().any(|p| *p == blue));
+
+        let side = View {
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..view
+        };
+        let side_wire =
+            render_comparison(&current, &candidate(1.35, 0.36, 0.9), side, 200, 200).unwrap();
+        assert!(
+            side_wire
+                .enumerate_pixels()
+                .any(|(x, _, p)| *p == blue && (40..=43).contains(&x))
+        );
+        assert!(
+            side_wire
+                .enumerate_pixels()
+                .all(|(x, _, p)| *p != blue || (40..=43).contains(&x))
+        );
     }
 
     #[test]

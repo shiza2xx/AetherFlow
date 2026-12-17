@@ -13,6 +13,11 @@ pub(crate) const MAX_FILE: u64 = 384 * 1024 * 1024;
 const MAX_VERTICES: usize = 1_500_000;
 const MAX_TRIANGLES: usize = 750_000;
 const MAX_TEXELS: u64 = 430_000_000;
+// The explicit two-model tool uses a smaller bound than a normal one-model
+// viewer. Loading a comparison does not widen support for the normal viewer.
+const COMPARE_VERTICES: usize = 500_000;
+const COMPARE_TRIANGLES: usize = 200_000;
+const COMPARE_TEXELS: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Alpha {
@@ -152,6 +157,22 @@ pub(crate) fn load_sized_verified_stream(
     size: u64,
     sha: &str,
 ) -> Result<Scene, String> {
+    parse_staged_bytes(source, sized_verified_bytes(stream, size, sha)?)
+}
+
+pub(crate) fn load_comparison_stream(
+    source: std::path::PathBuf,
+    stream: File,
+    size: u64,
+    sha: &str,
+    reuse: Option<&Scene>,
+) -> Result<Scene, String> {
+    let bytes = sized_verified_bytes(stream, size, sha)?;
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse, true))
+        .map_err(|_| "Invalid GLB data.".to_string())?
+}
+
+fn sized_verified_bytes(stream: File, size: u64, sha: &str) -> Result<Vec<u8>, String> {
     let metadata = stream
         .metadata()
         .map_err(|_| "Cannot inspect staged GLB.")?;
@@ -166,14 +187,14 @@ pub(crate) fn load_sized_verified_stream(
     if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != sha {
         return Err("Staged GLB SHA-256 or size does not match.".into());
     }
-    parse_staged_bytes(source, bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn parse_staged_bytes(
     source: std::path::PathBuf,
     bytes: Vec<u8>,
 ) -> Result<Scene, String> {
-    std::panic::catch_unwind(|| parse_reusing(source, bytes, None))
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, None, false))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
@@ -200,19 +221,20 @@ fn load_checked_stream(
     if expected.is_some_and(|sha256| format!("{:x}", Sha256::digest(&bytes)) != sha256) {
         return Err("Stored GLB does not match the requested revision SHA-256.".into());
     }
-    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse))
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse, false))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
 #[cfg(test)]
 fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
-    parse_reusing(source, bytes, None)
+    parse_reusing(source, bytes, None, false)
 }
 
 fn parse_reusing(
     source: std::path::PathBuf,
     bytes: Vec<u8>,
     reuse: Option<&Scene>,
+    comparison: bool,
 ) -> Result<Scene, String> {
     let binary =
         gltf::binary::Glb::from_slice(&bytes).map_err(|e| format!("Invalid GLB container: {e}"))?;
@@ -222,6 +244,16 @@ fn parse_reusing(
     let d = gltf::Gltf::from_slice(&binary.json)
         .map_err(|e| format!("Invalid or unsupported GLB: {e}"))?
         .document;
+    if comparison && d.animations().len() != 0 {
+        return Err(
+            "Version comparison is available only for static GLBs without animation clips.".into(),
+        );
+    }
+    let (max_vertices, max_triangles, max_texels) = if comparison {
+        (COMPARE_VERTICES, COMPARE_TRIANGLES, COMPARE_TEXELS)
+    } else {
+        (MAX_VERTICES, MAX_TRIANGLES, MAX_TEXELS)
+    };
     let bin = binary.bin.as_deref().ok_or("GLB has no embedded buffer.")?;
     if d.buffers().len() != 1
         || d.buffers()
@@ -389,8 +421,13 @@ fn parse_reusing(
                 .ok_or("GLB primitive has no positions.")?;
             let count = positions.len();
             vertex_count += count;
-            if vertex_count > MAX_VERTICES || parts.len() >= 4096 {
-                return Err("GLB exceeds geometry limits.".into());
+            if vertex_count > max_vertices || parts.len() >= 4096 {
+                return Err(if comparison {
+                    "GLB exceeds the comparison geometry limit."
+                } else {
+                    "GLB exceeds geometry limits."
+                }
+                .into());
             }
             let mut verts: Vec<_> = positions
                 .map(|v| Vertex {
@@ -538,8 +575,13 @@ fn parse_reusing(
                 })
                 .collect();
             tri_count += tris.len();
-            if tri_count > MAX_TRIANGLES {
-                return Err("GLB has more than 750,000 triangles.".into());
+            if tri_count > max_triangles {
+                return Err(if comparison {
+                    "GLB has more than 200,000 triangles for comparison."
+                } else {
+                    "GLB has more than 750,000 triangles."
+                }
+                .into());
             }
             if generated {
                 for &[a, b, c] in &tris {
@@ -614,8 +656,13 @@ fn parse_reusing(
             )
         };
         texels += u64::from(im.width()) * u64::from(im.height());
-        if texels > MAX_TEXELS {
-            return Err("GLB texture data exceeds the preview memory limit.".into());
+        if texels > max_texels {
+            return Err(if comparison {
+                "GLB texture data exceeds the comparison memory limit."
+            } else {
+                "GLB texture data exceeds the preview memory limit."
+            }
+            .into());
         }
         images.push(im);
         image_keys.push(key);

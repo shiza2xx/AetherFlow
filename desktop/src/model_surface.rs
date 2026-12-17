@@ -85,6 +85,13 @@ struct Request {
     time_ms: u32,
 }
 
+struct Comparison {
+    wire: Arc<raster::ComparisonWire>,
+    proof: Arc<crate::asset_version_compare::Proof>,
+    shown: bool,
+    invalid: bool,
+}
+
 pub struct ModelSurface {
     model: Arc<glb::Scene>,
     requested_view: raster::View,
@@ -97,6 +104,7 @@ pub struct ModelSurface {
     pins: Vec<(raster::Anchor, bool)>,
     clip: Option<Arc<Clip>>,
     fit: Option<(Arc<HeadFitPreview>, FitTransform)>,
+    comparison: Option<Comparison>,
     time_ms: u32,
     playing: bool,
     render_error: Option<String>,
@@ -117,11 +125,43 @@ impl ModelSurface {
             pins: vec![],
             clip: None,
             fit: None,
+            comparison: None,
             time_ms: 0,
             playing: false,
             render_error: None,
             marks_version: 0,
         }
+    }
+
+    pub(crate) fn new_comparison(
+        current: Arc<glb::Scene>,
+        wire: Arc<raster::ComparisonWire>,
+        view: raster::View,
+        proof: Arc<crate::asset_version_compare::Proof>,
+    ) -> Self {
+        let mut surface = Self::new(current, view);
+        surface.comparison = Some(Comparison {
+            wire,
+            proof,
+            shown: true,
+            invalid: false,
+        });
+        surface
+    }
+
+    pub(crate) fn show_comparison_wire(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(layer) = &mut self.comparison
+            && layer.shown != shown
+        {
+            layer.shown = shown;
+            self.marks_version = self.marks_version.wrapping_add(1);
+            self.render_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn comparison_invalid(&self) -> bool {
+        self.comparison.as_ref().is_some_and(|layer| layer.invalid)
     }
 
     pub(crate) fn new_review(model: Arc<glb::Scene>, view: raster::View) -> Self {
@@ -249,6 +289,9 @@ impl ModelSurface {
                 self.marks_version = self.marks_version.wrapping_add(1);
                 self.render_error = None;
             }
+            if self.comparison.is_some() && self.requested_view != view {
+                self.render_error = None;
+            }
             self.requested_view = view;
             self.interactive = interactive;
             cx.notify();
@@ -309,6 +352,11 @@ impl ModelSurface {
         let pins = self.pins.clone();
         let clip = self.clip.clone();
         let fit = self.fit.clone();
+        let wire = self
+            .comparison
+            .as_ref()
+            .filter(|layer| layer.shown)
+            .map(|layer| layer.wire.clone());
         let track = self.review_frame.as_ref().is_some_and(|gate| {
             !gate.seen && gate.required_look.is_none_or(|look| look == req.view.look)
         });
@@ -329,6 +377,11 @@ impl ModelSurface {
             let (mut frame, coverage) = if track {
                 let (image, pixels) = raster::render_review(model, req.view, rw, rh);
                 (image, Some(Arc::new(pixels)))
+            } else if let Some(wire) = wire {
+                (
+                    raster::render_comparison(model, &wire, req.view, rw, rh)?,
+                    None,
+                )
             } else {
                 (raster::render(model, req.view, rw, rh), None)
             };
@@ -346,6 +399,21 @@ impl ModelSurface {
             let image = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.running = false;
+                if let Some(layer) = s.comparison.as_mut() {
+                    if s.marks_version != req.marks_version || s.requested_view != req.view {
+                        cx.notify();
+                        return;
+                    }
+                    // Guard deferred raster delivery too: a physical change
+                    // after loading must not attach the first/new frame.
+                    if let Err(error) = layer.proof.recheck() {
+                        layer.invalid = true;
+                        s.completed = None;
+                        s.render_error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                }
                 match image {
                     Ok((image, coverage))
                         if (s.fit.is_none() || s.marks_version == req.marks_version)
@@ -378,7 +446,14 @@ impl Render for ModelSurface {
         let review = self.review_frame.clone().map(|gate| (gate, entity.clone()));
         let view = self.requested_view;
         let interactive = self.interactive || self.playing;
-        let image = self.completed.as_ref().map(|(_, image)| image.clone());
+        let comparison = self.comparison.is_some();
+        let image = self
+            .completed
+            .as_ref()
+            // Never flash an old wire when Hide (or a newer Show) was requested.
+            .filter(|(req, _)| !comparison || req.marks_version == self.marks_version)
+            .map(|(_, image)| image.clone());
+        let preparing_comparison = comparison && image.is_none();
         let complete = self.completed.as_ref().map(|(r, _)| *r);
         let qualifies = self.exact_review_frame(
             self.review_frame.as_ref().and_then(|g| g.required_look),
@@ -494,14 +569,24 @@ impl Render for ModelSurface {
                         )
                     })
             }))
-            .children(self.completed.is_none().then(|| {
-                div()
-                    .absolute()
-                    .top_4()
-                    .left_4()
-                    .text_size(px(13.))
-                    .text_color(rgb(0xc8c8c8))
-                    .child("Rendering model…")
-            }))
+            .children(
+                (self.completed.is_none() || preparing_comparison || (comparison && failed)).then(
+                    || {
+                        div()
+                            .absolute()
+                            .top_4()
+                            .left_4()
+                            .text_size(px(13.))
+                            .text_color(rgb(0xc8c8c8))
+                            .child(if comparison {
+                                self.render_error
+                                    .clone()
+                                    .unwrap_or_else(|| "Rendering comparison…".into())
+                            } else {
+                                "Rendering model…".into()
+                            })
+                    },
+                ),
+            )
     }
 }

@@ -2217,6 +2217,30 @@ but retain distinct reviews and export histories. Batch membership is backed
 up as catalog data; the existing read-only asset MCP returns the same
 native cards without local source paths.
 
+## Native Assets → Model Review version comparison
+
+**Compare Current and Candidate** inspects the two distinct saved
+revisions of the selected Asset card. It opens a read-only rest-pose
+overlay: Current uses its materials, and Candidate is a blue wireframe.
+Both use one shared camera and retain the transforms from their files.
+Current can occlude Candidate edges. **Hide wire** shows Current in the
+same view; **Close comparison** returns to the previously selected
+revision. No revision is approved, restored, or changed by comparing it.
+
+The mode verifies the exact project, card, both review records, and both
+GLBs. A changed input cancels the comparison instead of falling back to
+another revision. Comparison is limited to the supported self-contained
+static GLB profile without animation clips and a combined 256 MiB encoded size. Previous, cross-card
+comparisons, and synchronized animation are not covered by this mode.
+
+The final Linux suite passed 282 tests (78 ignored). Three independent
+native 1040×650 checks used two real Blender-authored GLBs to verify
+unchanged framing, moved and coincident landmarks, front/back occlusion,
+pixel-identical Hide, return to the exact original selection, rejection of
+damaged or replaced files, and cold reopen of original and portable
+projects. All 69 Project MCP definitions are unchanged. This check did not
+require Blender at runtime; Windows and Unity were not exercised.
+
 ## Native Assets → Workbench
 
 In Model Review on an asset card, choose **Current** or **Candidate**, then
