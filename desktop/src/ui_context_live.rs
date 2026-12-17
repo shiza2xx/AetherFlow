@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 mod camera;
 mod navigation;
-use navigation::{NavWitness, OpenScreen, Screen};
+use navigation::{NavWitness, OpenScreen, ProductionReceipt, Screen};
 mod transport;
 use camera::{Command, Preset, Witness};
 pub(crate) use transport::{Capability, scope_tag};
@@ -299,6 +299,16 @@ impl Studio {
         {
             return;
         }
+        if let Some(target) = command.production.as_ref() {
+            if self.mount_checked_production_step(&target.character_id, target.expected_revision, &target.step_key, cx).is_err() {
+                return;
+            }
+            let state = self.live_ui_context.0.as_mut().unwrap();
+            state.nav.borrow_mut().take();
+            state.observed_screen = None;
+            state.nav_acknowledgement = Some((query,command));
+            return;
+        }
         let new_page = command.target.page();
         let same = self.page == new_page;
         // Enter the exact active Assets catalog, not a stale roster from a
@@ -324,6 +334,23 @@ impl Studio {
         let state = self.live_ui_context.0.as_mut()?;
         let completed_nav = state.nav_acknowledgement.take();
         if let Some((query,command)) = completed_nav {
+            if let Some(target) = command.production.as_ref() {
+                let painted_project = state.project.clone();
+                if self.page != Page::Production || !self.in_character_scope() { return None; }
+                let card = self.catalog.selected()?;
+                let production = self.production_ui.live_steps(self.workspace.as_deref());
+                let receipt = ProductionReceipt {
+                    character_id:card.id.clone(),
+                    route_revision:production["loadedRevision"].as_u64()?,
+                    visible_step_key:production["visibleStepKey"].as_str()?.into(),
+                    loaded_saved_step_key:production["loadedSavedStepKey"].as_str().map(str::to_owned),
+                };
+                if target.confirm_receipt(&receipt).is_err() { return None; }
+                let result = json!({"commandId":command.id,"projectId":painted_project,
+                    "screen":"characters","mode":"production","uiLive":true,"production":receipt});
+                return Some(canvas(|_,_,_| (), move |_,(),_,_| query.reply(Some(result)))
+                    .absolute().top_0().left_0().w(px(1.)).h(px(1.)).into_any_element());
+            }
             let shown = Screen::from_page(self.page)?;
             let id = state.instance;
             let project_id = state.project.clone();
@@ -466,6 +493,13 @@ pub(crate) fn request_navigation(cap: Option<Capability>, root: &std::path::Path
         .map_err(str::to_owned)?;
     if value["commandId"] != json!(command.id) || value["uiLive"] != true || value["screen"] != json!(command.target) {
         return Err(transport::NOT_LIVE.into());
+    }
+    if let Some(target) = command.production.as_ref() {
+        let receipt = serde_json::from_value::<ProductionReceipt>(value["production"].clone())
+            .map_err(|_| transport::NOT_LIVE)?;
+        target.confirm_receipt(&receipt)?;
+        if value["mode"] != "production" { return Err(transport::NOT_LIVE.into()); }
+        return Ok(value);
     }
     let shown = serde_json::from_value::<NavWitness>(value["navigationTarget"].clone())
         .map_err(|_| transport::NOT_LIVE)?;

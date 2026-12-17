@@ -453,6 +453,13 @@ fn catalog() -> Vec<Tool> {
                     "projectId":{"type":"string","maxLength":96},
                     "commandId":{"type":"string","format":"uuid"},
                     "screen":screens,
+                    "productionTarget":{"type":"object","additionalProperties":false,
+                        "required":["characterId","expectedRevision","stepKey"],
+                        "properties":{
+                            "characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                            "expectedRevision":{"type":"integer","minimum":0},
+                            "stepKey":{"type":"string","minLength":1,"maxLength":40}
+                        }},
                     "navigationTarget":{"type":"object","additionalProperties":false,
                         "required":["projectId","windowInstance","screen","screenProof"],
                         "properties":{
@@ -4015,7 +4022,7 @@ fn run_with_ui(
                                     }
                                     if t.name == "ui_navigate" {
                                         let command = serde_json::from_value::<crate::ui_context_live::NavigationCommand>(
-                                            json!({"id":a["commandId"],"target":a["screen"],"from":a["navigationTarget"]}),
+                                            json!({"id":a["commandId"],"target":a["screen"],"from":a["navigationTarget"],"production":a.get("productionTarget")}),
                                         ).map_err(|_| "Pass the exact navigation target, a command UUID, and a supported screen.".to_string())?;
                                         return crate::ui_context_live::request_navigation(ui, &scope.root, &scope.id, command);
                                     }

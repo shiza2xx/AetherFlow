@@ -252,6 +252,51 @@ impl Studio {
         Some((ch.path(root), ch.name.clone(), source))
     }
 
+    /// One pure, explicit presentation route for an already active card.
+    /// No Catalog::select, stage update, candidate adoption, or session start.
+    pub(crate) fn mount_checked_production_step(
+        &mut self, character: &str, expected_revision: u64, step: &str, cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.page != Page::Characters || self.import_busy || self.chat.busy()
+            || self.entry.is_some() || !self.in_character_scope()
+        {
+            return Err("Open the exact Character before requesting a production step.".into());
+        }
+        let root = self.catalog_root.as_ref().ok_or("Project is closed.")?;
+        let current = crate::characters::Catalog::open(root)?;
+        let card = current.selected().filter(|c| c.id == character)
+            .ok_or("The exact Character is not selected in the project.")?;
+        let shown = self.catalog.selected().filter(|c| c.id == character && c.generation() == card.generation())
+            .ok_or("The visible Character changed. Reopen Characters.")?;
+        let path = shown.path(root);
+        if self.workspace.as_ref() != Some(&path) || !self.can_leave_prompt_editor(cx) {
+            return Err("The exact Character editor is not ready.".into());
+        }
+        let root = self.catalog_root.as_ref().ok_or("Project is closed.")?;
+        let route = Route::read_owned_review_route(root, character)?;
+        if route.revision != expected_revision {
+            return Err("The Character production revision changed.".into());
+        }
+        let index = production::STEPS.iter().position(|row| row.0 == step)
+            .filter(|&i| i <= route.completed)
+            .ok_or("That step is not an available current or earlier production step.")?;
+        if let Some(surface) = self.production_ui.preview.take() {
+            self.retired = Some(surface);
+        }
+        self.production_ui.close_view_history();
+        self.production_ui.close_color_correction();
+        let retired_view_images = std::mem::take(&mut self.production_ui.retired_view_images);
+        self.production_ui = ProductionUi {
+            root: Some(path), route, chosen:index, retired_view_images, ..Default::default()
+        };
+        self.page = Page::Production;
+        self.status = None;
+        self.load_view_prompts(cx);
+        self.refresh_session_header();
+        cx.notify();
+        Ok(())
+    }
+
     pub fn open_production(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;

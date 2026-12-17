@@ -417,7 +417,7 @@ mod tests {
         let project="project-explicit1".to_string();
         let (endpoint, rx)=Endpoint::start_scoped(project.clone(), TAG, Duration::from_secs(8), true, false).unwrap();
         let cap=endpoint.current_capability().unwrap();
-        let action=OpenScreen { id:Uuid::new_v4(), target:Screen::Gallery, from:NavWitness {
+        let action=OpenScreen { id:Uuid::new_v4(), target:Screen::Gallery, production:None, from:NavWitness {
             project_id:project.clone(),window_instance:Uuid::new_v4(),
             screen:Screen::Projects,screen_proof:Uuid::new_v4(),
         }};

@@ -42,10 +42,39 @@ pub(super) struct NavWitness {
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(super) struct ProductionTarget {
+    pub(super) character_id: String,
+    pub(super) expected_revision: u64,
+    pub(super) step_key: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(super) struct ProductionReceipt {
+    pub(super) character_id: String,
+    pub(super) route_revision: u64,
+    pub(super) visible_step_key: String,
+    pub(super) loaded_saved_step_key: Option<String>,
+}
+
+impl ProductionTarget {
+    pub(super) fn confirm_receipt(&self, value: &ProductionReceipt) -> Result<(), &'static str> {
+        if self.character_id != value.character_id || self.expected_revision != value.route_revision
+            || self.step_key != value.visible_step_key {
+            return Err("The exact Character production step was not painted.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
 pub(crate) struct OpenScreen {
     pub(super) id: Uuid,
     pub(super) from: NavWitness,
     pub(super) target: Screen,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub(super) production: Option<ProductionTarget>,
 }
 
 impl OpenScreen {
@@ -53,6 +82,9 @@ impl OpenScreen {
         -> Result<(), &'static str> {
         if !enabled { return Err("This window has not opted into navigation."); }
         if !can_leave { return Err("Finish or close the current edit before navigating."); }
+        if self.production.is_some() && (self.target != Screen::Characters || self.from.screen != Screen::Characters) {
+            return Err("Open the exact active Character in Characters first.");
+        }
         if self.id.is_nil() || current != Some(&self.from) {
             return Err("Live screen changed. Read the current context first.");
         }
@@ -75,7 +107,7 @@ impl OpenScreen {
 fn same_name_or_a_saved_screen_does_not_authorize_navigation() {
     let source=NavWitness { project_id:"project-own".into(), window_instance:Uuid::new_v4(),
         screen:Screen::Notebook, screen_proof:Uuid::new_v4() };
-    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters };
+    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:None };
     assert!(command.confirm_input(false,Some(&source),true).is_err());
     assert!(command.confirm_input(true,Some(&source),false).is_err());
     assert!(command.confirm_input(true,None,true).is_err());
@@ -87,4 +119,25 @@ fn same_name_or_a_saved_screen_does_not_authorize_navigation() {
     assert!(command.confirm_presentation(&stale).is_ok());
     stale.window_instance=Uuid::new_v4();
     assert!(command.confirm_presentation(&stale).is_err());
+}
+
+#[test]
+fn production_navigation_cannot_claim_earlier_step_rewound_the_saved_route() {
+    let source=NavWitness { project_id:"project-own".into(), window_instance:Uuid::new_v4(),
+        screen:Screen::Characters, screen_proof:Uuid::new_v4() };
+    let production=ProductionTarget {character_id:"character-exact".into(), expected_revision:3, step_key:"source".into()};
+    let command=OpenScreen { id:Uuid::new_v4(), from:source.clone(), target:Screen::Characters, production:Some(production.clone()) };
+    let mut origin=source.clone();
+    origin.screen=Screen::Notebook;
+    let wrong=OpenScreen { id:Uuid::new_v4(), from:origin.clone(), target:Screen::Characters, production:Some(production.clone()) };
+    assert!(wrong.confirm_input(true,Some(&origin),true).is_err());
+    assert!(command.confirm_input(true,Some(&source),true).is_ok());
+    let mut receipt=ProductionReceipt {character_id:production.character_id.clone(), route_revision:3,
+        visible_step_key:"source".into(), loaded_saved_step_key:Some("views".into())};
+    assert!(production.confirm_receipt(&receipt).is_ok());
+    receipt.route_revision=4;
+    assert!(production.confirm_receipt(&receipt).is_err());
+    receipt.route_revision=3;
+    receipt.visible_step_key="views".into();
+    assert!(production.confirm_receipt(&receipt).is_err());
 }

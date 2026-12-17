@@ -2932,8 +2932,19 @@ dialog or an unsupported sub-screen refuses instead of discarding work.
 Current project, model revision, approved state and saved workflow
 stage are unchanged. This first navigation slice opens only the
 top-level Dashboard, Projects, Characters, Assets, Gallery, Notebook,
-Planner, Unity Activity and Settings. Opening exact production steps,
-assets and workbench inspections through this tool is not yet ported.
+Planner, Unity Activity and Settings. Asset jobs, role-specific artifact
+and workbench routing are still separate.
+
+For the already selected Character, `ui_navigate` also accepts an
+optional `productionTarget` from the plain Characters roster. Use
+`screen:"characters"` plus the exact Character ID, saved workflow
+revision and current or earlier step key. The entry is paint-checked;
+the receipt distinguishes the visible step from the saved step.
+Inspecting Source after advancing to Views does not rewind the saved
+workflow. A different Character, unknown or future step, stale revision,
+wrong origin or session without navigation permission is refused.
+This does not open arbitrary artifacts, alter a model, start Codex, or
+expand camera or capture privileges.
 
 If no live connection or paint arrives, report that rather than claiming
 the user saw a given card. The remaining viewer commands are not
@@ -3365,7 +3376,7 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_asset_preview_status` | Not yet |
 | `model_workbench_asset_preview_retry` | Not yet |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
-| `ui_navigate` | Partial: separate opt-in for top-level screens within an exact open project. Confirms the new paint and protects unsaved edits; no artifact, asset item, stage or workbench routing yet. |
+| `ui_navigate` | Partial: explicit opt-in for top-level screens and exact current/earlier production step of the already selected Character. Confirms paint and protects drafts; no asset/role/artifact or workbench routing yet. |
 | `model_workbench_open` | Not yet |
 | `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |
 | `model_workbench_prepare_request` | Not yet |

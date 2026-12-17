@@ -611,9 +611,7 @@ impl Route {
         }
     }
 
-    /// Read the exact owned Source artwork route without creating an index.
-    /// Older cards may not have entered production yet.
-    pub(crate) fn open_character_source(root: &Path, id: &str) -> R<Self> {
+    pub(crate) fn read_owned_review_route(root: &Path, id: &str) -> R<Self> {
         use crate::projects;
         if !crate::characters::valid_id(id) {
             return Err("Use an exact character card ID.".into());
@@ -623,11 +621,17 @@ impl Route {
             return Err("The exact character folder is missing.".into());
         }
         let member = folder.join(INDEX);
-        let route = if projects::checked(root, &member)?.is_some() {
-            projects::open_regular_member(root, &member).and_then(Self::from_stream)?
+        if projects::checked(root, &member)?.is_some() {
+            projects::open_regular_member(root, &member).and_then(Self::from_stream)
         } else {
-            Self::default()
-        };
+            Ok(Self::default())
+        }
+    }
+
+    /// Read the exact owned Source artwork route without creating an index.
+    /// Older cards may not have entered production yet.
+    pub(crate) fn open_character_source(root: &Path, id: &str) -> R<Self> {
+        let route = Self::read_owned_review_route(root, id)?;
         if route.completed != 0 {
             return Err("Reopen Source artwork explicitly before adding or refreshing sources.".into());
         }
@@ -1325,4 +1329,32 @@ mod tests {
         );
         assert!(r.reopen(&dir, 0).is_err()); // stale writer must reload
     }
+}
+
+
+#[cfg(unix)]
+#[test]
+fn owned_review_route_reads_exact_saved_history_refuses_symlink_and_does_not_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = crate::projects::Library::at(dir.path().join("library"));
+    let project = library.create("Exact review route").unwrap();
+    let root = &project.root;
+    let catalog = crate::characters::Catalog::open(root).unwrap().create(root, "Review only").unwrap();
+    let id = catalog.selected().unwrap().id.clone();
+    let path = catalog.selected().unwrap().path(root);
+    let png = dir.path().join("disposable-reference.png");
+    image::RgbaImage::from_pixel(32,32,image::Rgba([90,122,160,255])).save(&png).unwrap();
+    let catalog = catalog.import_reference(root,&id,&png).unwrap();
+    let refs = catalog.selected().unwrap().references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+    let route = Route::open(&path).unwrap().advance(&path,&refs).unwrap();
+    let saved = std::fs::read(path.join(INDEX)).unwrap();
+    assert_eq!(route.completed,1);
+    assert_eq!(Route::read_owned_review_route(root,&id).unwrap(),route);
+    assert_eq!(std::fs::read(path.join(INDEX)).unwrap(),saved);
+    assert!(Route::read_owned_review_route(root,"../../foreign").is_err());
+    let displaced=dir.path().join("foreign-production.json");
+    std::fs::rename(path.join(INDEX),&displaced).unwrap();
+    std::os::unix::fs::symlink(&displaced,path.join(INDEX)).unwrap();
+    assert!(Route::read_owned_review_route(root,&id).is_err());
+    assert_eq!(std::fs::read(displaced).unwrap(),saved);
 }
