@@ -3,6 +3,8 @@ use super::*;
 mod character_workbench_local_tests;
 #[path = "project_mcp_character_depth_pair_tests.rs"]
 mod character_depth_pair_tests;
+#[path = "project_mcp_character_head_hair_tests.rs"]
+mod character_head_hair_tests;
 #[path = "project_mcp_character_reference_plan_tests.rs"]
 mod character_reference_plan_tests;
 #[path = "project_mcp_front_prompt_tests.rs"]

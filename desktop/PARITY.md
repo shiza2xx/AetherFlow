@@ -2713,6 +2713,22 @@ one current alternate color anchor for the same part, never the target slot.
 Each **Copy file path** and **Open reference folder** rechecks this exact set
 before handing over the local files.
 
+For head Color, **Simplified hair** asks for thicker connected locks with
+small gaps closed while keeping the silhouette, face, length, palette and
+ornaments. **Match reference** keeps the original shape and major locks.
+The setting applies only to fresh head Color prompt context. It does not
+rewrite a saved prompt, alter an image or model, or change the saved
+reference plan. If a saved head prompt belongs to earlier settings,
+reopen Edit to update it before copying. Depth still follows its exact
+paired Color; Body and Texture prompts are unaffected. Existing projects
+retain their previous prompt behavior until a choice is made explicitly.
+The final Linux suite passed 272 tests (76 ignored). The synthetic
+16-stage character route also completed with Blender 5.3.1 with no hair
+mode selected. Five independent GPUI checks confirmed mode-specific head
+prompt history, unchanged texture and Depth context, 16 byte-identical
+handoff files, and portable reopen. All 69 callable MCP definitions are
+unchanged. This does not test image generation or a live account.
+
 On an active color row with earlier candidates, **Versions** lists only that
 slot's current-lineage history. **View candidate** decodes verified stored
 bytes for the preview. **Restore as pending** appends a new version pointing

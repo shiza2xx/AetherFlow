@@ -88,6 +88,7 @@ struct PromptInputs {
     anchors: BTreeMap<Part, Vec<PromptReference>>,
     plan: Option<Guidance>,
     sealed_images: Option<projects::DeliveryReads>,
+    head_hair_mode: Option<HeadHairMode>,
 }
 
 pub(crate) struct PromptCopyProof {
@@ -110,6 +111,14 @@ impl PromptInputs {
             plan.recheck(root)?;
         }
         Ok(())
+    }
+
+    fn hair_for(&self, slot: Slot) -> Option<HeadHairMode> {
+        if matches!(slot, Slot::View(Part::Head, _, false)) {
+            self.head_hair_mode
+        } else {
+            None
+        }
     }
 
     fn anchor_for(&self, part: Part, target: &str) -> Option<&PromptReference> {
@@ -367,7 +376,10 @@ fn load_color_images(
             )?);
         }
     }
-    Ok(PromptInputs { originals, anchors, plan: None, sealed_images: None })
+    Ok(PromptInputs {
+        originals, anchors, plan: None, sealed_images: None,
+        head_hair_mode: route.head_hair_mode(),
+    })
 }
 
 fn recipe(project: &str, id: &str, slot: Slot, inputs: &PromptInputs) -> R<(String, String)> {
@@ -381,7 +393,10 @@ fn recipe(project: &str, id: &str, slot: Slot, inputs: &PromptInputs) -> R<(Stri
     if let Some(plan) = &inputs.plan {
         value["referencePlan"] = plan.pin();
     }
-    // Absence, not null, keeps pre-plan recipe bytes/lineage unchanged.
+    if let Some(mode) = inputs.hair_for(slot) {
+        value["headHairMode"] = json!(mode);
+    }
+    // Absence, not null, keeps the old recipe bytes/lineage unchanged.
     let recipe = digest(&serde_json::to_vec(&value).map_err(err)?);
     let lineage = digest(
         &serde_json::to_vec(&json!({"project":project,"recipeSha256":recipe})).map_err(err)?,
@@ -1733,11 +1748,14 @@ pub(crate) fn manual_view_prompt_context(
         };
         let mut refs: Vec<_> = inputs.originals.iter().collect();
         refs.extend(inputs.anchor_for(part, &slot.key()));
-        targets.push(
-            json!({"slotId":slot.key(),"part":part.key(),"view":face.key(),
+        let mut target = json!({"slotId":slot.key(),"part":part.key(),"view":face.key(),
             "purpose":"color","state":state,"lineageHash":lineage,"references":refs,
-            "savedPrompt":prompt,"blocked":occupied}),
-        );
+            "savedPrompt":prompt,"blocked":occupied});
+        if let Some(mode) = inputs.hair_for(slot) {
+            target["headHairMode"] = json!(mode);
+            target["headHairGuidance"] = json!(mode.guidance());
+        }
+        targets.push(target);
     }
     if scope.load()? != route {
         return Err("The production revision changed during prompt context read.".into());
@@ -2212,6 +2230,32 @@ mod tests {
             view.revision = route.revision;
         }
         (temp, view, route)
+    }
+
+    #[test]
+    fn character_head_hair_preference_has_no_texture_reference_scope() {
+        let (_temp, view, folder, baseline) = texture_group_fixture();
+        let context = |route: &Route| manual_view_prompt_context(
+            &view.root,
+            &view.project,
+            serde_json::from_value(json!({
+                "projectId":view.project,"id":view.card,"expectedRevision":route.revision,
+                "expectedSourceSha256s":view.source,
+                "purpose":"texture-reference","groupId":view.texture_group,
+            })).unwrap(),
+        ).unwrap();
+        let mut saved = baseline.clone();
+        let before = context(&baseline);
+        let authority = fs::read(folder.join(INDEX)).unwrap();
+        assert!(view.save_head_hair_mode(&baseline, HeadHairMode::Simplified).is_err());
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(), authority);
+        // Test fixture for a setting retained from the earlier Views stage;
+        // the Texture stage itself cannot write it.
+        saved.head_hair_mode = Some(HeadHairMode::Simplified);
+        saved.save(&folder).unwrap();
+        let mut after = context(&saved);
+        after["workflowRevision"] = json!(baseline.revision);
+        assert_eq!(after, before);
     }
 
     #[test]

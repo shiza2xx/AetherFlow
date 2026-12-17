@@ -148,6 +148,7 @@ impl ProductionUi {
 enum Job {
     Ingest(Slot, PathBuf),
     IngestDepth(ViewPromptScope, Slot, PathBuf),
+    SetHeadHair(ViewPromptScope, production::HeadHairMode),
     IngestMeshFbx(Slot, PathBuf),
     IngestMeshObj(Slot, PathBuf),
     IngestMeshGltf(Slot, PathBuf),
@@ -351,6 +352,41 @@ impl Studio {
                 .map(|r| r.digest().to_owned())
                 .collect(),
         })
+    }
+
+    fn head_hair_controls(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        use production::HeadHairMode::{ReferenceFaithful, Simplified};
+        let current = self.production_ui.route.head_hair_mode();
+        let editing = self.production_ui.view_prompt_draft.is_some();
+        let scope = (!editing).then(|| self.active_view_prompt_scope()).flatten();
+        let mut choices = div().flex().flex_wrap().items_center().gap_2()
+            .child(small("Head Color hairstyle"));
+        if let Some(scope) = scope {
+            for (id, mode) in [
+                ("guided-head-hair-simplified", Simplified),
+                ("guided-head-hair-reference-faithful", ReferenceFaithful),
+            ] {
+                let expected = scope.clone();
+                choices = choices.child(button(id, mode.label(), current == Some(mode), cx, move |studio, cx| {
+                    if studio.active_view_prompt_scope().as_ref() == Some(&expected)
+                        && studio.production_ui.view_prompt_draft.is_none()
+                        && studio.production_ui.route.head_hair_mode() != Some(mode)
+                    {
+                        studio.production_job(Job::SetHeadHair(expected.clone(), mode), cx);
+                    }
+                }));
+            }
+        }
+        panel().id("guided-head-hair-settings").p_2().gap_1().flex_shrink_0().child(choices)
+            .child(small(current.map_or_else(
+                || "No hair mode selected. Existing prompts are unchanged.".to_owned(),
+                |mode| format!("Selected: {} · for Head Color prompts only.", mode.label()),
+            )).id("guided-head-hair-status"))
+            .child(small(if editing {
+                "Save or cancel the open prompt before changing the hairstyle."
+            } else {
+                "Simplified joins thin strands and closes small gaps. Match reference keeps major locks and texture. Neither changes saved images or Depth."
+            }))
     }
 
     fn load_view_prompts(&mut self, cx: &mut Context<Self>) {
@@ -868,6 +904,11 @@ impl Studio {
                 initial.check_source(&source)?;
             }
             match job {
+                Job::SetHeadHair(scope, mode) => {
+                    let route = scope.save_head_hair_mode(&initial, mode)
+                        .map_err(depth_views::native_scope_error)?;
+                    Ok(Output::State(route, format!("{} saved for Head Color prompts. Existing images did not change.", mode.label())))
+                }
                 Job::RestoreViewVersion(scope, slot, index, hash, lineage) => {
                     let route = scope.restore_view_version(slot, index, &hash, lineage.as_deref())?;
                     Ok(Output::State(route, format!("Version {} restored to {} for review. Stage not approved.", index + 1, initial.slot_label(slot))))
@@ -2121,7 +2162,7 @@ impl Studio {
                                 .as_ref()
                                 .map(|notice| small(notice.clone())),
                         ),
-                );
+                ).child(self.head_hair_controls(cx));
             }
             for slot in production::slots(phase) {
                 let file = ui.route.get(slot);
@@ -2943,7 +2984,13 @@ impl Studio {
                 );
             } else if prompts.stale.contains(&slot) {
                 return Some(
-                    small("Saved prompt is stale because its references changed.").flex_shrink_0(),
+                    small(if matches!(slot, Slot::View(production::Part::Head, _, false))
+                        && ui.route.head_hair_mode().is_some()
+                    {
+                        "Saved prompt uses earlier Head Color settings or references. Edit the prompt to update it."
+                    } else {
+                        "Saved prompt is stale because its references changed."
+                    }).flex_shrink_0(),
                 );
             }
         }

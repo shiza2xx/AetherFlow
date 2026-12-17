@@ -14,6 +14,8 @@ pub(crate) mod asset_foliage;
 pub(crate) mod production_session;
 pub(crate) mod character_reference_plan;
 mod view_pairing;
+mod head_hair;
+pub(crate) use head_hair::HeadHairMode;
 pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};
 
 fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
@@ -464,6 +466,8 @@ pub struct Route {
     depth_parents: BTreeMap<String, BTreeMap<usize, view_pairing::DepthParent>>,
     #[serde(default, skip_serializing_if = "character_reference_plan::PlanState::is_empty")]
     character_plan: character_reference_plan::PlanState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head_hair_mode: Option<HeadHairMode>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -499,6 +503,7 @@ impl Default for Route {
             manual_view_prompts: BTreeMap::new(),
             depth_parents: BTreeMap::new(),
             character_plan: character_reference_plan::PlanState::default(),
+            head_hair_mode: None,
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
