@@ -3264,7 +3264,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |
-| `asset_job_get` | Native manual job and Review slots, or exact active Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. Archived jobs must be restored in the native UI. |
+| `asset_job_get` | Native manual job and Review slots, or exact active Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. Archived jobs must be restored explicitly through the UI or the checked archive tools. |
 | `asset_job_update` | Partial Source brief edit, exact-source crop update/reset, first image via `sourceGallery`, or separate explicit adjacent stage navigation. Transitions require exact job revision and prior stage and reuse native gates (source/reference plan, current accepted catalog, current accepted views). The saved stage is not build readiness. No source replacement, catalog proposal, approval, jumps or generation. |
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Partial native equivalent: `asset_job_image_context` then `asset_job_image_stage` file one exact Manual Images color or depth return from a project inbox. Context checks selected draft, active catalog, exact role and the accepted paired Color for Depth. Pending review only. Other legacy stages, batches and provider returns remain separate. |
@@ -3276,7 +3276,7 @@ copies never overwrite an existing folder. No provider is started.
 | `plan_get_context` | Native endpoint (see scope below) |
 | `plan_start` | Partial: explicit Character or Asset Studio creation/resume for one selected task in a verified whole plan. No implicit creation, fan-out links, approval, or session launch. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
-| `guided_character_create` | Not yet |
+| `guided_character_create` | Native closed creation of one empty Character card at Source artwork, with optional description and exact project-bound saved creation key. Identical retries return the same card; changing inputs under the same key or replaying an archived card is refused. No selection, reference, Planner attachment, generation, or stage advance. |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
 | `guided_workflow_get` | Native read-only status across all sixteen saved stages. The exact actions exposed at each stage are listed separately. |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
@@ -3314,10 +3314,10 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
 | `model_workbench_submit_correction` | Character Texture repair only: audit one exact saved Workbench operation with local Blender and stage a separate Pending BLEND + GLB preview. Requires original operation ID and revision. No path, rig/geometry update, approval or advance. The native Stage 14 folder action remains separate. |
 | `model_workbench_open_blender` | Not registered. Native Stage 14 can explicitly launch Blender for its freshly saved working copy only. |
-| `character_delete_preview` | Not yet |
-| `character_delete` | Not yet |
-| `character_restore` | Not yet |
-| `character_list_deleted` | Not yet |
+| `character_delete_preview` | Native exact state proof over one Character and its saved Route and Review; explicit archive or restore mode. No writes. |
+| `character_delete` | Reversible archive of one exact Character with matching proof; retains all files. |
+| `character_restore` | Explicit restore of one exact Character with matching proof; retires obsolete write authority without opening the card. |
+| `character_list_deleted` | Bounded read-only native list of archived Character cards. |
 | `texture_annotation_list` | Partial: read saved native pixel notes on an exact active Assets Current/Candidate GLB. Verifies the slot, full GLB bytes, and exact material/channel/image/UV binding. Does not expose brushes, completed legacy markup operations, or exported masks. |
 | `texture_annotation_get` | Partial: read one saved native note by the `noteId` returned by the list, on the same project/card/live Current or Candidate GLB SHA-256. Checks the stored texture and pixel binding again; does not turn a note into brush markup or expose legacy repair operations. |
 | `texture_annotation_prepare_repair` | Not yet |

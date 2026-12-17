@@ -477,6 +477,17 @@ fn catalog() -> Vec<Tool> {
             },
         ),
         tool(
+            "guided_character_create",
+            "File a new native Character at Source artwork in this project with an explicit creation key. Identical retries return the same card. No selection, reference attachment, Planner link, generation, or stage advance.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","pattern":"^project-[A-Za-z0-9]{12}$"},
+                "name":{"type":"string","minLength":1,"maxLength":64},
+                "description":{"type":"string","maxLength":4000},
+                "idempotencyKey":{"type":"string","minLength":8,"maxLength":200}
+            }), &["projectId", "name", "idempotencyKey"]),
+        ),
+        tool(
             "guided_workflow_get",
             "Read saved stages and immutable input metadata for one native character.",
             true,
@@ -2366,6 +2377,28 @@ impl Scope {
                     slot,
                     required(args, "expectedSha256")?,
                 );
+            }
+            "guided_character_create" => {
+                if args.keys().any(|key| !matches!(
+                    key.as_str(), "projectId" | "name" | "description" | "idempotencyKey"
+                )) {
+                    return Err("Supply only the project, name, optional description, and creation key.".into());
+                }
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                let key = creation_key(args, "native-character-create")?
+                    .ok_or("An explicit Character creation key is required.")?;
+                let receipt = format!("{:x}", Sha256::digest(key.as_bytes()));
+                let (card, created) = characters::Catalog::create_scoped(
+                    &self.root, &self.id, required(args, "name")?,
+                    str_arg(args, "description")?, &receipt,
+                ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"))?;
+                return Ok(json!({
+                    "projectId":self.id,"created":created,
+                    "character":{"id":card.id,"name":card.name,"description":card.description,"stage":card.stage},
+                    "workflowTool":"guided_workflow_get"
+                }));
             }
             "guided_workflow_get" | "guided_next_actions_get" => {
                 let catalog = characters::Catalog::open(&self.root)?;
@@ -4471,3 +4504,7 @@ mod review_tests;
 #[cfg(test)]
 #[path = "project_mcp_character_archive_tests.rs"]
 mod character_archive_tests;
+
+#[cfg(test)]
+#[path = "project_mcp_character_create_tests.rs"]
+mod character_create_tests;

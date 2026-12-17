@@ -985,6 +985,14 @@ impl Studio {
                         "DRAFT"
                     })),
             )
+            .children(ch.description.as_ref().filter(|x| !x.trim().is_empty()).map(|description| {
+                div()
+                    .id("character-description")
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(description.clone())
+            }))
             .children(self.project.as_ref().map(|_| {
                 let id = ch.id.clone();
                 button("archive-character", "Archive…", false, cx, move |s, cx| {

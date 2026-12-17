@@ -176,3 +176,19 @@ handoff и не заменяет другой ранее принятый фай
 Список архива доступен через `asset_job_list_deleted`.
 
 Приоритет после текущих шагов: закрыть оставшиеся разрывы в ручных цепочках (возврат исправленной модели, просмотр и экспорт), затем провести сквозные проверки на содержательных моделях. Редизайн и версии EN/RU идут после проверки функциональной паритетности, а не после формального совпадения числа команд.
+
+
+### Closed native Character creation from the project MCP session
+
+- Require exact project, one valid name, and a caller-provided creation key.
+  Optional description is shown on the native Character card as inert text.
+- A new card is at Source artwork with no references; neither the open card
+  nor its Review and Production state is selected, replaced or advanced.
+- Read `guided_workflow_get` for current status. The same key and inputs
+  recover the same active card after reopening; a changed payload or an
+  archived match must not create another card. An intentional new key may
+  create a different card with the same name.
+- Portable restore recreates validated empty Character folders, even for an
+  archived draft with no assets. It retains the description and exact creation
+  receipt without restoring selection authority for an archived card.
+- No Planner/Gallery attachments, provider calls, exports or other edits.

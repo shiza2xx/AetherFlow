@@ -94,6 +94,10 @@ impl PlannerOrigin {
 pub struct Character {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_create_key: Option<String>,
     pub stage: Stage,
     pub references: Vec<Reference>,
     pub exported: Option<Exported>,
@@ -141,6 +145,11 @@ pub struct Catalog {
 struct Manifest {
     format: u32,
     catalog: Catalog,
+}
+
+fn valid_description(s: &str) -> bool {
+    s.encode_utf16().count() <= 4000
+        && !s.chars().any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
 }
 
 pub fn valid_digest(s: &str) -> bool {
@@ -227,10 +236,15 @@ impl Catalog {
         }
         let mut ids = std::collections::HashSet::new();
         let mut planner_origins = std::collections::HashSet::new();
+        let mut create_keys = std::collections::HashSet::new();
         for c in &m.catalog.entries {
             if !valid_id(&c.id)
                 || !ids.insert(&c.id)
                 || !valid_label(&c.name, 64)
+                || c.description.as_deref().is_some_and(|s| !valid_description(s))
+                || c.native_create_key.as_deref().is_some_and(|key| {
+                    !valid_digest(key) || !create_keys.insert(key) || c.planner_origin.is_some()
+                })
                 || !c.lifecycle.valid()
                 || c.references.len() > 40
                 || !c.references.iter().all(Reference::valid)
@@ -323,39 +337,119 @@ impl Catalog {
         if !valid_label(name, 64) {
             return Err("Use a character name of 1–64 visible characters.".into());
         }
+        let _lock = self.lock(root)?;
+        self.append_empty(root, name, None, None, true).map(|(next, _)| next)
+    }
+
+    /// The project-wide MCP session can file a card but never select it.
+    /// The saved receipt and card are one atomic index replacement.
+    pub(crate) fn create_scoped(
+        root: &Path,
+        expected_project: &str,
+        name: &str,
+        description: Option<&str>,
+        receipt: &str,
+    ) -> Result<(Character, bool), String> {
+        let name = name.trim();
+        if !valid_label(name, 64) {
+            return Err("Use a character name of 1–64 visible characters.".into());
+        }
+        if description.is_some_and(|s| !valid_description(s)) {
+            return Err("Use a description of at most 4000 UTF-16 units without unsupported control characters.".into());
+        }
+        if !valid_digest(receipt) {
+            return Err("Invalid Character creation receipt.".into());
+        }
+        let description = description.filter(|s| !s.is_empty());
+        let (resolved, info) = crate::projects::inspect_project(root)?;
+        if resolved != root || info.id != expected_project {
+            return Err("The requested project does not match this session.".into());
+        }
+        let folder = Path::new("characters");
+        if crate::projects::checked(root, folder)?.is_some_and(|m| !m.is_dir()) {
+            return Err("Character storage is not a regular directory.".into());
+        }
+        let index = Path::new(INDEX);
+        if crate::projects::checked(root, index)?.is_some_and(|m| !m.is_file()) {
+            return Err("Character catalog is not a regular file.".into());
+        }
+        let _lock = crate::projects::lease(root, ".characters.lock")?;
+        let (current_root, info) = crate::projects::inspect_project(root)?;
+        if current_root != root || info.id != expected_project {
+            return Err("The requested project does not match this session.".into());
+        }
+        let catalog = match crate::projects::checked(root, index)? {
+            Some(_) => Self::from_stream(crate::projects::open_regular_member(root, index)?)?,
+            None => Self::default(),
+        };
+        if let Some(card) = catalog.entries.iter().find(|c| c.native_create_key.as_deref() == Some(receipt)) {
+            if card.name != name || card.description.as_deref() != description {
+                return Err("This creation key already belongs to different Character inputs.".into());
+            }
+            if card.lifecycle.archived() {
+                return Err("This creation key belongs to an archived Character. Restore it rather than creating a duplicate.".into());
+            }
+            if !crate::projects::checked(root, &folder.join(&card.id))?.is_some_and(|m| m.is_dir()) {
+                return Err("The existing Character folder is missing or unsafe.".into());
+            }
+            return Ok((card.clone(), false));
+        }
+        let (_, card) = catalog.append_empty(root, name, description, Some(receipt), false)?;
+        Ok((card, true))
+    }
+
+    fn append_empty(
+        &self,
+        root: &Path,
+        name: &str,
+        description: Option<&str>,
+        receipt: Option<&str>,
+        select: bool,
+    ) -> Result<(Self, Character), String> {
         if self.entries.len() >= 200 {
             return Err("This catalog can contain up to 200 characters.".into());
         }
-        let _lock = self.lock(root)?;
-        let folder = root.join("characters");
-        fs::create_dir_all(&folder).map_err(|e| format!("Cannot create character storage: {e}"))?;
+        let storage = Path::new("characters");
+        let folder = root.join(storage);
+        match crate::projects::checked(root, storage)? {
+            Some(meta) if meta.is_dir() => (),
+            Some(_) => return Err("Character storage is not a regular directory.".into()),
+            None => fs::create_dir(&folder).map_err(|e| format!("Cannot create character storage: {e}"))?,
+        }
         let dir = tempfile::Builder::new()
             .prefix("character-")
             .rand_bytes(6)
             .tempdir_in(&folder)
             .map_err(|e| format!("Cannot create character: {e}"))?;
-        let id = dir
-            .path()
-            .file_name()
-            .and_then(|x| x.to_str())
+        let id = dir.path().file_name().and_then(|x| x.to_str())
             .filter(|id| valid_id(id))
-            .ok_or("Cannot create character ID.")?
-            .to_owned();
+            .ok_or("Cannot create character ID.")?.to_owned();
+        if self.entry(&id).is_some() {
+            return Err("Character ID is already in use. Retry creation.".into());
+        }
         let mut next = self.clone();
-        next.active = Some(id.clone());
-        next.entries.push(Character {
+        if select {
+            next.active = Some(id.clone());
+        }
+        let card = Character {
             id,
             name: name.to_owned(),
+            description: description.map(str::to_owned),
+            native_create_key: receipt.map(str::to_owned),
             stage: Stage::References,
             references: vec![],
             exported: None,
             approved: None,
             planner_origin: None,
             lifecycle: Default::default(),
-        });
+        };
+        next.entries.push(card.clone());
+        #[cfg(unix)]
+        File::open(&folder).and_then(|f| f.sync_all())
+            .map_err(|_| "Cannot finish preparing Character storage.")?;
         next.write(root)?;
         let _ = dir.keep();
-        Ok(next)
+        Ok((next, card))
     }
 
     pub fn select(&self, root: &Path, id: &str) -> Result<Self, String> {
@@ -503,6 +597,8 @@ impl Catalog {
         next.entries.push(Character {
             id: id.clone(),
             name: origin.requested_name.clone(),
+            description: None,
+            native_create_key: None,
             stage: Stage::References,
             references: vec![reference],
             exported: None,

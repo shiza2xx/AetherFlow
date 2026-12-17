@@ -736,6 +736,17 @@ impl Library {
                 return Err("Restored file does not match the saved revision.".into());
             }
         }
+        // A portable backup has no directory entries. A newly filed
+        // Character can have no payload yet; keep exactly the validated
+        // catalog's card directories, including archived empty cards.
+        for card in characters::Catalog::open(stage.path())?.entries {
+            let path = Path::new("characters").join(&card.id);
+            match checked(stage.path(), &path)? {
+                Some(meta) if meta.is_dir() => (),
+                Some(_) => return Err("Restored Character storage is not a directory.".into()),
+                None => fs::create_dir_all(stage.path().join(path)).map_err(err)?,
+            }
+        }
         let suffix = " (restored)";
         let name: String = manifest
             .source
