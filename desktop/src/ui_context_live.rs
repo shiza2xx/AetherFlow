@@ -11,6 +11,8 @@ mod module_panel;
 mod playback;
 mod scene_part;
 mod delivery;
+mod export_cancel;
+pub(crate) use export_cancel::{Owner as ExportCancelOwner,Command as ExportCancelCommand,request as request_export_cancel};
 pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDelivery, SeparateFormat as FinalSeparateFormat,
     request as request_final_delivery, request_issue as request_final_issue};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
@@ -48,6 +50,8 @@ struct Live {
     delivery_proof: Rc<RefCell<Option<delivery::Target>>>,
     delivery_wait: Rc<RefCell<Option<delivery::Awaiting>>>,
     delivery_issue_wait: Rc<RefCell<Option<delivery::AwaitingIssue>>>,
+    export_cancel_proof: Rc<RefCell<Option<export_cancel::Target>>>,
+    export_cancel_wait: Rc<RefCell<Option<export_cancel::Awaiting>>>,
 }
 
 struct AwaitingModule {
@@ -95,7 +99,24 @@ impl State {
             state.delivery_proof.borrow_mut().take();
             state.delivery_wait.borrow_mut().take();
             state.delivery_issue_wait.borrow_mut().take();
+            state.export_cancel_proof.borrow_mut().take();
+            state.export_cancel_wait.borrow_mut().take();
         }
+    }
+
+    pub(crate) fn export_cancel_paint(&self,owner:&ExportCancelOwner,
+        control:crate::production::blender_job_control::ExportControl)->Option<AnyElement>{
+        let state=self.0.as_ref()?;
+        let pending=state.export_cancel_wait.clone();
+        if !pending.borrow().as_ref().is_some_and(|w|w.command.export_cancel_target.matches_owner(owner)){return None;}
+        let owner=owner.clone();
+        Some(canvas(|_,_,_|(),move|bounds,(),window,_|{
+            if !control.can_offer_live_cancel() || crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none(){return;}
+            if !pending.borrow().as_ref().is_some_and(|w|w.command.export_cancel_target.matches_owner(&owner)){return;}
+            if let Some(w)=pending.borrow_mut().take() && Instant::now()<w.query.expires{
+                w.query.reply(Some(w.command.displayed()));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
     }
 
     pub(crate) fn final_issue_paint(&self,revision:u64,sha256:&str,card:&str,generation:u64,
@@ -277,9 +298,12 @@ impl Studio {
                     if state.delivery_issue_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
                         state.delivery_issue_wait.borrow_mut().take();
                     }
+                    if state.export_cancel_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
+                        state.export_cancel_wait.borrow_mut().take();
+                    }
                     if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
                         || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some()
-                        || state.delivery_issue_wait.borrow().is_some() { return; }
+                        || state.delivery_issue_wait.borrow().is_some() || state.export_cancel_wait.borrow().is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -309,6 +333,8 @@ impl Studio {
             delivery_proof: Default::default(),
             delivery_wait: Default::default(),
             delivery_issue_wait: Default::default(),
+            export_cancel_proof:Default::default(),
+            export_cancel_wait:Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -449,6 +475,9 @@ impl Studio {
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
         let current = Screen::from_page(self.page);
+        let cancel_owner=self.live_ui_context.0.as_ref()
+            .filter(|s|s.navigation_enabled && (s.export_cancel_proof.borrow().is_some() || s.pending.is_some()))
+            .and_then(|_|self.live_export_cancel_owner());
         let recovery_owner = self.live_ui_context.0.as_ref()
             .filter(|s|s.navigation_enabled && (s.delivery_proof.borrow().is_some() || s.pending.is_some()))
             .and_then(|_|self.remote_final_copy_owner());
@@ -463,6 +492,12 @@ impl Studio {
         if current!=Some(Screen::Characters) {
             state.delivery_wait.borrow_mut().take();
             state.delivery_issue_wait.borrow_mut().take();
+            state.export_cancel_wait.borrow_mut().take();
+        }
+        if state.export_cancel_proof.borrow().as_ref().is_some_and(|t|
+            !cancel_owner.as_ref().is_some_and(|o|t.matches_owner(o)))
+        {
+            state.export_cancel_proof.borrow_mut().take();
         }
         if state.delivery_proof.borrow().as_ref().is_some_and(|t|
             !recovery_owner.as_ref().is_some_and(|(project,card,generation)|
@@ -540,6 +575,19 @@ impl Studio {
             *state.delivery_issue_wait.borrow_mut()=Some(delivery::AwaitingIssue {query,cmd});
             return;
         }
+        if let Some(Navigation::ExportCancel(command))=next{
+            let proof=state.export_cancel_proof.borrow_mut().take();
+            let target=&command.export_cancel_target;
+            let Some(owner)=cancel_owner else{return;};
+            if Instant::now()>=query.expires || !state.navigation_enabled
+                || target.window_instance!=state.instance || target.project_id!=state.project
+                || !command.allowed(proof.as_ref()) || !target.matches_owner(&owner)
+                || !self.show_remote_export_cancel(&owner,cx)
+            {return;}
+            let state=self.live_ui_context.0.as_mut().unwrap();
+            *state.export_cancel_wait.borrow_mut()=Some(export_cancel::Awaiting{query,command});
+            return;
+        }
         let Some(Navigation::Screen(command)) = next else { return; };
         if Instant::now() >= query.expires
             || !self.project.as_ref().is_some_and(|p| p.info.id == state.project && self.catalog_root.as_ref() == Some(&p.root))
@@ -590,6 +638,8 @@ impl Studio {
         let delivery_target=self.live_ui_context.0.as_ref()
             .filter(|s|s.navigation_enabled && s.pending.is_some())
             .and_then(|_|self.remote_final_copy_owner());
+        let cancel_target=self.live_ui_context.0.as_ref().filter(|s|s.navigation_enabled && s.pending.is_some())
+            .and_then(|_|self.live_export_cancel_owner());
         let playback_scope = self.live_ui_context.0.as_ref()
             .filter(|s| s.playback_enabled && s.pending.is_some())
             .and_then(|_| self.exact_playback_scope());
@@ -658,6 +708,7 @@ impl Studio {
         let geometry = state.geometry.clone();
         let scene_proof=state.scene_proof.clone();
         let delivery_proof=state.delivery_proof.clone();
+        let export_cancel_proof=state.export_cancel_proof.clone();
         let playback_proof=state.playback_proof.clone();
         let playback_enabled=state.playback_enabled;
         let proof = state.proof.clone();
@@ -744,6 +795,7 @@ impl Studio {
                 if navigation_enabled {
                     scene_part::paint_context(&mut context,&scene_proof,scene_options,instance);
                     delivery::paint_context(&mut context,&delivery_proof,delivery_target,instance);
+                    export_cancel::paint_context(&mut context,&export_cancel_proof,cancel_target,instance);
                 }
                 if let Some((job_id, revision)) = geometry_target {
                     let issued = GeometryTarget { project_id, window_instance:instance,

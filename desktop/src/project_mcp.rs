@@ -523,6 +523,13 @@ fn catalog() -> Vec<Tool> {
                 &["projectId","jobId"]),
         ),
         tool(
+            "blender_job_cancel",
+            "Open the cancellation confirmation for one exact live native Character FBX/OBJ export. Get its fresh exportCancelTarget from ui_get_context. This does not request a process stop or report cancellation; the person must confirm on the native screen.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"commandId":{"type":"string","format":"uuid"},
+                "exportCancelTarget":{"type":"object"}}), &["projectId","commandId","exportCancelTarget"]),
+        ),
+        tool(
             "export_recreate",
             "Prepare recovery of one exact previously issued Character final bundle in the live native UI. Read its saved ID from guided_workflow_get with includeFinalDeliveries. Requires temporary navigation access and the fresh deliveryRecoveryTarget. The user chooses the folder and verifies/copies; the tool never copies, rebuilds, opens a folder picker or accepts a path.",
             false,
@@ -4638,7 +4645,7 @@ fn run_with_ui(
                             let (payload, failed) =
                                 match checked.and_then(|a| {
                                     if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
-                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export") {
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4659,6 +4666,12 @@ fn run_with_ui(
                                             json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name=="blender_job_cancel" {
+                                        let command=serde_json::from_value::<crate::ui_context_live::ExportCancelCommand>(
+                                            json!({"commandId":a["commandId"],"exportCancelTarget":a["exportCancelTarget"]})
+                                        ).map_err(|_|"Pass the exact live Blender export cancellation offer.")?;
+                                        return crate::ui_context_live::request_export_cancel(ui,&scope.root,&scope.id,command);
                                     }
                                     if matches!(t.name,"export_create"|"blender_export") {
                                         let mut request=json!({"commandId":a["commandId"],"target":a["deliveryIssueTarget"],
@@ -5107,6 +5120,37 @@ mod tests {
             57
         );
     }
+    #[test]
+    fn blender_cancel_wire_rejects_headless_and_arbitrary_process_arguments() {
+        let root=tempfile::tempdir().unwrap();
+        let lib=projects::Library::at(root.path().join("projects"));
+        let project=lib.create("Headless Blender cancel refusal").unwrap();
+        let target=json!({"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
+            "characterId":"character-Test01","cardGeneration":2,"revision":8,
+            "jobId":uuid::Uuid::new_v4(),"proof":uuid::Uuid::new_v4()});
+        let args=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),"exportCancelTarget":target});
+        let mut forged=args.clone();forged["pid"]=json!(12345);
+        let mut other=args.clone();other["projectId"]=json!("another-project");
+        let frames=[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blender_job_cancel","arguments":args}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"blender_job_cancel","arguments":forged}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"blender_job_cancel","arguments":other}}),
+        ];
+        let input=frames.iter().map(|v|v.to_string()+"\n").collect::<String>();
+        let mut output=Vec::new();
+        run(scope(&project),input.as_bytes(),&mut output).unwrap();
+        let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
+            .map(|s|serde_json::from_str::<J>(s).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replies.len(),3);
+        for (reply,expected) in replies.iter().zip(["exact project window","Unknown argument: pid","project does not match"]){
+            assert_eq!(reply["result"]["isError"],true,"{reply}");
+            assert!(reply.to_string().contains(expected),"{reply}");
+            assert!(!reply.to_string().contains("awaiting-user-confirmation"));
+        }
+    }
+
     #[test]
     fn separate_blender_export_over_stdio_never_writes_without_live_native_confirmation() {
         let root=tempfile::tempdir().unwrap();

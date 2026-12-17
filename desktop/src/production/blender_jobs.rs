@@ -155,11 +155,15 @@ impl Journal {
     pub(crate) fn plan(
         self, card: &str, generation: u64, revision: u64, sha: &str, format: Format,
     ) -> R<Pending> {
-        if !characters::valid_id(card) || revision == 0 || !digest(sha) {
+        self.plan_with_id(Uuid::new_v4(),card,generation,revision,sha,format)
+    }
+
+    pub(crate) fn plan_with_id(self,id:Uuid,card:&str,generation:u64,revision:u64,sha:&str,format:Format)->R<Pending>{
+        if id.is_nil() || !characters::valid_id(card) || revision == 0 || !digest(sha) {
             return Err("Open the exact approved Character version before tracking its export.".into());
         }
         let start = Start {
-            format_version:1, id:Uuid::new_v4(), project_id:self.project.clone(),
+            format_version:1, id, project_id:self.project.clone(),
             character_id:card.into(), character_generation:generation, revision,
             approved_glb_sha256:sha.into(), format, started_at_unix_ms:0,
         };

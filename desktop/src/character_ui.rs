@@ -25,8 +25,14 @@ pub(crate) struct FinalCopies {
     panel: Option<Result<Vec<crate::production::FinalDelivery>, String>>,
     pending: Option<FinalCopyTarget>,
     issue: Option<FinalIssue>,
-    export_control: Option<crate::production::blender_job_control::ExportControl>,
+    export_control: Option<ActiveExport>,
     note: Option<String>,
+}
+
+struct ActiveExport {
+    owner:crate::ui_context_live::ExportCancelOwner,
+    control:crate::production::blender_job_control::ExportControl,
+    remote_offer:bool,
 }
 
 impl FinalCopies {
@@ -703,6 +709,26 @@ impl Studio {
         self.show_path(PathAction::RecoverFinalBundle,cx);
     }
 
+    pub(crate) fn live_export_cancel_owner(&self)->Option<crate::ui_context_live::ExportCancelOwner>{
+        let active=self.final_copies.export_control.as_ref()?;
+        (self.import_busy && self.page==Page::Characters && self.in_character_scope()
+            && self.final_copies.panel.is_some() && self.entry.is_none() && !active.remote_offer
+            && active.control.can_offer_live_cancel()
+            && self.project.as_ref().is_some_and(|p|p.info.id==active.owner.project_id)
+            && self.catalog.selected().is_some_and(|c|c.id==active.owner.character_id
+                && c.generation()==active.owner.card_generation)
+        ).then(||active.owner.clone())
+    }
+
+    pub(crate) fn show_remote_export_cancel(&mut self,owner:&crate::ui_context_live::ExportCancelOwner,cx:&mut Context<Self>)->bool{
+        if self.live_export_cancel_owner().as_ref()!=Some(owner){return false;}
+        let active=self.final_copies.export_control.as_mut().unwrap();
+        active.remote_offer=true;
+        self.final_copies.note=Some("An agent requested cancellation. Choose Cancel export to confirm. Blender has not been asked to stop.".into());
+        cx.notify();
+        true
+    }
+
     fn browse_final_copies(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() { return; }
         let (Some(project), Some(card)) = (&self.project, self.catalog.selected()) else { return; };
@@ -774,7 +800,11 @@ impl Studio {
         }
         use crate::production::blender_job_control::{ExportControl,CANCEL_ERROR};
         let control=(pin.issue && pin.separate_format.is_some()).then(ExportControl::default);
-        self.final_copies.export_control=control.clone();
+        self.final_copies.export_control=control.clone().map(|control|ActiveExport{
+            owner:crate::ui_context_live::ExportCancelOwner{project_id:pin.project.clone(),
+                character_id:pin.card.clone(),card_generation:pin.generation,revision:pin.route.revision,job_id:pin.intent},
+            control,remote_offer:false,
+        });
         self.import_busy = true;
         self.final_copies.note = Some(if control.is_some(){
             "Preparing the approved Blender export…".into()
@@ -806,9 +836,13 @@ impl Studio {
                     use crate::{production::blender_jobs::{Journal,Format},
                         ui_context_live::FinalSeparateFormat as Requested};
                     let mut job=Journal::native(&pin.root,&pin.project)?
-                        .plan(&pin.card,pin.generation,pin.route.revision,&pin.id,
+                        .plan_with_id(pin.intent,&pin.card,pin.generation,pin.route.revision,&pin.id,
                             match format {Requested::Fbx=>Format::Fbx,Requested::Obj=>Format::Obj})?;
-                    let mut observe=||job.spawned();
+                    let mut observe=||{
+                        job.spawned()?;
+                        if let Some(control)=&control{control.observed_real_child();}
+                        Ok(())
+                    };
                     let result=match format {
                         Requested::Fbx=>pin.route.export_final_fbx_controlled(&dir,&destination,Some(&mut observe),control.as_ref()),
                         Requested::Obj=>pin.route.export_final_obj_controlled(&dir,&destination,Some(&mut observe),control.as_ref()),
@@ -843,7 +877,7 @@ impl Studio {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
-                if let Some(control)=s.final_copies.export_control.take(){control.finish();}
+                if let Some(active)=s.final_copies.export_control.take(){active.control.finish();}
                 s.final_copies.note = Some(match result {
                     Ok((path,true)) => format!("Saved the exact delivery: {}. The local Blender job history could not record the outcome.", path.display()),
                     Ok((path,false)) => format!("Saved the exact delivery: {}", path.display()),
@@ -876,10 +910,12 @@ impl Studio {
                 .child(small(format!("Approved revision {} · GLB {}",issue.revision,&issue.sha256[..10])))
                 .children(self.catalog.selected().and_then(|card|
                     self.live_ui_context.final_issue_paint(issue.revision,&issue.sha256,&card.id,card.generation(),issue.separate_format)))
-                .children(self.final_copies.export_control.clone().filter(|control|control.can_request()).map(|control|
+                .children(self.final_copies.export_control.as_ref().filter(|active|active.remote_offer && active.control.can_request())
+                    .and_then(|active|self.live_ui_context.export_cancel_paint(&active.owner,active.control.clone())))
+                .children(self.final_copies.export_control.as_ref().map(|active|active.control.clone()).filter(|control|control.can_request()).map(|control|
                     button("cancel-current-native-blender-export","Cancel export",false,cx,move|s,cx|{
                         use crate::production::blender_job_control::CancelRequest;
-                        if s.import_busy && s.final_copies.export_control.as_ref().is_some_and(|active|active.same(&control))
+                        if s.import_busy && s.final_copies.export_control.as_ref().is_some_and(|active|active.control.same(&control))
                             && control.request_cancel()==CancelRequest::Requested
                         {
                             s.final_copies.note=Some("Cancellation requested. Waiting for Blender to stop…".into());
