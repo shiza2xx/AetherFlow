@@ -2860,3 +2860,44 @@ fn checkpoint_preserves_displaced_exact_glb_and_restores_only_as_candidate() {
     assert_eq!(hashes(&ps.root),before);
     assert!(Review::open(&folder).unwrap().candidate.is_none());
 }
+
+#[test]
+fn scoped_storage_audit_reports_real_checksum_errors_without_reading_unknown_content() {
+    let t = tempfile::tempdir().unwrap();
+    let scope = fixture(&t.path().join("project"), "project-AABBCCDDEEFF");
+    let character = scope.root.join("characters").join(CHAR);
+    let id = object(&character, &crate::asset_studio_jobs::catalog::image_roles::readiness::textured_fixture(false));
+    fs::write(scope.root.join("unregistered-secret.txt"),b"never part of a native storage report").unwrap();
+    let call_local = |name: &str, args: J| scope.call(name, args.as_object().unwrap());
+    let diag = call_local("mcp_diagnostics_get",json!({"projectId":scope.id})).unwrap();
+    assert_eq!(diag["scope"], "verified-for-this-request");
+    assert_eq!(diag["currentClient"], "unknown");
+    let mut args = json!({"projectId":scope.id,"kind":"character","id":CHAR});
+    let layout = call_local("storage_layout_status",args.clone()).unwrap();
+    assert_eq!(layout["paths"]["productionFiles"], format!("characters/{CHAR}/production-files"));
+    assert_eq!(layout["existenceChecked"], false);
+    let steady = call_local("storage_audit", args.clone()).unwrap();
+    assert!(!steady.to_string().contains("unregistered-secret"));
+    assert!(!steady.to_string().contains(scope.root.to_str().unwrap()));
+    assert_eq!(steady["audit"]["allRecordedChecksumsVerified"],true);
+    assert_eq!(steady["audit"]["checksumVerifiedFiles"],1);
+    let path = character.join("objects").join(format!("{id}.glb"));
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path,&bytes).unwrap();
+    let changed = call_local("storage_audit",args.clone()).unwrap();
+    assert_eq!(changed["audit"]["allRecordedChecksumsVerified"],false);
+    assert!(changed["audit"]["entries"].as_array().unwrap().iter().any(|e| e["byteStatus"]=="checksumMismatch"));
+    args["maxEntries"] = json!(1);
+    let first = call_local("storage_audit",args.clone()).unwrap();
+    assert_eq!(first["audit"]["truncated"],true);
+    assert_eq!(first["audit"]["nextOffset"],1);
+    args["offset"] = json!(1);
+    let next = call_local("storage_audit",args.clone()).unwrap();
+    assert_eq!(next["audit"]["entries"][0]["path"],format!("characters/{CHAR}/review.json"));
+    assert_eq!(next["audit"]["allRecordedChecksumsVerified"],false);
+    args["projectId"] = json!("project-WrongOwner");
+    assert!(call_local("storage_audit",args).is_err());
+    assert_eq!(fs::read(&path).unwrap(),bytes);
+    assert!(scope.root.join("unregistered-secret.txt").is_file());
+}

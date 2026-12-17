@@ -1180,6 +1180,118 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
     Ok(())
 }
 
+fn character_plan(out: &mut Plan, root: &Path, c: characters::Character) -> Result<()> {
+    safe_storage_dir(root, &root.join("characters"))?;
+    let dir = c.path(root);
+    review_plan(out, root, &dir, true)?;
+    for (path, sha) in crate::viewer_capture::backup_files(root, &c.id)? {
+        add(out, root, &root.join(path), false, Some(&sha))?;
+    }
+    safe_storage_dir(root, &dir.join(crate::production::FILES))?;
+    let saved_route = crate::production::Route::open(&dir)?;
+    for (path, sha) in crate::production::backup_restores(root, &c.id, &saved_route)? {
+        add(out, root, &root.join(path), false, Some(&sha))?;
+    }
+    for (path, sha) in crate::production::backup_surfaces(root, &c.id, &saved_route)? {
+        add(out, root, &root.join(path), false, Some(&sha))?;
+    }
+    for (path, sha) in crate::production::backup_uv_masks(root, &c.id, &saved_route)? {
+        add(out, root, &root.join(path), false, Some(&sha))?;
+    }
+    if let Some((path, sha)) = crate::production::final_delivery_backup(root, &c.id, &saved_route)? {
+        add(out, root, &root.join(path), false, Some(&sha))?;
+    }
+    for path in crate::production::Route::backup_paths(&dir)? {
+        let hash = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| characters::valid_digest(s));
+        add(out, root, &path, false, hash)?;
+    }
+    safe_storage_dir(root, &dir.join("references"))?;
+    for r in &c.references {
+        add(out, root, &r.source(&dir), false, Some(r.digest()))?;
+        add(out, root, &r.thumb(&dir), true, None)?;
+    }
+    Ok(())
+}
+
+const STORAGE_AUDIT_MAX_ROWS: usize = 100;
+const STORAGE_AUDIT_DEFAULT_ROWS: usize = 24;
+const STORAGE_AUDIT_HASH_LIMIT: u64 = 256 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuditEntry {
+    path: String,
+    byte_status: &'static str,
+}
+
+fn logical_storage_path(path: &Path) -> String {
+    path.iter().map(|s| s.to_str().expect("checked UTF-8 storage path"))
+        .collect::<Vec<_>>().join("/")
+}
+
+pub(crate) fn storage_audit(
+    root: &Path,
+    character: Option<characters::Character>,
+    max: Option<usize>,
+    offset: usize,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let max = max.unwrap_or(STORAGE_AUDIT_DEFAULT_ROWS);
+    if !(1..=STORAGE_AUDIT_MAX_ROWS).contains(&max) || offset > MAX_FILES {
+        return Err("Choose an allowed storage audit page.".into());
+    }
+    let files = if let Some(c) = character {
+        let mut out = BTreeMap::new();
+        character_plan(&mut out, root, c)?;
+        out
+    } else {
+        plan(root)?
+    };
+    let mut remaining = STORAGE_AUDIT_HASH_LIMIT;
+    let mut rows = Vec::with_capacity(max);
+    for (path, hash) in files.iter().skip(offset).take(max) {
+        let state = match hash {
+            None => "noRecordedChecksum",
+            Some(expected) => match open_regular_member(root, path)
+                .and_then(|file| Ok((file.metadata().map_err(err)?.len(),file))) {
+                Ok((len, file)) if len <= remaining => {
+                    remaining -= len;
+                    let result: Result<String> = (|| {
+                        let before = file.metadata().map_err(err)?;
+                        let (_, actual) = stream(file, io::sink(), len)?;
+                        let after = checked(root, path)?.ok_or("Storage entry changed.")?;
+                        if !crate::viewer_inspect::same_object(&before, &after) {
+                            return Err("Storage entry changed.".into());
+                        }
+                        Ok(actual)
+                    })();
+                    match result {
+                        Ok(actual) if actual == *expected => "verified",
+                        Ok(_) => "checksumMismatch",
+                        Err(_) => "unreadableOrChanged",
+                    }
+                }
+                Ok(_) => "byteLimit",
+                Err(_) => "unreadableOrChanged",
+            },
+        };
+        rows.push(AuditEntry {path: logical_storage_path(path), byte_status: state});
+    }
+    let next = offset.saturating_add(rows.len());
+    let truncated = offset > 0 || next < files.len();
+    let clean = !truncated && rows.iter().all(|r|
+        matches!(r.byte_status, "verified" | "noRecordedChecksum"));
+    let hashed_files = rows.iter().filter(|r| r.byte_status == "verified").count();
+    Ok(json!({"registeredFiles":files.len(),"entries":rows,"offset":offset,"truncated":truncated,
+        "nextOffset":(next<files.len()).then_some(next),
+        "allRecordedChecksumsVerified":clean,
+        "checksumVerifiedFiles":hashed_files,"checksumBytesReadBudget":STORAGE_AUDIT_HASH_LIMIT,
+        "includesUnregisteredFiles":false,"maintenanceApplied":false}))
+}
+
 fn plan(root: &Path) -> Result<Plan> {
     let mut out = BTreeMap::new();
     for dir in ["characters", "assets"] {
@@ -1250,37 +1362,7 @@ fn plan(root: &Path) -> Result<Plan> {
     }
     review_plan(&mut out, root, root, false)?;
     for c in characters::Catalog::open(root)?.entries {
-        let dir = c.path(root);
-        review_plan(&mut out, root, &dir, true)?;
-        for (path, sha) in crate::viewer_capture::backup_files(root, &c.id)? {
-            add(&mut out, root, &root.join(path), false, Some(&sha))?;
-        }
-        safe_storage_dir(root, &dir.join(crate::production::FILES))?;
-        let saved_route = crate::production::Route::open(&dir)?;
-        for (path, sha) in crate::production::backup_restores(root, &c.id, &saved_route)? {
-            add(&mut out, root, &root.join(path), false, Some(&sha))?;
-        }
-        for (path, sha) in crate::production::backup_surfaces(root, &c.id, &saved_route)? {
-            add(&mut out, root, &root.join(path), false, Some(&sha))?;
-        }
-        for (path, sha) in crate::production::backup_uv_masks(root, &c.id, &saved_route)? {
-            add(&mut out, root, &root.join(path), false, Some(&sha))?;
-        }
-        if let Some((path, sha)) = crate::production::final_delivery_backup(root, &c.id, &saved_route)? {
-            add(&mut out, root, &root.join(path), false, Some(&sha))?;
-        }
-        for path in crate::production::Route::backup_paths(&dir)? {
-            let hash = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|s| characters::valid_digest(s));
-            add(&mut out, root, &path, false, hash)?;
-        }
-        safe_storage_dir(root, &dir.join("references"))?;
-        for r in c.references {
-            add(&mut out, root, &r.source(&dir), false, Some(r.digest()))?;
-            add(&mut out, root, &r.thumb(&dir), true, None)?;
-        }
+        character_plan(&mut out, root, c)?;
     }
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;

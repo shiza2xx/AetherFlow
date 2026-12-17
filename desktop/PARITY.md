@@ -3380,7 +3380,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig or Texture repair BLEND. No live conversion, legacy processing identity or general artifact job status. |
 | `guided_asset_preview_retry` | Not yet |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
-| `mcp_diagnostics_get` | Not yet |
+| `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
 | `blender_assembly_transform` | Not yet |
 | `model_workbench_asset_preview_status` | Not yet |
 | `model_workbench_asset_preview_retry` | Not yet |
@@ -3399,8 +3399,8 @@ copies never overwrite an existing folder. No provider is started.
 | `texture_annotation_list` | Partial: read saved native pixel notes on an exact active Assets Current/Candidate GLB. Verifies the slot, full GLB bytes, and exact material/channel/image/UV binding. Does not expose brushes, completed legacy markup operations, or exported masks. |
 | `texture_annotation_get` | Partial: read one saved native note by the `noteId` returned by the list, on the same project/card/live Current or Candidate GLB SHA-256. Checks the stored texture and pixel binding again; does not turn a note into brush markup or expose legacy repair operations. |
 | `texture_annotation_prepare_repair` | Not yet |
-| `storage_layout_status` | Not yet |
-| `storage_audit` | Not yet |
+| `storage_layout_status` | Native relative project or exact active Character storage roles. Does not probe folders or expose absolute paths for Electron layout. |
+| `storage_audit` | Native registered portable closure only, scoped to the project or one active Character. Bounded content SHA-256 checks report mismatches, unchecked budgets and closure failure. No file walk, cleanup, backup creation or legacy migration. |
 | `storage_migration_status` | Not yet |
 | `storage_migration_plan` | Not yet |
 | `storage_migration_apply` | Not yet |

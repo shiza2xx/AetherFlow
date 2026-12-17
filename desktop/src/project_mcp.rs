@@ -1516,6 +1516,28 @@ fn catalog() -> Vec<Tool> {
                &["id","projectId","checkpointId","expectedCurrentSha256"]),
         ),
         tool(
+            "mcp_diagnostics_get",
+            "Confirm this project-scoped stdio request reached a ready native server. Does not attest to another client, a UI, the pipeline or external services.",
+            true,
+            schema(json!({"projectId":{"type":"string"}}), &["projectId"]),
+        ),
+        tool(
+            "storage_layout_status",
+            "Read relative native storage roles in one project or an explicitly selected active Character. Paths describe the layout, not proof files exist; does not inspect other projects or migrate files.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"kind":{"enum":["project","character"]},
+                "id":{"type":"string"}}), &["projectId","kind"]),
+        ),
+        tool(
+            "storage_audit",
+            "Read the registered native backup closure in one project or active Character, and verify recorded SHA-256 digests for up to 100 entries within a byte budget. Does not enumerate unknown files, migrate, repair or write.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"kind":{"enum":["project","character"]},
+                "id":{"type":"string"},"maxEntries":{"type":"integer","minimum":1,"maximum":100},
+                "offset":{"type":"integer","minimum":0,"maximum":32000}}),
+                &["projectId","kind"]),
+        ),
+        tool(
             "viewer_inspect",
             "Read geometry of an exact saved GLB revision on one native asset or character card. Use asset_get or guided_workflow_get to find the slot SHA-256. No live viewer state or rendering.",
             true,
@@ -2558,6 +2580,60 @@ impl Scope {
             return Err("The MCP project has changed. Reconnect.".into());
         }
         match name {
+            "mcp_diagnostics_get" | "storage_layout_status" | "storage_audit" => {
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                if name == "mcp_diagnostics_get" {
+                    return Ok(json!({"projectId":self.id,"server":"ready","transport":"stdio",
+                        "scope":"verified-for-this-request","currentClient":"unknown",
+                        "toolsListDelivery":"unknown","workflow":"not requested"}));
+                }
+                let character = match required(args, "kind")? {
+                    "project" if !args.contains_key("id") => None,
+                    "character" => {
+                        let id = required(args, "id")?;
+                        Some(characters::Catalog::open(&self.root)
+                            .map_err(|_|"Cannot read the scoped Character catalog.")?.get(id)
+                            .ok_or("No active Character has that exact ID.")?.clone())
+                    }
+                    _ => return Err("Choose the scoped project alone or one exact active Character ID.".into()),
+                };
+                let owner = character.as_ref().map(|c| c.id.as_str()).unwrap_or(&self.id);
+                let kind = if character.is_some() { "character" } else { "project" };
+                if name == "storage_layout_status" {
+                    let paths = if character.is_some() {
+                        let prefix = format!("characters/{owner}");
+                        json!({"root":prefix,"references":format!("{prefix}/references"),
+                            "modelObjects":format!("{prefix}/objects"),
+                            "productionFiles":format!("{prefix}/{}", crate::production::FILES),
+                            "workflow":format!("{prefix}/{}", crate::production::INDEX),
+                            "review":format!("{prefix}/review.json")})
+                    } else {
+                        json!({"root":".","project":projects::PROJECT,"characterCatalog":characters::INDEX,
+                            "characters":"characters","assets":"assets","galleryMedia":"gallery-media",
+                            "imageIntake":"production-image-inbox","modelIntake":"production-model-inbox",
+                            "unityEvidenceIntake":"unity-evidence-inbox"})
+                    };
+                    return Ok(json!({"projectId":self.id,"kind":kind,"ownerId":owner,
+                        "layout":"native-project","paths":paths,"existenceChecked":false,
+                        "migrationAvailable":false}));
+                }
+                let max = args.get("maxEntries").map(|v|
+                    v.as_u64().and_then(|n|usize::try_from(n).ok())
+                        .filter(|n|(1..=100).contains(n))
+                        .ok_or("Choose a whole storage audit limit from 1 to 100.")
+                ).transpose()?;
+                let offset = args.get("offset").map(|v|
+                    v.as_u64().and_then(|n|usize::try_from(n).ok())
+                        .filter(|n|*n<=32_000)
+                        .ok_or("Choose a nonnegative whole storage audit offset up to 32000.")
+                ).transpose()?.unwrap_or(0);
+                let owner = owner.to_owned();
+                let report = projects::storage_audit(&self.root, character, max, offset)
+                    .map_err(|_| "Native registered storage is missing, unsafe, or invalid. Nothing was changed.")?;
+                return Ok(json!({"projectId":self.id,"kind":kind,"ownerId":owner,"audit":report}));
+            }
             "asset_job_update" => {
                 if args.contains_key("stage") || args.contains_key("expectedStage") {
                     let request = serde_json::from_value(J::Object(args.clone())).map_err(
