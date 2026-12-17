@@ -237,6 +237,7 @@ pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_vie
 mod weights;
 pub use assembly::FitTransform;
 mod groups;
+pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
 pub(crate) use groups::{
     ComponentList, HandoffInspection, HandoffPreparation, TextureReturnStaging, inspect_handoff,
     list_components, prepare_handoff, stage_texture_return, texture_return_staging,

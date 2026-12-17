@@ -3291,7 +3291,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). No legacy artifact IDs. |
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |
-| `guided_surface_run` | Not yet |
+| `guided_surface_run` | Partial: build `inventory` or `prepare-groups` at native Character Prepare component groups from the exact active segmented Head/Body SHA pair. Grouping requires the same saved inventory SHA and complete component assignments, with no arbitrary paths, approval or advance. Other legacy surface modes are separate. |
 | `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
 | `guided_validate` | Legacy independent runner not ported. Separate read-only `guided_rig_return_verify` verifies one saved returned-rig record and its managed files. |
 | `guided_correction_submit` | Not yet |

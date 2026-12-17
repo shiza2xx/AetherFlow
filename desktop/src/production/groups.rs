@@ -496,7 +496,125 @@ fn swatch(report: &Value, id: &str) -> R<[u8; 3]> {
     Ok(result)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CharacterSurfaceRun {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_segmented: SegmentedPins,
+    mode: CharacterSurfaceMode,
+    expected_inventory_sha256: Option<String>,
+    assignments: Option<Vec<ExactAssignment>>,
+    group_definitions: Option<Vec<ExactGroupDefinition>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SegmentedPins {
+    head: String,
+    body: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExactAssignment {
+    component_id: String,
+    group: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExactGroupDefinition {
+    key: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum CharacterSurfaceMode {
+    Inventory,
+    PrepareGroups,
+}
+
+pub(crate) fn run_character_surface(
+    root: &Path,
+    session: &str,
+    req: CharacterSurfaceRun,
+) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (source, before) = initial.load()?;
+    if before.completed != 7 {
+        return Err("Use the active Prepare component groups stage.".into());
+    }
+    let sources = before.group_sources()?;
+    if req.expected_segmented.head != sources[0].sha256
+        || req.expected_segmented.body != sources[1].sha256
+    {
+        return Err("Select the exact segmented head and body SHA-256 by role.".into());
+    }
+    let inventory = before.groups.inventory_current.map(|i| &before.groups.inventory[i]);
+    let (mode, assignment) = match req.mode {
+        CharacterSurfaceMode::Inventory => {
+            if req.expected_inventory_sha256.is_some() || req.assignments.is_some()
+                || req.group_definitions.is_some()
+            {
+                return Err("Inventory does not take inventory pins or group assignments.".into());
+            }
+            ("inventory", None)
+        }
+        CharacterSurfaceMode::PrepareGroups => {
+            let inventory = inventory.ok_or("Build the exact current inventory first.")?;
+            if req.expected_inventory_sha256.as_deref() != Some(inventory.report.sha256.as_str()) {
+                return Err("Select the exact current inventory SHA-256.".into());
+            }
+            let assignments = req.assignments.ok_or("Supply exact component assignments.")?;
+            let definitions = req.group_definitions.ok_or("Supply groupDefinitions (may be empty).")?;
+            if assignments.is_empty() || assignments.len() > MAX_COMPONENTS || definitions.len() > 48
+                || assignments.iter().any(|a| a.component_id.len() != 24 || !group_id(&a.group))
+                || definitions.iter().any(|g| !group_id(&g.key) || !label(&g.name) || g.name.trim() != g.name)
+            {
+                return Err("Invalid or oversized component assignments or group definitions.".into());
+            }
+            ("prepare-groups", Some(json!({
+                "format":1,"sourceHashes":req.expected_segmented,
+                "assignments":assignments,"groupDefinitions":definitions,
+            })))
+        }
+    };
+    let scope = super::staged_return::Scope::new(
+        root, session, &req.project_id, &req.id, req.expected_revision, &source,
+    )?;
+    if scope.load()? != before {
+        return Err("The segmented source or route changed. Read the workflow again.".into());
+    }
+    let next = before.compute_groups_checked(
+        &scope.folder, assignment, || scope.lock_for_commit(&before),
+    )?;
+    let i = next.groups.inventory_current.map(|i| &next.groups.inventory[i])
+        .ok_or("The inventory was not saved.")?;
+    Ok(json!({
+        "id":req.id,"projectId":session,"mode":mode,"workflowRevision":next.revision,
+        "completed":next.completed,"inventorySha256":i.report.sha256,
+        "inventoryModelSha256":i.model.sha256,"componentCount":i.count,
+        "partitionSha256":next.group_run().map(|g| &g.manifest.sha256),
+        "groupCount":next.group_run().map_or(0, |g| g.groups.len()),
+        "approved":false,"stageAdvanced":false
+    }))
+}
+
 impl Route {
+    pub(crate) fn surface_group_prepare_pins(&self) -> Option<(Value, Option<&str>)> {
+        if self.completed != 7 {
+            return None;
+        }
+        let [head, body] = self.group_sources().ok()?;
+        let i = self.groups.inventory_current.map(|i| self.groups.inventory[i].report.sha256.as_str());
+        Some((json!({"head":head.sha256,"body":body.sha256}), i))
+    }
     pub fn component_count(&self) -> Option<usize> {
         self.groups
             .inventory_current
@@ -602,23 +720,32 @@ impl Route {
         if self.completed != 7 {
             return Err("Open Prepare component groups first.".into());
         }
+        let assignment = assignment_file
+            .map(|p| json_read(p, 3 * 1024 * 1024))
+            .transpose()?;
+        self.compute_groups_checked(dir, assignment, || self.guard(dir))
+    }
+
+    fn compute_groups_checked<G>(&self, dir: &Path, assignment: Option<Value>,
+        lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
+        if self.completed != 7 {
+            return Err("Open Prepare component groups first.".into());
+        }
         let source = self.group_sources()?;
         let source_hashes = source.map(|a| a.sha256.clone());
         let inventory_index = self.groups.inventory_current;
-        if assignment_file.is_none() && inventory_index.is_some() {
+        if assignment.is_none() && inventory_index.is_some() {
             return Err(
                 "This segmented pair already has an inventory. Export its assignment template."
                     .into(),
             );
         }
-        if (assignment_file.is_some() && self.groups.runs.len() >= MAX_RUNS)
-            || (assignment_file.is_none() && self.groups.inventory.len() >= MAX_RUNS)
+        if (assignment.is_some() && self.groups.runs.len() >= MAX_RUNS)
+            || (assignment.is_none() && self.groups.inventory.len() >= MAX_RUNS)
         {
             return Err("Grouping history is full; create a fresh character to continue.".into());
         }
-        let assignment = assignment_file
-            .map(|p| json_read(p, 3 * 1024 * 1024))
-            .transpose()?;
         let saved = if assignment.is_some() {
             let inventory =
                 &self.groups.inventory[inventory_index.ok_or("Build the inventory first.")?];
@@ -689,9 +816,13 @@ impl Route {
             }
             store_output(dir, &workpath, matches[0], ext)
         };
-        let _lock = self.guard(dir)?;
+        let _lock = lock_for_commit()?;
         for a in source {
             check_artifact(dir, a)?;
+        }
+        if assignment.is_some() {
+            let i = inventory_index.ok_or("Missing checked inventory.")?;
+            check_artifact(dir, &self.groups.inventory[i].report)?;
         }
         let mut next = self.clone();
         if let Some(partition) = partition {

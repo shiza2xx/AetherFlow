@@ -934,6 +934,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_surface_run",
+            "Use local Blender to inventory the exact segmented pair at Prepare component groups or to prepare a complete partition against that exact saved inventory. Read guided_workflow_get componentPreparation for pins. No external paths, approval, stage advance, or arbitrary Blender commands.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "mode":{"enum":["inventory","prepare-groups"]},
+                    "expectedSegmented":schema(json!({"head":{"type":"string","pattern":"^[a-f0-9]{64}$"},"body":{"type":"string","pattern":"^[a-f0-9]{64}$"} }), &["head","body"]),
+                    "expectedInventorySha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "assignments":{"type":"array","minItems":1,"maxItems":8192,"items":schema(json!({"componentId":{"type":"string","pattern":"^[a-f0-9]{24}$"},"group":{"type":"string","maxLength":48}}), &["componentId","group"])},
+                    "groupDefinitions":{"type":"array","maxItems":48,"items":schema(json!({"key":{"type":"string","maxLength":48},"name":{"type":"string","minLength":1,"maxLength":120}}), &["key","name"])}
+                }),
+                &["projectId","id","expectedRevision","mode","expectedSegmented"],
+            ),
+        ),
+        tool(
             "guided_head_fit_run",
             "Use local Blender to stage a head-placement candidate from the exact already accepted textured Character assembly. Get current arguments from guided_workflow_get headFitPrepare; supply translation, XYZ rotation in degrees and uniform scale explicitly. Does not accept the fit or advance to rigging.",
             false,
@@ -1899,6 +1915,13 @@ impl Scope {
                 .map_err(|_| "Invalid color view staging arguments.")?;
             return crate::production::stage_color_view(&self.root, &self.id, request);
         }
+        if name == "guided_surface_run" {
+            let req: crate::production::CharacterSurfaceRun =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact native component preparation arguments.")?;
+            return crate::production::run_character_surface(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_head_fit_run" {
             let req: crate::production::HeadFitMcpRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -2307,6 +2330,20 @@ impl Scope {
                     });
                 }
                 if route.check_source(&references).is_ok() {
+                    if name == "guided_workflow_get"
+                        && let Some((segmented, inventory)) = route.surface_group_prepare_pins()
+                    {
+                        let mut arguments=json!({"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"expectedSegmented":segmented});
+                        if let Some(sha) = inventory {
+                            arguments["expectedInventorySha256"] = json!(sha);
+                        }
+                        out["componentPreparation"] = json!({
+                            "tool":"guided_surface_run",
+                            "mode":if inventory.is_some() {"prepare-groups"} else {"inventory"},
+                            "commonArguments":arguments,"byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
                     out["componentInventory"] = json!({
                         "tool":"guided_components_list",
                         "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision},
@@ -3457,8 +3494,11 @@ fn extended_partition_request(request: &J) -> bool {
     request["jsonrpc"] == "2.0"
         && (request["id"].is_number() || request["id"].is_string())
         && request["method"] == "tools/call"
-        && request["params"]["name"] == "asset_job_surface_run"
-        && request["params"]["arguments"]["mode"] == "partition"
+        && matches!(
+            (request["params"]["name"].as_str(), request["params"]["arguments"]["mode"].as_str()),
+            (Some("asset_job_surface_run"), Some("partition"))
+            | (Some("guided_surface_run"), Some("prepare-groups"))
+        )
         && request["params"]["arguments"]["assignments"].is_array()
 }
 
@@ -4033,6 +4073,7 @@ mod tests {
         assert!(names.contains(&"guided_handoff_prepare"));
         assert!(names.contains(&"guided_export_prepare"));
         assert!(names.contains(&"guided_head_fit_run"));
+        assert!(names.contains(&"guided_surface_run"));
         assert!(names.contains(&"guided_material_audit"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));
