@@ -828,11 +828,22 @@ fn run_turn(
         "AetherFlow model review. Work only in this job directory. input.glb is a disposable copy of the user's accepted model; leave it unchanged. Save the edited, self-contained result to candidate.glb in this directory. Do not use any other output location. If available, use the aetherflow_review MCP tools to inspect the revision, get the job paths, and validate the output before finishing. If you cannot complete the edit, say why and do not write candidate.glb.\n\nUser request:\n{}",
         prompt.trim()
     );
-    let response=server.request("turn/start",json!({
+    receive_typed_turn(server,thread_id,json!({
         "threadId":thread_id,"cwd":cwd,"approvalPolicy":"never",
         "sandboxPolicy":{"type":"workspaceWrite","writableRoots":[cwd],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true},
         "input":[{"type":"text","text":text,"text_elements":[]}]
-    }),RPC_TIMEOUT,&cancel)?;
+    }),cancel,event)
+}
+
+fn receive_typed_turn(
+    server:&mut Server,
+    thread_id:&str,
+    request:Json,
+    cancel:&AtomicBool,
+    event:&mut impl FnMut(SessionEvent),
+)->Result<(),String> {
+    verify_cancel(cancel)?;
+    let response=server.request("turn/start",request,RPC_TIMEOUT,cancel)?;
     let turn_id = response["turn"]["id"]
         .as_str()
         .ok_or("App Server did not return a turn ID.")?;

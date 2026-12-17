@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Test-only metadata peer: no external connection, no commands, no turns."""
+"""Test-only metadata and note peer: no external connection or commands."""
 import json
 import os
 from pathlib import Path
@@ -64,5 +64,26 @@ for raw in sys.stdin:
         elif fault == "alias":
             thread["cwd"] = cwd + "/."
         response(i, {"thread": thread})
+    elif method == "thread/resume":
+        assert params == {"threadId": identity, "cwd": cwd, "excludeTurns": True,
+                          "sandbox": "read-only", "approvalPolicy": "never"}
+        thread = json.loads(durable.read_text())
+        if fault == "foreign-on-resume":
+            thread["cwd"] += "/different"
+        response(i, {"thread": thread})
+    elif method == "turn/start":
+        assert params["threadId"] == identity
+        assert params["cwd"] == cwd and params["approvalPolicy"] == "never"
+        assert params["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
+        assert params["input"] == [{"type":"text","text":"One explicit fixture note.","text_elements":[]}]
+        turn = "fixture-note-turn"
+        response(i, {"turn": {"id": turn}})
+        def event(method, params):
+            print(json.dumps({"jsonrpc":"2.0","method":method,"params":params}), flush=True)
+        event("item/agentMessage/delta", {"threadId":"other-thread","turnId":turn,
+            "itemId":"foreign","delta":"Foreign text must be ignored."})
+        event("item/agentMessage/delta", {"threadId":identity,"turnId":turn,
+            "itemId":"native-note","delta":"Fixture answer."})
+        event("turn/completed", {"threadId":identity,"turn":{"id":turn,"status":"completed"}})
     else:
         raise RuntimeError("unsupported test method")

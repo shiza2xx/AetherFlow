@@ -3015,6 +3015,14 @@ did not install an old result. A new project restored from backup did
 not inherit the header. No login, turn or real account session was used.
 The full native test run reported 235 passed, 0 failed and 71 ignored.
 
+The separate offline send regression exercises one explicit read-only note
+after a cold check of the same fixture thread. It accepts text only from
+that exact thread and turn. An unconfirmed idle state, a foreign workspace
+reported during resume, or a source route change after checking all prevent
+dispatch. The fixture does not write the production project or private
+binding. This is test coverage for eventual persistent chat, not a live
+session or a newly enabled stock control.
+
 ## MCP inventory
 
 The Electron registry currently lists 124 names. “Native endpoint” means

@@ -427,6 +427,20 @@ impl Checked {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn send_fixture_note(self, text:&str, cancel:&AtomicBool)->R<String> {
+        self.recheck()?;
+        if self.previous.is_none() || self.idle!=Idle::Verified {
+            return Err("Check the exact saved idle fixture thread before sending.".into());
+        }
+        let reply=self.adapter.send_fixture_note(
+            &self.exact.adapter,&self.work,&self.profile,&self.exact.account,&self.exact.thread,
+            text,cancel,||self.recheck(),
+        )?;
+        self.recheck()?;
+        Ok(reply)
+    }
+
     pub(crate) fn dispatch(self) -> R<Idle> {
         self.recheck()?;
         if self.previous.is_none() {
@@ -596,4 +610,48 @@ mod tests {
         assert_eq!(trace().matches("thread/start").count(), 1);
         assert!(!trace().contains("turn/") && !trace().contains("thread/resume"));
     }
+    #[test]
+    #[ignore = "runs only a synthetic read-only production chat fixture in isolated subprocesses"]
+    fn explicit_fixture_note_uses_only_the_same_verified_cold_production_thread() {
+        let (t, store, a, b)=sample();
+        let executable=t.path().join("strict-note-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable.clone());
+        let cancel=AtomicBool::new(false);
+        let planned=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let trace=planned.profile.join("fixture-methods.log");
+        let fault=planned.profile.join("fixture-fault");
+        let header=planned.slot.join(HEADER);
+        assert_eq!(planned.dispatch().unwrap(),Idle::Verified);
+        let saved=fs::read(&header).unwrap();
+        let catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
+        let count=|method:&str|fs::read_to_string(&trace).unwrap().matches(method).count();
+        assert_eq!(count("turn/start"),0);
+        let cold=Store::fixture(store.data.clone());
+        let next=Adapter::fixture(executable);
+        assert!(cold.verify(&b,&next,Intent::Check,&cancel).is_err());
+        let check=||cold.verify(&a,&next,Intent::Check,&cancel).unwrap();
+        fs::write(&fault,"not-loaded").unwrap();
+        assert!(check().send_fixture_note("One explicit fixture note.",&cancel).is_err());
+        assert_eq!(count("turn/start"),0);
+        fs::write(&fault,"foreign-on-resume").unwrap();
+        assert!(check().send_fixture_note("One explicit fixture note.",&cancel).is_err());
+        assert_eq!(count("turn/start"),0);
+        fs::remove_file(&fault).unwrap();
+        let stale=check();
+        let folder=a.root.join(a.relative());
+        let mut changed=Route::default();
+        changed.save(&folder).unwrap();
+        assert!(stale.send_fixture_note("One explicit fixture note.",&cancel).is_err());
+        assert_eq!(count("turn/start"),0,"a changed route cannot dispatch an old checked note");
+        fs::remove_file(folder.join(INDEX)).unwrap();
+        assert_eq!(check().send_fixture_note("One explicit fixture note.",&cancel).unwrap(),"Fixture answer.");
+        assert_eq!(count("turn/start"),1);
+        assert_eq!(count("thread/start"),1);
+        assert_eq!(fs::read(&header).unwrap(),saved);
+        assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
+        assert!(!a.root.join(a.relative()).join(INDEX).exists());
+    }
+
 }

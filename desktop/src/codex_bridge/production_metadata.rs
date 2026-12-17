@@ -311,10 +311,62 @@ impl Adapter {
             );
         }
         let mut child = self.connect(pin, work, profile, cancel)?;
-        if child.account(cancel)? != account {
+        child.verify_exact_idle(pin,work,account,thread,cancel)
+    }
+
+    /// Offline-only contract for the next production-chat gate. Uses the
+    /// same pinned process for exact read, resume, and one explicit read-only
+    /// note. The normal adapter is still incapable of launching this path.
+    #[cfg(test)]
+    pub(crate) fn send_fixture_note(
+        &self, pin:&Pin,work:&Path,profile:&Path,account:&str,thread:&Thread,
+        text:&str,cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
+    )->Result<String,String> {
+        if !self.fixture {return Err("Real production chat is not yet verified.".into());}
+        checked_prompt(text)?;
+        verify_cancel(cancel)?;
+        let mut child=self.connect(pin,work,profile,cancel)?;
+        if child.verify_exact_idle(pin,work,account,thread,cancel)?!=Idle::Verified {
+            return Err("The exact production thread is not verified idle.".into());
+        }
+        let resumed=child.server.request("thread/resume",json!({
+            "threadId":thread.id,"cwd":work,"excludeTurns":true,
+            "sandbox":"read-only","approvalPolicy":"never",
+        }),RPC_TIMEOUT,cancel)?;
+        if parse_thread(&resumed["thread"],pin,work,Some(thread))?.1!=Idle::Verified
+            || child.account(cancel)?!=account {
+            return Err("Production thread ownership or idle state changed during resume.".into());
+        }
+        before_dispatch()?;
+        let mut reply=String::new();
+        receive_typed_turn(&mut child.server,&thread.id.to_string(),json!({
+            "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+            "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
+        }),cancel,&mut |e| match e {
+            SessionEvent::Delta(t)=>reply.push_str(&t),
+            SessionEvent::FinalText(t)=>reply=t,
+        })?;
+        verify_cancel(cancel)?;
+        if child.account(cancel)?!=account {
+            return Err("The selected production account changed while handling the note.".into());
+        }
+        Ok(reply)
+    }
+}
+
+struct Session {
+    server: Server,
+}
+
+impl Session {
+    fn verify_exact_idle(
+        &mut self,pin:&Pin,work:&Path,account:&str,thread:&Thread,cancel:&AtomicBool,
+    )->Result<Idle,String> {
+        if self.account(cancel)? != account {
             return Err("The saved production session belongs to another Codex account.".into());
         }
-        let listed = child
+        let listed = self
             .server
             .request(
                 "thread/list",
@@ -330,7 +382,7 @@ impl Adapter {
             return Err("Codex returned ambiguous saved production session metadata.".into());
         }
         let (_, indexed) = parse_thread(&rows[0], pin, work, Some(thread))?;
-        let found = child
+        let found = self
             .server
             .request(
                 "thread/read",
@@ -340,7 +392,7 @@ impl Adapter {
             )
             .map_err(|_| "Codex could not read the exact saved production session.")?;
         let (_, live) = parse_thread(&found["thread"], pin, work, Some(thread))?;
-        if child.account(cancel)? != account {
+        if self.account(cancel)? != account {
             return Err("The selected Codex account changed during the metadata check.".into());
         }
         Ok(if indexed == Idle::Verified && live == Idle::Verified {
@@ -349,13 +401,6 @@ impl Adapter {
             Idle::Unconfirmed
         })
     }
-}
-
-struct Session {
-    server: Server,
-}
-
-impl Session {
     fn account(&mut self, cancel: &AtomicBool) -> Result<String, String> {
         let value = self
             .server
