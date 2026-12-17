@@ -166,6 +166,8 @@ pub(crate) use assembly::{
 };
 mod final_export;
 mod uv_mask;
+mod surface_capture;
+pub(crate) use surface_capture::{SurfaceRequest, allowed_surface_payload, backup_surfaces, save_surface};
 pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, save_uv_mask};
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 mod final_fbx;

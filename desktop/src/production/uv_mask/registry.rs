@@ -199,6 +199,14 @@ impl Drop for Stage {
     }
 }
 
+pub(in crate::production) fn publish_surface_sidecar(
+    folder: &Path,
+    target: PathBuf,
+    files: [(&str, &[u8]); 2],
+) -> R<()> {
+    Stage::new(folder, target)?.write_and_publish(files)
+}
+
 pub(crate) fn save_uv_mask(root: &Path, req: &UvMaskRequest) -> R<serde_json::Value> {
     req.validate()?;
     req.route(root)?;

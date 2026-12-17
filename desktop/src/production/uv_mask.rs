@@ -5,6 +5,7 @@ use serde_json::json;
 use std::{collections::BTreeSet, time::Duration};
 
 mod registry;
+pub(super) use registry::publish_surface_sidecar;
 pub(crate) use registry::{allowed_mask_payload, backup_uv_masks, save_uv_mask};
 
 const SCRIPT: &str = "stage14_uv_mask.py";

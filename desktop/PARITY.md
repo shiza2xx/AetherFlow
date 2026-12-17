@@ -2332,9 +2332,8 @@ The result includes project-relative paths and checksums for the saved PNG
 and its receipt, with source, topology, selection and pixel-count proof.
 Identical requests reuse the same receipt. The pair is included in portable
 backups and does not change the BLEND, current stage, or approval. An
-archived card keeps its masks but cannot create new ones. Only mask mode is
-ported here: this does not restore UVs or corner normals, and is not a
-general Blender command runner. If unselected faces share the same UV
+archived card keeps its masks but cannot create new ones. This does not
+restore UVs or corner normals, and is not a general Blender command runner. If unselected faces share the same UV
 texels, painting those texels elsewhere will also affect those faces; a
 face selection does not separate overlapping UV islands.
 
@@ -2344,6 +2343,29 @@ MCP descriptor, exact scope, same-mask replay, unchanged source and route
 files, invalid selections, corrupt PNG backup rejection, and cold portable
 recovery. The previous 76 MCP descriptors remained unchanged. This check
 did not use Windows, Unity, or a live provider.
+
+## Native Character UV surface snapshot
+
+The same `blender_uv_surface` tool accepts mode **capture**. Read
+`uvSurfaceCapture.commonArguments` from `guided_workflow_get`; only the
+exact current managed Stage 14 Character BLEND and version are accepted.
+The snapshot records indexed topology fingerprints, named UV layers and
+their corner coordinates, active/render UV selections, material slot names
+and face assignments, and corner normals. It does not contain a second
+model, textures or pixel edits, and does not change approvals.
+
+The result gives the project-relative files, receipt and per-mesh summary.
+A repeated identical capture reuses the saved entry. Snapshots are kept
+with their exact Character, verified in backups, and restored as data only.
+The app refuses outdated approval, a pending Workbench correction and
+an archived Character. This mode does not restore a saved surface onto
+a model; the legacy restore action is still out of scope.
+
+With Blender 5.3.1 the two-mesh fixture matched the legacy UV coordinates,
+material bindings and corner normals within 1e-10. Another actual Stage 14
+project verified the MCP capture and mask modes, deterministic retry, and
+byte-identical portability after archiving. The BLEND and stage were
+unchanged. No Windows, Unity or live provider was used.
 
 ## Native Character Model Review viewport capture
 
