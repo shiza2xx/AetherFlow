@@ -56,6 +56,7 @@ pub(super) fn paint_context(
         project_id,window_instance:instance,character_id,card_generation,proof:Uuid::new_v4(),
     };
     context["deliveryRecoveryTarget"]=json!(target);
+    context["deliveryIssueTarget"]=json!(target);
     *proof.borrow_mut()=Some(target);
 }
 
@@ -93,4 +94,60 @@ fn staged_recovery_never_claims_copy_or_accepts_a_path() {
     assert_eq!(shown["issuedRouteRevision"],3);
     assert_eq!(shown["copied"],false);
     assert!(shown.get("path").is_none());
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct Issue {
+    pub command_id: Uuid,
+    pub target: Target,
+    pub expected_revision: u64,
+    pub final_glb_sha256: String,
+}
+
+impl Issue {
+    pub(super) fn valid(&self,shown:Option<&Target>) -> bool {
+        !self.command_id.is_nil() && !self.target.proof.is_nil()
+            && !self.target.window_instance.is_nil() && self.expected_revision>0
+            && crate::characters::valid_digest(&self.final_glb_sha256)
+            && shown==Some(&self.target)
+    }
+
+    pub(super) fn shown(&self) -> Value {
+        json!({"projectId":self.target.project_id,"commandId":self.command_id,
+            "characterId":self.target.character_id,"routeRevision":self.expected_revision,
+            "finalGlbSha256":self.final_glb_sha256,"status":"awaiting-destination",
+            "copied":false,"registered":false,"startsBlender":false})
+    }
+}
+
+pub(super) struct AwaitingIssue {
+    pub query: NativeQuery,
+    pub cmd: Issue,
+}
+
+pub(crate) fn request_issue(cap:Option<Capability>,root:&Path,project:&str,cmd:Issue)->Result<Value,String> {
+    if cmd.target.project_id!=project || !cmd.valid(Some(&cmd.target)) {
+        return Err("Pass the exact live character target and approved final revision and GLB SHA-256.".into());
+    }
+    let reply=cap.ok_or(transport::NOT_LIVE)
+        .and_then(|cap|cap.issue_delivery(project,transport::scope_tag(root,project),cmd.clone()))
+        .map_err(str::to_owned)?;
+    if reply==cmd.shown() {Ok(reply)} else {Err(transport::NOT_LIVE.into())}
+}
+
+#[test]
+fn approved_export_request_does_not_register_or_copy() {
+    let target=Target {project_id:"project-issue".into(),window_instance:Uuid::new_v4(),
+        character_id:"character-SameXX".into(),card_generation:6,proof:Uuid::new_v4()};
+    let cmd=Issue {command_id:Uuid::new_v4(),expected_revision:89,
+        final_glb_sha256:"a".repeat(64),target:target.clone()};
+    assert!(cmd.valid(Some(&target)));
+    assert!(!cmd.valid(None));
+    let unknown=Issue {expected_revision:0,..cmd.clone()};
+    assert!(!unknown.valid(Some(&target)));
+    let result=cmd.shown();
+    assert_eq!(result["registered"],false);
+    assert_eq!(result["copied"],false);
+    assert!(result.get("path").is_none());
 }

@@ -3312,7 +3312,7 @@ copies never overwrite an existing folder. No provider is started.
 | `checkpoint_create` | Not yet |
 | `checkpoint_list` | Not yet |
 | `checkpoint_restore` | Not yet |
-| `export_create` | Not yet |
+| `export_create` | Partial: prepares the exact currently approved Character final GLB package for a user-selected destination in the native UI. Requires temporary navigation and exact current revision and digest. Does not report a copy or register a receipt before explicit native confirmation. Other legacy artifact export roles are separate. |
 | `export_recreate` | Partial: opens the exact retained Character final-bundle receipt for recovery in the live native UI. Read receipt IDs with guided_workflow_get includeFinalDeliveries. A human still chooses the folder and confirms actual copying; no caller path, no Blender, and no rebuild of a later version. |
 | `viewer_inspect` | Native saved card GLB inspection; not legacy live viewer state or command results |
 | `viewer_set_view` | Separate temporary opt-in; strict current Character Model Review paint proof, literal orthographic presets, checked acknowledgment. No capture, navigation, or model changes. |

@@ -11,7 +11,8 @@ mod module_panel;
 mod playback;
 mod scene_part;
 mod delivery;
-pub(crate) use delivery::{Recover as RecoverFinalDelivery, request as request_final_delivery};
+pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDelivery,
+    request as request_final_delivery, request_issue as request_final_issue};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
 pub(crate) use module_panel::OpenModule as ModulePanelCommand;
@@ -46,6 +47,7 @@ struct Live {
     scene_awaiting: Rc<RefCell<Option<scene_part::Awaiting>>>,
     delivery_proof: Rc<RefCell<Option<delivery::Target>>>,
     delivery_wait: Rc<RefCell<Option<delivery::Awaiting>>>,
+    delivery_issue_wait: Rc<RefCell<Option<delivery::AwaitingIssue>>>,
 }
 
 struct AwaitingModule {
@@ -92,7 +94,27 @@ impl State {
         if let Some(state)=&self.0 {
             state.delivery_proof.borrow_mut().take();
             state.delivery_wait.borrow_mut().take();
+            state.delivery_issue_wait.borrow_mut().take();
         }
+    }
+
+    pub(crate) fn final_issue_paint(&self,revision:u64,sha256:&str,card:&str,generation:u64)->Option<AnyElement> {
+        let state=self.0.as_ref()?;
+        let pending=state.delivery_issue_wait.clone();
+        if !pending.borrow().as_ref().is_some_and(|w|w.cmd.expected_revision==revision
+            && w.cmd.final_glb_sha256==sha256 && w.cmd.target.character_id==card
+            && w.cmd.target.card_generation==generation)
+        {
+            return None;
+        }
+        Some(canvas(|_,_,_|(),move|bounds,(),window,_|{
+            if crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none(){
+                return;
+            }
+            if let Some(w)=pending.borrow_mut().take(){
+                w.query.reply(Some(w.cmd.shown()));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
     }
 
     pub(crate) fn final_delivery_paint(&self,receipt:&crate::production::FinalDelivery,
@@ -251,8 +273,12 @@ impl Studio {
                     if state.delivery_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
                         state.delivery_wait.borrow_mut().take();
                     }
+                    if state.delivery_issue_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
+                        state.delivery_issue_wait.borrow_mut().take();
+                    }
                     if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
-                        || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some() { return; }
+                        || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some()
+                        || state.delivery_issue_wait.borrow().is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -281,6 +307,7 @@ impl Studio {
             scene_awaiting: Default::default(),
             delivery_proof: Default::default(),
             delivery_wait: Default::default(),
+            delivery_issue_wait: Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -434,6 +461,7 @@ impl Studio {
         let Some(state) = self.live_ui_context.0.as_mut() else { return; };
         if current!=Some(Screen::Characters) {
             state.delivery_wait.borrow_mut().take();
+            state.delivery_issue_wait.borrow_mut().take();
         }
         if state.delivery_proof.borrow().as_ref().is_some_and(|t|
             !recovery_owner.as_ref().is_some_and(|(project,card,generation)|
@@ -494,6 +522,21 @@ impl Studio {
             let Ok(revision)=self.prepare_remote_final_copy(&cmd.delivery_id,cx) else {return;};
             let state=self.live_ui_context.0.as_mut().unwrap();
             *state.delivery_wait.borrow_mut()=Some(delivery::Awaiting {query,cmd,revision});
+            return;
+        }
+        if let Some(Navigation::DeliveryIssue(cmd))=next {
+            let proof=state.delivery_proof.borrow_mut().take();
+            if Instant::now()>=query.expires || !state.navigation_enabled
+                || cmd.target.window_instance!=state.instance || cmd.target.project_id!=state.project
+                || !cmd.valid(proof.as_ref())
+            {
+                return;
+            }
+            if self.prepare_remote_final_issue(cmd.expected_revision,&cmd.final_glb_sha256,cx).is_err() {
+                return;
+            }
+            let state=self.live_ui_context.0.as_mut().unwrap();
+            *state.delivery_issue_wait.borrow_mut()=Some(delivery::AwaitingIssue {query,cmd});
             return;
         }
         let Some(Navigation::Screen(command)) = next else { return; };

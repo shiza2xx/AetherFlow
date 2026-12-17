@@ -1044,7 +1044,7 @@ impl Studio {
             PathAction::CharacterWorkbenchSubmit => "Choose the saved Character-Workbench folder",
             PathAction::ProductionWeightsEvidence => "Choose weight evidence destination folder",
             PathAction::ProductionFinalExport => "Choose final package destination folder",
-            PathAction::RecoverFinalBundle => "Choose folder for this saved delivery",
+            PathAction::RecoverFinalBundle => "Choose a delivery folder",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
             PathAction::ProductionFinalObj => "Choose static OBJ package destination folder",
             PathAction::NewProject => "New project",

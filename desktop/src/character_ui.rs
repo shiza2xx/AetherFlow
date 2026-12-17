@@ -24,13 +24,19 @@ pub(crate) struct CharacterArchive {
 pub(crate) struct FinalCopies {
     panel: Option<Result<Vec<crate::production::FinalDelivery>, String>>,
     pending: Option<FinalCopyTarget>,
+    issue: Option<FinalIssue>,
     note: Option<String>,
 }
 
 impl FinalCopies {
     pub(crate) fn remote_navigation_blocked(&self) -> bool {
-        self.panel.is_some() || self.pending.is_some()
+        self.panel.is_some() || self.pending.is_some() || self.issue.is_some()
     }
+}
+
+struct FinalIssue {
+    revision:u64,
+    sha256:String,
 }
 
 struct FinalCopyTarget {
@@ -40,6 +46,7 @@ struct FinalCopyTarget {
     card: String,
     generation: u64,
     id: String,
+    issue: bool,
     route: crate::production::Route,
 }
 
@@ -623,6 +630,46 @@ impl Studio {
         Ok(revision)
     }
 
+    pub(crate) fn prepare_remote_final_issue(&mut self, expected_revision:u64, sha256:&str,
+        cx:&mut Context<Self>) -> Result<(),String> {
+        let (_,card,_)=self.remote_final_copy_owner().ok_or("Open the exact active Character first.")?;
+        let root=&self.project.as_ref().ok_or("Project is closed.")?.root;
+        let character=self.catalog.get(&card).ok_or("Character is closed.")?;
+        let route=crate::production::Route::open(&character.path(root))?;
+        let source=character.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+        if route.revision!=expected_revision || route.completed!=16 || route.check_source(&source).is_err()
+            || !route.final_candidate().is_some_and(|c|c.glb.sha256==sha256)
+        {
+            return Err("The exact approved final export or its route changed.".into());
+        }
+        self.final_copies=FinalCopies {
+            panel:Some(Ok(Vec::new())),
+            issue:Some(FinalIssue {revision:expected_revision,sha256:sha256.into()}),
+            note:Some("Choose Save approved package and a folder to verify, register and copy this exact version.".into()),
+            ..Default::default()
+        };
+        cx.notify();
+        Ok(())
+    }
+
+    fn choose_final_issue_destination(&mut self,cx:&mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || !self.in_character_scope() || self.entry.is_some() {return;}
+        let (Some(p),Some(card),Some(issue))=(&self.project,self.catalog.selected(),&self.final_copies.issue) else {return;};
+        let Ok(route)=crate::production::Route::open(&card.path(&p.root)) else {return;};
+        if route.revision!=issue.revision || route.completed!=16
+            || !route.final_candidate().is_some_and(|c|c.glb.sha256==issue.sha256)
+        {
+            self.final_copies.note=Some("The approved final version changed. Close this view and request export again.".into());
+            cx.notify();
+            return;
+        }
+        self.final_copies.pending=Some(FinalCopyTarget {
+            intent:uuid::Uuid::new_v4(),root:p.root.clone(),project:p.info.id.clone(),
+            card:card.id.clone(),generation:card.generation(),id:issue.sha256.clone(),issue:true,route,
+        });
+        self.show_path(PathAction::RecoverFinalBundle,cx);
+    }
+
     fn browse_final_copies(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() { return; }
         let (Some(project), Some(card)) = (&self.project, self.catalog.selected()) else { return; };
@@ -651,7 +698,7 @@ impl Studio {
         self.final_copies.pending = Some(FinalCopyTarget {
             intent: uuid::Uuid::new_v4(),
             root: project.root.clone(), project: project.info.id.clone(), card: card.id.clone(),
-            generation: card.generation(), id: id.into(), route,
+            generation: card.generation(), id: id.into(), issue:false, route,
         });
         self.show_path(PathAction::RecoverFinalBundle, cx);
     }
@@ -696,7 +743,19 @@ impl Studio {
         self.final_copies.note = Some("Verifying and copying this exact delivery…".into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
+            if pin.issue {
+                let catalog=characters::Catalog::open(&pin.root)?;
+                let current=catalog.get(&pin.card).filter(|card|card.generation()==pin.generation)
+                    .ok_or("The approved character changed. Request export again.")?;
+                let source=current.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+                if pin.route.check_source(&source).is_err()
+                    || !pin.route.final_candidate().is_some_and(|candidate|candidate.glb.sha256==pin.id) {
+                    return Err("The pinned final GLB or its source changed. Request export again.".into());
+                }
+                pin.route.issue_final_delivery(&pin.root,&pin.project,&pin.card,&path)
+            } else {
+                pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
+            }
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -713,7 +772,7 @@ impl Studio {
 
     fn saved_final_copies(&self, cx: &mut Context<Self>) -> Div {
         let mut panel = div().flex().flex_col().gap_2().min_h_0().flex_1()
-            .child(title("Saved deliveries"))
+            .child(title(if self.final_copies.issue.is_some() {"Approved delivery"} else {"Saved deliveries"}))
             .child(small("Copy the same GLB, editable BLEND and validation report. No model is rebuilt."))
             .child(button("close-saved-final-deliveries","Back to character",false,cx,|s,cx| {
                 if !s.import_busy {
@@ -724,6 +783,14 @@ impl Studio {
                 }
             }));
         if let Some(note) = &self.final_copies.note { panel = panel.child(small(note.clone())); }
+        if let Some(issue)=&self.final_copies.issue {
+            return panel.child(div().relative().flex().flex_col().gap_2()
+                .child(small(format!("Approved revision {} · GLB {}",issue.revision,&issue.sha256[..10])))
+                .children(self.catalog.selected().and_then(|card|
+                    self.live_ui_context.final_issue_paint(issue.revision,&issue.sha256,&card.id,card.generation())))
+                .child(button("save-current-final-package","Save approved package…",true,cx,
+                    |s,cx|s.choose_final_issue_destination(cx))));
+        }
         let mut rows = div().id("recorded-final-delivery-list").flex().flex_col().gap_2().min_h_0().overflow_y_scroll();
         match self.final_copies.panel.as_ref() {
             Some(Ok(deliveries)) if deliveries.is_empty() => {
