@@ -210,6 +210,128 @@ fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn asset_job_update_moves_later_adjacent_stages_only_after_real_native_gates() {
+    let f = Fixture::new();
+    let root = &f.scope.root;
+    let project = &f.scope.project;
+    let created = jobs::create_with_local_source(
+        root,
+        project,
+        NAME.into(),
+        BRIEF.into(),
+        Mode::PropSet,
+        ImageMode::Manual,
+        &f.picked,
+    )
+    .unwrap();
+    let composition = jobs::set_stage(root, project, &created, Stage::Composition).unwrap();
+    let get = json!({"projectId":project,"id":composition.id});
+    let detail = || plan_wire(root, &[("asset_job_get", get.clone())]).remove(0)["data"].clone();
+    let move_to = |from: &str, to: &str| {
+        let before = detail();
+        plan_wire(
+            root,
+            &[(
+                "asset_job_update",
+                json!({"projectId":project,"id":composition.id,
+            "expectedRevision":before["job"]["revision"],"expectedStage":from,"stage":to}),
+            )],
+        )
+        .remove(0)
+    };
+    let accepted_detail = |stage: &str, reply: Value| {
+        assert_eq!(reply["ok"], true, "{reply:?}");
+        assert_eq!(reply["data"]["job"]["stage"], stage);
+        assert_eq!(reply["data"]["startsGeneration"], false);
+        reply["data"].clone()
+    };
+
+    let saved = tree(root);
+    assert!(
+        move_to("composition", "images")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Accept the catalog")
+    );
+    assert_eq!(tree(root), saved);
+    let catalog = plan_wire(
+        root,
+        &[(
+            "asset_job_catalog_submit",
+            json!({"projectId":project,"id":composition.id,
+        "expectedRevision":detail()["workflow"]["revision"],"items":[{"name":"Wall","route":"module",
+            "viewType":"wall","views":["front","side"],"depthEnabled":false}]}),
+        )],
+    );
+    assert_eq!(catalog[0]["ok"], true, "{catalog:?}");
+    let pending = tree(root);
+    assert!(
+        move_to("composition", "images")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pending proposal")
+    );
+    assert_eq!(tree(root), pending);
+    let candidate = open_draft_by_id(root, &composition.id);
+    jobs::catalog::review(root, project, &candidate, jobs::catalog::Decision::Accept).unwrap();
+    accepted_detail("images", move_to("composition", "images"));
+    let missing = tree(root);
+    assert!(
+        move_to("images", "geometry")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("add and accept")
+    );
+    assert_eq!(move_to("images", "assembly")["ok"], false);
+    assert_eq!(tree(root), missing);
+
+    let draft = open_draft_by_id(root, &composition.id);
+    let front = jobs::catalog::image_roles::readiness::import_fixture_color(
+        root,
+        project,
+        &draft,
+        "Wall",
+        "image:front",
+        &f.picked,
+        true,
+    );
+    assert_eq!(move_to("images", "geometry")["ok"], false);
+    jobs::catalog::image_roles::readiness::import_fixture_color(
+        root,
+        project,
+        &front,
+        "Wall",
+        "image:side",
+        &f.picked,
+        true,
+    );
+    let reviewed = tree(root);
+    let geometry = accepted_detail("geometry", move_to("images", "geometry"));
+    let assembly = accepted_detail("assembly", move_to("geometry", "assembly"));
+    assert_eq!(
+        assembly["workflow"]["sceneAcceptedCandidateId"],
+        Value::Null
+    );
+    assert_eq!(move_to("assembly", "images")["ok"], false);
+    assert_eq!(
+        accepted_detail("geometry", move_to("assembly", "geometry"))["workflow"],
+        geometry["workflow"]
+    );
+    accepted_detail("images", move_to("geometry", "images"));
+    assert_eq!(tree(root), reviewed);
+    accepted_detail("composition", move_to("images", "composition"));
+}
+
+fn open_draft_by_id(root: &Path, id: &str) -> Draft {
+    Book::load(root)
+        .unwrap()
+        .drafts
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+}
+
+#[test]
 fn asset_job_update_switches_only_source_and_composition_through_real_mcp() {
     let f = Fixture::new();
     let id = f.make(&f.prepare());

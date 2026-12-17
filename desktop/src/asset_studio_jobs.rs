@@ -1008,9 +1008,13 @@ pub(crate) fn update_stage(root: &Path, project: &str, req: UpdateStage) -> R<Va
     }
     if !matches!(
         (req.expected_stage, req.stage),
-        (Stage::Source, Stage::Composition) | (Stage::Composition, Stage::Source)
+        (Stage::Source, Stage::Composition)
+            | (Stage::Composition, Stage::Source | Stage::Images)
+            | (Stage::Images, Stage::Composition | Stage::Geometry)
+            | (Stage::Geometry, Stage::Images | Stage::Assembly)
+            | (Stage::Assembly, Stage::Geometry)
     ) {
-        return Err("This action only switches between Source and Composition.".into());
+        return Err("Choose an adjacent Asset Studio stage. No stages can be skipped.".into());
     }
     check_project(root, project)?;
     let book = Book::load(root)?;

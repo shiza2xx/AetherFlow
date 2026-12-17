@@ -566,12 +566,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_update",
-            "Update one active Asset Studio draft: Source brief, exact sourceCrop, first sourceGallery attachment, or a separate explicit Source/Composition transition. A transition requires both stage and expectedStage and runs the normal native readiness checks. Use the exact project, draft ID and job.revision from asset_job_get. No jumps, source replacement, approval or generation.",
+            "Update one active Asset Studio draft: Source brief, exact sourceCrop, first sourceGallery attachment, or one separate adjacent stage transition. A transition requires stage and expectedStage and uses normal native readiness checks; it changes saved navigation only, not approval or build readiness. Use the exact project, draft ID and job.revision from asset_job_get. No jumps, source replacement, approval or generation.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
-                "expectedStage":{"enum":["source","composition"]},"stage":{"enum":["source","composition"]},
+                "expectedStage":{"enum":["source","composition","images","geometry","assembly"]},
+                "stage":{"enum":["source","composition","images","geometry","assembly"]},
                 "name":{"type":"string","maxLength":240},"target":{"type":"string","maxLength":4000},
                 "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
                 "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
@@ -1923,7 +1924,7 @@ impl Scope {
             "asset_job_update" => {
                 if args.contains_key("stage") || args.contains_key("expectedStage") {
                     let request = serde_json::from_value(J::Object(args.clone())).map_err(
-                        |_| "Provide only an explicit Source/Composition stage transition.",
+                        |_| "Provide only an explicit adjacent stage transition.",
                     )?;
                     return crate::asset_studio_jobs::update_stage(&self.root, &self.id, request)
                         .map_err(|error| {
