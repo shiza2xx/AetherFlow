@@ -6,11 +6,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+
+pub(crate) mod registration;
 
 pub(crate) const INDEX: &str = "assets.json";
 const MAX_INDEX: u64 = 512 * 1024;
@@ -306,6 +308,8 @@ pub struct Catalog {
     pub entries: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prop_batches: Vec<crate::prop_batches::Batch>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    registered_imports: BTreeMap<String, registration::Receipt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -388,6 +392,13 @@ impl Catalog {
                             .any(|r| !r.valid() || !seen.insert(&r.image.sha256))
                     }
             })
+            || {
+                let mut receipts=HashSet::new();
+                m.catalog.registered_imports.len()>MAX_ENTRIES
+                    || m.catalog.registered_imports.iter().any(|(key,r)|
+                        !valid_digest(key) || !r.valid() || !ids.contains(&r.asset_id)
+                            || !receipts.insert(&r.asset_id))
+            }
             || m.catalog
                 .active
                 .as_ref()
@@ -532,6 +543,15 @@ impl Catalog {
         root: &Path,
         entries: &[PendingAsset],
     ) -> Result<(Self, ReviewIndex), String> {
+        self.import_batch_scoped(root,entries,None)
+    }
+
+    fn import_batch_scoped(
+        &self,root:&Path,entries:&[PendingAsset],mut pin:Option<registration::Pin>,
+    )->Result<(Self,ReviewIndex),String> {
+        if pin.is_some() && entries.len()!=1 {
+            return Err("Register one exact initial GLB at a time.".into());
+        }
         if entries.is_empty()
             || entries.len() > MAX_BATCH
             || self.entries.len() + entries.len() > MAX_ENTRIES
@@ -540,7 +560,13 @@ impl Catalog {
                 "Choose 1–{MAX_BATCH} files, within the 200-card project limit."
             ));
         }
-        let _lock = self.lock(root)?;
+        let _lock = if pin.is_some() {
+            let lock=crate::projects::lease(root,".assets.lock")?;
+            if registration::open_catalog(root)?!=*self {
+                return Err("The Asset catalog changed before registration.".into());
+            }
+            lock
+        } else {self.lock(root)?};
         let folder = root.join("assets");
         match fs::symlink_metadata(&folder) {
             Ok(m) if m.is_dir() && crate::projects::ordinary(&m) => (),
@@ -552,7 +578,9 @@ impl Catalog {
         }
         let mut digests = HashSet::new();
         for a in &self.entries {
-            let r = Review::open(&a.path(root))?;
+            let r = if pin.is_some() {crate::viewer_inspect::review(root,&a.path(root))?}
+                else {Review::open(&a.path(root))?};
+            if pin.is_some() {digests.extend(r.archived().iter().map(|rev|rev.id().to_owned()));}
             for rev in [r.current, r.candidate, r.previous].into_iter().flatten() {
                 digests.insert(rev.id().to_owned());
             }
@@ -571,7 +599,12 @@ impl Catalog {
                     return Err("Invalid asset name.".to_string());
                 }
                 PendingAsset::from_path(entry.path.clone(), entry.kind)?;
-                let (model, snapshot) = if entry.has_extension("fbx") {
+                let prepared=pin.as_mut().and_then(registration::Pin::take_scene);
+                let (model, snapshot) = if let Some(scene)=prepared {
+                    (scene,None)
+                } else if pin.is_some() {
+                    return Err("The immutable staged GLB is missing.".into());
+                } else if entry.has_extension("fbx") {
                     let source = crate::production::FbxSourceSnapshot::from_path(
                         &entry.path,
                         MAX_BATCH_BYTES - total,
@@ -748,7 +781,14 @@ impl Catalog {
             if entries.len() > 1 && batch.is_none() {
                 batch = Some(id.clone());
             }
-            if reviews.is_empty() {
+            if let Some(p)=&pin {
+                if review.current.as_ref().is_none_or(|r|r.id()!=p.original_sha256)
+                    || next.registered_imports.insert(p.key.clone(),registration::Receipt{
+                        asset_id:id.clone(),request_sha256:p.request_sha256.clone(),original_sha256:p.original_sha256.clone()
+                    }).is_some() {
+                    return Err("The initial Asset digest or registration key changed.".into());
+                }
+            } else if reviews.is_empty() {
                 next.active = Some(id.clone());
             }
             next.entries.push(Asset {
@@ -772,6 +812,12 @@ impl Catalog {
             .map_err(|e| format!("Cannot sync staged assets: {e}"))?;
         for source in &sources_checks {
             source.check()?;
+        }
+        if let Some(pin)=&pin {
+            let (actual,info)=crate::projects::inspect_project(root)?;
+            if actual!=root || info.id!=pin.project_id || registration::open_catalog(root)?!=*self {
+                return Err("The project or Asset catalog changed before publication.".into());
+            }
         }
         next.write(root)?;
         for dir in dirs {

@@ -1531,6 +1531,16 @@ fn catalog() -> Vec<Tool> {
             mesh_zip_schema(true),
         ),
         tool(
+            "asset_register",
+            "Register one exact self-contained GLB from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"relativePath":{"type":"string"},
+                "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "kind":{"enum":["prop","modular"]},"name":{"type":"string","minLength":1,"maxLength":64},
+                "idempotencyKey":{"type":"string","minLength":8,"maxLength":160}}),
+                &["projectId","relativePath","expectedSha256","kind","idempotencyKey"]),
+        ),
+        tool(
             "artifact_register_version",
             "Register one exact self-contained local production-model-inbox GLB as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
             false,
@@ -2585,6 +2595,12 @@ impl Scope {
             } else {
                 crate::production::stage_mesh_zip(&self.root, &self.id, request)
             };
+        }
+        if name == "asset_register" {
+            let request=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use one exact scoped inbox GLB to create a new Prop or Modular Asset.")?;
+            return crate::assets_catalog::registration::register(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "artifact_register_version" {
             let request = serde_json::from_value(J::Object(args.clone()))
@@ -4946,6 +4962,88 @@ mod tests {
             57
         );
     }
+    #[test]
+    fn registered_asset_glb_over_stdio_preserves_selection_and_exact_receipt() {
+        use crate::assets_catalog::{Catalog,Kind,tests::triangle};
+        use std::fs;
+        let tmp=tempfile::tempdir().unwrap();
+        let library=projects::Library::at(tmp.path().join("app"));
+        let project=library.create("Registered native Asset fixture").unwrap();
+        let (initial,_)=Catalog::default().add(&project.root,"Existing.glb",Kind::Prop,&triangle(1.)).unwrap();
+        let picked=initial.active.clone();
+        let inbox=project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let input=inbox.join("Window.glb");
+        let original=triangle(2.);
+        fs::write(&input,&original).unwrap();
+        let digest=format!("{:x}",Sha256::digest(&original));
+        let path=project.root.join(crate::assets_catalog::INDEX);
+        let before=fs::read(&path).unwrap();
+        let import=|p:&projects::Project,args:J| {
+            let frames=[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"asset_register","arguments":args}}),
+            ];
+            let input=frames.iter().map(|x|x.to_string()+"\n").collect::<String>();
+            let mut output=Vec::new();
+            run(scope(p),input.as_bytes(),&mut output).unwrap();
+            let result=serde_json::from_str::<J>(std::str::from_utf8(&output).unwrap().lines().nth(1).unwrap()).unwrap();
+            serde_json::from_str::<J>(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let exact=json!({"projectId":project.info.id,"relativePath":"production-model-inbox/Window.glb",
+            "expectedSha256":digest,"kind":"modular","name":"North window","idempotencyKey":"initial-north-window"});
+        for (k,v) in [("projectId",json!("project-elsewhere")),("relativePath",json!("production-model-inbox/../Window.glb")),
+                      ("expectedSha256",json!("a".repeat(64)))] {
+            let mut wrong=exact.clone(); wrong[k]=v;
+            assert_eq!(import(&project,wrong)["ok"],false);
+            assert_eq!(fs::read(&path).unwrap(),before);
+        }
+        let created=import(&project,exact.clone());
+        assert_eq!(created["ok"],true,"{created}");
+        assert_eq!(created["data"]["created"],true);
+        assert_eq!(created["data"]["selectionChanged"],false);
+        assert_eq!(created["data"]["exportApprovalChanged"],false);
+        let id=created["data"]["assetId"].as_str().unwrap();
+        let after=Catalog::open(&project.root).unwrap();
+        assert_eq!(after.active,picked);
+        assert_eq!(after.entries.len(),2);
+        let asset=after.get(id).unwrap();
+        assert_eq!(asset.name,"North window");
+        assert_eq!(asset.kind,Kind::Modular);
+        let folder=asset.path(&project.root);
+        let review=crate::viewer_inspect::review(&project.root,&folder).unwrap();
+        let original_revision=review.current.as_ref().unwrap();
+        assert_eq!(original_revision.id(),digest);
+        assert_eq!(fs::read(original_revision.path(&folder)).unwrap(),original);
+        assert!(asset.preview_path(&project.root,&digest).is_file());
+        assert!(!asset.export_ready(&review));
+        let index_bytes=fs::read(&path).unwrap();
+        let mut wrong=exact.clone();wrong["name"]=json!("Wrong name");
+        assert_eq!(import(&project,wrong)["ok"],false);
+        let mut duplicate=exact.clone();duplicate["idempotencyKey"]=json!("new-key-for-same-bytes");
+        assert_eq!(import(&project,duplicate)["ok"],false);
+        assert_eq!(fs::read(&path).unwrap(),index_bytes);
+        fs::remove_file(&input).unwrap();
+        let replay=import(&project,exact.clone());
+        assert_eq!(replay["data"]["created"],false);
+        assert_eq!(replay["data"]["assetId"],id);
+        let evolving=review.stage(&folder,"New version.glb",&triangle(3.)).unwrap().0
+            .accept(&folder).unwrap();
+        assert_eq!(evolving.previous.as_ref().unwrap().id(),digest);
+        assert_eq!(import(&project,exact.clone())["data"]["assetId"],id);
+        let backup=library.backup(&project,None).unwrap();
+        let restored=library.restore(&backup).unwrap();
+        let mut portable=exact.clone();portable["projectId"]=json!(restored.info.id);
+        assert_eq!(import(&restored,portable)["data"]["assetId"],id);
+        let mut damaged=original;damaged[10]^=1;
+        fs::write(original_revision.path(&folder),&damaged).unwrap();
+        assert_eq!(import(&project,exact)["ok"],false);
+        assert_eq!(fs::read(original_revision.path(&folder)).unwrap(),damaged);
+        assert_eq!(fs::read(&path).unwrap(),index_bytes);
+    }
+
     #[test]
     fn registered_reference_import_over_stdio_never_redirects_replays_or_damaged_media() {
         use sha2::{Digest,Sha256};
