@@ -26,6 +26,7 @@ impl Studio {
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone(), draft.id.clone());
         self.asset_studio_ui.cancel_texture_actions();
+        self.asset_studio_ui.archive_panel = None;
         self.asset_studio_ui.cancel_assembly_open();
         self.asset_studio_ui.image_review_queue = None;
         self.asset_studio_ui.image_prompt_batch = None;
@@ -237,17 +238,23 @@ impl Studio {
         );
         cx.notify();
         let task = cx.background_executor().spawn(async move {
+            let mut active = None;
             let report = match action {
                 PhotoAction::Load => photo_export::latest(&root, &pid, &shown, None),
                 PhotoAction::LoadLinked => photo_export::latest_linked(&root, &pid, &shown),
                 PhotoAction::Export => photo_export::export(&root, &pid, &shown).map(Some),
-                PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id)),
+                PhotoAction::Open(id) => photo_export::latest(&root, &pid, &shown, Some(id))
+                    .and_then(|report| {
+                        active = Some(asset_studio_jobs::archive::pin_active(&root, &pid, &shown)?);
+                        Ok(report)
+                    }),
             };
             let rows = if matches!(action, PhotoAction::LoadLinked) {
                 module_return::linked_rows(&root, &pid, &shown)
             } else {
                 module_return::rows(&root, &pid, &shown)
-            }.unwrap_or_default();
+            }
+            .unwrap_or_default();
             let shared = shared_sheet::review_rows(&root, &pid, &shown).unwrap_or_default();
             let shared_intake = shared_sheet::desktop_shared_model_intake(&root, &pid, &shown);
             let partition =
@@ -258,10 +265,20 @@ impl Studio {
                 asset_studio_jobs::catalog::image_roles::foliage::views(&root, &pid, &shown)
                     .unwrap_or_default();
             let handoff = shared_sheet::desktop_texture_handoff_latest(&root, &pid, &shown);
-            (report, rows, shared, shared_intake, partition, material, foliage, handoff)
+            (
+                report,
+                rows,
+                shared,
+                shared_intake,
+                partition,
+                material,
+                foliage,
+                handoff,
+                active,
+            )
         });
         cx.spawn(async move |entity, cx| {
-            let (result, rows, shared, shared_intake, partition, material, foliage, handoff) = task.await;
+            let (result, rows, shared, shared_intake, partition, material, foliage, handoff, active) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.status = None;
@@ -280,11 +297,15 @@ impl Studio {
                     s.asset_studio_ui.texture_handoff = Some(handoff);
                     match result {
                         Ok(report) => {
-                            if let PhotoAction::Open(_) = action
-                                && let Some(dir) =
-                                    report.as_ref().and_then(|r| r.directory.as_ref())
-                            {
-                                cx.open_with_system(dir);
+                            if let PhotoAction::Open(_) = action {
+                                if !active.as_ref().is_some_and(|pin| pin.recheck(&target.0).is_ok()) {
+                                    s.status = Some("The job changed. Reopen Geometry before opening this folder.".into());
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Some(dir) = report.as_ref().and_then(|r| r.directory.as_ref()) {
+                                    cx.open_with_system(dir);
+                                }
                             }
                             s.asset_studio_ui.photo_export = report;
                         }
@@ -376,7 +397,9 @@ impl Studio {
             }
         }
         page = page.child(self.studio_module_returns(cx));
-        if self.asset_studio_ui.shared_model_intake.is_some() || !self.asset_studio_ui.shared_rows.is_empty() {
+        if self.asset_studio_ui.shared_model_intake.is_some()
+            || !self.asset_studio_ui.shared_rows.is_empty()
+        {
             page = page.child(self.studio_shared_returns(cx));
         }
         if !self.asset_studio_ui.partition_rows.is_empty() {
@@ -426,7 +449,8 @@ impl Studio {
             return page.child(small(reason));
         }
         if draft.image_generation_mode == ImageMode::Manual {
-            page = page.child(self.studio_image_prompt_batch_button(draft, cx))
+            page = page
+                .child(self.studio_image_prompt_batch_button(draft, cx))
                 .child(self.studio_image_queue_buttons(draft, cx));
         }
         let status = image_roles::depth_setting(draft);

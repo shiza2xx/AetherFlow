@@ -311,14 +311,19 @@ and its admission receipt are committed with that draft in the same Asset
 Studio index. The receipt binds the exact task and job IDs, mode, original
 concept and image/preview digests, and the confirmed request. Planner and
 Gallery records are not rewritten. Resubmitting the same prepared
-confirmation returns the original job ID; changed input cannot attach to
-another job or create a second linked one. If navigation changes during a
-save, a committed draft remains discoverable without redirecting the new view.
+confirmation returns the original job ID if its archive state has never
+changed; changed input cannot attach to another job or create a second
+linked one. If navigation changes during a save, a committed draft remains
+discoverable without redirecting the new view.
 
 **Open linked Asset Studio job** reopens only that saved ID and stage.
-Even a task in Planner Archive can open its existing link, not create a
-replacement. Open verifies the job’s current owned source/crop and checks
-the live task and project again; it does not consult the old Gallery file.
+Even a task in Planner Archive can open its existing link if the linked
+job itself is active. If the job is archived, Planner shows its exact
+linked ID and asks you to restore it in Asset Studio, without offering
+Open or a replacement. After restore, use **Check link again**, then
+**Open linked Asset Studio job**. Open verifies the job’s current owned
+source/crop and checks the live task and project again; it does not
+consult the old Gallery file.
 Later edits, archive or damage to the Gallery source do not invalidate an
 already copied, intact job. A damaged job-owned copy or invalid link is
 reported without substituting another job or image. Opening verifies
@@ -1835,6 +1840,61 @@ A separate Check could find an older verified package; the original
 Open never switched packages. QA intercepted the OS open request;
 Windows Explorer, Unity import and providers were not exercised.
 
+### Asset Studio job archive and restore
+
+In **Assets → Asset Studio**, open the saved Composite or Prop Set job.
+Close any open editor or review and finish active work first. **Preview
+archive** shows its name, exact ID, mode, saved stage, retained catalog
+master count and whether a Planner task links to it. This is a read-only
+check, not a check of every saved file. It is valid for two minutes.
+Choose **Archive job** to remove only that job from the active list, or
+**Cancel** to leave it untouched.
+
+In **Archived jobs**, select the exact row by ID and choose **Restore job**.
+Use **Refresh archive** if the check expired, then select the row again.
+After restoring, choose **Back to active jobs** and open the saved job to
+continue at its original stage. Restore does not open a stage or model for
+you. Planner retains the same link; archiving a job is separate from
+archiving a Planner task.
+
+Each save checks the exact project and job or archived row under the
+normal Asset Studio write lease. Closing the view before the save is
+admitted cancels the queued write; an admitted atomic save can finish
+without taking you back to that view. Archive and restore change only
+the job index, retaining both IDs, candidate history, approvals, files
+and links. They do not regenerate or delete assets. Restoring is not
+a repair for missing or damaged files.
+
+Archived rows reserve their IDs and count toward the same 128-job project
+limit. They are excluded from active Project MCP lists and production
+actions; there is no fallback to another job or a manual Prop card.
+`asset_job_get` tells you to restore the archived job. Read fresh job and
+workflow revisions after restore; a previously checked decision cannot be
+reused just because the assets are unchanged. The archive marker does not
+change accepted catalog evidence. Portable backup retains archived jobs
+and their normally managed files and receipts under the same checks.
+Disposable photo-export folders are left in place but are not added to
+portable backups. Archive and restore are native UI only, not the legacy
+MCP delete/restore tools, and do not launch Blender, Unity or a provider.
+
+Four independent Linux checks used real headless GPUI actions at
+1040×650 and the stock local Project MCP stream. Preview and Cancel did not
+edit the project, and archiving did not discard an unsaved image prompt.
+A linked Assembly job kept its accepted scene, Pending replacement and
+previous verified delivery. A same-name active job could still export.
+After a separate-process restart, the original project and a portable
+copy with a new project ID each retained 81 checked file records and
+the exact Planner link. Assembly opened only after an explicit Restore
+and Open, without regenerating the scene. The portable copy added only
+the normal empty lock on its first Restore.
+
+Old revisions and checked folder actions did not survive the archive
+cycle. An export that had already written FBX and GLB in Blender 5.3.1
+scratch storage still refused to publish after archive and restore;
+no new bundle or index entry remained. Folder opening was checked at
+the toolkit request boundary, not in an OS file browser. Windows, Unity
+and live providers were not exercised.
+
 ## Native character production, stages 1–16
 
 The sixteen legacy keys are retained in the native **Production route**.
@@ -2683,16 +2743,16 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
-| `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. |
+| `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |
+| `asset_job_get` | Native manual job and Review slots, or exact active Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. Archived jobs must be restored in the native UI. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
 | `asset_job_manual_image_prompts_save` | Manual Images text only: strict single Color Front by default; `mode:"batch"` for 1–8 supported required roles, partial results and one checked commit without overwriting current text. No terminal dispatch, generation, import or human review. |
-| `asset_job_list_deleted` | Not yet |
-| `asset_job_delete_preview` | Not yet |
-| `asset_job_delete` | Not yet |
-| `asset_job_restore` | Not yet |
+| `asset_job_list_deleted` | Not exposed over MCP; native **Archived jobs** view only. |
+| `asset_job_delete_preview` | Not exposed over MCP; native **Preview archive** only. |
+| `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
+| `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
 | `plan_get_context` | Native endpoint (see scope below) |
 | `plan_start` | Task-local native flows prepare character production or create/reopen one exact Manual Asset Studio draft. `task_prepare_character` is for an existing linked character only; no legacy tool, plan-wide or session operation. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |

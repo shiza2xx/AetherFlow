@@ -1,4 +1,5 @@
 //! Open saved Asset Studio production drafts without changing Assets Review.
+mod archive;
 mod assembly;
 mod brief;
 mod crop;
@@ -6,8 +7,8 @@ mod depth_request;
 mod depth_review;
 mod foliage;
 mod image_candidate;
-mod image_prompt_batch;
 mod image_prompt;
+mod image_prompt_batch;
 mod image_queue;
 mod image_readiness;
 mod image_request;
@@ -25,8 +26,8 @@ use crate::{
     asset_studio_jobs::{self, Draft, GallerySelection, ImageMode, Mode, Stage},
     button, panel, small, title,
 };
-use std::{path::PathBuf, sync::Arc};
 pub(crate) use planner_link::LinkedView;
+use std::{path::PathBuf, sync::Arc};
 
 use gpui::{Context, Div, PathPromptOptions, RenderImage, SharedString, div, img, prelude::*, px};
 
@@ -57,6 +58,7 @@ pub(crate) struct Ui {
     pub open: bool,
     rows: Vec<Draft>,
     selected: Option<Draft>,
+    archive_panel: Option<archive::Panel>,
     error: Option<String>,
     picker: Option<std::sync::Arc<()>>,
     new_job: Option<NewJob>,
@@ -76,7 +78,9 @@ pub(crate) struct Ui {
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
     shared_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::ReviewRow>,
     shared_mapping: Option<shared_mapping::MappingUi>,
-    shared_model_intake: Option<Result<asset_studio_jobs::catalog::image_roles::shared_sheet::SharedIntakeKey, String>>,
+    shared_model_intake: Option<
+        Result<asset_studio_jobs::catalog::image_roles::shared_sheet::SharedIntakeKey, String>,
+    >,
     shared_model_action: Option<material_intake::MaterialAction>,
     partition_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::PartitionReviewRow>,
     material_rows: Vec<asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialReviewRow>,
@@ -128,6 +132,7 @@ impl Ui {
     }
 
     pub(crate) fn leave_assets(&mut self) {
+        self.archive_panel = None;
         self.clear_texture_controls();
         self.crop_drag = None;
         self.image_readiness = None;
@@ -172,7 +177,10 @@ impl Ui {
 
     fn cancel_texture_actions(&mut self) {
         self.shared_mapping = None;
-        for action in [self.material_action.take(), self.shared_model_action.take()].into_iter().flatten() {
+        for action in [self.material_action.take(), self.shared_model_action.take()]
+            .into_iter()
+            .flatten()
+        {
             if let Some(modal) = &action.modal
                 && self.picker.as_ref().is_some_and(|p| Arc::ptr_eq(p, modal))
             {
@@ -288,16 +296,47 @@ impl Studio {
         // Navigation drops the verified rows. Select the same saved job again:
         // its revision or stage may have changed while Geometry was hidden.
         if let Some(id) = self.asset_studio_ui.geometry_resume_id() {
-            self.select_studio_draft(&id, cx);
+            let shown = self.asset_studio_ui.selected.clone();
+            self.select_studio_draft_for(&id, shown.as_ref(), cx);
         }
     }
 
     pub(crate) fn resume_studio_draft(&mut self, cx: &mut Context<Self>) {
         if self.asset_studio_ui.geometry_resume_id().is_some() {
             self.resume_studio_geometry(cx);
-        } else {
+        } else if self.asset_studio_ui.manual_images_resume_id().is_some() {
             self.refresh_studio_manual_images(cx);
+        } else {
+            self.refresh_studio_active_sidebar(cx);
         }
+    }
+
+    fn refresh_studio_active_sidebar(&mut self, cx: &mut Context<Self>) {
+        let ui = &mut self.asset_studio_ui;
+        if !ui.open || ui.new_job.is_some() || ui.picker.is_some() {
+            return;
+        }
+        let Some(project) = &self.project else { return };
+        match asset_studio_jobs::open_drafts(&project.root, &project.info.id) {
+            Ok(rows) => {
+                if ui
+                    .selected
+                    .as_ref()
+                    .is_some_and(|shown| !rows.iter().any(|record| record.same_lifecycle(shown)))
+                {
+                    ui.selected = None;
+                    ui.crop_view = None;
+                    ui.pasted_for = None;
+                    ui.error = Some("This job’s archive state changed. Open the exact saved job again or check Archived jobs.".into());
+                }
+                ui.rows = rows;
+            }
+            Err(error) => {
+                ui.selected = None;
+                ui.error = Some(error);
+            }
+        }
+        cx.notify();
     }
 
     fn refresh_studio_manual_images(&mut self, cx: &mut Context<Self>) {
@@ -310,14 +349,17 @@ impl Studio {
         let ui = &mut self.asset_studio_ui;
         match asset_studio_jobs::open_drafts(&project.root, &project.info.id) {
             Ok(rows) => {
-                ui.selected = rows
+                let shown = ui.selected.as_ref();
+                let next = rows
                     .iter()
                     .find(|draft| {
                         draft.id == id
+                            && shown.is_some_and(|old| draft.same_lifecycle(old))
                             && draft.stage == Stage::Images
                             && draft.image_generation_mode == ImageMode::Manual
                     })
                     .cloned();
+                ui.selected = next;
                 ui.rows = rows;
                 ui.error = ui.selected.is_none().then(|| {
                     "This job is no longer open in Manual Images. Select the job again to see its current stage.".into()
@@ -332,12 +374,22 @@ impl Studio {
     }
 
     fn select_studio_draft(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.select_studio_draft_for(id, None, cx);
+    }
+
+    fn select_studio_draft_for(
+        &mut self,
+        id: &str,
+        resume: Option<&Draft>,
+        cx: &mut Context<Self>,
+    ) {
         if self.asset_studio_ui.picker.is_some()
             || self.import_busy
             || !self.can_leave_studio_color_prompt(cx)
         {
             return;
         }
+        self.asset_studio_ui.archive_panel = None;
         self.asset_studio_ui.clear_texture_controls();
         self.entry = None;
         self.asset_studio_ui.new_job = None;
@@ -369,21 +421,23 @@ impl Studio {
         let Some(project) = &self.project else { return };
         let result =
             asset_studio_jobs::open_drafts(&project.root, &project.info.id).and_then(|rows| {
-                let draft = rows
-                    .iter()
-                    .find(|r| r.id == id)
-                    .cloned()
-                    .ok_or("The saved Asset Studio draft is no longer available.")?;
+                let draft = rows.iter().find(|r| r.id == id).cloned();
+                self.asset_studio_ui.rows = rows;
+                let draft = draft.ok_or("This job is no longer active. Check Archived jobs.")?;
+                if resume.is_some_and(|old| !draft.same_lifecycle(old)) {
+                    return Err(
+                        "This job’s archive state changed. Open the saved job again.".into(),
+                    );
+                }
                 let prepared = if draft.stage == Stage::Source {
                     crop::Prepared::load(&project.root, &draft)
                 } else {
                     Ok(None)
                 };
-                Ok((rows, draft, prepared))
+                Ok((draft, prepared))
             });
         self.asset_studio_ui.error = match result {
-            Ok((rows, draft, prepared)) => {
-                self.asset_studio_ui.rows = rows;
+            Ok((draft, prepared)) => {
                 self.asset_studio_ui.selected = Some(draft);
                 prepared
                     .map(|view| {
@@ -890,6 +944,8 @@ impl Studio {
             .gap_2();
         if let Some(form) = &self.asset_studio_ui.new_job {
             detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some(archive) = &self.asset_studio_ui.archive_panel {
+            detail = detail.child(self.studio_archive_panel(archive, cx));
         } else if let Some(batch) = &self.asset_studio_ui.image_prompt_batch {
             detail = detail.child(self.studio_image_prompt_batch(batch, cx));
         } else if let Some(queue) = &self.asset_studio_ui.image_review_queue {
@@ -1045,15 +1101,27 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_3()
                     .items_center()
                     .child(back)
                     .child(title("Asset Studio"))
+                    .children(self.studio_archive_preview_button(cx))
+                    .child(button(
+                        "studio-archived-jobs",
+                        "Archived jobs",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.show_studio_archived_jobs(cx);
+                        },
+                    ))
                     .child(button("studio-new", "New Job", false, cx, |s, cx| {
                         if s.studio_form_editable()
                             && s.asset_studio_ui.new_job.is_none()
                             && s.can_leave_studio_color_prompt(cx)
                         {
+                            s.asset_studio_ui.archive_panel = None;
                             s.asset_studio_ui.cancel_texture_actions();
                             s.asset_studio_ui.cancel_assembly_open();
                             s.asset_studio_ui.brief = None;

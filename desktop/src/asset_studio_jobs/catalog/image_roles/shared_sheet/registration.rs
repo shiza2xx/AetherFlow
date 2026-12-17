@@ -69,7 +69,7 @@ impl Models {
         self.0.is_empty()
     }
 
-    pub(crate) fn valid(&self, drafts: &[Draft], module_ids: impl Iterator<Item = Uuid>) -> bool {
+    pub(crate) fn valid(&self, drafts: &[&Draft], module_ids: impl Iterator<Item = Uuid>) -> bool {
         let mut ids = module_ids.collect::<HashSet<_>>();
         let mut keys = HashSet::new();
         self.0.iter().all(|m| {

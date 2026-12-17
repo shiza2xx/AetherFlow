@@ -1,4 +1,5 @@
 //! Saved Asset Studio job drafts, separate from manual Prop jobs and finished Assets.
+pub(crate) mod archive;
 pub(crate) mod assembly;
 pub(crate) mod catalog;
 pub(crate) mod composition;
@@ -84,6 +85,10 @@ pub(crate) struct Draft {
     pub target: String,
     #[serde(default, skip_serializing_if = "Stage::is_source")]
     pub stage: Stage,
+    // Archive and Restore fence previously displayed drafts/revision tokens.
+    // This is a concurrency field, not evidence about the asset's content.
+    #[serde(default, skip_serializing_if = "archive::never_archived")]
+    lifecycle_generation: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inclusions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -320,7 +325,14 @@ impl Source {
 #[serde(deny_unknown_fields)]
 struct Book {
     format: u32,
+    // Every production route resolves only this active collection.
     drafts: Vec<Draft>,
+    #[serde(
+        rename = "archivedDrafts",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    archived_drafts: Vec<archive::Record>,
     // A registered file is not a candidate or a workflow edit. Keep its index
     // in the same atomic document, outside the revisioned job snapshots.
     #[serde(
@@ -373,7 +385,11 @@ struct Book {
     assembly_exports: assembly::delivery::Exports,
     // One project-local creation receipt per Planner task and per draft.
     // Keep this outside revisioned Drafts and all production input hashes.
-    #[serde(rename = "plannerLinks", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        rename = "plannerLinks",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     planner_links: Vec<planner_link::Link>,
 }
 
@@ -408,6 +424,10 @@ fn valid_dimensions(value: &str) -> bool {
 }
 
 impl Draft {
+    pub(crate) fn same_lifecycle(&self, shown: &Self) -> bool {
+        self.id == shown.id && self.lifecycle_generation == shown.lifecycle_generation
+    }
+
     fn require_source_stage(&self) -> R<()> {
         if self.stage != Stage::Source {
             return Err("Return to Source before changing its inputs.".into());
@@ -507,6 +527,44 @@ impl Draft {
 }
 
 impl Book {
+    /// Historical custody and ID reservation, never an active production lookup.
+    fn owned_drafts(&self) -> impl Iterator<Item = &Draft> + Clone {
+        self.drafts
+            .iter()
+            .chain(self.archived_drafts.iter().map(|row| &row.draft))
+    }
+
+    fn validate(&self) -> R<()> {
+        let owned = self.owned_drafts().collect::<Vec<_>>();
+        let mut ids = HashSet::new();
+        if self.format != 1
+            || owned.len() > MAX_JOBS
+            || !self
+                .drafts
+                .iter()
+                .all(|d| d.lifecycle_generation.is_multiple_of(2))
+            || !self.archived_drafts.iter().all(archive::Record::valid)
+            || !owned.iter().all(|r| r.valid() && ids.insert(&r.id))
+            || !catalog::disjoint_owned_ids(&owned)
+            || !self.module_sources.valid(&owned)
+            || !self
+                .shared_model_sources
+                .valid(&owned, self.module_sources.ids())
+            || !self.shared_inventories.valid(&owned)
+            || !self.shared_inspections.valid(&self.shared_inventories)
+            || !self
+                .shared_partitions
+                .valid(&owned, &self.shared_inventories)
+            || !self.shared_texture_handoffs.valid(&owned)
+            || !self.shared_material_sources.valid(self)
+            || !self.assembly_exports.valid(&owned)
+            || !planner_link::valid_links(&self.planner_links, &owned)
+        {
+            return Err("Invalid or duplicate Asset Studio draft records.".into());
+        }
+        Ok(())
+    }
+
     fn check_size(&self) -> R<()> {
         // Use the reader's actual on-disk limit, including pretty-print overhead.
         let bytes = serde_json::to_vec_pretty(self)
@@ -531,6 +589,7 @@ impl Book {
             return Ok(Self {
                 format: 1,
                 drafts: Vec::new(),
+                archived_drafts: Vec::new(),
                 module_sources: Default::default(),
                 shared_model_sources: Default::default(),
                 shared_inventories: Default::default(),
@@ -553,26 +612,7 @@ impl Book {
         }
         let book: Self =
             serde_json::from_slice(&bytes).map_err(|_| "Invalid Asset Studio draft index.")?;
-        let mut ids = HashSet::new();
-        if book.format != 1
-            || book.drafts.len() > MAX_JOBS
-            || !book.drafts.iter().all(|r| r.valid() && ids.insert(&r.id))
-            || !book.module_sources.valid(&book.drafts)
-            || !book
-                .shared_model_sources
-                .valid(&book.drafts, book.module_sources.ids())
-            || !book.shared_inventories.valid(&book.drafts)
-            || !book.shared_inspections.valid(&book.shared_inventories)
-            || !book
-                .shared_partitions
-                .valid(&book.drafts, &book.shared_inventories)
-            || !book.shared_texture_handoffs.valid(&book.drafts)
-            || !book.shared_material_sources.valid(&book)
-            || !book.assembly_exports.valid(&book.drafts)
-            || !planner_link::valid_links(&book.planner_links, &book.drafts)
-        {
-            return Err("Invalid or duplicate Asset Studio draft records.".into());
-        }
+        book.validate()?;
         Ok(book)
     }
 }
@@ -588,6 +628,7 @@ fn check_project(root: &Path, project: &str) -> R<()> {
 
 pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let book = Book::load(root)?;
+    let owned = book.owned_drafts().collect::<Vec<_>>();
     planner_link::verify_backup_owners(root, &book.planner_links)?;
     let mut files = book.module_sources.backup_files(root)?;
     files.extend(book.shared_model_sources.backup_files(root)?);
@@ -596,18 +637,17 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
         book.shared_inspections
             .backup_files(root, &book.shared_inventories)?,
     );
-    files.extend(book.shared_partitions.backup_files(
-        root,
-        &book.drafts,
-        &book.shared_inventories,
-    )?);
+    files.extend(
+        book.shared_partitions
+            .backup_files(root, &owned, &book.shared_inventories)?,
+    );
     files.extend(book.shared_texture_handoffs.backup_files(root, &book)?);
     files.extend(book.shared_material_sources.backup_files(root, &book)?);
-    files.extend(book.assembly_exports.backup_files(root, &book.drafts)?);
-    for draft in book.drafts {
-        files.extend(draft.scenes.backup_files(root, &draft)?);
+    files.extend(book.assembly_exports.backup_files(root, &owned)?);
+    for draft in owned {
+        files.extend(draft.scenes.backup_files(root, draft)?);
         files.extend(draft.foliage_cards.backup_files(root)?);
-        files.extend(reference_plan::backup_files(root, &draft)?);
+        files.extend(reference_plan::backup_files(root, draft)?);
         files.extend(draft.color_candidates.backup_files(root, &draft.id)?);
         files.extend(draft.depth_candidates.backup_files(root, &draft.id)?);
         files.extend(
@@ -616,7 +656,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
                 .backup_files(root, &draft.id, &draft.workflow_id)?,
         );
         files.extend(draft.module_returns.backup_files(root, &draft.id)?);
-        if let Some(source) = draft.source {
+        if let Some(source) = &draft.source {
             if let Some(crop) = &draft.crop {
                 let (size, _) = source.inspect_crop_input(root, &draft.id)?;
                 if !crop.rect.fits(size) {
@@ -658,7 +698,9 @@ pub(crate) fn set_stage(root: &Path, project: &str, expected: &Draft, stage: Sta
         && stage != Stage::Assembly
         && catalog::placement::pending_id(draft).is_some()
     {
-        return Err("Review or reject the proposed placements before going back to Geometry.".into());
+        return Err(
+            "Review or reject the proposed placements before going back to Geometry.".into(),
+        );
     }
     match (draft.stage, stage) {
         (Stage::Images, Stage::Geometry) => {
@@ -1065,7 +1107,7 @@ fn create_draft(root: &Path, project: &str, req: Create, input: Option<JobSource
 /// Allocate the same Source-stage record for manual and linked creation.
 /// The caller owns the Book lease, verifies admission and publishes it.
 fn allocate_draft(root: &Path, book: &Book, req: &Create) -> R<Draft> {
-    if book.drafts.len() == MAX_JOBS {
+    if book.owned_drafts().count() >= MAX_JOBS {
         return Err("Asset Studio draft limit reached for this project.".into());
     }
     let token = tempfile::Builder::new()
@@ -1077,7 +1119,7 @@ fn allocate_draft(root: &Path, book: &Book, req: &Create) -> R<Draft> {
         .path()
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|s| valid_id(s) && !book.drafts.iter().any(|d| d.id == *s))
+        .filter(|s| valid_id(s) && !book.owned_drafts().any(|d| d.id == *s))
         .ok_or("Cannot allocate a unique Asset Studio job ID.")?;
     let workflow_id = format!("{WORKFLOW}{}", &id[JOB.len()..]);
     Ok(Draft {
@@ -1087,6 +1129,7 @@ fn allocate_draft(root: &Path, book: &Book, req: &Create) -> R<Draft> {
         mode: req.mode,
         target: req.target.trim().into(),
         stage: Stage::Source,
+        lifecycle_generation: 0,
         inclusions: vec![],
         exclusions: vec![],
         dimensions: String::new(),
@@ -1124,11 +1167,13 @@ pub(crate) fn get_detail(
 ) -> R<Value> {
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let draft = book
-        .drafts
-        .iter()
-        .find(|row| row.id == id)
-        .ok_or("Asset Studio draft not found in this project.")?;
+    let draft = book.drafts.iter().find(|row| row.id == id).ok_or_else(|| {
+        if book.archived_drafts.iter().any(|row| row.draft.id == id) {
+            archive::RESTORE_FIRST
+        } else {
+            "Asset Studio draft not found in this project."
+        }
+    })?;
     let prompt_status = if let Some(target) = prompt_target {
         Some(catalog::image_roles::saved_prompt::status_mcp(
             root, project, draft, target,
@@ -1154,10 +1199,11 @@ pub(crate) fn get_detail(
                 |id| json!({"operationId":id, "verified":false}),
             );
     }
+    // A held read must not return an archived or restored older generation.
+    if !Book::load(root)?.drafts.contains(draft) {
+        return Err("The asset job or workflow changed. Read asset_job_get again.".into());
+    }
     if let Some(status) = prompt_status {
-        if !Book::load(root)?.drafts.iter().any(|row| row == draft) {
-            return Err("The asset job or workflow changed. Read asset_job_get again.".into());
-        }
         detail["workflow"]["manualImagePrompt"] = status;
     }
     check_project(root, project)?;

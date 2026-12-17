@@ -170,10 +170,10 @@ impl PartitionOperations {
         self.for_source(id).is_some_and(|op| op.job_id == job)
     }
 
-    pub(crate) fn valid(&self, drafts: &[Draft], inventories: &InventoryOperations) -> bool {
+    pub(crate) fn valid(&self, drafts: &[&Draft], inventories: &InventoryOperations) -> bool {
         let mut candidates = HashMap::<Uuid, Vec<(&Draft, &GeometryReturn)>>::new();
         let mut all_ids = HashSet::new();
-        for draft in drafts {
+        for &draft in drafts {
             if !draft.shared_geometry_returns.valid_review_state() {
                 return false;
             }
@@ -258,7 +258,7 @@ impl PartitionOperations {
     pub(crate) fn backup_files(
         &self,
         root: &Path,
-        drafts: &[Draft],
+        drafts: &[&Draft],
         inventories: &InventoryOperations,
     ) -> R<Vec<(PathBuf, String)>> {
         let mut files = Vec::new();
@@ -563,10 +563,10 @@ impl CurrentPartition<'_> {
             .find(|d| d.id == *job)
             .ok_or("The partition job disappeared.")? = draft.clone();
         current.shared_partitions.0.push(record);
-        if !current
-            .shared_partitions
-            .valid(&current.drafts, &current.shared_inventories)
-        {
+        if !current.shared_partitions.valid(
+            &current.owned_drafts().collect::<Vec<_>>(),
+            &current.shared_inventories,
+        ) {
             return Err("Cannot register invalid or over-limit partition evidence.".into());
         }
         current.check_size()?;

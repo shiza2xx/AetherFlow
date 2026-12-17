@@ -165,6 +165,92 @@ fn index(root: &Path) -> Value {
 }
 
 #[test]
+fn planner_link_stays_owned_when_job_archived_and_requires_a_new_exact_open_after_restore() {
+    let f = Fixture::new();
+    let decoy = f.decoy();
+    let admission = f.prepare();
+    let id = f.make(&admission);
+    let opened = open(&f.scope, &id).unwrap();
+    let composing = jobs::set_stage(
+        &f.scope.root,
+        &f.scope.project,
+        &opened.draft,
+        Stage::Composition,
+    )
+    .unwrap();
+    let old_open = open(&f.scope, &id).unwrap();
+    let before = tree(&f.scope.root);
+    let link = index(&f.scope.root)["plannerLinks"].clone();
+    let prepare = jobs::archive::prepare(&f.scope.root, &f.scope.project, &composing).unwrap();
+    assert!(prepare.job.planner_linked);
+    let archived = jobs::archive::confirm(&prepare, || Ok(())).unwrap();
+    assert_eq!(archived.active, vec![decoy]);
+    assert_eq!(
+        linked_job(&f.scope).unwrap(),
+        Some(LinkedJob {
+            id: id.clone(),
+            archived: true
+        })
+    );
+    assert_eq!(index(&f.scope.root)["plannerLinks"], link);
+    assert!(old_open.recheck(&f.scope).is_err());
+    assert_eq!(open(&f.scope, &id).err().unwrap(), ARCHIVED);
+    assert_eq!(
+        confirm(&admission, Mode::Composite, NAME, BRIEF, || panic!(
+            "archived link admitted"
+        ))
+        .unwrap_err(),
+        ARCHIVED
+    );
+    let backup = f.library.backup(&f.project, None).unwrap();
+    let portable = f.library.restore(&backup).unwrap();
+    let scope = Scope {
+        root: portable.root,
+        project: portable.info.id,
+        task: f.scope.task,
+    };
+    assert_eq!(
+        linked_job(&scope).unwrap(),
+        Some(LinkedJob {
+            id: id.clone(),
+            archived: true
+        })
+    );
+    assert_eq!(open(&scope, &id).err().unwrap(), ARCHIVED);
+    let copy_archive = jobs::archive::list(&scope.root, &scope.project).unwrap();
+    jobs::archive::restore(&copy_archive, &id, || Ok(())).unwrap();
+    assert_eq!(open(&scope, &id).unwrap().draft.stage, Stage::Composition);
+    assert_eq!(index(&scope.root)["plannerLinks"], link);
+    jobs::archive::restore(&archived.archived, &id, || Ok(())).unwrap();
+    assert_eq!(
+        linked_job(&f.scope).unwrap(),
+        Some(LinkedJob {
+            id: id.clone(),
+            archived: false
+        })
+    );
+    let fresh = open(&f.scope, &id).unwrap();
+    assert_eq!(fresh.draft.id, id);
+    assert_eq!(fresh.draft.stage, Stage::Composition);
+    assert!(old_open.recheck(&f.scope).is_err());
+    assert_eq!(
+        confirm(&admission, Mode::Composite, NAME, BRIEF, || panic!(
+            "restored link admitted"
+        ))
+        .unwrap_err(),
+        LINKED
+    );
+    assert_eq!(index(&f.scope.root)["plannerLinks"], link);
+    let after = tree(&f.scope.root);
+    assert_eq!(after.len(), before.len());
+    for (path, bytes) in before {
+        if path != Path::new(INDEX) {
+            assert_eq!(after[&path], bytes, "{path:?}");
+        }
+    }
+}
+
+#[test]
 fn planner_link_lossless_confirm_replay_and_portable_retained_stage() {
     let mut f = Fixture::new();
     let foreign = Fixture::new();
@@ -181,7 +267,7 @@ fn planner_link_lossless_confirm_replay_and_portable_retained_stage() {
 
     // Drop the returned ID (e.g. the original foreground context closed).
     f.make(&prepared);
-    let id = linked_job(&f.scope).unwrap().unwrap();
+    let id = linked_job(&f.scope).unwrap().unwrap().id;
     assert_ne!(id, decoy.id);
     let opened = open(&f.scope, &id).unwrap();
     assert_eq!(opened.rows.len(), 2);
@@ -269,7 +355,13 @@ fn planner_link_lossless_confirm_replay_and_portable_retained_stage() {
         task,
     };
     let portable = tree(&copy.root);
-    assert_eq!(linked_job(&copy).unwrap().as_deref(), Some(id.as_str()));
+    assert_eq!(
+        linked_job(&copy).unwrap(),
+        Some(LinkedJob {
+            id: id.clone(),
+            archived: false
+        })
+    );
     assert_eq!(open(&copy, &id).unwrap().draft, composing);
     assert_eq!(tree(&copy.root), portable);
     assert_eq!(portable[Path::new(INDEX)], later[Path::new(INDEX)]);
@@ -279,7 +371,13 @@ fn planner_link_lossless_confirm_replay_and_portable_retained_stage() {
     fs::write(copy.root.join(&members[0].0), bad).unwrap();
     let damaged = tree(&copy.root);
     assert!(open(&copy, &id).is_err());
-    assert_eq!(linked_job(&copy).unwrap().as_deref(), Some(id.as_str()));
+    assert_eq!(
+        linked_job(&copy).unwrap(),
+        Some(LinkedJob {
+            id: id.clone(),
+            archived: false
+        })
+    );
     assert_eq!(tree(&copy.root), damaged);
 }
 

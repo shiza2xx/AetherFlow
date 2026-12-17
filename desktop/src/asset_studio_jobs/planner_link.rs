@@ -16,6 +16,8 @@ const GALLERY_CHANGED: &str =
     "The pinned Gallery source changed or is damaged. Prepare the job again.";
 const LINKED: &str =
     "This task already has a linked Asset Studio job. Open that saved job instead.";
+pub(crate) const ARCHIVED: &str =
+    "The linked job is archived. Restore it in Asset Studio to continue.";
 pub(crate) const OPEN_CHANGED: &str = "The linked job changed. Open it again from the task.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +70,11 @@ impl Link {
     }
 }
 
-pub(super) fn valid_links(links: &[Link], drafts: &[Draft]) -> bool {
+pub(super) fn owns_job(links: &[Link], job: &str) -> bool {
+    links.iter().any(|link| link.job_id == job)
+}
+
+pub(super) fn valid_links(links: &[Link], drafts: &[&Draft]) -> bool {
     let mut tasks = HashSet::new();
     let mut jobs = HashSet::new();
     links.len() <= drafts.len()
@@ -164,13 +170,28 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkedJob {
+    pub id: String,
+    pub archived: bool,
+}
+
+fn archived(book: &Book, link: &Link) -> bool {
+    book.archived_drafts
+        .iter()
+        .any(|row| row.draft.id == link.job_id)
+}
+
 /// Cheap read-only discovery for the existing Planner inspection poll. The
 /// separate Open action verifies the current exact task and draft payload.
-pub(crate) fn linked_job(scope: &Scope) -> R<Option<String>> {
+pub(crate) fn linked_job(scope: &Scope) -> R<Option<LinkedJob>> {
     scope.check()?;
     let saved = scope.read_book()?;
     scope.check()?;
-    Ok(scope.link(&saved).map(|link| link.job_id.clone()))
+    Ok(scope.link(&saved).map(|link| LinkedJob {
+        id: link.job_id.clone(),
+        archived: archived(&saved, link),
+    }))
 }
 
 pub(crate) fn prepare(scope: Scope, expected: &Board) -> R<(Prepared, Vec<u8>)> {
@@ -182,8 +203,14 @@ pub(crate) fn prepare(scope: Scope, expected: &Board) -> R<(Prepared, Vec<u8>)> 
                 return Err(PLAN_CHANGED.into());
             }
             let task = scope.task(&board)?;
-            if scope.link(&scope.read_book()?).is_some() {
-                return Err(LINKED.into());
+            let book = scope.read_book()?;
+            if let Some(link) = scope.link(&book) {
+                return Err(if archived(&book, link) {
+                    ARCHIVED
+                } else {
+                    LINKED
+                }
+                .into());
             }
             board.check_production_handoff(task)?;
             let (reference, source) = scope.verified_image(task)?;
@@ -222,7 +249,11 @@ impl Prepared {
         if link.request_sha256 != request_sha256 {
             return Err(LINKED.into());
         }
-        Ok(open(&self.scope, &link.job_id)?.draft.id)
+        let opened = open(&self.scope, &link.job_id)?;
+        if opened.draft.lifecycle_generation != 0 {
+            return Err(LINKED.into());
+        }
+        Ok(opened.draft.id)
     }
 }
 
@@ -357,6 +388,9 @@ pub(crate) fn open(scope: &Scope, expected_id: &str) -> R<Opened> {
             .link(&book)
             .filter(|link| link.job_id == expected_id)
             .ok_or(OPEN_CHANGED)?;
+        if archived(&book, link) {
+            return Err(ARCHIVED.into());
+        }
         let draft = book
             .drafts
             .iter()

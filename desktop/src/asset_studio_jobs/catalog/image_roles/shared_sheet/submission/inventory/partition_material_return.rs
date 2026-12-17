@@ -214,12 +214,11 @@ impl SharedMaterialSources {
                         .fingerprint()
                         .is_ok_and(|sha| sha == s.lineage_sha256)
                     && book
-                        .drafts
-                        .iter()
+                        .owned_drafts()
                         .find(|d| d.id == s.job_id)
                         .is_some_and(|d| s.binding.historical_binding(book, d))
             })
-            && book.drafts.iter().all(|d| {
+            && book.owned_drafts().all(|d| {
                 d.shared_material_returns.0.len() <= MAX_ROWS
                     && d.shared_material_returns.valid_review_state()
                     && d.shared_material_returns.0.iter().all(|c| {
@@ -248,7 +247,7 @@ impl SharedMaterialSources {
             source.check(root)?;
             out.push((source.original(), source.original.sha256.clone()));
         }
-        for draft in &book.drafts {
+        for draft in book.owned_drafts() {
             for row in &draft.shared_material_returns.0 {
                 let source = self
                     .0

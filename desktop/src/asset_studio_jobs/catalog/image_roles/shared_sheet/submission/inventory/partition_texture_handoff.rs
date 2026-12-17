@@ -387,7 +387,7 @@ impl TextureHandoffRecords {
         self.0.is_empty()
     }
 
-    pub(crate) fn valid(&self, drafts: &[Draft]) -> bool {
+    pub(crate) fn valid(&self, drafts: &[&Draft]) -> bool {
         let mut ids = HashSet::new();
         self.0.len() <= MAX_HANDOFFS
             && self.0.iter().all(|r| {
@@ -407,8 +407,7 @@ impl TextureHandoffRecords {
         let mut out = Vec::new();
         for record in &self.0 {
             let draft = book
-                .drafts
-                .iter()
+                .owned_drafts()
                 .find(|d| d.id == record.job_id)
                 .ok_or("The texture handoff has no saved job.")?;
             let folder = record.folder();
@@ -897,7 +896,10 @@ fn prepare_texture_handoff_files(
         return Err("The new texture handoff folder already exists.".into());
     }
     current.shared_texture_handoffs.0.push(record);
-    if !current.shared_texture_handoffs.valid(&current.drafts) {
+    if !current
+        .shared_texture_handoffs
+        .valid(&current.owned_drafts().collect::<Vec<_>>())
+    {
         return Err("The texture handoff history or receipt limit was reached.".into());
     }
     current.check_size()?;

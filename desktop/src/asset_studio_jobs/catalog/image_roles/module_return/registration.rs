@@ -74,7 +74,7 @@ impl Sources {
         self.0.is_empty()
     }
 
-    pub(crate) fn valid(&self, drafts: &[Draft]) -> bool {
+    pub(crate) fn valid(&self, drafts: &[&Draft]) -> bool {
         let mut ids = HashSet::new();
         let mut keys = HashSet::new();
         self.0.iter().all(|s| {

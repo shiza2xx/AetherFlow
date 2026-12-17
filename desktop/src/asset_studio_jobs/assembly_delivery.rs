@@ -415,7 +415,7 @@ impl Exports {
     pub(in crate::asset_studio_jobs) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    pub(in crate::asset_studio_jobs) fn valid(&self, drafts: &[Draft]) -> bool {
+    pub(in crate::asset_studio_jobs) fn valid(&self, drafts: &[&Draft]) -> bool {
         let mut ids = HashSet::new();
         self.0.len() <= MAX_ROWS
             && self.0.iter().all(|r| {
@@ -428,7 +428,7 @@ impl Exports {
     pub(in crate::asset_studio_jobs) fn backup_files(
         &self,
         root: &Path,
-        drafts: &[Draft],
+        drafts: &[&Draft],
     ) -> R<Vec<(PathBuf, String)>> {
         let mut files = Vec::new();
         for record in &self.0 {
@@ -1034,7 +1034,7 @@ fn publish_delivery(
         return Err(CHANGED.into());
     }
     after.assembly_exports.0.push(row.clone());
-    if !after.assembly_exports.valid(&after.drafts) {
+    if !after.assembly_exports.valid(&after.owned_drafts().collect::<Vec<_>>()) {
         return Err(
             "The export history limit or exact export identity failed verification.".into(),
         );

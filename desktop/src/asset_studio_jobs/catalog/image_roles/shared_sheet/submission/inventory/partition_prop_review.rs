@@ -334,10 +334,10 @@ pub(crate) fn review_partition_prop(
         },
     )?;
     let result = edited.clone();
-    if !book
-        .shared_partitions
-        .valid(&book.drafts, &book.shared_inventories)
-    {
+    if !book.shared_partitions.valid(
+        &book.owned_drafts().collect::<Vec<_>>(),
+        &book.shared_inventories,
+    ) {
         return Err("Cannot record the exact separated prop decision.".into());
     }
     book.save(root)?;

@@ -477,7 +477,7 @@ pub(crate) fn review_source(
     let result = edited.clone();
     if !book
         .shared_model_sources
-        .valid(&book.drafts, book.module_sources.ids())
+        .valid(&book.owned_drafts().collect::<Vec<_>>(), book.module_sources.ids())
     {
         return Err("Could not record the exact shared review decision.".into());
     }
@@ -590,7 +590,7 @@ fn submit_exact(
     // already managed artifact and the pending, digest-bound evidence.
     if !current
         .shared_model_sources
-        .valid(&current.drafts, current.module_sources.ids())
+        .valid(&current.owned_drafts().collect::<Vec<_>>(), current.module_sources.ids())
     {
         return Err("Could not bind the verified model to the accepted sheet.".into());
     }

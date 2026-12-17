@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     asset_studio_jobs::{
         Mode,
-        planner_link::{self, Prepared, Scope},
+        planner_link::{self, LinkedJob, Prepared, Scope},
     },
     asset_studio_ui::LinkedView,
     notebook_ui::Editor,
@@ -18,7 +18,7 @@ const CANCELLED: &str = "The task changed before the job was saved.";
 #[derive(Default)]
 pub(super) struct State {
     scope: Option<Scope>,
-    linked: Option<Result<Option<String>, String>>,
+    linked: Option<Result<Option<LinkedJob>, String>>,
     lookup: Option<Arc<()>>,
     action: Option<Action>,
     form: Option<Form>,
@@ -296,13 +296,17 @@ impl Studio {
                 }
                 match result {
                     Ok((id, opened)) => {
-                        s.planner.asset_job.linked = Some(Ok(Some(id)));
+                        s.planner.asset_job.linked = Some(Ok(Some(LinkedJob {
+                            id,
+                            archived: false,
+                        })));
                         s.planner.asset_job.form = None;
                         if let Err(error) =
                             opened.and_then(|view| s.install_planner_asset_job(&scope, view, cx))
                         {
                             s.planner.asset_job.note =
                                 Some(format!("The linked job is saved. {error}"));
+                            s.find_planner_asset_job(scope, cx);
                         }
                     }
                     Err(error) => {
@@ -324,13 +328,9 @@ impl Studio {
         expected_id: String,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .planner
-            .asset_job
-            .linked
-            .as_ref()
-            .is_some_and(|record| matches!(record, Ok(Some(id)) if *id == expected_id))
-        {
+        if !self.planner.asset_job.linked.as_ref().is_some_and(
+            |record| matches!(record, Ok(Some(row)) if row.id == expected_id && !row.archived),
+        ) {
             return;
         }
         let Some(alive) = self.begin_planner_asset_job(&scope, "Checking the linked draft…", cx)
@@ -351,6 +351,7 @@ impl Studio {
                     opened.and_then(|view| s.install_planner_asset_job(&scope, view, cx))
                 {
                     s.planner.asset_job.note = Some(error);
+                    s.find_planner_asset_job(scope, cx);
                     cx.notify();
                 }
             });
@@ -418,8 +419,24 @@ impl Studio {
                     }
                 },
             ))),
-            Some(Ok(Some(id))) => {
-                let id = id.clone();
+            Some(Ok(Some(row))) if row.archived => Some(
+                card.child(small(format!("Linked job: {}", row.id)))
+                    .child(small(planner_link::ARCHIVED))
+                    .child(button(
+                        "check-task-archived-asset-studio",
+                        "Check link again",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            if s.planner_asset_matches(&scope) {
+                                s.find_planner_asset_job(scope.clone(), cx);
+                                cx.notify();
+                            }
+                        },
+                    )),
+            ),
+            Some(Ok(Some(row))) => {
+                let id = row.id.clone();
                 Some(card.child(small(format!("Linked job: {id}"))).child(button(
                     "open-task-asset-studio",
                     "Open linked Asset Studio job",
@@ -589,7 +606,10 @@ mod tests {
         };
         let mut state = State {
             scope: Some(scope.clone()),
-            linked: Some(Ok(Some("asset-studio-job-saved".into()))),
+            linked: Some(Ok(Some(LinkedJob {
+                id: "asset-studio-job-saved".into(),
+                archived: false,
+            }))),
             action: Some(Action {
                 alive: alive.clone(),
                 label: "Saved before UI dispatch",

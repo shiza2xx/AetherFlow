@@ -242,6 +242,7 @@ fn basis(draft: &Draft) -> String {
     // Pre-Images catalogs were bound to Stage::Composition. Keep the same
     // canonical basis when navigating between the two read/production stages.
     basis.stage = Stage::Composition;
+    basis.lifecycle_generation = 0;
     basis.catalog = None;
     basis.accepted_catalog = None;
     basis.catalog_review_sequence = None;
@@ -272,6 +273,10 @@ fn retained_items(draft: &Draft) -> &[Item] {
     accepted(draft)
         .map(|p| p.items.as_slice())
         .unwrap_or_default()
+}
+
+pub(super) fn archive_master_count(draft: &Draft) -> usize {
+    retained_items(draft).len()
 }
 
 fn item_depth(draft: &Draft, item: &Item) -> bool {
@@ -533,12 +538,28 @@ pub(crate) fn review(root: &Path, project: &str, expected: &Draft, decision: Dec
 }
 
 fn foreign_ids(book: &Book, id: &str) -> HashSet<Uuid> {
-    book.drafts
-        .iter()
+    book.owned_drafts()
         .filter(|row| row.id != id)
-        .flat_map(|row| row.catalog.iter().chain(row.accepted_catalog.iter()))
-        .flat_map(|p| p.proposal.ids())
+        .flat_map(retained_ids)
         .collect()
+}
+
+fn retained_ids(draft: &Draft) -> impl Iterator<Item = Uuid> + '_ {
+    draft
+        .catalog
+        .iter()
+        .chain(draft.accepted_catalog.iter())
+        .flat_map(|p| p.proposal.ids())
+}
+
+pub(super) fn disjoint_owned_ids(owned: &[&Draft]) -> bool {
+    let mut ids = std::collections::HashMap::new();
+    owned.iter().all(|draft| {
+        retained_ids(draft).all(|id| {
+            ids.insert(id, draft.id.as_str())
+                .is_none_or(|first| first == draft.id)
+        })
+    })
 }
 
 /// JSON-safe compare tokens of the exact draft, scoped by project and entity.

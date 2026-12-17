@@ -109,7 +109,7 @@ impl InventoryOperations {
         self.0.is_empty()
     }
 
-    pub(crate) fn valid(&self, drafts: &[Draft]) -> bool {
+    pub(crate) fn valid(&self, drafts: &[&Draft]) -> bool {
         let mut ids = HashSet::new();
         self.0.len() <= MAX_OPERATIONS
             && self.0.iter().all(|op| {
@@ -313,7 +313,10 @@ pub(crate) fn run_inventory(root: &Path, project: &str, request: InventoryReques
         return Err("The new shared inventory receipt already exists.".into());
     }
     current.shared_inventories.0.push(row);
-    if !current.shared_inventories.valid(&current.drafts) {
+    if !current
+        .shared_inventories
+        .valid(&current.owned_drafts().collect::<Vec<_>>())
+    {
         return Err("Cannot register an invalid or over-limit shared inventory operation.".into());
     }
     current.check_size()?;
