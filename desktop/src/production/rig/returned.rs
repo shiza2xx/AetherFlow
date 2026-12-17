@@ -274,6 +274,60 @@ pub(crate) fn audit_rig_return(
         .audit_restored_rig(&scope.folder, expected_proof, Some(&scope))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AuditReceiveRigMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    step_key: ReceiveRigStep,
+    expected_mapping_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ReceiveRigStep {
+    ReceiveRig,
+}
+
+pub(crate) fn audit_receive_rig_mcp(
+    root: &Path,
+    session: &str,
+    req: AuditReceiveRigMcp,
+) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let ReceiveRigStep::ReceiveRig = req.step_key;
+    let initial = RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (source, before) = initial.load()?;
+    let mapping = before.rig_restoration().filter(|_| before.completed == 12)
+        .ok_or("Save restored materials on the filed FBX at Receive rig before running its audit.")?;
+    if mapping.proof.sha256 != req.expected_mapping_sha256 {
+        return Err("Select the exact current material mapping SHA-256.".into());
+    }
+    let next = audit_rig_return(
+        root, session, &req.id, req.expected_revision, &source, &req.expected_mapping_sha256,
+    )?;
+    let saved = next.returned_rig().ok_or("The returned rig audit was not saved.")?;
+    let after = RigMcpScope::new(root, session, &req.id, next.revision)?;
+    let model_stamp = after.verify(&saved.model, io::sink(), "restored rig BLEND")?;
+    let audit_stamp = after.verify(&saved.proof, io::sink(), "returned rig audit")?;
+    let preview_stamp = after.verify(&saved.preview, io::sink(), "rest-pose GLB preview")?;
+    after.recheck(&source, &next, &[
+        (&saved.model, model_stamp), (&saved.proof, audit_stamp), (&saved.preview, preview_stamp),
+    ])?;
+    Ok(json!({
+        "projectId":session,"id":req.id,"stepKey":"receive-rig","workflowRevision":next.revision,
+        "completed":next.completed,"auditSha256":saved.proof.sha256,"previewSha256":saved.preview.sha256,
+        "mappingSha256":mapping.proof.sha256,"restoredBlendSha256":saved.model.sha256,
+        "bones":saved.bones,"weightedVertices":saved.weighted_vertices,
+        "triangles":saved.triangles,"maxInfluences":saved.max_influences,"actions":saved.actions,
+        "reused":next.revision==before.revision,"approved":false,"stageAdvanced":false,
+        "deformationQualityVerified":false,"unityImportVerified":false
+    }))
+}
+
 fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
     if !path
         .extension()

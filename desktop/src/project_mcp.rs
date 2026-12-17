@@ -807,6 +807,18 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_validate",
+            "Run or reverify the local native structural Receive rig audit on the exact restored material mapping. Use guided_workflow_get rigReturnAuditPrepare. Reads saved project files only; may write audit and a rest-pose GLB candidate, never approval, stage advance, deformation certification or Unity import.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "stepKey":{"enum":["receive-rig"]},
+                    "expectedMappingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","stepKey","expectedMappingSha256"],
+            ),
+        ),
+        tool(
             "guided_rig_return_verify",
             "Verify the current returned-rig FBX, restored BLEND, and audit tied to one saved handoff. Get the exact audit SHA from guided_workflow_get. Read only; does not run deformation checks.",
             true,
@@ -1846,6 +1858,13 @@ impl Scope {
                 required(args, "expectedReceiptSha256")?,
             );
         }
+        if name == "guided_validate" {
+            let req: crate::production::AuditReceiveRigMcp =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Only an exact native Receive rig audit is supported here.")?;
+            return crate::production::audit_receive_rig_mcp(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_rig_return_verify" {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -2385,6 +2404,17 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 12 && route.check_source(&references).is_ok()
+                        && let Some(mapping) = route.rig_restoration()
+                    {
+                        out["rigReturnAuditPrepare"] = json!({
+                            "tool":"guided_validate",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"stepKey":"receive-rig",
+                                "expectedMappingSha256":mapping.proof.sha256},
+                            "byteVerification":"notCheckedUntilAudit",
+                        });
+                    }
                     if route.completed == 12 && route.returned_rig().is_none()
                         && route.check_source(&references).is_ok()
                         && let (Some(raw), Some(handoff)) = (route.staged_rig_fbx(), route.rig_handoff_receipt())
@@ -4123,7 +4153,7 @@ mod tests {
         assert!(names.contains(&"guided_candidate_restore"));
         assert!(names.contains(&"guided_mesh_zip_stage"));
         assert!(names.contains(&"guided_mesh_zip_list"));
-        assert!(!names.contains(&"guided_validate"));
+        assert!(names.contains(&"guided_validate"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
