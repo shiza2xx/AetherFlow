@@ -428,7 +428,7 @@ impl Checked {
     }
 
     #[cfg(test)]
-    fn send_fixture_note(self, text:&str, cancel:&AtomicBool)->R<String> {
+    pub(crate) fn send_fixture_note(self, text:&str, cancel:&AtomicBool)->R<String> {
         self.recheck()?;
         if self.previous.is_none() || self.idle!=Idle::Verified {
             return Err("Check the exact saved idle fixture thread before sending.".into());

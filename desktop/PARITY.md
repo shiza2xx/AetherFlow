@@ -3023,6 +3023,12 @@ dispatch. The fixture does not write the production project or private
 binding. This is test coverage for eventual persistent chat, not a live
 session or a newly enabled stock control.
 
+The test build also offers an explicit composer only with the injected offline
+fixture. It checks the exact idle binding again before dispatch, leaves the draft
+intact after failed or ambiguous delivery, and does not send on Enter, reopening
+the route, or checking the binding. Normal production builds do not expose the
+fixture controls; manual prompts still work without a verified real session.
+
 ## MCP inventory
 
 The Electron registry currently lists 124 names. “Native endpoint” means

@@ -14,6 +14,12 @@ pub(super) struct State {
     label: Option<String>,
     detail: Option<String>,
     job: Option<Job>,
+    #[cfg(test)]
+    note_idle: bool,
+    #[cfg(test)]
+    note_draft: Option<Entity<Editor>>,
+    #[cfg(test)]
+    note_reply: Option<String>,
 }
 
 struct Job(Arc<AtomicBool>);
@@ -129,6 +135,8 @@ impl Studio {
         let cancel = Arc::new(AtomicBool::new(false));
         let work = cancel.clone();
         state.job = Some(Job(cancel.clone()));
+        #[cfg(test)]
+        { state.note_idle=false; }
         state.label = Some("Checking exact session…".into());
         state.detail = None;
         cx.notify();
@@ -159,6 +167,8 @@ impl Studio {
                 match result {
                     Ok(idle) => {
                         state.saved = true;
+                        #[cfg(test)]
+                        { state.note_idle=idle==Idle::Verified; }
                         state.label = Some(
                             match idle {
                                 Idle::Verified => "Verified idle",
@@ -177,6 +187,97 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    fn open_fixture_note(&mut self,cx:&mut Context<Self>) {
+        let Some(owner)=self.session_owner() else{return};
+        let state=&mut self.production_ui.session_header;
+        if self.production_session_fixture.is_none() || state.owner.as_ref()!=Some(&owner)
+            || !state.note_idle || state.job.is_some() || state.note_draft.is_some() {
+            return;
+        }
+        state.note_draft=Some(cx.new(|cx|Editor::plain_field(String::new(),8192,false,cx)));
+        state.note_reply=None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    fn send_fixture_note(&mut self,cx:&mut Context<Self>) {
+        let Some(owner)=self.session_owner() else{return};
+        let Some((store,adapter))=self.production_session_fixture.clone() else{return};
+        let state=&mut self.production_ui.session_header;
+        if state.owner.as_ref()!=Some(&owner) || !state.note_idle || state.job.is_some() {
+            return;
+        }
+        let Some(editor)=state.note_draft.as_ref() else{return};
+        let editor=editor.read(cx);
+        if editor.is_composing() || editor.text.trim().is_empty() {return;}
+        let text=editor.text.to_string();
+        let live=Arc::new(AtomicBool::new(false));
+        let worker=live.clone();
+        state.job=Some(Job(live.clone()));
+        state.note_idle=false;
+        state.label=Some("Sending test note…".into());
+        state.detail=Some("Sending one note to the offline fixture…".into());
+        cx.notify();
+        let expected=owner.clone();
+        let task=cx.background_executor().spawn(async move{
+            store.verify(&expected,&adapter,Intent::Check,&worker)
+                .map_err(|e|(false,e))
+                .and_then(|checked|checked.send_fixture_note(&text,&worker).map_err(|e|(true,e)))
+        });
+        cx.spawn(async move |entity,cx|{
+            let outcome=task.await;
+            let _=entity.update(cx,|s,cx|{
+                let matches=s.session_owner().as_ref()==Some(&owner);
+                let state=&mut s.production_ui.session_header;
+                if !matches || !state.job.as_ref().is_some_and(|q|Arc::ptr_eq(&q.0,&live)) {
+                    return;
+                }
+                state.job=None;
+                state.label=Some("Saved · check again".into());
+                match outcome {
+                    Ok(reply)=>{
+                        state.note_reply=Some(reply);
+                        state.note_draft=None;
+                        state.detail=Some("Offline reply received. No asset or route changed.".into());
+                    }
+                    Err((false,error))=>{
+                        state.detail=Some(format!("Not sent. {error}"));
+                    }
+                    Err((true,_))=>{
+                        state.detail=Some("Delivery not confirmed. Draft kept; check the session before an explicit retry.".into());
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    #[cfg(test)]
+    fn fixture_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {
+        self.production_session_fixture.as_ref()?;
+        let state=&self.production_ui.session_header;
+        let mut row=div();
+        if let Some(reply)=&state.note_reply {
+            row=row.child(small(reply.clone()).id("guided-fixture-note-reply"));
+        }
+        if let Some(draft)=&state.note_draft {
+            let focus=draft.read(cx).focus.clone();
+            let can_send=state.note_idle && state.job.is_none()
+                && !draft.read(cx).is_composing() && !draft.read(cx).text.trim().is_empty();
+            row=row.child(div().id("guided-fixture-note-input").w_full().h(px(34.))
+                .overflow_hidden().border_1().border_color(rgb(LINE))
+                .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
+                .child(draft.clone()))
+                .children(can_send.then(||button("guided-fixture-note-send","Send test note",true,cx,
+                    |s,cx|s.send_fixture_note(cx))));
+        } else if state.note_idle && state.job.is_none() {
+            row=row.child(button("guided-fixture-note-open","Write test note",false,cx,
+                |s,cx|s.open_fixture_note(cx)));
+        }
+        Some(row)
     }
 
     pub(super) fn production_session_header(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -203,10 +304,14 @@ impl Studio {
             };
             Some(button(id, label, false, cx, move |s, cx| {
                 s.check_production_session(intent, cx)
-            }))
+            }).into_any_element())
         } else {
             None
         };
+        #[cfg(test)]
+        let notes=self.fixture_note_controls(cx);
+        #[cfg(not(test))]
+        let notes:Option<Div>=None;
         Some(
             div().child(
                 div()
@@ -229,7 +334,8 @@ impl Studio {
                             )
                             .children(action),
                     )
-                    .children(state.detail.as_ref().map(|detail| small(detail.clone()))),
+                    .children(state.detail.as_ref().map(|detail| small(detail.clone())))
+                    .children(notes),
             ),
         )
     }
