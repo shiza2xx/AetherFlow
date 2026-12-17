@@ -186,7 +186,7 @@ pub(super) fn run_blender(
     log: &str,
     timeout: Duration,
 ) -> R<()> {
-    run_blender_observed(work, args, log, timeout, None)
+    run_blender_observed(work, args, log, timeout, None, None)
 }
 
 // Observer receives neither an OS pid nor command control. It runs only after
@@ -197,13 +197,15 @@ pub(super) fn run_blender_observed(
     log: &str,
     timeout: Duration,
     spawned: Option<&mut dyn FnMut() -> R<()>>,
+    control: Option<&super::blender_job_control::ExportControl>,
 ) -> R<()> {
+    if let Some(control)=control {control.check()?;}
     let exe = match std::env::var_os("AETHERFLOW_BLENDER") {
         Some(exe) if Path::new(&exe).is_absolute() => exe,
         Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
         None => "blender".into(),
     };
-    run_blender_executable(&exe, work, args, log, timeout, spawned)
+    run_blender_executable(&exe, work, args, log, timeout, spawned, control)
 }
 
 fn run_blender_executable(
@@ -213,7 +215,9 @@ fn run_blender_executable(
     log: &str,
     timeout: Duration,
     spawned: Option<&mut dyn FnMut() -> R<()>>,
+    control: Option<&super::blender_job_control::ExportControl>,
 ) -> R<()> {
+    if let Some(control)=control {control.check()?;}
     let log_file = File::create(work.join(log)).map_err(err)?;
     let mut command = Command::new(exe);
     command
@@ -237,6 +241,11 @@ fn run_blender_executable(
         return Err(error);
     }
     loop {
+        if let Some(control)=control && let Err(error)=control.check(){
+            let _=child.kill();
+            child.wait().map_err(err)?;
+            return Err(error);
+        }
         if let Some(status) = child.try_wait().map_err(err)? {
             if status.success() {
                 return Ok(());
@@ -269,6 +278,7 @@ pub(super) fn blender_version_at(exe: &Path, work: &Path) -> R<()> {
         &["--version".as_ref()],
         "version.log",
         Duration::from_secs(15),
+        None,
         None,
     )?;
     read_blender_version(work)

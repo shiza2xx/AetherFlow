@@ -53,6 +53,7 @@ struct End {
 enum Outcome {
     Finished { #[serde(rename = "manifestSha256")] manifest_sha256: String },
     Failed,
+    Cancelled,
 }
 
 pub(crate) struct Journal { project: String, app_data: PathBuf, key: String }
@@ -211,6 +212,7 @@ impl Journal {
             let phase=match &end {
                 Some(End{state:Outcome::Finished{..},..}) => "finished",
                 Some(End{state:Outcome::Failed,..}) => "failed",
+                Some(End{state:Outcome::Cancelled,..}) => "cancelled",
                 None => "started-outcome-unknown",
             };
             json!({"job":start,"status":phase,"result":end,"liveStateVerified":false})
@@ -248,6 +250,10 @@ impl Pending {
     /// No spawned child, no receipt. A result-write error is not a claim
     /// that an already-published export failed or could be safely repeated.
     pub(crate) fn finalize(self, result: &R<PathBuf>) -> R<()> {
+        self.finalize_reaped(result,false)
+    }
+
+    pub(crate) fn finalize_reaped(self, result: &R<PathBuf>, cancelled:bool) -> R<()> {
         let Some(folder)=self.folder else {return Ok(());};
         let state=match result {
             Ok(bundle)=>{
@@ -262,6 +268,7 @@ impl Pending {
                 }
                 Outcome::Finished{manifest_sha256:format!("{:x}",Sha256::digest(raw))}
             },
+            Err(_) if cancelled=>Outcome::Cancelled,
             Err(_)=>Outcome::Failed,
         };
         let completed_at_unix_ms=now_ms();
@@ -350,5 +357,57 @@ mod tests {
         assert_eq!(reopened["total"],2);
         assert!(reopened["jobs"].as_array().unwrap().iter().all(|row|row["status"]=="finished"));
         assert_eq!(super::super::Route::open(&folder).unwrap().revision,route.revision);
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use crate::production::blender_job_control::{CancelRequest,ExportControl,CANCEL_ERROR};
+
+    #[test]
+    #[ignore="requires Blender 5.3 and approved Stage16 portable fixture"]
+    fn cancelling_actual_blender_children_leaves_no_published_package() {
+        let backup=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_APPROVED_BACKUP").unwrap());
+        let temp=tempfile::tempdir().unwrap();
+        let lib=projects::Library::at(temp.path().join("library"));
+        let project=lib.restore(&backup).unwrap();
+        let roster=characters::Catalog::open(&project.root).unwrap();
+        let card=roster.selected().or_else(||roster.entries.first()).unwrap();
+        let folder=card.path(&project.root);
+        let route=super::super::Route::open(&folder).unwrap();
+        let sha=route.final_candidate().unwrap().glb.sha256.clone();
+        let journal=||Journal::at(&project.root,&project.info.id,temp.path().join("app-data")).unwrap();
+        let another=ExportControl::default();
+        another.start().unwrap();
+        for (index,format) in [Format::Obj,Format::Fbx].into_iter().enumerate(){
+            let destination=temp.path().join(format!("cancel-at-launch-{index}"));
+            fs::create_dir(&destination).unwrap();
+            let control=ExportControl::default();
+            control.start().unwrap();
+            let mut job=journal().plan(&card.id,card.generation(),route.revision,&sha,format).unwrap();
+            let id=job.start.id;
+            let mut observed=||{
+                job.spawned()?;
+                assert_eq!(control.request_cancel(),CancelRequest::Requested);
+                assert_eq!(journal().events(id).unwrap()["events"].as_array().unwrap().len(),1);
+                Ok(())
+            };
+            let result=match format{
+                Format::Obj=>route.export_final_obj_controlled(&folder,&destination,Some(&mut observed),Some(&control)),
+                Format::Fbx=>route.export_final_fbx_controlled(&folder,&destination,Some(&mut observed),Some(&control)),
+            };
+            assert_eq!(result.as_ref().unwrap_err(),CANCEL_ERROR);
+            assert!(control.finish());
+            job.finalize_reaped(&result,true).unwrap();
+            assert!(fs::read_dir(&destination).unwrap().next().is_none());
+            let events=journal().events(id).unwrap();
+            assert_eq!(events["events"][1]["metadata"]["state"]["status"],"cancelled");
+            assert!(another.check().is_ok());
+        }
+        let remaining=super::super::Route::open(&folder).unwrap();
+        assert_eq!(remaining.revision,route.revision);
+        assert_eq!(remaining.final_candidate().unwrap().glb.sha256,sha);
+        assert!(another.begin_publish().is_ok());
     }
 }

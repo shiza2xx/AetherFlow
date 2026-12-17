@@ -176,6 +176,7 @@ pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, s
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 pub(crate) use final_export::{PrepareFinalRequest, prepare_final_candidate};
 pub(crate) mod blender_jobs;
+pub(crate) mod blender_job_control;
 mod final_fbx;
 mod final_obj;
 mod local_blender_editor;

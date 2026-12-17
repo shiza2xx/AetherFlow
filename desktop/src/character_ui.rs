@@ -25,6 +25,7 @@ pub(crate) struct FinalCopies {
     panel: Option<Result<Vec<crate::production::FinalDelivery>, String>>,
     pending: Option<FinalCopyTarget>,
     issue: Option<FinalIssue>,
+    export_control: Option<crate::production::blender_job_control::ExportControl>,
     note: Option<String>,
 }
 
@@ -771,10 +772,19 @@ impl Studio {
             cx.notify();
             return;
         }
+        use crate::production::blender_job_control::{ExportControl,CANCEL_ERROR};
+        let control=(pin.issue && pin.separate_format.is_some()).then(ExportControl::default);
+        self.final_copies.export_control=control.clone();
         self.import_busy = true;
-        self.final_copies.note = Some("Verifying and copying this exact delivery…".into());
+        self.final_copies.note = Some(if control.is_some(){
+            "Preparing the approved Blender export…".into()
+        }else{
+            "Verifying and copying this exact delivery…".into()
+        });
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
+        let is_blender_export=control.is_some();
+        let worker=move || {
+            if let Some(control)=&control {control.start()?;}
             if pin.issue {
                 let catalog=characters::Catalog::open(&pin.root)?;
                 let current=catalog.get(&pin.card).filter(|card|card.generation()==pin.generation)
@@ -800,10 +810,12 @@ impl Studio {
                             match format {Requested::Fbx=>Format::Fbx,Requested::Obj=>Format::Obj})?;
                     let mut observe=||job.spawned();
                     let result=match format {
-                        Requested::Fbx=>pin.route.export_final_fbx_observed(&dir,&destination,Some(&mut observe)),
-                        Requested::Obj=>pin.route.export_final_obj_observed(&dir,&destination,Some(&mut observe)),
+                        Requested::Fbx=>pin.route.export_final_fbx_controlled(&dir,&destination,Some(&mut observe),control.as_ref()),
+                        Requested::Obj=>pin.route.export_final_obj_controlled(&dir,&destination,Some(&mut observe),control.as_ref()),
                     };
-                    let history_incomplete=job.finalize(&result).is_err();
+                    let cancelled=control.as_ref().is_some_and(ExportControl::finish)
+                        && result.as_ref().err().is_some_and(|error|error==CANCEL_ERROR);
+                    let history_incomplete=job.finalize_reaped(&result,cancelled).is_err();
                     result.map(|saved|(saved,history_incomplete))
                 } else {
                     pin.route.issue_final_delivery(&pin.root,&pin.project,&pin.card,&path)
@@ -813,11 +825,25 @@ impl Studio {
                 pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
                     .map(|saved|(saved,false))
             }
-        });
+        };
+        // Blender is a blocking child process. Leave the app executor free
+        // to process the user's click while this one owned job waits on it.
+        let task=if is_blender_export{
+            let (sender,receiver)=async_channel::bounded(1);
+            let launch=std::thread::Builder::new().name("aetherflow-character-export".into())
+                .spawn(move||{let _=sender.send_blocking(worker());});
+            cx.background_executor().spawn(async move{
+                if launch.is_err(){return Err("The local Blender export worker could not be started.".into());}
+                receiver.recv().await.unwrap_or_else(|_|Err("The local Blender export worker closed without a result.".into()))
+            })
+        }else{
+            cx.background_executor().spawn(async move{worker()})
+        };
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
+                if let Some(control)=s.final_copies.export_control.take(){control.finish();}
                 s.final_copies.note = Some(match result {
                     Ok((path,true)) => format!("Saved the exact delivery: {}. The local Blender job history could not record the outcome.", path.display()),
                     Ok((path,false)) => format!("Saved the exact delivery: {}", path.display()),
@@ -850,12 +876,23 @@ impl Studio {
                 .child(small(format!("Approved revision {} · GLB {}",issue.revision,&issue.sha256[..10])))
                 .children(self.catalog.selected().and_then(|card|
                     self.live_ui_context.final_issue_paint(issue.revision,&issue.sha256,&card.id,card.generation(),issue.separate_format)))
-                .child(button("save-current-final-package",match issue.separate_format {
+                .children(self.final_copies.export_control.clone().filter(|control|control.can_request()).map(|control|
+                    button("cancel-current-native-blender-export","Cancel export",false,cx,move|s,cx|{
+                        use crate::production::blender_job_control::CancelRequest;
+                        if s.import_busy && s.final_copies.export_control.as_ref().is_some_and(|active|active.same(&control))
+                            && control.request_cancel()==CancelRequest::Requested
+                        {
+                            s.final_copies.note=Some("Cancellation requested. Waiting for Blender to stop…".into());
+                            cx.notify();
+                        }
+                    })
+                ))
+                .children((!self.import_busy).then(||button("save-current-final-package",match issue.separate_format {
                     Some(crate::ui_context_live::FinalSeparateFormat::Fbx)=>"Export FBX package…",
                     Some(crate::ui_context_live::FinalSeparateFormat::Obj)=>"Export OBJ package…",
                     None=>"Save approved package…",
                 },true,cx,
-                    |s,cx|s.choose_final_issue_destination(cx))));
+                    |s,cx|s.choose_final_issue_destination(cx)))));
         }
         let mut rows = div().id("recorded-final-delivery-list").flex().flex_col().gap_2().min_h_0().overflow_y_scroll();
         match self.final_copies.panel.as_ref() {

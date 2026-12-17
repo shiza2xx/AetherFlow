@@ -1,5 +1,5 @@
 //! Optional static interchange. The approved rigged GLB remains unchanged.
-use super::{groups::*, polish::{polish_request, polish_request_observed}, *};
+use super::{groups::*, polish::{polish_request_observed}, *};
 use serde_json::json;
 
 const SCRIPT: &str = "stage16_obj.py";
@@ -13,6 +13,15 @@ impl Route {
         &self, dir: &Path, destination: &Path,
         spawned: Option<&mut dyn FnMut() -> R<()>>,
     ) -> R<PathBuf> {
+        self.export_final_obj_controlled(dir,destination,spawned,None)
+    }
+
+    pub(crate) fn export_final_obj_controlled(
+        &self, dir:&Path, destination:&Path,
+        spawned:Option<&mut dyn FnMut()->R<()>>,
+        control:Option<&super::blender_job_control::ExportControl>,
+    )->R<PathBuf>{
+        if let Some(control)=control{control.check()?;}
         if self.completed != 16 {
             return Err("Approve Stage 16 before exporting OBJ.".into());
         }
@@ -38,13 +47,13 @@ impl Route {
         let staged = work.join("model");
         fs::create_dir(&staged).map_err(err)?;
         let mut req = json!({"input":input,"bundle":staged,"inputHash":c.glb.sha256});
-        let generated = polish_request_observed(&work, SCRIPT, "generate-final-obj", &req, spawned)?;
+        let generated = polish_request_observed(&work, SCRIPT, "generate-final-obj", &req, spawned, control)?;
         let output_hash = text(&generated, "outputHash")?;
         if !valid_digest(output_hash) {
             return Err("Missing staged OBJ digest.".into());
         }
         req["outputHash"] = generated["outputHash"].clone();
-        let proof = polish_request(&work, SCRIPT, "verify-final-obj", &req)?;
+        let proof = polish_request_observed(&work, SCRIPT, "verify-final-obj", &req, None, control)?;
         let files = proof["files"]
             .as_object()
             .ok_or("Missing verified OBJ files.")?;
@@ -111,6 +120,7 @@ impl Route {
         if dir_for_export(&target)? != target {
             return Err("OBJ destination changed before publication.".into());
         }
+        if let Some(control)=control{control.begin_publish()?;}
         crate::asset_layout::publish_package(stage, &target)
     }
 }

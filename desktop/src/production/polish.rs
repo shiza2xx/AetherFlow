@@ -101,12 +101,13 @@ impl TextureCandidate {
     }
 }
 pub(super) fn polish_request(work: &Path, script: &str, mode: &str, v: &Value) -> R<Value> {
-    polish_request_observed(work, script, mode, v, None)
+    polish_request_observed(work, script, mode, v, None, None)
 }
 
 pub(super) fn polish_request_observed(
     work: &Path, script: &str, mode: &str, v: &Value,
     spawned: Option<&mut dyn FnMut() -> R<()>>,
+    control: Option<&super::blender_job_control::ExportControl>,
 ) -> R<Value> {
     let path = work.join(format!("{mode}.json"));
     let report = work.join(format!("{mode}-report.json"));
@@ -136,6 +137,7 @@ pub(super) fn polish_request_observed(
         &format!("{mode}.log"),
         Duration::from_secs(300),
         spawned,
+        control,
     );
     let proof = match json_read(&report, 2 * 1024 * 1024) {
         Ok(v) => v,
