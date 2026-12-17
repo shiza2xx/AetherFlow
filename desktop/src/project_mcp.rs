@@ -671,6 +671,25 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_submit_outputs",
+            "File 1–8 project-local Manual Images outputs in a single native Asset Studio commit. Use mode manual-images, one shared revision, and each exact item/role/kind/context from asset_job_image_context. Depth still needs its human-accepted paired Color. Never approves, advances or dispatches generation. Other legacy output categories are not supported.",
+            false,
+            {
+                let item = schema(json!({
+                    "itemId":{"type":"string","format":"uuid"},"role":{"type":"string","maxLength":80},
+                    "kind":{"enum":["color","depth"]},
+                    "expectedContextSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "relativePath":{"type":"string","maxLength":183}
+                }), &["itemId","role","kind","expectedContextSha256","expectedSha256","relativePath"]);
+                schema(json!({
+                    "projectId":{"type":"string"},"id":{"type":"string"},"mode":{"enum":["manual-images"]},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "outputs":{"type":"array","minItems":1,"maxItems":8,"items":item}
+                }), &["projectId","id","mode","expectedRevision","outputs"])
+            },
+        ),
+        tool(
             "asset_job_return_submit",
             "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
             false,
@@ -1993,6 +2012,13 @@ impl Scope {
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid exact Asset Studio image return arguments.")?;
             return crate::asset_studio_jobs::catalog::image_roles::inbox_return::stage(
+                &self.root, &self.id, req,
+            ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "asset_job_submit_outputs" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply the exact project, draft, manual-images mode, revision and bounded outputs.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::inbox_return::stage_batch(
                 &self.root, &self.id, req,
             ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }

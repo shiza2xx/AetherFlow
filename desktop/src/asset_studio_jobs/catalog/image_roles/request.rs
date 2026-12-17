@@ -39,6 +39,14 @@ impl Scope {
         &mut self.book.drafts[self.index]
     }
 
+    pub(super) fn verify_unchanged_book(&self, root: &Path, project: &str) -> R<()> {
+        check_project(root, project)?;
+        if Book::load(root)? != self.book {
+            return Err("Asset Studio changed during the checked batch. Reopen it before retrying.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn save(&self, root: &Path, project: &str) -> R<()> {
         check_project(root, project)?;
         self.book.save(root)

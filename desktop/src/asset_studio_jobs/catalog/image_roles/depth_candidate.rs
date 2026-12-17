@@ -497,6 +497,47 @@ fn snapshot(path: &Path, shown: &Preview) -> R<(Record, Vec<u8>)> {
     Ok((record, bytes))
 }
 
+// Batch preparation shares the actual importer decoder but never writes files.
+pub(super) struct BatchImage {
+    record: Record,
+    original: Option<Vec<u8>>,
+}
+
+impl BatchImage {
+    pub(super) fn prepare(draft: &Draft, shown: &Preview, path: &Path, expected: &str) -> R<Self> {
+        let (record, original) = snapshot(path, shown)?;
+        if record.sha256 != expected {
+            return Err("The selected inbox image SHA-256 does not match.".into());
+        }
+        let duplicate = draft.depth_candidates.0.iter().find(|r| {
+            r.target == record.target && r.lineage_sha256 == record.lineage_sha256
+                && r.sha256 == record.sha256
+        });
+        Ok(match duplicate {
+            Some(prior) => Self { record: prior.clone(), original: None },
+            None => Self { record, original: Some(original) },
+        })
+    }
+
+    pub(super) fn path(&self, job: &str) -> PathBuf {
+        self.record.path(job)
+    }
+
+    pub(super) fn original(&self) -> Option<&[u8]> {
+        self.original.as_deref()
+    }
+
+    pub(super) fn verify(&self, root: &Path, job: &str) -> R<()> {
+        self.record.verify(root, &self.path(job))
+    }
+
+    pub(super) fn append_pending(&self, draft: &mut Draft) {
+        if self.original.is_some() {
+            draft.depth_candidates.0.push(self.record.clone());
+        }
+    }
+}
+
 pub(crate) fn import(
     root: &Path,
     project: &str,
