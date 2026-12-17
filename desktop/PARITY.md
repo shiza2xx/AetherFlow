@@ -2317,6 +2317,34 @@ run at 1040×650 checked cancel and explicit copy from the restored project,
 all three file digests, and no change to the production or delivery index.
 Windows and Unity were not exercised.
 
+## Native Character UV region mask
+
+The existing Electron `blender_uv_surface` tool has a native **mask** mode
+for the exact current managed Character **Texture repair** BLEND (Stage 14).
+Read `uvRegionMask.commonArguments` from `guided_workflow_get`, then name one
+exact scene mesh and UV layer, request dimensions, and supply a material
+or exact face IDs. If both selectors are present, all explicitly requested
+faces must belong to that material. The mask is a binary grayscale PNG
+using the mesh's indexed UV triangles; out-of-tile UVs and unverifiable or
+superseded sources are rejected. Blender runs locally on a verified copy.
+
+The result includes project-relative paths and checksums for the saved PNG
+and its receipt, with source, topology, selection and pixel-count proof.
+Identical requests reuse the same receipt. The pair is included in portable
+backups and does not change the BLEND, current stage, or approval. An
+archived card keeps its masks but cannot create new ones. Only mask mode is
+ported here: this does not restore UVs or corner normals, and is not a
+general Blender command runner. If unselected faces share the same UV
+texels, painting those texels elsewhere will also affect those faces; a
+face selection does not separate overlapping UV islands.
+
+With Blender 5.3.1 the 64×64 synthetic reference mask matched the Electron
+pixels exactly. A second real Stage 14 fixture exercised the production
+MCP descriptor, exact scope, same-mask replay, unchanged source and route
+files, invalid selections, corrupt PNG backup rejection, and cold portable
+recovery. The previous 76 MCP descriptors remained unchanged. This check
+did not use Windows, Unity, or a live provider.
+
 ## Native Character Model Review viewport capture
 
 **Save viewport PNG** saves only the fully presented **Material** viewport

@@ -165,6 +165,8 @@ pub(crate) use assembly::{
     preview_textured_assembly, reject_texture_return, restore_return_history, save_head_fit,
 };
 mod final_export;
+mod uv_mask;
+pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, save_uv_mask};
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 mod final_fbx;
 mod final_obj;

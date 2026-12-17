@@ -410,6 +410,20 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"previewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["projectId","id","previewSha256"]),
         ),
         tool(
+            "blender_uv_surface",
+            "Mode mask: save a binary UV region from the exact current managed Character Texture repair BLEND. Select one named mesh and UV layer, and a material or exact face indices. Does not change the BLEND, route, or approval. Capture and restore are not available in this native tool yet.",
+            false,
+            schema(json!({"mode":{"type":"string","const":"mask"},
+                "projectId":{"type":"string"},"characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "expectedBlendSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "object":{"type":"string","minLength":1,"maxLength":160},"uvLayer":{"type":"string","minLength":1,"maxLength":120},
+                "width":{"type":"integer","minimum":4,"maximum":4096},"height":{"type":"integer","minimum":4,"maximum":4096},
+                "materialName":{"type":["string","null"],"minLength":1,"maxLength":160},
+                "faceIndices":{"type":"array","maxItems":32768,"uniqueItems":true,"items":{"type":"integer","minimum":0,"maximum":u32::MAX}}}),
+                &["mode","projectId","characterId","expectedRevision","expectedBlendSha256","object","uvLayer","width","height"]),
+        ),
+        tool(
             "guided_workflow_get",
             "Read saved stages and immutable input metadata for one native character.",
             true,
@@ -1371,6 +1385,19 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == "blender_uv_surface" {
+            if required(args, "mode")? != "mask" {
+                return Err("The native tool currently supports mode mask only.".into());
+            }
+            let mut fields = args.clone();
+            fields.remove("mode");
+            let request: crate::production::UvMaskRequest = serde_json::from_value(J::Object(fields))
+                .map_err(|_| "Supply the exact project, character, saved BLEND and bounded UV region.")?;
+            if self.id != request.project_id {
+                return Err("The requested project does not match this session.".into());
+            }
+            return crate::production::save_uv_mask(&self.root, &request);
+        }
         if matches!(name, "character_list_deleted" | "character_delete_preview" | "character_delete" | "character_restore") {
             let (root, info) = projects::inspect_project(&self.root)?;
             if root != self.root || info.id != self.id || required(args, "projectId")? != self.id {
@@ -2085,6 +2112,17 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 13 && route.pending_character_correction().is_none()
+                        && let Some(model) = route.accepted_character_correction().map(|c| &c.model)
+                            .or_else(|| route.returned_rig().map(|r| &r.model))
+                        && route.check_source(&references).is_ok()
+                    {
+                        out["uvRegionMask"] = json!({
+                            "tool":"blender_uv_surface",
+                            "commonArguments":{"mode":"mask","projectId":self.id,"characterId":ch.id,
+                                "expectedRevision":route.revision,"expectedBlendSha256":model.sha256},
+                        });
+                    }
                     if route.completed == 0
                         && crate::production::Route::open_character_source(&self.root, &ch.id)
                             .is_ok_and(|current| current == route)

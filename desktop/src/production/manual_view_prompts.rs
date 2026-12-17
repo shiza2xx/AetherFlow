@@ -13,7 +13,7 @@ pub(crate) use color_correction::{
 
 #[path = "texture_package_copy.rs"]
 mod texture_package_copy;
-pub(super) use texture_package_copy::publish_final_copy;
+pub(super) use texture_package_copy::{Directory as CheckedCopyDirectory, publish_final_copy};
 pub(crate) use texture_package_copy::{TextureCopyDestination, TextureCopyTarget};
 
 pub(crate) const MAX_PROMPT: usize = 20_000;

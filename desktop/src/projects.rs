@@ -1045,6 +1045,9 @@ fn allowed_payload(path: &Path) -> bool {
                 || (*base == "characters"
                     && matches!(*file, crate::production::INDEX | crate::production::FINAL_DELIVERY_INDEX)))
         }
+        ["characters", id, package, file] if package.starts_with("uv-mask-") => {
+            crate::production::allowed_mask_payload(id, package, file)
+        }
         ["characters", id, capture, file] if capture.starts_with("viewer-capture-") => {
             crate::viewer_capture::allowed(id, capture, file)
         }
@@ -1231,6 +1234,9 @@ fn plan(root: &Path) -> Result<Plan> {
         }
         safe_storage_dir(root, &dir.join(crate::production::FILES))?;
         let saved_route = crate::production::Route::open(&dir)?;
+        for (path, sha) in crate::production::backup_uv_masks(root, &c.id, &saved_route)? {
+            add(&mut out, root, &root.join(path), false, Some(&sha))?;
+        }
         if let Some((path, sha)) = crate::production::final_delivery_backup(root, &c.id, &saved_route)? {
             add(&mut out, root, &root.join(path), false, Some(&sha))?;
         }
