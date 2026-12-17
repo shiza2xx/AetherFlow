@@ -1,6 +1,6 @@
 //! Original manual-image-prompt behavior for native view and texture reference slots.
 //! Prompts are inert text; this module never uses a generator or provider.
-use super::{staged_return::Scope, *};
+use super::{character_reference_plan::{self, Guidance}, staged_return::Scope, *};
 use crate::{characters, projects, viewer_inspect::same_object};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,9 +86,32 @@ struct PromptReference {
 struct PromptInputs {
     originals: Vec<PromptReference>,
     anchors: BTreeMap<Part, Vec<PromptReference>>,
+    plan: Option<Guidance>,
+    sealed_images: Option<projects::DeliveryReads>,
+}
+
+pub(crate) struct PromptCopyProof {
+    _guards: (File, File),
+    inputs: Option<PromptInputs>,
+}
+
+impl PromptCopyProof {
+    pub(crate) fn recheck(&self, root: &Path) -> R<()> {
+        self.inputs.as_ref().map_or(Ok(()), |inputs| inputs.check_plan(root))
+    }
 }
 
 impl PromptInputs {
+    fn check_plan(&self, root: &Path) -> R<()> {
+        if let Some(plan) = &self.plan {
+            if let Some(reads) = &self.sealed_images {
+                reads.recheck(root).map_err(|_| "The exact Color prompt inputs changed during verification.")?;
+            }
+            plan.recheck(root)?;
+        }
+        Ok(())
+    }
+
     fn anchor_for(&self, part: Part, target: &str) -> Option<&PromptReference> {
         self.anchors
             .get(&part)?
@@ -250,6 +273,7 @@ fn verified_originals(
     id: &str,
     source: &[String],
     total: &mut u64,
+    seal_plan_only_art: bool,
 ) -> R<Vec<PromptReference>> {
     let catalog = projects::open_regular_member(scope.root, Path::new(characters::INDEX))
         .and_then(characters::Catalog::from_stream)
@@ -281,6 +305,11 @@ fn verified_originals(
             )?;
             original.local_name = Some(r.name.clone());
             originals.push(original);
+        } else if seal_plan_only_art {
+            // GIF is valid Character Source for the plan but not an image
+            // attachment in this exact existing Color prompt contract.
+            let folder = scope.folder.strip_prefix(scope.root).map_err(|_| "Invalid source scope.")?;
+            character_reference_plan::source_file(scope.root, folder, r, io::sink())?;
         }
     }
     if originals.is_empty() {
@@ -290,9 +319,33 @@ fn verified_originals(
 }
 
 fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<PromptInputs> {
+    let plan = character_reference_plan::current_guidance(scope.root, id, route)?;
+    load_inputs_with_plan(scope, id, route, source, plan)
+}
+
+fn load_inputs_with_plan(
+    scope: &Scope, id: &str, route: &Route, source: &[String], plan: Option<Guidance>,
+) -> R<PromptInputs> {
+    if let Some(plan) = plan {
+        let (mut inputs, reads) = projects::capture_project_reads(scope.root, || {
+            load_color_images(scope, id, route, source, true)
+        })?;
+        inputs.plan = Some(plan);
+        inputs.sealed_images = Some(reads);
+        inputs.check_plan(scope.root)?;
+        Ok(inputs)
+    } else {
+        // In particular, the default/disabled input contract stays unchanged.
+        load_color_images(scope, id, route, source, false)
+    }
+}
+
+fn load_color_images(
+    scope: &Scope, id: &str, route: &Route, source: &[String], seal_plan_only_art: bool,
+) -> R<PromptInputs> {
     active_views(route)?;
     let mut total = 0;
-    let originals = verified_originals(scope, id, source, &mut total)?;
+    let originals = verified_originals(scope, id, source, &mut total, seal_plan_only_art)?;
     let mut anchors = BTreeMap::<Part, Vec<PromptReference>>::new();
     for slot in route.stage_slots(1) {
         let Slot::View(part, _, false) = slot else {
@@ -314,20 +367,22 @@ fn load_inputs(scope: &Scope, id: &str, route: &Route, source: &[String]) -> R<P
             )?);
         }
     }
-    Ok(PromptInputs { originals, anchors })
+    Ok(PromptInputs { originals, anchors, plan: None, sealed_images: None })
 }
 
 fn recipe(project: &str, id: &str, slot: Slot, inputs: &PromptInputs) -> R<(String, String)> {
     let Slot::View(part, _, false) = slot else {
         return Err("Choose an exact native color view slot.".into());
     };
-    let recipe = digest(
-        &serde_json::to_vec(&json!({
-            "definitionVersion":1,"id":id,"slot":slot.key(),"purpose":"color",
-            "originals":inputs.originals,"pendingAnchor":inputs.anchor_for(part, &slot.key()),
-        }))
-        .map_err(err)?,
-    );
+    let mut value = json!({
+        "definitionVersion":1,"id":id,"slot":slot.key(),"purpose":"color",
+        "originals":inputs.originals,"pendingAnchor":inputs.anchor_for(part, &slot.key()),
+    });
+    if let Some(plan) = &inputs.plan {
+        value["referencePlan"] = plan.pin();
+    }
+    // Absence, not null, keeps pre-plan recipe bytes/lineage unchanged.
+    let recipe = digest(&serde_json::to_vec(&value).map_err(err)?);
     let lineage = digest(
         &serde_json::to_vec(&json!({"project":project,"recipeSha256":recipe})).map_err(err)?,
     );
@@ -760,7 +815,7 @@ impl ViewPromptScope {
 
     pub(super) fn verify_source_art(&self, scope: &Scope) -> R<()> {
         let mut total = 0;
-        verified_originals(scope, &self.card, &self.source, &mut total).map(|_| ())
+        verified_originals(scope, &self.card, &self.source, &mut total, false).map(|_| ())
     }
 
     pub(crate) fn visible(&self) -> R<VisibleViewPrompts> {
@@ -875,6 +930,9 @@ impl ViewPromptScope {
         if scope.load()? != route {
             return Err("The production revision changed during prompt verification.".into());
         }
+        if let Some(inputs) = inputs.as_ref() {
+            inputs.check_plan(scope.root)?;
+        }
         Ok(visible)
     }
 
@@ -959,10 +1017,13 @@ impl ViewPromptScope {
             let current = load_inputs(&scope, &self.card, &route, &self.source)?;
             if current.originals != inputs.originals
                 || current.anchor_for(part, &slot.key()) != anchor
+                || current.plan.as_ref().map(Guidance::pin) != inputs.plan.as_ref().map(Guidance::pin)
             {
                 return Err("The exact color references changed during verification.".into());
             }
-            Ok(())
+            inputs.check_plan(scope.root)?;
+            current.check_plan(scope.root)
+
         })?;
         let files = attachments
             .iter()
@@ -1330,17 +1391,23 @@ impl ViewPromptScope {
     }
 
     pub(super) fn checked_identity(
-        &self,
-        scope: &Scope,
-        route: &Route,
-        slot: Slot,
+        &self, scope: &Scope, route: &Route, slot: Slot,
     ) -> R<(String, String)> {
+        let (recipe, lineage, inputs) = self.checked_identity_pinned(scope, route, slot)?;
+        if let Some(inputs) = inputs { inputs.check_plan(scope.root)?; }
+        Ok((recipe, lineage))
+    }
+
+    fn checked_identity_pinned(
+        &self, scope: &Scope, route: &Route, slot: Slot,
+    ) -> R<(String, String, Option<PromptInputs>)> {
         if let Some(group) = self.texture_group.as_deref() {
             if !matches!(slot, Slot::Texture(..)) || !route.stage_slots(8).contains(&slot) {
                 return Err("Choose an exact native texture reference slot.".into());
             }
             let inputs = texture_inputs(scope, &self.card, route, &self.source, group)?;
-            return inputs.recipe(&self.project, &self.card, slot);
+            let (recipe, lineage) = inputs.recipe(&self.project, &self.card, slot)?;
+            return Ok((recipe, lineage, None));
         }
         active_views(route)?;
         if !route.stage_slots(1).contains(&slot) {
@@ -1349,14 +1416,16 @@ impl ViewPromptScope {
         match slot {
             Slot::View(.., false) => {
                 let inputs = load_inputs(scope, &self.card, route, &self.source)?;
-                recipe(&self.project, &self.card, slot, &inputs)
+                let (recipe, lineage) = recipe(&self.project, &self.card, slot, &inputs)?;
+                Ok((recipe, lineage, Some(inputs)))
             }
             Slot::View(.., true) => {
                 let style = depth_style(DEPTH_STYLE)?;
                 let pair = depth_pair(scope, route, slot)?.ok_or(
                     "The matching color view is missing. Import it before using this depth prompt.",
                 )?;
-                depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)
+                let (recipe, lineage) = depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)?;
+                Ok((recipe, lineage, None))
             }
             _ => return Err("Choose an exact native view slot.".into()),
         }
@@ -1365,10 +1434,11 @@ impl ViewPromptScope {
     pub(crate) fn edit_target(&self, slot: Slot) -> R<ViewPromptEdit> {
         let scope = self.scope()?;
         let route = scope.load()?;
-        let (recipe, lineage) = self.checked_identity(&scope, &route, slot)?;
+        let (recipe, lineage, inputs) = self.checked_identity_pinned(&scope, &route, slot)?;
         if scope.load()? != route {
             return Err("The production revision changed during prompt verification.".into());
         }
+        if let Some(inputs) = inputs { inputs.check_plan(scope.root)?; }
         Ok(ViewPromptEdit {
             slot,
             original: existing(&route, slot, &recipe).map(str::to_owned),
@@ -1386,7 +1456,7 @@ impl ViewPromptScope {
         let scope = self.scope()?;
         let mut route = scope.load()?;
         let _guards = scope.lock_for_commit(&route)?;
-        let (recipe, lineage) = self.checked_identity(&scope, &route, target.slot)?;
+        let (recipe, lineage, inputs) = self.checked_identity_pinned(&scope, &route, target.slot)?;
         if lineage != target.lineage
             || existing(&route, target.slot, &recipe) != target.original.as_deref()
             || scope.load()? != route
@@ -1395,6 +1465,7 @@ impl ViewPromptScope {
                 "The saved prompt or its references changed. Reopen this prompt to edit.".into(),
             );
         }
+        if let Some(inputs) = inputs.as_ref() { inputs.check_plan(scope.root)?; }
         let records = route
             .manual_view_prompts
             .entry(target.slot.key())
@@ -1419,23 +1490,26 @@ impl ViewPromptScope {
                 previous: Vec::new(),
             });
         }
+        if let Some(inputs) = inputs { inputs.check_plan(scope.root)?; }
         route.save(&scope.folder)?;
         Ok(route)
     }
 
     /// Keep cooperative catalog/route writers out until the UI takes the result.
-    pub(crate) fn checked_copy(&self, expected: &VisibleViewPrompt) -> R<(String, (File, File))> {
+    pub(crate) fn checked_copy(&self, expected: &VisibleViewPrompt) -> R<(String, PromptCopyProof)> {
         let scope = self.scope()?;
         let route = scope.load()?;
         let guards = scope.lock_for_commit(&route)?;
-        let (recipe, lineage) = self.checked_identity(&scope, &route, expected.slot)?;
+        let (recipe, lineage, inputs) = self.checked_identity_pinned(&scope, &route, expected.slot)?;
         let text = existing(&route, expected.slot, &recipe)
             .filter(|text| lineage == expected.lineage && *text == expected.text)
             .ok_or("The saved prompt or its references changed. Refresh before copying.")?;
         if scope.load()? != route {
             return Err("The production revision changed during prompt verification.".into());
         }
-        Ok((validate_prompt(text)?.to_owned(), guards))
+        let proof = PromptCopyProof { _guards: guards, inputs };
+        proof.recheck(scope.root)?;
+        Ok((validate_prompt(text)?.to_owned(), proof))
     }
 }
 
@@ -1529,7 +1603,7 @@ fn texture_inputs(
         "The exact group geometry is missing or unverified.",
     )?;
     let mut total = 0;
-    let mut references = verified_originals(scope, id, source, &mut total)?;
+    let mut references = verified_originals(scope, id, source, &mut total, false)?;
     for (face, artifact) in [(Face::Front, &group.front), (Face::Back, &group.back)] {
         let guide = reference(
             scope.root,
@@ -1668,10 +1742,15 @@ pub(crate) fn manual_view_prompt_context(
     if scope.load()? != route {
         return Err("The production revision changed during prompt context read.".into());
     }
-    Ok(
-        json!({"projectId":session,"characterId":req.id,"workflowRevision":route.revision,
-        "stage":"views","targets":targets,"generationDispatched":false}),
-    )
+    inputs.check_plan(scope.root)?;
+    let mut result = json!({"projectId":session,"characterId":req.id,"workflowRevision":route.revision,
+        "stage":"views","targets":targets,"generationDispatched":false});
+    if let Some(plan) = &inputs.plan {
+        // Inert user-authored data, once per response. No local file path and
+        // no action, prompt overwrite, or provider request.
+        result["referencePlan"] = plan.quoted();
+    }
+    Ok(result)
 }
 
 fn depth_context(
@@ -1755,20 +1834,19 @@ pub(crate) fn save_manual_view_prompts(
         .as_deref()
         .map(|group| texture_inputs(&scope, &req.id, &route, &req.expected_source_sha256s, group))
         .transpose()?;
-    let inputs = (texture.is_none()
-        && req
-            .outputs
-            .iter()
-            .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., false)))))
-    .then(|| load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s))
-    .transpose()?;
-    let style = (texture.is_none()
-        && req
-            .outputs
-            .iter()
-            .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., true)))))
-    .then(|| depth_style(DEPTH_STYLE))
-    .transpose()?;
+    let color_wanted = texture.is_none() && req.outputs.iter()
+        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., false))));
+    let depth_wanted = texture.is_none() && req.outputs.iter()
+        .any(|out| matches!(view_slot(&out.slot_id), Some(Slot::View(.., true))));
+    // The original mixed request establishes Color context before writing
+    // any output. An invalid mandatory plan is a Color preflight failure,
+    // not authority to publish just part of that mixed batch.
+    let inputs = color_wanted
+        .then(|| load_inputs(&scope, &req.id, &route, &req.expected_source_sha256s))
+        .transpose()?;
+    let style = depth_wanted.then(|| depth_style(DEPTH_STYLE)).transpose()?;
+    let approved_color_basis = inputs.as_ref().filter(|i| i.plan.is_some()).map(|_| route.clone());
+    let mut saved_color = false;
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     let mut saved_count = 0;
@@ -1839,6 +1917,7 @@ pub(crate) fn save_manual_view_prompts(
                     previous: Vec::new(),
                 });
                 saved_count += 1;
+                saved_color |= matches!(slot, Slot::View(.., false));
                 "saved"
             }
         } else {
@@ -1847,6 +1926,12 @@ pub(crate) fn save_manual_view_prompts(
         results.push(json!({"slotId":key,"status":status}));
     }
     if saved_count > 0 {
+        if saved_color && let Some(basis) = &approved_color_basis {
+            if &scope.load()? != basis {
+                return Err("The production revision changed before saving the Color prompts.".into());
+            }
+            inputs.as_ref().ok_or("Missing Color prompt context.")?.check_plan(scope.root)?;
+        }
         if let Some(texture) = &texture {
             // Cooperating writers hold the route lease. Recheck physical inputs too.
             let current = texture_inputs(

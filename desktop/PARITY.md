@@ -2671,6 +2671,30 @@ fallback. Replacing the pair invalidates the old prompt for that slot without
 deleting it. The tools do not expose image bytes or local reference paths,
 generate a depth map, use legacy request IDs, or support texture projection.
 
+In **Source artwork**, **Use a reference plan** is optional and off for
+existing projects. Open **Artwork** to inspect the checked original, then
+use **Write or edit plan** to fill the nine Markdown sections. Label
+inferred details separately from visible evidence. **Save new version**
+records the plan for the exact card and ordered source artwork. It does
+not advance production: use **Continue** separately. Saved versions stay
+readable even when earlier or disabled. If sources change during an edit,
+the draft remains visible but cannot be saved for the new sources. Cancel
+the edit and open a fresh plan, or **Turn plan off** to continue without
+guidance and keep the history.
+
+With planning on, a fresh Color prompt context includes the verified
+current plan once as quoted guidance. It is not appended to existing
+saved prompt text or clipboard output. A plan with missing, damaged or
+different inputs cannot guide Color. With planning off, the original
+Color prompt context remains unchanged. This does not change Depth or
+Texture prompt rules, launch Codex, or generate artwork. Four independent
+GPUI checks covered exact original previews, rejected invalid edits, Save
+before Continue, earlier plans after a Source change, and portable
+reopen. The existing 69 callable tool definitions were unchanged.
+The final Linux suite passed 270 tests (76 ignored). The earlier
+16-stage character workflow completed again with Blender 5.3.1 while the
+optional plan was off. This is not a live Codex or Windows test.
+
 In the active native **Color and depth views** stage, saved **color and depth** prompts
 are shown only on their exact rows. **Refresh saved prompts** reloads externally
 saved prompts. **Copy prompt** verifies the displayed text, slot, active project,

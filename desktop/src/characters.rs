@@ -629,6 +629,16 @@ fn read_reference(path: &Path) -> Result<(Reference, Vec<u8>, image::RgbaImage),
     )
 }
 
+/// Decode one checked managed original with the normal native Source limits.
+/// A GIF uses its first frame; the optional cached thumbnail is not authority.
+pub(crate) fn reference_preview(bytes: Vec<u8>, expected: &Reference) -> Result<image::RgbaImage, String> {
+    let (decoded, _, pixels) = decode_reference(bytes, &expected.name)?;
+    if &decoded != expected {
+        return Err("The exact reference file changed.".into());
+    }
+    Ok(pixels)
+}
+
 fn decode_reference(
     bytes: Vec<u8>,
     label: &str,

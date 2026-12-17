@@ -15,6 +15,7 @@ use gpui::{
 };
 use std::{path::PathBuf, sync::Arc};
 mod character_workbench;
+mod character_reference_plan;
 mod depth_views;
 mod session_header;
 
@@ -35,6 +36,7 @@ pub struct ProductionUi {
     rig_view: bool,
     texture_view: Option<bool>,
     character_workbench: character_workbench::State,
+    character_plan: character_reference_plan::State,
     weights_view: bool,
     final_view: bool,
     pub card_final: Option<PathBuf>,
@@ -110,6 +112,7 @@ impl ProductionUi {
     }
 
     pub(crate) fn clear_view_prompts(&mut self) {
+        self.clear_character_plan();
         self.view_prompt_job = Arc::new(());
         self.view_prompts = None;
         self.view_prompt_notice = None;
@@ -352,6 +355,10 @@ impl Studio {
 
     fn load_view_prompts(&mut self, cx: &mut Context<Self>) {
         self.production_ui.clear_view_prompts();
+        if self.production_ui.chosen == 0 {
+            self.character_plan_job(character_reference_plan::Job::Status, cx);
+            return;
+        }
         let Some(scope) = self.active_view_prompt_scope() else {
             return;
         };
@@ -786,10 +793,17 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((text, _guards)) => {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        ui.view_prompt_notice =
-                            Some(format!("Copied prompt for {}.", expected.slot.key()));
+                    Ok((text, proof)) => {
+                        match proof.recheck(&scope.root) {
+                            Ok(()) => {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                ui.view_prompt_notice = Some(format!("Copied prompt for {}.", expected.slot.key()));
+                            }
+                            Err(error) => {
+                                ui.view_prompts = None;
+                                ui.view_prompt_notice = Some(format!("Prompt not copied. {error}"));
+                            }
+                        }
                     }
                     Err(err) => {
                         ui.view_prompts = None;
@@ -838,6 +852,7 @@ impl Studio {
         } else {
             Ok(self.production_ui.route.clone())
         };
+        let source_plan = matches!(job, Job::Advance).then(|| self.character_plan_scope()).flatten();
         self.production_ui.cancel_character_editor_open();
         self.cancel_head_fit_draft(cx);
         self.entry = None;
@@ -1076,7 +1091,9 @@ impl Studio {
                 Job::ExportAssembly(path) => initial.export_assembly_evidence(&root,&path).map(|p| Output::State(initial,
                     format!("Assembly and proof copies saved: {}",p.display()))),
                 Job::Advance => {
-                    let result = if matches!(initial.completed, 1 | 2) {
+                    let result = if initial.completed == 0 && initial.character_plan_enabled() {
+                        source_plan.ok_or("Reopen the active Character Source artwork.")?.advance(&initial)
+                    } else if matches!(initial.completed, 1 | 2) {
                         let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
                         ViewPromptScope {root:project.clone(),project:pid.clone(),card:cid.clone(),
                             revision:initial.revision,source:source.clone(),texture_group:None}
@@ -2007,7 +2024,8 @@ impl Studio {
                     false,
                     cx,
                     |s, cx| s.show_path(PathAction::Reference, cx),
-                ));
+                ))
+                .children(self.character_reference_plan_panel(active, cx));
         } else if matches!(phase, 3 | 5) {
             let depth_blocker = (active && phase == 3)
                 .then(||ui.route.depth_review_blocker()).flatten();
@@ -2417,6 +2435,7 @@ impl Studio {
         let can_advance = active
             && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
             && depth_blocker.is_none()
+            && (phase != 0 || ui.character_plan_can_continue())
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9
@@ -2546,6 +2565,8 @@ impl Studio {
                                     "guided-advance",
                                     if phase == 2 {
                                         "Approve images"
+                                    } else if phase == 0 {
+                                        "Continue to Color and depth views"
                                     } else {
                                         "Confirm stage"
                                     },

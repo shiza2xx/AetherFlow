@@ -12,6 +12,7 @@ use std::{
 
 pub(crate) mod asset_foliage;
 pub(crate) mod production_session;
+pub(crate) mod character_reference_plan;
 mod view_pairing;
 pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};
 
@@ -461,6 +462,8 @@ pub struct Route {
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     depth_parents: BTreeMap<String, BTreeMap<usize, view_pairing::DepthParent>>,
+    #[serde(default, skip_serializing_if = "character_reference_plan::PlanState::is_empty")]
+    character_plan: character_reference_plan::PlanState,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -495,6 +498,7 @@ impl Default for Route {
             return_restores: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
             depth_parents: BTreeMap::new(),
+            character_plan: character_reference_plan::PlanState::default(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -621,6 +625,9 @@ impl Route {
         self.validate_texture_approvals()?;
         self.validate_view_prompts()?;
         self.validate_depth_parents()?;
+        if !self.character_plan.valid() {
+            return Err("Invalid saved Character reference plan.".into());
+        }
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -747,6 +754,7 @@ impl Route {
             }
             files.insert(p);
         }
+        files.extend(r.character_plan.backup_paths(dir)?);
         Ok(files.into_iter().collect())
     }
     pub(crate) fn guard(&self, dir: &Path) -> R<File> {
@@ -936,6 +944,9 @@ impl Route {
     pub fn advance(&self, dir: &Path, references: &[String]) -> R<Self> {
         self.check_source(references)?;
         let phase = self.completed;
+        if phase == 0 && self.character_plan_enabled() {
+            return Err("Check the active reference plan in Source artwork before continuing.".into());
+        }
         if matches!(phase, 1 | 2) {
             let _lock = self.guard(dir)?;
             return self.advance_view_review_locked(dir, || Ok(()));

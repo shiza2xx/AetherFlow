@@ -214,7 +214,11 @@ impl Studio {
                         s.ref_selected = c
                             .selected()
                             .map_or(0, |x| x.references.len().saturating_sub(1));
+                        let source_changed = s.catalog.selected() != c.selected();
                         s.catalog = c;
+                        if source_changed {
+                            s.character_plan_source_changed(cx);
+                        }
                         s.refresh_character_final();
                         s.status = None;
                     }

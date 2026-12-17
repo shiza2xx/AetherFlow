@@ -1064,7 +1064,7 @@ fn allowed_payload(path: &Path) -> bool {
             named(id, "character-")
                 && [
                     ".png", ".jpg", ".webp", ".glb", ".blend", ".fbx", ".obj", ".mtl", ".gltf",
-                    ".bin", ".json",
+                    ".bin", ".json", ".md",
                 ]
                 .iter()
                 .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
