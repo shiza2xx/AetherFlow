@@ -93,6 +93,77 @@ struct ComparisonSample {
     generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct CaptureLayout {
+    bounds: Bounds<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    scale: f32,
+    fully_visible: bool,
+    page_settled: bool,
+}
+
+impl CaptureLayout {
+    fn matches_window(self, window: &Window) -> bool {
+        self.viewport == window.viewport_size() && self.scale == window.scale_factor()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct CaptureStamp {
+    epoch: u64,
+    request: Request,
+    image: gpui::ImageId,
+    layout: CaptureLayout,
+}
+
+pub(crate) struct CapturedFrame {
+    pub stamp: CaptureStamp,
+    pub image: Arc<RenderImage>,
+}
+
+impl CapturedFrame {
+    pub(crate) fn size(&self) -> (u32, u32) {
+        self.stamp.request.size
+    }
+    pub(crate) fn view(&self) -> raster::View {
+        self.stamp.request.view
+    }
+}
+
+#[derive(Default)]
+struct CapturePaint {
+    page_settled: Rc<Cell<bool>>,
+    epoch: u64,
+    last_layout: Option<CaptureLayout>,
+    settled: Option<CaptureStamp>,
+}
+
+impl CapturePaint {
+    fn invalidate(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.settled = None;
+    }
+
+    fn layout(&mut self, layout: CaptureLayout) {
+        if self.last_layout != Some(layout) {
+            self.invalidate();
+            self.last_layout = Some(layout);
+        }
+        self.settled = None;
+    }
+}
+
+fn render_size(bounds: Bounds<Pixels>, pixel_ratio: f32, interactive: bool) -> Option<(u32, u32)> {
+    let w = f32::from(bounds.size.width) * pixel_ratio;
+    let h = f32::from(bounds.size.height) * pixel_ratio;
+    let scale = if interactive {
+        (520. / w.max(h)).min(0.65)
+    } else {
+        (1600. / w.max(h)).min(1.)
+    };
+    (w > 16. && h > 16.).then(|| ((w * scale).round() as u32, (h * scale).round() as u32))
+}
+
 struct Comparison {
     wire: Arc<raster::ComparisonWire>,
     proof: Arc<crate::asset_version_compare::Proof>,
@@ -112,6 +183,7 @@ pub struct ModelSurface {
     review_frame: Option<ReviewGate>,
     painted: Rc<RefCell<Option<Arc<RenderImage>>>>,
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    capture_paint: Option<Rc<RefCell<CapturePaint>>>,
     pins: Vec<(raster::Anchor, bool)>,
     clip: Option<Arc<Clip>>,
     fit: Option<(Arc<HeadFitPreview>, FitTransform)>,
@@ -133,6 +205,7 @@ impl ModelSurface {
             review_frame: None,
             painted: Default::default(),
             bounds: Default::default(),
+            capture_paint: None,
             pins: vec![],
             clip: None,
             fit: None,
@@ -142,6 +215,46 @@ impl ModelSurface {
             render_error: None,
             marks_version: 0,
         }
+    }
+
+    pub(crate) fn new_character_capture(
+        model: Arc<glb::Scene>,
+        view: raster::View,
+        page_settled: Rc<Cell<bool>>,
+    ) -> Self {
+        let mut surface = Self::new(model, view);
+        surface.capture_paint = Some(Rc::new(RefCell::new(CapturePaint {
+            page_settled,
+            ..Default::default()
+        })));
+        surface
+    }
+
+    pub(crate) fn capture_frame(&self, window: &Window) -> Option<CapturedFrame> {
+        if self.requested_view.look != raster::Look::Material
+            || self.interactive
+            || self.playing
+            || self.running
+            || self.render_error.is_some()
+            || !self.pins.is_empty()
+        {
+            return None;
+        }
+        let paint = self.capture_paint.as_ref()?.borrow();
+        if !paint.page_settled.get() {
+            return None;
+        }
+        let stamp = paint.settled?;
+        let (request, image) = self.completed.as_ref()?;
+        (stamp.request == *request
+            && self.requested_view == request.view
+            && self.marks_version == request.marks_version
+            && stamp.image == image.id
+            && stamp.layout.matches_window(window))
+        .then(|| CapturedFrame {
+            stamp,
+            image: image.clone(),
+        })
     }
 
     pub(crate) fn new_comparison(
@@ -348,6 +461,9 @@ impl ModelSurface {
 
     pub fn set_view(&mut self, view: raster::View, interactive: bool, cx: &mut Context<Self>) {
         if self.requested_view != view || self.interactive != interactive {
+            if let Some(capture) = &self.capture_paint {
+                capture.borrow_mut().invalidate();
+            }
             if self.requested_view.look != view.look
                 && let Some(gate) = self
                     .review_frame
@@ -372,6 +488,9 @@ impl ModelSurface {
 
     pub fn set_pins(&mut self, pins: Vec<(raster::Anchor, bool)>, cx: &mut Context<Self>) {
         if self.pins != pins {
+            if let Some(capture) = &self.capture_paint {
+                capture.borrow_mut().invalidate();
+            }
             self.pins = pins;
             self.marks_version = self.marks_version.wrapping_add(1);
             cx.notify();
@@ -596,28 +715,30 @@ impl Render for ModelSurface {
         let marks_version = self.marks_version;
         let time_ms = self.time_ms;
         let failed = self.render_error.is_some();
+        let capture_paint = self.capture_paint.clone();
+        let capture_ready = !interactive
+            && !busy
+            && !failed
+            && self.pins.is_empty()
+            && view.look == raster::Look::Material;
         div()
             .relative()
             .size_full()
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let p = window.scale_factor();
-                        let w = f32::from(bounds.size.width) * p;
-                        let h = f32::from(bounds.size.height) * p;
-                        let scale = if interactive {
-                            (520. / w.max(h)).min(0.65)
-                        } else {
-                            (1600. / w.max(h)).min(1.)
-                        };
-                        if w > 16. && h > 16. && !busy && !failed {
+                        if !busy
+                            && !failed
+                            && let Some(size) =
+                                render_size(bounds, window.scale_factor(), interactive)
+                        {
                             let req = Request {
                                 view,
                                 interactive,
                                 marks_version,
                                 time_ms,
                                 comparison: comparison_sample,
-                                size: ((w * scale).round() as u32, (h * scale).round() as u32),
+                                size,
                             };
                             if complete != Some(req) {
                                 let entity = entity.clone();
@@ -633,6 +754,24 @@ impl Render for ModelSurface {
                             gate.zoom.set(clip.is_some());
                             clip
                         });
+                        // Track actual viewport geometry even on an unpainted
+                        // frame. A transient resize/clip cannot revive a ticket.
+                        let lay = capture_paint.as_ref().map(|capture| {
+                            let mask = window.content_mask().bounds;
+                            let mut capture = capture.borrow_mut();
+                            let lay = CaptureLayout {
+                                bounds,
+                                viewport: window.viewport_size(),
+                                scale: window.scale_factor(),
+                                page_settled: capture.page_settled.get(),
+                                fully_visible: bounds.left() >= mask.left()
+                                    && bounds.top() >= mask.top()
+                                    && bounds.right() <= mask.right()
+                                    && bounds.bottom() <= mask.bottom(),
+                            };
+                            capture.layout(lay);
+                            lay
+                        });
                         let Some(image) = &image else {
                             return;
                         };
@@ -646,6 +785,25 @@ impl Render for ModelSurface {
                         let painted = window
                             .paint_image(bounds, Default::default(), image.clone(), 0, false)
                             .is_ok();
+                        if painted
+                            && capture_ready
+                            && let (Some(capture), Some(lay), Some(request)) =
+                                (capture_paint, lay, complete)
+                            && lay.fully_visible
+                            && lay.page_settled
+                            && !request.interactive
+                            && request.view == view
+                            && request.marks_version == marks_version
+                            && Some(request.size) == render_size(bounds, lay.scale, false)
+                        {
+                            let mut state = capture.borrow_mut();
+                            state.settled = Some(CaptureStamp {
+                                epoch: state.epoch,
+                                request,
+                                image: image.id,
+                                layout: lay,
+                            });
+                        }
                         if painted
                             && let Some(compare) = compare_painted
                             && bounds.intersects(&window.content_mask().bounds)

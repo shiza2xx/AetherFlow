@@ -758,6 +758,36 @@ fn checked_attachment_folder(root: &Path, directory: &Path, create: bool) -> R<(
 /// Atomically expose the complete set, never replace an existing destination.
 #[cfg(target_os = "linux")]
 pub(crate) fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()> {
+    publish_linux(from, to, None)
+}
+
+pub(crate) fn publish_reference_folder_checked(
+    from: &Path,
+    to: &Path,
+    expected_parent: &fs::Metadata,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        publish_linux(from, to, Some(expected_parent))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if from.parent() != to.parent() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let parent = fs::symlink_metadata(from.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        if !projects::ordinary(&parent)
+            || !parent.is_dir()
+            || !same_object(expected_parent, &parent)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        publish_reference_folder(from, to)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn publish_linux(from: &Path, to: &Path, expected_parent: Option<&fs::Metadata>) -> io::Result<()> {
     use std::os::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::OpenOptionsExt},
@@ -766,6 +796,11 @@ pub(crate) fn publish_reference_folder(from: &Path, to: &Path) -> io::Result<()>
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(from.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    if let Some(expected) = expected_parent
+        && !same_object(expected, &parent.metadata()?)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let a = std::ffi::CString::new(
         from.file_name()
             .ok_or(io::ErrorKind::InvalidInput)?

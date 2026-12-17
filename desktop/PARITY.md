@@ -2260,6 +2260,34 @@ time. A Candidate sampling error preserved the previous picture and
 timestamp, while unsupported pairs still opened at rest. The single-GLB
 Workbench sampler and all 69 Project MCP definitions were unchanged.
 
+## Native Character Model Review viewport capture
+
+**Save viewport PNG** saves only the fully presented **Material** viewport
+of the selected character in Model Review. It uses the pixels already
+drawn, not a second render or a desktop screenshot. Wait for the view to
+settle after changing the camera, slot, window, or entering the page. A
+changed source or view cancels the save without replacing a previous
+capture. This does not save other panels, open a provider, mark a decision,
+or update a model revision.
+
+**Open latest saved PNG** verifies the newest saved capture for that
+character and opens its exact image. It does not silently substitute an
+older PNG when verification fails. Each capture has its own folder with
+a PNG and a receipt. Verified project backups include both. Captures
+retained after restoring a portable copy are historical records of their
+original source; opening one never restores a slot or grants permission
+to save a new frame from that historical revision. This feature is not
+the legacy `viewer_capture` MCP command.
+
+The final Linux suite passed 287 tests (78 ignored). Five independent
+1040×650 GPUI checks compared every pixel of the saved 328×422 Front
+and Side view to the drawn viewport, checked all three supported roles,
+rejected in-flight and corrupt inputs, and reopened both project copies.
+A real pointer click on a partially faded viewport saved nothing; the
+same control saved the settled view. All 69 Project MCP definitions
+remained unchanged. The physical OS image viewer, Windows and Unity
+were not exercised.
+
 ## Native Assets → Workbench
 
 In Model Review on an asset card, choose **Current** or **Candidate**, then

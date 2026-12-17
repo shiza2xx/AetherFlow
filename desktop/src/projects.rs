@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-const PROJECT: &str = "aetherflow-project.json";
+pub(crate) const PROJECT: &str = "aetherflow-project.json";
 const SETTINGS: &str = "project-library.json";
 const SNAPSHOT: &str = "aetherflow-backup.json";
 const FORMAT: u32 = 1;
@@ -1044,6 +1044,9 @@ fn allowed_payload(path: &Path) -> bool {
                 || preview(file)
                 || (*base == "characters" && *file == crate::production::INDEX))
         }
+        ["characters", id, capture, file] if capture.starts_with("viewer-capture-") => {
+            crate::viewer_capture::allowed(id, capture, file)
+        }
         [base @ ("characters" | "assets"), id, "objects", file] => {
             named(
                 id,
@@ -1222,6 +1225,9 @@ fn plan(root: &Path) -> Result<Plan> {
     for c in characters::Catalog::open(root)?.entries {
         let dir = c.path(root);
         review_plan(&mut out, root, &dir, true)?;
+        for (path, sha) in crate::viewer_capture::backup_files(root, &c.id)? {
+            add(&mut out, root, &root.join(path), false, Some(&sha))?;
+        }
         safe_storage_dir(root, &dir.join(crate::production::FILES))?;
         for path in crate::production::Route::backup_paths(&dir)? {
             let hash = path

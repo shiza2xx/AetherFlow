@@ -204,7 +204,7 @@ pub(crate) use manual_view_prompts::{
     ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
     VisibleViewPrompts, manual_view_prompt_context, publish_reference_folder,
-    save_manual_view_prompts,
+    publish_reference_folder_checked, save_manual_view_prompts,
 };
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};

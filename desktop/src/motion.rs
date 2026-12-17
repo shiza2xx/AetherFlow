@@ -1,7 +1,7 @@
 //! Short visual transitions that never delay navigation or model work.
 use crate::{Page, Tab};
 use gpui::{Animation, AnimationExt, AnyElement, Div, IntoElement, div, prelude::*, px, rgb};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(Default)]
 pub struct Motion {
@@ -39,13 +39,34 @@ pub fn enter(
     milliseconds: u64,
     lift: f32,
 ) -> AnyElement {
+    enter_tracked(el, id, generation, enabled, milliseconds, lift, None)
+}
+
+// A capture's sprite is the actual bitmap, not the transitional shell
+// compositing it below full opacity. Report the real layout progress instead
+// of estimating when the animation ends.
+pub(crate) fn enter_tracked(
+    el: Div,
+    id: &'static str,
+    generation: usize,
+    enabled: bool,
+    milliseconds: u64,
+    lift: f32,
+    settled: Option<Rc<Cell<bool>>>,
+) -> AnyElement {
     if !enabled || generation == 0 {
+        if let Some(settled) = &settled {
+            settled.set(true);
+        }
         return el.into_any_element();
     }
     el.with_animation(
         (id, generation),
         Animation::new(Duration::from_millis(milliseconds)).with_easing(ease_out),
         move |el, progress| {
+            if let Some(settled) = &settled {
+                settled.set(progress == 1.0);
+            }
             el.opacity(0.60 + 0.40 * progress)
                 .relative()
                 .top(px(lift * (1.0 - progress)))

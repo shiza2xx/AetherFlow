@@ -104,6 +104,7 @@ impl Studio {
         self.workspace = Some(path);
         self.review_state = state;
         self.archive_ui = Default::default();
+        self.viewport_capture.retire();
         self.asset_comparison.clear();
         if let Some(surface) = self.surface.take() {
             self.retired = Some(surface);

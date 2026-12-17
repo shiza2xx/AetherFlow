@@ -43,6 +43,7 @@ impl Studio {
                     if s.import_busy || s.chat.busy() {
                         return;
                     }
+                    s.viewport_capture.retire();
                     if s.tab == Tab::Review && s.archive_ui.open {
                         s.archive_ui = Ui::default();
                     } else {

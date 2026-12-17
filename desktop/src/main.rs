@@ -46,6 +46,8 @@ mod review_archive_ui;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
+mod viewer_capture;
+mod viewer_capture_ui;
 mod viewer_inspect;
 mod workbench;
 mod workbench_asset;
@@ -64,7 +66,7 @@ use gpui::{
     WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use mesh::{Camera, Mesh};
-use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use workspace::{Review, Slot};
 
 const BG: u32 = 0x090909;
@@ -211,6 +213,8 @@ struct Studio {
     workspace: Option<PathBuf>,
     review_state: Review,
     archive_ui: review_archive_ui::Ui,
+    viewport_capture: viewer_capture_ui::Ui,
+    capture_page_settled: Rc<Cell<bool>>,
     asset_comparison: asset_version_compare::Ui,
     slot: Option<Slot>,
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
@@ -342,6 +346,8 @@ impl Studio {
             drag: None,
             import_busy: false,
             archive_ui: Default::default(),
+            viewport_capture: Default::default(),
+            capture_page_settled: Default::default(),
             asset_comparison: Default::default(),
             retired: None,
             entry: None,
@@ -462,6 +468,7 @@ impl Studio {
         if self.import_busy || self.chat.busy() {
             return;
         }
+        self.viewport_capture.retire();
         let origin = (self.page, self.workspace.clone());
         let glb_only = self.in_asset_scope() || self.in_character_scope();
         let response = cx.prompt_for_paths(PathPromptOptions {
@@ -498,6 +505,7 @@ impl Studio {
     }
 
     fn show_path(&mut self, action: PathAction, cx: &mut Context<Self>) {
+        self.viewport_capture.retire();
         self.production_ui.cancel_character_editor_open();
         self.capture_depth_path(action);
         if action != PathAction::ProductionFit {
@@ -592,6 +600,7 @@ impl Studio {
     }
 
     fn show_revision(&mut self, slot: Slot, model: Arc<glb::Scene>, cx: &mut Context<Self>) {
+        self.viewport_capture.retire();
         self.asset_comparison.clear();
         if self.compare_frame.is_none() {
             self.camera = Camera::Front;
@@ -622,7 +631,15 @@ impl Studio {
         }
         self.glb = Some(model.clone());
         let view = self.view();
-        self.surface = Some(cx.new(|_| model_surface::ModelSurface::new(model, view)));
+        let character = self.in_character_scope();
+        let settled = self.capture_page_settled.clone();
+        self.surface = Some(cx.new(|_| {
+            if character {
+                model_surface::ModelSurface::new_character_capture(model, view, settled)
+            } else {
+                model_surface::ModelSurface::new(model, view)
+            }
+        }));
         cx.notify();
     }
 
@@ -651,6 +668,7 @@ impl Studio {
         let Some(rev) = self.review_state.get(slot).cloned() else {
             return;
         };
+        self.viewport_capture.retire();
         if let Some((_, cached)) = self.cache.iter().find(|(id, _)| id == rev.id()) {
             self.show_revision(slot, cached.clone(), cx);
             return;
@@ -1453,6 +1471,7 @@ impl Studio {
             self.asset_studio_ui.leave_assets();
         }
         if self.page == Page::Review && page != Page::Review {
+            self.viewport_capture.retire();
             self.asset_comparison.clear();
             self.archive_ui = Default::default();
         }
@@ -2203,8 +2222,11 @@ impl Studio {
             (Tab::Tools, "Tools"),
         ] {
             tabs = tabs.child(button(label, label, self.tab == tab, cx, move |s, cx| {
-                if tab != Tab::Review && s.asset_comparison.clear() {
-                    s.adjust(cx);
+                if tab != Tab::Review {
+                    s.viewport_capture.retire();
+                    if s.asset_comparison.clear() {
+                        s.adjust(cx);
+                    }
                 }
                 s.tab = tab;
                 if tab == Tab::Codex {
@@ -2225,6 +2247,7 @@ impl Studio {
                 .p_2()
                 .child(title("Read-only review"))
                 .children(self.comparison_entry(cx))
+                .children(self.viewport_capture_controls(cx))
                 .children(
                     (self.in_asset_scope()
                         && matches!(self.slot, Some(Slot::Current | Slot::Candidate))
@@ -2409,6 +2432,13 @@ impl Render for Studio {
         self.release_workbench_map_images(window);
         self.production_ui.release_view_history_images(window);
         self.sync_asset_comparison(window, cx);
+        self.sync_viewport_capture();
+        let capture_page = if self.page == Page::Review && self.in_character_scope() {
+            Some(self.capture_page_settled.clone())
+        } else {
+            self.capture_page_settled.set(false);
+            None
+        };
         if let Some(old) = self.retired.take() {
             old.read(cx).clear_gpu_cache(window);
         }
@@ -2534,13 +2564,14 @@ impl Render for Studio {
                                     .child(small(s.clone()))
                             }))
                             .children(entry)
-                            .child(motion::enter(
+                            .child(motion::enter_tracked(
                                 div().flex_1().min_h_0().child(content),
                                 "page-transition",
                                 self.motion.page,
                                 self.animate,
                                 180,
                                 5.0,
+                                capture_page,
                             )),
                     ),
             )
