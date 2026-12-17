@@ -34,6 +34,10 @@ impl Key {
         self.item
     }
 
+    pub(crate) fn source_sha256(&self) -> &str {
+        &self.sha256
+    }
+
     fn parent<'a>(&self, draft: &'a Draft) -> R<&'a Record> {
         if draft.stage != Stage::Geometry {
             return Err(CHANGED.into());

@@ -388,7 +388,7 @@ impl Studio {
                                     s.project_note = Some(match s.temporary_navigation_config(cx) {
                                         Ok(cfg) => {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(cfg));
-                                            "Copied a private config for switching this window’s top-level screens. It cannot change a model, open a project, or discard a draft. Expires in 30 minutes.".into()
+                                            "Copied a private config for switching screens and opening an exact approved Module Workbench panel. It cannot edit a model, open a project, or discard a draft. Expires in 30 minutes.".into()
                                         }
                                         Err(e) => e,
                                     });

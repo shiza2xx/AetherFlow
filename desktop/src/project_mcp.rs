@@ -444,6 +444,26 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","commandId","preset","cameraTarget"]),
         ),
         tool(
+            "model_workbench_open",
+            "Open the exact approved Module's native Workbench panel from the currently visible Geometry stage. Requires temporary navigation access and the fresh moduleGeometryTarget from ui_get_context. Does not launch Blender, edit a project or confirm a rendered model.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},
+                "commandId":{"type":"string","format":"uuid"},
+                "assetItemId":{"type":"string","format":"uuid"},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "moduleGeometryTarget":{"type":"object","additionalProperties":false,
+                  "required":["projectId","windowInstance","proof","jobId","revision"],
+                  "properties":{
+                    "projectId":{"type":"string","maxLength":96},
+                    "windowInstance":{"type":"string","format":"uuid"},
+                    "proof":{"type":"string","format":"uuid"},
+                    "jobId":{"type":"string","maxLength":160},
+                    "revision":{"type":"integer","minimum":0}
+                  }}
+            }), &["projectId","commandId","assetItemId","artifactId","moduleGeometryTarget"]),
+        ),
+        tool(
             "ui_navigate",
             "Switch an exact opted-in native window to a top-level screen and wait for its paint. Requires a fresh navigationTarget from ui_get_context. No paths, model edits, draft discard, stage changes or asset adoption.",
             false,
@@ -4037,7 +4057,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate") {
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4045,6 +4065,12 @@ fn run_with_ui(
                                     }
                                     if t.name == "ui_get_context" {
                                         return crate::ui_context_live::request(ui, &scope.root, &scope.id);
+                                    }
+                                    if t.name == "model_workbench_open" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(
+                                            json!({"commandId":a["commandId"],"geometry":a["moduleGeometryTarget"],"itemId":a["assetItemId"],"artifactId":a["artifactId"]})
+                                        ).map_err(|_| "Pass the exact authorized Geometry target and approved Module digest.".to_string())?;
+                                        return crate::ui_context_live::request_module_panel(ui, &scope.root, &scope.id, command);
                                     }
                                     if t.name == "ui_navigate" {
                                         let command = serde_json::from_value::<crate::ui_context_live::NavigationCommand>(

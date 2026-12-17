@@ -2,11 +2,15 @@ use crate::{Camera, Page, Studio, Tab, projects, model_surface::{CaptureStamp, M
 use gpui::{AnyElement, Context, Entity, EntityId, IntoElement, Styled, Task, Window, canvas, px};
 use serde_json::{Value, json};
 use std::{cell::{Cell, RefCell}, rc::Rc};
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::{Duration, Instant}};
 use uuid::Uuid;
 
 mod camera;
 mod navigation;
+mod module_panel;
+pub(crate) use module_panel::OpenModule as ModulePanelCommand;
+use module_panel::GeometryTarget;
+use transport::Navigation;
 use navigation::{AssetReceipt, NavWitness, OpenScreen, ProductionReceipt, Screen};
 mod transport;
 use camera::{Command, Preset, Witness};
@@ -27,6 +31,14 @@ struct Live {
     nav: Rc<RefCell<Option<NavWitness>>>,
     observed_screen: Option<Screen>,
     nav_acknowledgement: Option<(transport::NativeQuery, OpenScreen)>,
+    geometry: Rc<RefCell<Option<GeometryTarget>>>,
+    module_awaiting: Rc<RefCell<Option<AwaitingModule>>>,
+}
+
+struct AwaitingModule {
+    query: transport::NativeQuery,
+    command: ModulePanelCommand,
+    panel: Arc<()>,
 }
 
 #[derive(Clone)]
@@ -63,6 +75,23 @@ impl State {
     pub(crate) fn stop(&mut self) {
         self.0.take();
     }
+    pub(crate) fn module_paint(&self, panel: &Arc<()>) -> Option<AnyElement> {
+        let state = self.0.as_ref()?;
+        let awaiting = state.module_awaiting.clone();
+        let same = awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, panel));
+        if !same { return None; }
+        let panel = panel.clone();
+        Some(canvas(|_,_,_| (), move |bounds, (), window, _| {
+            if !awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, &panel))
+                || crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none() {
+                return;
+            }
+            if let Some(action) = awaiting.borrow_mut().take() {
+                action.query.reply(Some(action.command.receipt()));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(16.)).into_any_element())
+    }
+
     pub(crate) fn changed_view(&self) {
         self.1.set(self.1.get().wrapping_add(1));
         if let Some(state) = &self.0 {
@@ -125,6 +154,10 @@ impl Studio {
                         || Instant::now() >= request.expires || state.pending.is_some() || state.awaiting.is_some() || state.nav_acknowledgement.is_some() {
                         return;
                     }
+                    if state.module_awaiting.borrow().as_ref().is_some_and(|a| Instant::now() >= a.query.expires) {
+                        state.module_awaiting.borrow_mut().take();
+                    }
+                    if state.module_awaiting.borrow().is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -144,6 +177,8 @@ impl Studio {
             nav: Default::default(),
             observed_screen: None,
             nav_acknowledgement: None,
+            geometry: Default::default(),
+            module_awaiting: Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -284,15 +319,40 @@ impl Studio {
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
         let current = Screen::from_page(self.page);
+        let geometry = self.live_ui_context.0.as_ref()
+            .filter(|s| s.navigation_enabled && (s.geometry.borrow().is_some() || s.pending.is_some()))
+            .and_then(|_| self.remote_module_geometry());
         let can_leave = self.remote_can_leave_screen(cx);
         let Some(state) = self.live_ui_context.0.as_mut() else { return; };
         if state.observed_screen != current {
             state.observed_screen = current;
             state.nav.borrow_mut().take();
         }
+        if state.geometry.borrow().as_ref().is_some_and(|g| {
+            !geometry.as_ref().is_some_and(|(job,rev)| g.job_id == *job && g.revision == *rev)
+        }) {
+            state.geometry.borrow_mut().take();
+        }
         if !state.pending.as_ref().is_some_and(|q| q.navigation.is_some()) { return; }
         let mut query = state.pending.take().unwrap();
-        let command = query.navigation.take().unwrap();
+        let next = query.navigation.take();
+        if let Some(Navigation::Module(command)) = next {
+            let from = state.geometry.borrow_mut().take();
+            if Instant::now() >= query.expires || !state.navigation_enabled
+                || !command.allowed(from.as_ref())
+                || from.as_ref().map(|g| g.project_id.as_str()) != Some(state.project.as_str())
+                || !geometry.as_ref().is_some_and(|(job, revision)| command.geometry.job_id == *job
+                    && command.geometry.revision == *revision)
+                || !self.project.as_ref().is_some_and(|p| p.info.id == state.project && self.catalog_root.as_ref() == Some(&p.root))
+            {
+                return;
+            }
+            let Some(panel) = self.open_remote_module_panel(command.item_id, &command.artifact_id, cx) else { return; };
+            let Some(state) = self.live_ui_context.0.as_mut() else { return; };
+            *state.module_awaiting.borrow_mut() = Some(AwaitingModule { query, command, panel });
+            return;
+        }
+        let Some(Navigation::Screen(command)) = next else { return; };
         if Instant::now() >= query.expires
             || !self.project.as_ref().is_some_and(|p| p.info.id == state.project && self.catalog_root.as_ref() == Some(&p.root))
             || command.confirm_input(state.navigation_enabled, state.nav.borrow().as_ref(), can_leave).is_err()
@@ -340,6 +400,9 @@ impl Studio {
 
     pub(crate) fn live_ui_paint(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
         let safe_navigation = self.remote_can_leave_screen(cx);
+        let geometry_target = self.live_ui_context.0.as_ref()
+            .filter(|s| s.navigation_enabled && s.pending.is_some())
+            .and_then(|_| self.remote_module_geometry());
         let state = self.live_ui_context.0.as_mut()?;
         let completed_nav = state.nav_acknowledgement.take();
         if let Some((query,command)) = completed_nav {
@@ -391,6 +454,7 @@ impl Studio {
         let navigation_enabled = state.navigation_enabled;
         let nav_screen = (navigation_enabled && safe_navigation).then(|| Screen::from_page(self.page)).flatten();
         let nav = state.nav.clone();
+        let geometry = state.geometry.clone();
         let proof = state.proof.clone();
         let view_serial = self.live_ui_context.1.get();
         let camera_target = camera_enabled.then(|| self.camera_target(&project_id, instance)).flatten();
@@ -462,11 +526,19 @@ impl Studio {
                     let mut last = nav.borrow_mut();
                     let issued = last.as_ref().filter(|n| n.project_id == project_id
                         && n.window_instance == instance && n.screen == shown).cloned().unwrap_or_else(||
-                            NavWitness { project_id, window_instance:instance, screen:shown, screen_proof:Uuid::new_v4() });
+                            NavWitness { project_id:project_id.clone(), window_instance:instance, screen:shown, screen_proof:Uuid::new_v4() });
                     context["navigationTarget"] = json!(issued);
                     *last = Some(issued);
                 } else {
                     nav.borrow_mut().take();
+                }
+                if let Some((job_id, revision)) = geometry_target {
+                    let issued = GeometryTarget { project_id, window_instance:instance,
+                        job_id, revision, proof:Uuid::new_v4() };
+                    context["moduleGeometryTarget"] = json!(issued);
+                    *geometry.borrow_mut() = Some(issued);
+                } else {
+                    geometry.borrow_mut().take();
                 }
                 query.reply(Some(context));
             }
@@ -545,4 +617,17 @@ pub(crate) fn capability_from_subprocess_env() -> Option<Capability> {
     let port=std::env::var("AETHERFLOW_UI_CONTEXT_PORT").ok()?.parse().ok()?;
     let proof=std::env::var("AETHERFLOW_UI_CONTEXT_PROOF").ok()?;
     Capability::from_settings(port,&proof)
+}
+
+pub(crate) fn request_module_panel(cap: Option<Capability>, root: &std::path::Path,
+    project: &str, command: ModulePanelCommand) -> Result<Value, String>
+{
+    if command.geometry.project_id != project || !command.allowed(Some(&command.geometry)) {
+        return Err("Pass the exact authorized Geometry target and approved Module digest.".into());
+    }
+    let value = cap.ok_or(transport::NOT_LIVE)
+        .and_then(|cap| cap.open_module(project, scope_tag(root,project), command.clone()))
+        .map_err(str::to_owned)?;
+    if value != command.receipt() { return Err(transport::NOT_LIVE.into()); }
+    Ok(value)
 }

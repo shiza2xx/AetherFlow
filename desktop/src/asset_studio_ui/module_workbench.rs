@@ -91,7 +91,7 @@ enum FolderIntent {
 }
 
 enum Work {
-    Inspect(Key),
+    Inspect(Key, bool),
     Create(
         Arc<WorkbenchScope>,
         ModuleWorkTarget,
@@ -120,7 +120,13 @@ impl Work {
             return Err(STOPPED.into());
         }
         match self {
-            Self::Inspect(key) => {
+            Self::Inspect(key, reread) => {
+                if reread {
+                    let latest = asset_studio_jobs::open_drafts(&context.root, &context.project)?;
+                    if latest.iter().find(|job| job.id == context.draft.id) != Some(&context.draft) {
+                        return Err("The exact approved job changed. Reopen Geometry.".into());
+                    }
+                }
                 workbench::inspect(&context.root, &context.project, &context.draft, &key)
                     .map(Output::Scope)
             }
@@ -162,7 +168,42 @@ impl Studio {
             && self.module_workbench_context().as_ref() == Some(&panel.context)
     }
 
+    pub(crate) fn remote_module_geometry(&self) -> Option<(String, u64)> {
+        let ui = &self.asset_studio_ui;
+        if self.page != Page::Assets || self.import_busy || self.chat.busy()
+            || self.entry.is_some() || self.drag.is_some() || self.archive_ui.open
+            || ui.new_job.is_some() || ui.archive_panel.is_some() || ui.picker.is_some()
+            || ui.brief.is_some() || ui.reference_preview.is_some() || ui.composition_preview.is_some()
+            || ui.image_request_preview.is_some() || ui.depth_request_preview.is_some()
+            || ui.image_prompt_batch.is_some() || ui.image_review_queue.is_some()
+            || ui.image_prompt_editor.is_some() || ui.image_candidate_card.is_some()
+            || ui.depth_review.is_some() || ui.module_preview.is_some() || ui.foliage_atlas.is_some()
+            || ui.module_workbench.is_some() || ui.shared_model_action.is_some()
+            || ui.material_action.is_some() || ui.handoff_action.is_some()
+        {
+            return None;
+        }
+        let context = self.module_workbench_context()?;
+        (context.draft.stage == Stage::Geometry).then(|| (
+            context.draft.id.clone(), context.draft.exact_view_revision(&context.project)
+        ))
+    }
+
+    pub(crate) fn open_remote_module_panel(
+        &mut self, item: uuid::Uuid, artifact: &str, cx: &mut Context<Self>,
+    ) -> Option<Arc<()>> {
+        self.remote_module_geometry()?;
+        let key = self.asset_studio_ui.module_rows.iter().filter_map(|row| row.workbench.as_ref())
+            .find(|key| key.item_id() == item && key.source_sha256() == artifact)?.clone();
+        self.mount_module_workbench(key, true, cx);
+        Some(self.asset_studio_ui.module_workbench.as_ref()?.session.clone())
+    }
+
     pub(super) fn open_module_workbench(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.mount_module_workbench(key, false, cx);
+    }
+
+    fn mount_module_workbench(&mut self, key: Key, reread: bool, cx: &mut Context<Self>) {
         if self.import_busy
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
@@ -201,7 +242,7 @@ impl Studio {
         });
         self.start_module_work(
             "Checking the exact approved Module…",
-            Work::Inspect(key),
+            Work::Inspect(key, reread),
             cx,
         );
     }
@@ -493,7 +534,14 @@ impl Studio {
         let Some(scope) = &panel.scope else {
             return body;
         };
-        body = body.child(small(format!("Module: {}", scope.module_name)));
+        let painted = (self.entry.is_none() && self.drag.is_none() && !self.archive_ui.open
+            && self.asset_studio_ui.picker.is_none()
+            && self.scope_matches(&scope.root,&scope.project,&scope.draft))
+            .then(|| self.live_ui_context.module_paint(&panel.session)).flatten();
+        body = body.child(div().relative().flex()
+            .child(small(format!("Module: {}", scope.module_name)))
+            .children(painted));
+
         let mut actions = div().flex().flex_wrap().gap_2();
         if let Some(copy) = &panel.copy {
             body = body

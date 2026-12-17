@@ -1,5 +1,5 @@
 //! Opt-in local transport for fresh context and separately authorized camera presets.
-use super::{camera::Command, navigation::OpenScreen};
+use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -55,10 +55,14 @@ impl Capability {
     }
 
     pub fn navigate(self, project: &str, scope_tag: [u8; 32], action: OpenScreen) -> R<serde_json::Value> {
-        self.call(project, scope_tag, None, Some(action))
+        self.call(project, scope_tag, None, Some(Navigation::Screen(action)))
     }
 
-    fn call(self, project: &str, scope_tag: [u8; 32], camera: Option<Command>, navigation: Option<OpenScreen>) -> R<serde_json::Value> {
+    pub fn open_module(self, project: &str, scope_tag: [u8; 32], action: OpenModule) -> R<serde_json::Value> {
+        self.call(project, scope_tag, None, Some(Navigation::Module(action)))
+    }
+
+    fn call(self, project: &str, scope_tag: [u8; 32], camera: Option<Command>, navigation: Option<Navigation>) -> R<serde_json::Value> {
         if project.is_empty() || project.len() > 96 {
             return Err(NOT_LIVE);
         }
@@ -83,6 +87,13 @@ impl Capability {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Navigation {
+    Screen(OpenScreen),
+    Module(OpenModule),
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireRequest {
     schema: u32,
@@ -93,7 +104,7 @@ struct WireRequest {
     #[serde(default, skip_serializing_if="Option::is_none")]
     camera: Option<Command>,
     #[serde(default, skip_serializing_if="Option::is_none")]
-    navigation: Option<OpenScreen>,
+    navigation: Option<Navigation>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,7 +160,7 @@ fn challenge_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32]) -> 
 }
 
 fn request_mac(proof: Uuid, identity: Uuid, project: &str, tag: &[u8; 32],
-               camera: Option<&Command>, navigation: Option<&OpenScreen>) -> R<[u8; 32]> {
+               camera: Option<&Command>, navigation: Option<&Navigation>) -> R<[u8; 32]> {
     if let Some(nav) = navigation {
         if camera.is_some() { return Err(NOT_LIVE); }
         let packed = serde_json::to_vec(nav).map_err(|_| NOT_LIVE)?;
@@ -174,7 +185,7 @@ pub struct NativeQuery {
     pub requested_project: String,
     pub expires: Instant,
     pub camera: Option<Command>,
-    pub navigation: Option<OpenScreen>,
+    pub(super) navigation: Option<Navigation>,
     reply: SyncSender<Option<serde_json::Value>>,
 }
 impl NativeQuery {

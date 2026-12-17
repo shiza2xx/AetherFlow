@@ -3386,7 +3386,7 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_asset_preview_retry` | Not yet |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |
-| `model_workbench_open` | Not yet |
+| `model_workbench_open` | Native approved Module panel in already-open Asset Studio Geometry only. Temporary navigation access and exact job/revision/item/GLB digest required. Confirms the matching panel paint, not a 3D render. No Blender, model edit or project write. |
 | `model_workbench_get_context` | Read-only context for the exact Character Texture repair source or approved Geometry Module. Checks saved source and lineage without reading arbitrary paths or opening a renderer. |
 | `model_workbench_prepare_request` | Not yet |
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
