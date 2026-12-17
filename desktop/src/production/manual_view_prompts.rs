@@ -3696,6 +3696,12 @@ mod tests {
             .unwrap();
         route = route.ingest(&dir, color, &color_path).unwrap();
         assert!(route.ingest(&dir, depth, &color_path).is_err());
+        route = route.ingest(&dir, view_slot("reference-head-back").unwrap(), &color_path).unwrap();
+        // A physically intact, correctly hashed legacy image is not
+        // necessarily valid Depth. Keep it ahead of the genuinely bound maps.
+        let invalid = route.get(color).unwrap().clone();
+        route.items.entry(depth.key()).or_default().push(invalid.clone());
+        route.save(&dir).unwrap();
         for (slot, salt) in [(depth, 0), (depth, 31), (other, 49)] {
             let path = dir.join(format!("map-{salt}.png"));
             image::GrayImage::from_fn(32, 32, |x, _| image::Luma([(x as u8) * 4 + salt]))
@@ -3703,14 +3709,6 @@ mod tests {
                 .unwrap();
             route = route.ingest(&dir, slot, &path).unwrap();
         }
-        // A physically intact, correctly hashed image is not necessarily a valid depth map.
-        let invalid = route.get(color).unwrap().clone();
-        route
-            .items
-            .get_mut(&depth.key())
-            .unwrap()
-            .insert(0, invalid.clone());
-        route.save(&dir).unwrap();
         view.revision = route.revision;
         let valid = route.items[&depth.key()][1].clone();
         let before = fs::read(dir.join(INDEX)).unwrap();

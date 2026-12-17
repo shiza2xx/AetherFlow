@@ -1,6 +1,10 @@
 //! Narrow native counterparts to submitting staged color and depth views.
 //! The caller can name an inbox member; never a source or destination path.
 use super::staged_return::{Scope, plain_basename};
+use super::view_pairing::{
+    PARENT_DRIFT, PARENT_REQUIRED, PARENT_UNVERIFIED, SOURCE_UNVERIFIED, color_for_depth,
+    recheck_view_sources, verified_view_sources,
+};
 use super::{Artifact, MAX_IMAGE, R, Route, STEPS, Slot, slot_for, valid_digest};
 use crate::viewer_inspect::same_object;
 use serde::Deserialize;
@@ -237,27 +241,51 @@ fn stage(
 
     let _locks = scope.lock_for_commit(&route)?;
     ensure_empty(&route)?;
-    for item in &prepared {
-        let after = scope
-            .open_inbox(&item.member)?
-            .metadata()
-            .map_err(|_| "Cannot recheck inbox image.")?;
-        if !same_object(&item.stamp, &after) {
-            return Err("Inbox image changed during verification.".into());
+    let sources = prepared
+        .iter()
+        .any(|view| color_for_depth(view.slot).is_some())
+        .then(|| verified_view_sources(&scope, character_id, expected_source))
+        .transpose()?;
+    let recheck_inbox = || -> R<()> {
+        for item in &prepared {
+            let after = scope
+                .open_inbox(&item.member)?
+                .metadata()
+                .map_err(|_| "Cannot recheck inbox image.")?;
+            if !same_object(&item.stamp, &after) {
+                return Err("Inbox image changed during verification.".into());
+            }
         }
-    }
+        Ok(())
+    };
+    recheck_inbox()?;
     let records = prepared
         .iter()
         .map(|p| (p.slot, &p.artifact, p.bytes.as_slice()))
         .collect::<Vec<_>>();
-    let result = route
-        .record_ingest_set(&scope.folder, &records)
-        .map_err(|_| {
-            if color_only {
-                "Could not save the color view in native production storage."
-            } else {
-                "Could not publish the view batch in native production storage."
-            }
-        })?;
+    let result = if let Some(sources) = &sources {
+        route.record_depth_ingest_set_checked(&scope.folder, &records, || {
+            recheck_inbox()?;
+            recheck_view_sources(&scope, sources)
+        })
+    } else {
+        route.record_ingest_set(&scope.folder, &records)
+    }
+    .map_err(|error| {
+        if color_only {
+            "Could not save the color view in native production storage.".into()
+        } else if matches!(
+            error.as_str(),
+            PARENT_REQUIRED
+                | PARENT_UNVERIFIED
+                | PARENT_DRIFT
+                | SOURCE_UNVERIFIED
+                | "Inbox image changed during verification."
+        ) {
+            error
+        } else {
+            "Could not publish the view batch in native production storage.".into()
+        }
+    })?;
     Ok((result, prepared))
 }

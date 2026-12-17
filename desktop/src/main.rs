@@ -484,6 +484,7 @@ impl Studio {
 
     fn show_path(&mut self, action: PathAction, cx: &mut Context<Self>) {
         self.production_ui.cancel_character_editor_open();
+        self.capture_depth_path(action);
         if action != PathAction::ProductionFit {
             self.cancel_head_fit_draft(cx);
         }

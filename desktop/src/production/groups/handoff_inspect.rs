@@ -1,5 +1,8 @@
 //! Inspect current handoff inputs or materialize one exact texture group.
 use super::*;
+use crate::production::view_pairing::{
+    DepthPairState, SOURCE_UNVERIFIED, color_for_depth, recheck_view_sources, verified_view_sources,
+};
 use crate::production::{manual_view_prompts::ViewPromptScope, rig::RigMcpScope};
 
 #[derive(Deserialize)]
@@ -180,7 +183,65 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
                 json!({"role":key,"slot":key,"byteVerification":verification,"artifact":artifact}),
             );
         }
-        scope.recheck(&references, &route, &stamps)?;
+        if route.completed == 3 {
+            // Byte integrity and exact Color/Depth pairing are separate. A
+            // healthy legacy map is still not eligible for a fresh handoff.
+            let matched = files
+                .iter()
+                .filter(|row| row["byteVerification"] == "sha256Matched")
+                .filter_map(|row| row["slot"].as_str().map(str::to_owned))
+                .collect::<std::collections::BTreeSet<_>>();
+            for row in &mut files {
+                let Some(slot) = row["slot"].as_str().and_then(slot_for) else {
+                    continue;
+                };
+                let Some(color) = color_for_depth(slot) else {
+                    continue;
+                };
+                let pair = route.depth_pair_state(slot, None);
+                let parent_unverified =
+                    pair == DepthPairState::Matched && !matched.contains(&color.key());
+                let code = if parent_unverified {
+                    "depthParentUnverified"
+                } else {
+                    pair.code()
+                };
+                row["depthPairing"] = json!({"status":code,"colorSlot":color.key()});
+                if parent_unverified
+                    || !matches!(pair, DepthPairState::Matched | DepthPairState::MissingDepth)
+                {
+                    let message = if parent_unverified {
+                        "The matching Color file could not be verified."
+                    } else {
+                        pair.label()
+                    };
+                    blockers.push(json!({"slot":slot.key(),"code":code,"message":message}));
+                }
+            }
+        }
+        if route.completed == 3 {
+            let views = ViewPromptScope {
+                root: root.to_owned(),
+                project: project.into(),
+                card: req.id.clone(),
+                revision: route.revision,
+                source: references.clone(),
+                texture_group: None,
+            };
+            let native = views.scope()?;
+            let source = verified_view_sources(&native, &req.id, &references);
+            scope.recheck(&references, &route, &stamps)?;
+            if source
+                .and_then(|sealed| recheck_view_sources(&native, &sealed))
+                .is_err()
+            {
+                blockers.push(json!({
+                    "role":"sourceArtwork","code":"sourceUnverified","message":SOURCE_UNVERIFIED
+                }));
+            }
+        } else {
+            scope.recheck(&references, &route, &stamps)?;
+        }
         return Ok(json!({
             "projectId":project,"characterId":req.id,"workflowRevision":route.revision,
             "currentStepKey":STEPS[route.completed].0,"inputsReady":blockers.is_empty(),

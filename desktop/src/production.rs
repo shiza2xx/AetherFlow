@@ -12,6 +12,8 @@ use std::{
 
 pub(crate) mod asset_foliage;
 pub(crate) mod production_session;
+mod view_pairing;
+pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};
 
 fn decode_image(bytes: &[u8]) -> R<(&'static str, image::DynamicImage)> {
     let format = image::guess_format(bytes).map_err(err)?;
@@ -457,6 +459,8 @@ pub struct Route {
     return_restores: BTreeMap<String, BTreeMap<usize, usize>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     manual_view_prompts: BTreeMap<String, Vec<manual_view_prompts::SavedViewPrompt>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    depth_parents: BTreeMap<String, BTreeMap<usize, view_pairing::DepthParent>>,
     pub source: Vec<String>,
     floors: BTreeMap<String, usize>,
     #[serde(default)]
@@ -490,6 +494,7 @@ impl Default for Route {
             return_rejections: BTreeMap::new(),
             return_restores: BTreeMap::new(),
             manual_view_prompts: BTreeMap::new(),
+            depth_parents: BTreeMap::new(),
             source: Vec::new(),
             floors: BTreeMap::new(),
             groups: groups::GroupState::default(),
@@ -615,6 +620,7 @@ impl Route {
         self.validate_texture_rejections()?;
         self.validate_texture_approvals()?;
         self.validate_view_prompts()?;
+        self.validate_depth_parents()?;
         if self.source.iter().any(|id| !valid_digest(id))
             || self.completed > 0 && self.source.is_empty()
             || self
@@ -890,6 +896,9 @@ impl Route {
     // One publication for the index, after every input and the complete
     // prospective route have passed validation, while holding the route lock.
     fn record_ingest_set(&self, dir: &Path, inputs: &[(Slot, &Artifact, &[u8])]) -> R<Self> {
+        if inputs.iter().any(|(slot, _, _)| view_pairing::color_for_depth(*slot).is_some()) {
+            return self.record_depth_ingest_set(dir, inputs);
+        }
         let mut next = self.clone();
         let mut writes = Vec::new();
         for &(slot, a, bytes) in inputs {
@@ -927,11 +936,15 @@ impl Route {
     pub fn advance(&self, dir: &Path, references: &[String]) -> R<Self> {
         self.check_source(references)?;
         let phase = self.completed;
+        if matches!(phase, 1 | 2) {
+            let _lock = self.guard(dir)?;
+            return self.advance_view_review_locked(dir, || Ok(()));
+        }
         match phase {
             0 if references.is_empty() => {
                 return Err("Add at least one source reference on the character card.".into());
             }
-            1 | 2 | 4 | 6 => {
+            4 | 6 => {
                 for slot in slots(phase) {
                     let a = self.get(slot).ok_or_else(|| {
                         if self.rejected_mesh(slot).is_some() {
@@ -1037,6 +1050,14 @@ impl Route {
         if phase == 11 {
             return self.rig_handoff(dir, destination);
         }
+        let _lock = self.guard(dir)?;
+        self.early_handoff_locked(dir, destination, || Ok(()))
+    }
+
+    fn early_handoff_locked(
+        &self, dir: &Path, destination: &Path, admit: impl FnOnce() -> R<()>,
+    ) -> R<(Self, PathBuf)> {
+        let phase = self.completed;
         let inputs = early_handoff_slots(phase).ok_or("There is no handoff at this stage.")?;
         let target = destination.canonicalize().map_err(err)?;
         if !destination.is_absolute()
@@ -1045,7 +1066,7 @@ impl Route {
         {
             return Err("Select an existing folder outside any managed project or backup.".into());
         }
-        let _lock = self.guard(dir)?;
+        let depth_views = if phase == 3 { self.verified_depth_views(dir)? } else { Vec::new() };
         let stage = tempfile::Builder::new()
             .prefix(if phase == 3 {
                 "Tripo-Mesh-"
@@ -1094,6 +1115,10 @@ impl Route {
         .map_err(err)?;
         f.sync_all().map_err(err)?;
         sync_dir(stage.path());
+        for stamp in depth_views {
+            stamp.recheck(dir).map_err(|_| "A Color or Depth file changed during the handoff. Reopen Views.")?;
+        }
+        admit()?;
         let mut next = self.clone();
         next.completed += 1;
         next.save(dir)?;

@@ -15,6 +15,7 @@ use gpui::{
 };
 use std::{path::PathBuf, sync::Arc};
 mod character_workbench;
+mod depth_views;
 mod session_header;
 
 #[derive(Default)]
@@ -45,6 +46,9 @@ pub struct ProductionUi {
     pub(crate) zip: Option<Arc<UserMeshZip>>,
     pub(crate) mesh_history: Option<MeshHistory>,
     view_history: Option<ViewHistory>,
+    depth_preview: Option<depth_views::Panel>,
+    depth_path: Option<depth_views::Intake>,
+    depth_handoff_path: Option<depth_views::HandoffIntent>,
     retired_view_images: Vec<Arc<RenderImage>>,
     view_prompt_job: Arc<()>,
     view_prompts: Option<(ViewPromptScope, VisibleViewPrompts)>,
@@ -117,11 +121,17 @@ impl ProductionUi {
         self.group_package_status = None;
         self.group_package_note = None;
         self.close_view_history();
+        self.close_depth_review();
+        self.depth_path = None;
+        self.depth_handoff_path = None;
     }
 
     fn close_view_history(&mut self) {
         if let Some((_, image)) = self.view_history.take().and_then(|h| h.shown) {
             self.retired_view_images.push(image);
+        }
+        if self.depth_preview.as_ref().is_some_and(|pane|pane.history.is_some()) {
+            self.close_depth_review();
         }
     }
 
@@ -134,6 +144,7 @@ impl ProductionUi {
 
 enum Job {
     Ingest(Slot, PathBuf),
+    IngestDepth(ViewPromptScope, Slot, PathBuf),
     IngestMeshFbx(Slot, PathBuf),
     IngestMeshObj(Slot, PathBuf),
     IngestMeshGltf(Slot, PathBuf),
@@ -145,6 +156,7 @@ enum Job {
     RejectTextureVersion(ViewPromptScope, Slot, usize, String, String),
     AcceptTextureVersion(ViewPromptScope, Slot, usize, String, String),
     Handoff(PathBuf),
+    DepthHandoff(ViewPromptScope, PathBuf),
     ContinueTexturePackages(ViewPromptScope),
     Inventory,
     GroupAssignment(PathBuf),
@@ -867,6 +879,16 @@ impl Studio {
                 Job::Ingest(slot, path) => initial.ingest(&root, slot, &path).map(|s| {
                     Output::State(s, format!("Saved {} as an immutable version.", slot.key()))
                 }),
+                Job::IngestDepth(scope, slot, path) => {
+                    let route = scope.import_scoped_depth(&initial, slot, &path)
+                        .map_err(depth_views::native_scope_error)?;
+                    let message = if route.revision == initial.revision {
+                        "This exact Depth version is already saved for the current Color.".into()
+                    } else {
+                        format!("Saved {} for its exact current Color. Review the views before approving.", slot.key())
+                    };
+                    Ok(Output::State(route, message))
+                }
                 Job::IngestMeshGltf(slot, path) => initial.ingest_mesh_gltf(&root,slot,&path).map(|r|
                     Output::State(r,format!("Imported glTF into {}. Original package and checked GLB saved; confirm the stage separately.",slot.key()))),
                 Job::IngestMeshObj(slot, path) => initial.ingest_mesh_obj(&root,slot,&path).map(|r|
@@ -896,6 +918,11 @@ impl Studio {
                     } else { format!("Tripo handoff saved: {}", p.display()) };
                     Output::State(s, note)
                 }),
+                Job::DepthHandoff(scope, path) => {
+                    let (route, folder) = scope.materialize_depth_handoff(&initial, &path)
+                        .map_err(depth_views::native_scope_error)?;
+                    Ok(Output::State(route, format!("Tripo handoff saved: {}", folder.display())))
+                }
                 Job::Inventory => initial.compute_groups(&root, None).map(|r| {
                     Output::State(
                         r,
@@ -1048,9 +1075,18 @@ impl Studio {
                 }
                 Job::ExportAssembly(path) => initial.export_assembly_evidence(&root,&path).map(|p| Output::State(initial,
                     format!("Assembly and proof copies saved: {}",p.display()))),
-                Job::Advance => initial
-                    .advance(&root, &source)
-                    .map(|s| Output::State(s, "Stage approved.".into())),
+                Job::Advance => {
+                    let result = if matches!(initial.completed, 1 | 2) {
+                        let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
+                        ViewPromptScope {root:project.clone(),project:pid.clone(),card:cid.clone(),
+                            revision:initial.revision,source:source.clone(),texture_group:None}
+                            .advance_scoped_views(&initial)
+                            .map_err(depth_views::native_scope_error)
+                    } else {
+                        initial.advance(&root, &source)
+                    };
+                    result.map(|s| Output::State(s, "Stage approved.".into()))
+                }
                 Job::RepairHeadFit => initial.repair_head_fit(&root).map(|r| Output::State(r,
                     "Previous fit and rig remain in history. Save and confirm a fresh fit before exporting a new rig source.".into())),
                 Job::Reopen(phase) => initial.reopen(&root, phase).map(|s| {
@@ -1279,6 +1315,15 @@ impl Studio {
     }
 
     pub fn production_input(&mut self, slot: Slot, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(slot, Slot::View(_, _, true)) {
+            if let Some(expected) = self.production_ui.depth_path.take().filter(|intent| intent.slot() == slot) {
+                self.submit_depth_input(expected, path, cx);
+            } else {
+                self.production_ui.note = Some("Reopen the exact Depth import before choosing a file.".into());
+                cx.notify();
+            }
+            return;
+        }
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1297,6 +1342,15 @@ impl Studio {
         self.production_job(job, cx);
     }
     pub fn production_handoff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.production_ui.chosen == 3 {
+            if let Some(intent) = self.production_ui.depth_handoff_path.take() {
+                self.submit_depth_handoff(intent, path, cx);
+            } else {
+                self.production_ui.note = Some("Reopen the exact mesh handoff before choosing its folder.".into());
+                cx.notify();
+            }
+            return;
+        }
         self.production_job(Job::Handoff(path), cx);
     }
 
@@ -1477,6 +1531,12 @@ impl Studio {
         }
         let before = self.production_ui.root.clone();
         let phase = self.production_ui.chosen;
+        let depth_intent = slot.and_then(|slot|self.depth_intake(slot));
+        if slot.is_some_and(|slot|matches!(slot, Slot::View(_,_,true))) && depth_intent.is_none() {
+            return;
+        }
+        let handoff_intent = (slot.is_none() && phase == 3).then(||self.depth_handoff_intent()).flatten();
+        if slot.is_none() && phase == 3 && handoff_intent.is_none() { return; }
         let resp = cx.prompt_for_paths(PathPromptOptions {
             files: slot.is_some(),
             directories: slot.is_none(),
@@ -1496,13 +1556,19 @@ impl Studio {
                 if s.page != Page::Production
                     || s.production_ui.root != before
                     || s.production_ui.chosen != phase
+                    || depth_intent.as_ref().is_some_and(|pin|!s.exact_depth_intake(pin))
+                    || handoff_intent.as_ref().is_some_and(|pin|!s.exact_depth_handoff(pin))
                 {
                     return;
                 }
                 match response {
                     Ok(Ok(Some(mut p))) if p.len() == 1 => {
                         let path = p.remove(0);
-                        if let Some(slot) = slot {
+                        if let Some(intent) = depth_intent {
+                            s.submit_depth_input(intent, path, cx);
+                        } else if let Some(intent) = handoff_intent {
+                            s.submit_depth_handoff(intent, path, cx);
+                        } else if let Some(slot) = slot {
                             s.production_input(slot, path, cx)
                         } else {
                             s.production_handoff(path, cx)
@@ -1686,6 +1752,7 @@ impl Studio {
         if matches!(slot, Slot::Texture(..)) && lineage.is_none() {
             return;
         }
+        if matches!(slot, Slot::View(_,_,true)) && !self.depth_restore_ready(slot, index) { return; }
         self.production_job(
             Job::RestoreViewVersion(scope, slot, index, sha, lineage),
             cx,
@@ -1713,11 +1780,7 @@ impl Studio {
                 cx.notify();
             }))
             .children(state.error.as_ref().map(|e| small(format!("Version not shown. {e}"))));
-        if matches!(slot, Slot::View(_, _, true)) {
-            versions = versions.child(small(
-                "Color pairing was not recorded. Compare the restored map with this slot's color view before approval.",
-            ));
-        }
+        let depth = matches!(slot, Slot::View(_, _, true));
         if texture && state.texture_lineage.is_none() {
             if state.error.is_none() {
                 versions =
@@ -1763,16 +1826,24 @@ impl Studio {
                     false,
                     cx,
                     move |s, cx| {
-                        s.preview_past_view(
-                            preview_scope.clone(),
-                            slot,
-                            index,
-                            preview_sha.clone(),
-                            cx,
-                        )
+                        if depth {
+                            s.open_depth_review(slot, Some(index), cx);
+                        } else {
+                            s.preview_past_view(
+                                preview_scope.clone(),
+                                slot,
+                                index,
+                                preview_sha.clone(),
+                                cx,
+                            );
+                        }
                     },
                 ));
-            if !full {
+            if depth {
+                let pairing = self.production_ui.route.depth_pair_state(slot, Some(index));
+                row = row.child(small(pairing.label()));
+            }
+            if !full && (!depth || self.depth_restore_ready(slot, index)) {
                 let restore_sha = artifact.sha256.clone();
                 let restore_scope = scope.clone();
                 row = row.child(button(
@@ -1792,6 +1863,9 @@ impl Studio {
                 ));
             }
             versions = versions.child(row);
+            if depth {
+                versions = versions.children(self.depth_review_panel(slot,Some(index),cx));
+            }
             if let Some((shown, image)) = &state.shown
                 && *shown == index
             {
@@ -1860,6 +1934,8 @@ impl Studio {
         let stage = production::STEPS[phase];
         let earlier = phase < ui.route.completed;
         let active = phase == ui.route.completed && phase < production::IMPLEMENTED;
+        let depth_blocker = (active && matches!(phase,1|2))
+            .then(||ui.route.depth_review_blocker()).flatten();
         let mut steps = div()
             .id("production-stages")
             .flex()
@@ -1908,6 +1984,10 @@ impl Studio {
             .overflow_y_scroll()
             .child(title(stage.1))
             .child(small(format!("{} / {}", stage.2, stage.0)))
+            .children(depth_blocker.as_ref().map(|why| {
+                let next = if phase == 2 { " Reopen Color and depth views to fix this pair." } else { "" };
+                small(format!("{why}{next}")).id("guided-depth-blocker").flex_shrink_0()
+            }))
             .children(
                 ui.note
                     .as_ref()
@@ -1929,12 +2009,15 @@ impl Studio {
                     |s, cx| s.show_path(PathAction::Reference, cx),
                 ));
         } else if matches!(phase, 3 | 5) {
+            let depth_blocker = (active && phase == 3)
+                .then(||ui.route.depth_review_blocker()).flatten();
             stage_view=stage_view.child(small(if phase==3{
-                "The handoff keeps the approved head and body color/depth views separate. Upload them manually in Tripo Studio."
+                "The handoff keeps each approved Color and its exact Depth separate. Upload them manually in Tripo Studio."
             }else{
                 "The handoff contains separate head and body GLB copies. Perform segmentation manually and return both files."
             }))
-            .children(active.then(|| div().flex().gap_2()
+            .children(depth_blocker.as_ref().map(|note|small(format!("{note} Reopen Color and depth views to fix this pair."))))
+            .children((active && depth_blocker.is_none()).then(|| div().flex().gap_2()
                 .child(button("guided-handoff","Create Tripo handoff",true,cx,|s,cx|s.production_picker(None,cx)))
                 .child(button("guided-handoff-path","Choose folder by path",false,cx,|s,cx|s.show_path(PathAction::ProductionHandoff,cx)))));
         } else if phase == 7 {
@@ -2024,27 +2107,35 @@ impl Studio {
             }
             for slot in production::slots(phase) {
                 let file = ui.route.get(slot);
-                let mut row = panel()
+                let is_view = matches!(slot, Slot::View(..));
+                let identity = div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(small(slot.key()))
+                    .child(small(file.map_or_else(
+                        || {
+                            ui.route.rejected_mesh(slot).map_or_else(
+                                || "No file".into(),
+                                |a| format!("Rejected: {}", a.original),
+                            )
+                        },
+                        |a| a.original.clone(),
+                    )));
+                let row = panel()
                     .p_2()
                     .flex_shrink_0()
                     .flex_row()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(small(slot.key()))
-                            .child(small(file.map_or_else(
-                                || {
-                                    ui.route.rejected_mesh(slot).map_or_else(
-                                        || "No file".into(),
-                                        |a| format!("Rejected: {}", a.original),
-                                    )
-                                },
-                                |a| a.original.clone(),
-                            ))),
-                    );
+                    .gap_2();
+                let mut row = if is_view {
+                    // Keep slot and file readable at the minimum width. The
+                    // actions can move to another line instead of crushing it.
+                    row.flex_wrap()
+                        .child(identity.min_w(px(160.)).flex_shrink_0())
+                } else {
+                    row.child(identity)
+                };
+                let depth = matches!(slot, Slot::View(_,_,true));
                 if file.is_some() {
                     row = row.child(button(
                         SharedString::from(format!("preview-{}", slot.key())),
@@ -2054,6 +2145,8 @@ impl Studio {
                         move |s, cx| {
                             if slot.model() {
                                 s.production_job(Job::Preview(slot), cx);
+                            } else if depth {
+                                s.open_depth_review(slot, None, cx);
                             } else {
                                 if let Some(surface) = s.production_ui.preview.take() {
                                     s.retired = Some(surface);
@@ -2174,6 +2267,13 @@ impl Studio {
                     );
                 } else {
                     stage_view = stage_view.child(row);
+                }
+                if depth {
+                    stage_view = stage_view
+                        .child(small(ui.route.depth_pair_state(slot,None).label())
+                            .id(SharedString::from(format!("guided-depth-status-{}",slot.key())))
+                            .w_full().flex_shrink_0())
+                        .children(self.depth_review_panel(slot,None,cx));
                 }
                 if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
                     stage_view = stage_view.children(self.local_reference_panel(slot, cx));
@@ -2316,6 +2416,7 @@ impl Studio {
             .then_some(ui.group_package_status.as_ref());
         let can_advance = active
             && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
+            && depth_blocker.is_none()
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9

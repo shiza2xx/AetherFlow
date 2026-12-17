@@ -117,7 +117,10 @@ which stays usable until its replacement has passed the acceptance scenarios.
   `slot`, `fileName`, and `expectedSha256`. All 1–8 inputs must pass
   the existing per-file rules and a 64 MiB total encoded-byte limit.
   Depth uses the native non-flat grayscale check, not an assessment of
-  geometric accuracy. Only one decoded image is held at a time; the
+  geometric accuracy. Each Depth is bound to the exact managed Color
+  version for the same part and face. Supply that Color first or in the
+  same batch; item order inside the batch does not matter. Only one
+  decoded image is held at a time; the
   original encoded bytes are retained until commit. Unique empty targets
   publish as one route revision; any validation failure leaves the route
   and objects unchanged. Interrupted disk I/O may leave unbound
@@ -2693,13 +2696,33 @@ to those same immutable bytes; it does not advance the stage or touch other
 slots. Stale revisions, changed source or candidate bytes, and upstream-cut
 versions are refused. This does not add image history to the MCP API.
 
-Active depth rows share the same history and pending restore. Preview and
-restore reapply the native bounded decode and non-flat grayscale check.
-The native image history does not store the parent color hash: a restored
-map must be visually compared to the corresponding color view, and is not
-asserted to match it. The legacy Electron validator also checks opaque black
-borders and PNG-specific limits; those rules are not substituted for the
-existing native import and history rules in this slice.
+Newly imported Depth records the exact managed Color version and digest
+for the same part and face. This records which inputs were paired at
+registration, not what the generator used: still review the shape and
+orientation. Replacing Color can make only its matching map stale. Old
+maps remain inspectable with their recorded Color when its file is intact.
+In both image stages, row actions reflow at narrow widths; the paired
+preview keeps both images fully contained without stretching or clipping.
+Restoring an old Depth as current requires that exact Color version to be
+current and intact. For a different Color, go back to Views and explicitly
+import the matching map. Re-importing the same bytes under a different
+parent creates a new revision; file identity is not inferred from pixels.
+
+Older projects with unbound images stay readable. Opening them does not
+change their progress, image history or saved exports. Fresh review,
+approval, and mesh handoff must verify current exact pairs. Handoff
+inspection reports byte integrity and pairing separately; a readable old
+grayscale map alone does not make the 16-input folder ready. Neither this
+check nor native import adds the legacy Electron opacity or black-border
+rules to the native bounded non-flat grayscale check.
+Five independent GPUI scenarios at 1040×650 verified the native paired
+preview, exact re-import, actual 16-file handoff, blocked mismatches, and
+both portable and older unbound history. The short Assembly confirmation
+message still names the copied instance and shows both next actions.
+The paired Linux suite passed 266 tests (76 ignored). The synthetic
+16-stage character route also completed with Blender 5.3.1,
+including texture restoration, weights and checked final export. This does
+not exercise a live Tripo account or Unity import.
 
 **Versions** on an active texture reference row lists only older image
 candidates for the selected group and face after the current partition's

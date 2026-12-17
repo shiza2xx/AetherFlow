@@ -231,9 +231,10 @@ impl Studio {
                             let (assembly, delivery) = state.expect("Assembly refreshed after the saved copy");
                             s.asset_studio_ui.assembly = Some(assembly);
                             s.asset_studio_ui.assembly_delivery = Some(delivery);
+                            let item_id = saved.item_id.to_string();
+                            let short_id = &item_id[item_id.len() - 8..];
                             s.status = Some(format!(
-                                "One instance now has its own Module ({}). Earlier files were kept. Build a new scene, or go to Geometry to edit this copy.",
-                                saved.item_id,
+                                "One instance now has its own Module (…{short_id}). Build a scene or edit it in Geometry."
                             ));
                         }
                         Err(why) if s.unique_action_matches(&scope,&fence) => {

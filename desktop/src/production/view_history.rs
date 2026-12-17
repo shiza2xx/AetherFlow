@@ -1,6 +1,9 @@
 //! Review earlier image candidates in the current slot lineage, without
 //! giving GPUI a raw path to a file that could change after verification.
 use super::staged_return::Scope;
+use super::view_pairing::{
+    color_for_depth, recheck_view_sources, verified_view_sources, verify_view,
+};
 use super::*;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -239,7 +242,7 @@ impl ViewPromptScope {
         route: &Route,
         slot: Slot,
         expected: Option<&str>,
-    ) -> R<()> {
+    ) -> R<Option<crate::projects::DeliveryReads>> {
         if matches!(slot, Slot::Texture(..)) {
             let lineage =
                 expected.ok_or("Open the exact texture history before using a variant.")?;
@@ -254,9 +257,12 @@ impl ViewPromptScope {
             if self.texture_group.is_some() || expected.is_some() {
                 return Err("This history belongs to a different stage.".into());
             }
+            if color_for_depth(slot).is_some() {
+                return verified_view_sources(scope, &self.card, &self.source).map(Some);
+            }
             self.verify_source_art(scope)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn preview_view_version(
@@ -273,8 +279,11 @@ impl ViewPromptScope {
             .thumbnail(1024, 1024)
             .into_rgba8();
         let guards = scope.lock_for_commit(&route)?;
-        self.verify_history_inputs(&scope, &route, slot, lineage)?;
+        let source_files = self.verify_history_inputs(&scope, &route, slot, lineage)?;
         checked_bytes(&scope.folder, artifact)?;
+        if let Some(seal) = source_files {
+            recheck_view_sources(&scope, &seal)?;
+        }
         Ok((pixels, guards))
     }
 
@@ -302,10 +311,26 @@ impl ViewPromptScope {
             .push(artifact.clone());
         next.texture_approvals.remove(&key);
         let _guards = scope.lock_for_commit(&route)?;
-        self.verify_history_inputs(&scope, &route, slot, lineage)?;
+        let source_files = self.verify_history_inputs(&scope, &route, slot, lineage)?;
         // The decode ran before leasing the route. Re-read the exact bytes
         // under the guard before publishing any new variant.
-        checked_bytes(&scope.folder, artifact)?;
+        if color_for_depth(slot).is_some() {
+            let depth_file = verify_view(&scope.folder, artifact)?;
+            let (parent, color_file) = route.restorable_depth_parent(&scope.folder, slot, index)?;
+            next.depth_parents
+                .entry(key)
+                .or_default()
+                .insert(version, parent);
+            depth_file.recheck(&scope.folder)?;
+            color_file
+                .recheck(&scope.folder)
+                .map_err(|_| super::view_pairing::PARENT_DRIFT)?;
+        } else {
+            checked_bytes(&scope.folder, artifact)?;
+        }
+        if let Some(seal) = source_files {
+            recheck_view_sources(&scope, &seal)?;
+        }
         next.save(&scope.folder)?;
         Ok(next)
     }
