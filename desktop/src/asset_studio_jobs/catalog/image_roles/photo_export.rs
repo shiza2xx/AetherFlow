@@ -389,6 +389,32 @@ pub(in crate::asset_studio_jobs) fn current_module_lineages(
     module_lineages(draft, &make_plan(root, project, draft)?)
 }
 
+/// Only original-color guidance; depth and exported filesystem paths are not
+/// color references. Bind this result to the same approved Module lineage.
+pub(super) fn module_color_pins(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    item: Uuid,
+    expected_lineage: &str,
+) -> R<Vec<serde_json::Value>> {
+    let plan = make_plan(root, project, draft)?;
+    if module_lineages(draft,&plan)?.get(&item).map(String::as_str) != Some(expected_lineage) {
+        return Err("The approved Module reference lineage changed.".into());
+    }
+    let source = draft.source.as_ref().ok_or("Missing source image.")?;
+    let [(_, sha256, bytes), _] = source.members(&draft.id);
+    let mut output = vec![serde_json::json!({"role":"original","sha256":sha256,"bytes":bytes})];
+    for entry in plan.entries.iter().filter(|e| e.item_id == item
+        && e.purpose == "texturing-reference" && e.role.starts_with("image:"))
+    {
+        output.push(serde_json::json!({
+            "role":entry.role,"acceptedCandidateId":entry.candidate_id,"sha256":entry.sha256
+        }));
+    }
+    Ok(output)
+}
+
 pub(super) fn module_inputs(
     root: &Path,
     project: &str,

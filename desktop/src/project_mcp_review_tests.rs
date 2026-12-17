@@ -2741,3 +2741,60 @@ fn scoped_module_workbench_context_over_stdio_only_reads_exact_approved_geometry
     call(&s,"model_workbench_get_context",input,Some("approved inputs changed"));
     assert_eq!(hashes(&s.root),restored);
 }
+
+#[test]
+fn scoped_module_workbench_prepares_exact_color_brief_without_writes() {
+    use crate::asset_studio_jobs::{self as jobs, catalog::Decision};
+    use std::borrow::Cow;
+    let temp=tempfile::tempdir().unwrap();
+    let (s,_,draft,model,mut args)=module_registration_fixture(temp.path());
+    let raw=fs::read(&model).unwrap();
+    let mut glb=gltf::binary::Glb::from_slice(&raw).unwrap();
+    let mut doc:J=serde_json::from_slice(&glb.json).unwrap();
+    doc["nodes"][0]["name"]=json!("Stable Module mesh");
+    glb.json=Cow::Owned(serde_json::to_vec(&doc).unwrap());
+    let bytes=glb.to_vec().unwrap();
+    fs::write(s.root.join("production-model-inbox/model.glb"),&bytes).unwrap();
+    let digest=format!("{:x}",Sha256::digest(&bytes));
+    args["expectedSha256"]=json!(digest);
+    let req=register_for_submit(&s,&args);
+    let pending=call(&s,RETURN_SUBMIT,req,None);
+    let waiting=json!({"projectId":s.id,"assetJobId":draft.id,"assetItemId":args["itemId"],
+        "expectedRevision":pending["workflowRevision"],"artifactId":digest,"purpose":"inspection"});
+    let pending_files=hashes(&s.root);
+    call(&s,"model_workbench_prepare_request",waiting.clone(),Some("Review the current pending Module"));
+    assert_eq!(hashes(&s.root),pending_files);
+    let current=review_submitted(&s,Decision::Accept);
+    let mut input=waiting;
+    input["expectedRevision"]=json!(current.exact_view_revision(&s.id));
+    let before=hashes(&s.root);
+    let result=call(&s,"model_workbench_prepare_request",input.clone(),None);
+    let ctx=&result["context"];
+    assert_eq!(ctx["acceptedCandidateId"],pending["candidateIds"][0]);
+    assert_eq!(ctx["artifactId"],digest);
+    assert_eq!(ctx["colorReferences"].as_array().unwrap().len(),3);
+    for role in ["original","image:front","image:side"] {
+        assert!(ctx["colorReferences"].as_array().unwrap().iter().any(|entry| entry["role"]==role));
+    }
+    assert_eq!(ctx["userNote"],"");
+    assert_eq!(result["startsBlender"],false);
+    assert_eq!(result["mutatesProject"],false);
+    let markdown=result["markdown"].as_str().unwrap();
+    assert!(markdown.contains("Do not edit the approved source"));
+    assert!(!markdown.contains(&s.root.display().to_string()));
+    assert_eq!(call(&s,"model_workbench_prepare_request",input.clone(),None),result);
+    let mut wrong=input.clone();wrong["artifactId"]=json!("a".repeat(64));
+    call(&s,"model_workbench_prepare_request",wrong,Some("approved inputs changed"));
+    let mut wrong=input.clone();wrong["assetItemId"]=json!(uuid::Uuid::new_v4());
+    call(&s,"model_workbench_prepare_request",wrong,Some("does not belong"));
+    let mut wrong=input.clone();wrong["purpose"]=json!("textures");
+    call(&s,"model_workbench_prepare_request",wrong,Some("supported purpose"));
+    let mut wrong=input.clone();wrong["purpose"]=json!("geometry");
+    call(&s,"model_workbench_prepare_request",wrong.clone(),Some("short edit note"));
+    wrong["note"]=json!("Move the N edge.\nKeep UVs unchanged.");
+    let prepared=call(&s,"model_workbench_prepare_request",wrong,None);
+    assert_eq!(prepared["context"]["userNote"],"Move the N edge.\nKeep UVs unchanged.");
+    assert_eq!(hashes(&s.root),before);
+    let stage=jobs::get(&s.root,&s.id,&current.id).unwrap();
+    assert_eq!(stage["workflow"]["revision"],current.exact_view_revision(&s.id));
+}

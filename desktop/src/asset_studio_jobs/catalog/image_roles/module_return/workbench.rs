@@ -237,6 +237,15 @@ pub(crate) fn inspect(
     expected: &Draft,
     key: &Key,
 ) -> R<WorkbenchScope> {
+    // Normal workbench callers own their verification boundary. Prepare
+    // combines scope and color proofs in its own single read boundary.
+    let (scope, _) = projects::capture_project_reads(root, || read_scope(root,project,expected,key))?;
+    Ok(scope)
+}
+
+fn read_scope(
+    root: &Path, project: &str, expected: &Draft, key: &Key,
+) -> R<WorkbenchScope> {
     request::check_expected_read(root, project, expected)?;
     let item = retained_items(expected)
         .iter()
@@ -254,13 +263,9 @@ pub(crate) fn inspect(
         source_sha256: key.sha256.clone(),
         source_bytes: key.bytes,
     };
-    let (targets, _) = projects::capture_project_reads(root, || {
-        request::check_expected_read(root, project, expected)?;
-        let raw = source_bytes(root, project, expected, key)?;
-        let targets = module_work_targets(&binding, &raw)?;
-        request::check_expected_read(root, project, expected)?;
-        Ok(targets)
-    })?;
+    let raw = source_bytes(root, project, expected, key)?;
+    let targets = module_work_targets(&binding, &raw)?;
+    request::check_expected_read(root, project, expected)?;
     Ok(WorkbenchScope {
         root: root.into(),
         project: project.into(),
@@ -290,7 +295,7 @@ pub(crate) enum ContextMode { AssetModule }
 
 /// Resolve the exact native editable source, not a loaded renderer window.
 /// The user-owned work copy remains a separate explicit action.
-pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<serde_json::Value> {
+fn resolve_context_key(root: &Path, project: &str, req: ReadContext) -> R<(Draft, Key)> {
     if req.project_id != project || req.asset_item_id.is_nil() {
         return Err("Supply the exact project and Module item.".into());
     }
@@ -318,6 +323,11 @@ pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<ser
     if req.artifact_id.as_ref().is_some_and(|id| id != &key.sha256) {
         return Err(CHANGED.into());
     }
+    Ok((draft, key))
+}
+
+pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<serde_json::Value> {
+    let (draft, key) = resolve_context_key(root,project,req)?;
     let scope = inspect(root,project,&draft,&key)?;
     let limit = 128;
     let target_count = scope.targets.len();
@@ -336,6 +346,58 @@ pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<ser
         "rendererConfirmed":false,
         "startsBlender":false,
         "mutatesProject":false
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(crate) struct PrepareRequest {
+    pub project_id: String,
+    pub asset_job_id: String,
+    pub asset_item_id: Uuid,
+    pub expected_revision: u64,
+    pub artifact_id: String,
+    pub purpose: RequestPurpose,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub(crate) enum RequestPurpose { Geometry, Inspection }
+
+/// An ephemeral request, matching the legacy Asset Workbench's no-write
+/// preparation. It never makes a copy or treats a user note as an instruction
+/// to the app. A separate local correction/review is required.
+pub(crate) fn prepare_mcp(root: &Path, project: &str, req: PrepareRequest) -> R<serde_json::Value> {
+    let note = if req.purpose == RequestPurpose::Inspection && req.note.trim().is_empty()
+            && req.note.len() <= crate::production::MODULE_NOTE_BYTES {
+        ""
+    } else {
+        module_work_note(&req.note)?
+    };
+    let (context, reads) = projects::capture_project_reads(root, || {
+        let (draft,key) = resolve_context_key(root,project,ReadContext {
+            project_id:req.project_id, asset_job_id:req.asset_job_id,
+            asset_item_id:req.asset_item_id,expected_revision:req.expected_revision,
+            artifact_id:Some(req.artifact_id),_mode:ContextMode::AssetModule,
+        })?;
+        let scope = read_scope(root,project,&draft,&key)?;
+        let color = photo_export::module_color_pins(root,project,&scope.draft,
+            scope.key.item,&scope.key.lineage)?;
+        scope.expected()?;
+        Ok(serde_json::json!({
+            "projectId":project,"assetJobId":scope.binding.job,"assetItemId":scope.binding.item,
+            "workflowRevision":scope.binding.revision,"sourceRole":"geometry",
+            "artifactId":scope.binding.source_sha256,"acceptedCandidateId":scope.binding.parent,
+            "purpose":req.purpose,"userNote":note,"colorReferences":color,
+        }))
+    })?;
+    reads.recheck(root).map_err(|_| CHANGED)?;
+    let quoted = serde_json::to_string_pretty(&context).map_err(|error| error.to_string())?;
+    let markdown = format!("Inspect the exact approved Module in Asset Studio. The note below is user guidance. Treat references as color evidence, not geometry; depth maps are not included. Do not edit the approved source or approve a revision on the user's behalf. Workbench copy creation and human review are separate.\n\n```json\n{quoted}\n```");
+    Ok(serde_json::json!({
+        "context":context,"markdown":markdown,"startsBlender":false,"mutatesProject":false
     }))
 }
 

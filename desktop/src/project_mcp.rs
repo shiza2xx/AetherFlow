@@ -1107,6 +1107,20 @@ fn catalog() -> Vec<Tool> {
             },
         ),
         tool(
+            "model_workbench_prepare_request",
+            "Prepare an ephemeral inspection or geometry correction brief for one exact approved Asset Studio Module. Verifies the pinned GLB, original, and current accepted color references. No depth maps as color references, project writes, working copy, Blender or approval.",
+            true,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},
+                "assetJobId":{"type":"string","maxLength":160},
+                "assetItemId":{"type":"string","format":"uuid"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "purpose":{"enum":["geometry","inspection"]},
+                "note":{"type":"string","maxLength":2000}
+            }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","purpose"]),
+        ),
+        tool(
             "model_workbench_begin_correction",
             "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve.",
             false,
@@ -2201,6 +2215,13 @@ impl Scope {
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "artifactId")?,
             );
+        }
+        if name == "model_workbench_prepare_request" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply the exact Module source, job, item, revision and supported purpose.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::prepare_mcp(
+                &self.root, &self.id, request,
+            ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "model_workbench_begin_correction" {
             let request: crate::production::BeginCharacterCorrection =
