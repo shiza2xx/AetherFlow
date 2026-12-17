@@ -502,11 +502,20 @@ pub(crate) struct CharacterSurfaceRun {
     project_id: String,
     id: String,
     expected_revision: u64,
-    expected_segmented: SegmentedPins,
+    expected_segmented: Option<SegmentedPins>,
     mode: CharacterSurfaceMode,
     expected_inventory_sha256: Option<String>,
     assignments: Option<Vec<ExactAssignment>>,
     group_definitions: Option<Vec<ExactGroupDefinition>>,
+    expected_partition_sha256: Option<String>,
+    expected_returns: Option<Vec<ExactAssemblyReturn>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExactAssemblyReturn {
+    group: String,
+    sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -535,6 +544,7 @@ struct ExactGroupDefinition {
 enum CharacterSurfaceMode {
     Inventory,
     PrepareGroups,
+    AssembleReturns,
 }
 
 pub(crate) fn run_character_surface(
@@ -547,12 +557,51 @@ pub(crate) fn run_character_surface(
     }
     let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
     let (source, before) = initial.load()?;
+    if matches!(req.mode, CharacterSurfaceMode::AssembleReturns) {
+        if req.expected_segmented.is_some() || req.expected_inventory_sha256.is_some()
+            || req.assignments.is_some() || req.group_definitions.is_some()
+        {
+            return Err("Assembly does not take inventory, segmented-pair or assignments arguments.".into());
+        }
+        let (partition, expected) = before.surface_assembly_prepare_pins()?;
+        if req.expected_partition_sha256.as_deref() != Some(partition) {
+            return Err("Select the exact approved component partition SHA-256.".into());
+        }
+        let rows = req.expected_returns.ok_or("Supply exact accepted return SHA-256s by group.")?;
+        let count = rows.len();
+        if !(1..=48).contains(&count) || rows.iter().any(|r| !group_id(&r.group) || !valid_digest(&r.sha256)) {
+            return Err("Use one valid accepted return SHA-256 for each registered group.".into());
+        }
+        let returns = rows.into_iter().map(|r| (r.group,r.sha256)).collect::<BTreeMap<_,_>>();
+        if returns.len() != count || returns != expected {
+            return Err("Use the exact accepted return SHA-256 for each registered group.".into());
+        }
+        let scope = super::staged_return::Scope::new(
+            root, session, &req.project_id, &req.id, req.expected_revision, &source,
+        )?;
+        if scope.load()? != before {
+            return Err("The accepted assembly inputs changed. Read the workflow again.".into());
+        }
+        let next = before.assemble_checked(&scope.folder, || scope.lock_for_commit(&before))?;
+        let model = next.assembly().ok_or("The assembled candidate was not saved.")?;
+        return Ok(json!({
+            "projectId":session,"id":req.id,"mode":"assemble-returns",
+            "workflowRevision":next.revision,"completed":next.completed,
+            "partitionSha256":partition,"modelSha256":model.model.sha256,
+            "previewSha256":model.preview.sha256,"auditSha256":model.proof.sha256,
+            "mappedFaces":model.mapped_faces,"approved":false,"stageAdvanced":false,
+        }));
+    }
+    if req.expected_partition_sha256.is_some() || req.expected_returns.is_some() {
+        return Err("Only assemble-returns takes exact partition and material return pins.".into());
+    }
     if before.completed != 7 {
         return Err("Use the active Prepare component groups stage.".into());
     }
     let sources = before.group_sources()?;
-    if req.expected_segmented.head != sources[0].sha256
-        || req.expected_segmented.body != sources[1].sha256
+    let segmented = req.expected_segmented.ok_or("Supply exact segmented head and body SHA-256 by role.")?;
+    if segmented.head != sources[0].sha256
+        || segmented.body != sources[1].sha256
     {
         return Err("Select the exact segmented head and body SHA-256 by role.".into());
     }
@@ -580,10 +629,11 @@ pub(crate) fn run_character_surface(
                 return Err("Invalid or oversized component assignments or group definitions.".into());
             }
             ("prepare-groups", Some(json!({
-                "format":1,"sourceHashes":req.expected_segmented,
+                "format":1,"sourceHashes":segmented,
                 "assignments":assignments,"groupDefinitions":definitions,
             })))
         }
+        CharacterSurfaceMode::AssembleReturns => unreachable!("assembly dispatched above"),
     };
     let scope = super::staged_return::Scope::new(
         root, session, &req.project_id, &req.id, req.expected_revision, &source,

@@ -935,18 +935,20 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_surface_run",
-            "Use local Blender to inventory the exact segmented pair at Prepare component groups or to prepare a complete partition against that exact saved inventory. Read guided_workflow_get componentPreparation for pins. No external paths, approval, stage advance, or arbitrary Blender commands.",
+            "Use local Blender to inventory the exact segmented pair, prepare a full partition, or stage an assembly from exact accepted textured returns. Get pins in guided_workflow_get componentPreparation or assemblyPreparation. No external paths, approval or stage advance.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["inventory","prepare-groups"]},
+                    "mode":{"enum":["inventory","prepare-groups","assemble-returns"]},
+                    "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedReturns":{"type":"array","minItems":1,"maxItems":48,"items":schema(json!({"group":{"type":"string","maxLength":48},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["group","sha256"])},
                     "expectedSegmented":schema(json!({"head":{"type":"string","pattern":"^[a-f0-9]{64}$"},"body":{"type":"string","pattern":"^[a-f0-9]{64}$"} }), &["head","body"]),
                     "expectedInventorySha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "assignments":{"type":"array","minItems":1,"maxItems":8192,"items":schema(json!({"componentId":{"type":"string","pattern":"^[a-f0-9]{24}$"},"group":{"type":"string","maxLength":48}}), &["componentId","group"])},
                     "groupDefinitions":{"type":"array","maxItems":48,"items":schema(json!({"key":{"type":"string","maxLength":48},"name":{"type":"string","minLength":1,"maxLength":120}}), &["key","name"])}
                 }),
-                &["projectId","id","expectedRevision","mode","expectedSegmented"],
+                &["projectId","id","expectedRevision","mode"],
             ),
         ),
         tool(
@@ -2380,6 +2382,20 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.check_source(&references).is_ok()
+                        && let Ok((partition, returns)) = route.surface_assembly_prepare_pins()
+                    {
+                        let returns = returns.into_iter().map(|(group, sha256)| {
+                            json!({"group":group,"sha256":sha256})
+                        }).collect::<Vec<_>>();
+                        out["assemblyPreparation"] = json!({
+                            "tool":"guided_surface_run","mode":"assemble-returns",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedPartitionSha256":partition,
+                                "expectedReturns":returns},
+                            "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
                     if route.completed == 9 && route.assembly_accepted()
                         && let Some(assembly) = route.assembly()
                         && route.check_source(&references).is_ok()

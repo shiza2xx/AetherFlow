@@ -1084,6 +1084,17 @@ impl Route {
         (!self.return_accepted(slot) && review.binding.version < 7).then_some(review)
     }
 
+    pub(crate) fn surface_assembly_prepare_pins(&self) -> R<(&str, BTreeMap<String, String>)> {
+        if self.completed != 9 || self.assembly().is_some() {
+            return Err("Use active Assembly after accepting all returns and before building a candidate.".into());
+        }
+        self.require_accepted_returns()?;
+        let run = self.group_run().ok_or("Missing saved component groups.")?;
+        let hashes = self.input_hashes().ok_or("Missing accepted textured GLBs.")?;
+        Ok((run.manifest.sha256.as_str(), run.groups.iter().map(|g| g.id.clone())
+            .zip(hashes).collect()))
+    }
+
     fn require_accepted_returns(&self) -> R<()> {
         let run = self.group_run().ok_or("Missing saved component groups.")?;
         for (index, group) in run.groups.iter().enumerate() {
@@ -1196,6 +1207,12 @@ impl Route {
         Ok(())
     }
     pub fn assemble(&self, dir: &Path) -> R<Self> {
+        self.assemble_checked(dir, || self.guard(dir))
+    }
+
+    pub(in crate::production) fn assemble_checked<G>(
+        &self, dir: &Path, lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         if self.completed != 9 {
             return Err("Open the active Assembly and head fit stage.".into());
         }
@@ -1244,13 +1261,11 @@ impl Route {
         if output.len() != 1 || output[0]["role"] != "assembled-textured-model" {
             return Err("Missing exact assembled BLEND.".into());
         }
-        let _lock = self.guard(dir)?;
-        for slot in self.stage_slots(9) {
-            check_artifact(dir, self.get(slot).unwrap())?;
-        }
-        check_artifact(dir, &run.baseline)?;
-        let model = store_output(dir, &work, &output[0], "blend")?;
-        let (preview, pivot) = preview(dir, &work, &model, &part_groups(run))?;
+        let verified_output = output[0].clone();
+        let staged = work.join("assembly-verified");
+        fs::create_dir(&staged).map_err(err)?;
+        let model = store_output(&staged, &work, &verified_output, "blend")?;
+        let (preview, pivot) = preview(&staged, &work, &model, &part_groups(run))?;
         if preview.triangles.map(|n| n as u64) != Some(faces) {
             return Err("Reopened assembly does not match the correspondence face count.".into());
         }
@@ -1260,6 +1275,22 @@ impl Route {
         portable["previewHash"] = json!(preview.sha256);
         portable["partitionHash"] = json!(run.manifest.sha256);
         portable["headFitPivotBlender"] = json!(pivot);
+        let _lock = lock_for_commit()?;
+        self.verify_partition(dir)?;
+        for slot in self.stage_slots(9) {
+            check_artifact(dir, self.get(slot).unwrap())?;
+        }
+        if store_output(dir, &work, &verified_output, "blend")? != model {
+            return Err("Verified assembled BLEND changed before publication.".into());
+        }
+        let saved_preview = store_output(
+            dir, &work,
+            &json!({"path":work.join("outputs").join("review.glb"),"hash":preview.sha256}),
+            "glb",
+        )?;
+        if saved_preview.sha256 != preview.sha256 || saved_preview.bytes != preview.bytes {
+            return Err("Verified assembled preview changed before publication.".into());
+        }
         let proof = store_json(dir, "surface-mapping-report.json", &portable)?;
         let mut next = self.clone();
         next.invalidate_assembly();
