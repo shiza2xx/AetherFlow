@@ -597,6 +597,29 @@ impl Route {
         }
     }
 
+    /// Read the exact owned Source artwork route without creating an index.
+    /// Older cards may not have entered production yet.
+    pub(crate) fn open_character_source(root: &Path, id: &str) -> R<Self> {
+        use crate::projects;
+        if !crate::characters::valid_id(id) {
+            return Err("Use an exact character card ID.".into());
+        }
+        let folder = Path::new("characters").join(id);
+        if !projects::checked(root, &folder)?.is_some_and(|m| m.is_dir()) {
+            return Err("The exact character folder is missing.".into());
+        }
+        let member = folder.join(INDEX);
+        let route = if projects::checked(root, &member)?.is_some() {
+            projects::open_regular_member(root, &member).and_then(Self::from_stream)?
+        } else {
+            Self::default()
+        };
+        if route.completed != 0 {
+            return Err("Reopen Source artwork explicitly before adding or refreshing sources.".into());
+        }
+        Ok(route)
+    }
+
     fn from_stream(file: impl Read) -> R<Self> {
         let mut bytes = Vec::new();
         file.take(MAX_INDEX + 1)

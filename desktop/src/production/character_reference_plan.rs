@@ -12,6 +12,8 @@ const MAX_VERSIONS: usize = 64;
 pub(crate) const EDIT_BYTES: usize = 4 * 60_000;
 const MARKDOWN_BYTES: u64 = 3 * 60_000;
 const STALE: &str = "The saved Character Source changed. Reopen Source artwork.";
+pub(crate) const SOURCE_REFRESH_STALE: &str =
+    "Source artwork changed. Click Refresh source references and try again.";
 const ART_MISSING: &str = "Add source artwork before saving a reference plan.";
 const ART_UNVERIFIED: &str =
     "The exact saved source artwork could not be verified. Reopen Source artwork.";
@@ -300,7 +302,7 @@ impl SourceScope {
     fn checked_card(&self) -> R<Character> {
         let card = read_card(&self.root, &self.card_id)?;
         if owner_lineage(&card)? != self.lineage {
-            return Err(STALE.into());
+            return Err(SOURCE_REFRESH_STALE.into());
         }
         Ok(card)
     }
@@ -499,21 +501,41 @@ impl SourceScope {
     }
 
     pub(crate) fn advance(&self, expected: &Route) -> R<Route> {
-        let (route, _) = self.active()?;
-        if &route != expected || !route.character_plan_enabled() {
-            return Err(STALE.into());
-        }
-        let _locks = self.locks(&route)?;
-        let (source, stamp) = self.verify_sources()?;
-        let plan = current_guidance(&self.root, &self.card_id, &route)?.ok_or(PLAN_NEEDED)?;
-        self.unchanged(&route)?;
-        stamp.recheck(&self.root).map_err(|_| ART_UNVERIFIED)?;
-        plan.recheck(&self.root)?;
-        let mut next = route;
-        next.source = source;
-        next.completed = 1;
-        next.save(&self.folder())?;
-        Ok(next)
+        let result: R<Route> = (|| {
+            let (route, card) = self.active()?;
+            if &route != expected {
+                return Err(STALE.into());
+            }
+            // Plan off still needs the live ordered reference roster. An
+            // attachment changes the Catalog, not the route revision.
+            let _locks = self.locks(&route)?;
+            let source = if route.character_plan_enabled() {
+                let (source, stamp) = self.verify_sources()?;
+                let plan = current_guidance(&self.root, &self.card_id, &route)?.ok_or(PLAN_NEEDED)?;
+                self.unchanged(&route)?;
+                stamp.recheck(&self.root).map_err(|_| ART_UNVERIFIED)?;
+                plan.recheck(&self.root)?;
+                source
+            } else {
+                if card.references.is_empty() {
+                    return Err("Add at least one source reference on the character card.".into());
+                }
+                self.unchanged(&route)?;
+                card.references.iter().map(|r| r.digest().to_owned()).collect()
+            };
+            let mut next = route;
+            next.source = source;
+            next.completed = 1;
+            next.save(&self.folder())?;
+            Ok(next)
+        })();
+        result.map_err(|error| {
+            if error == STALE {
+                SOURCE_REFRESH_STALE.into()
+            } else {
+                error
+            }
+        })
     }
 
     pub(crate) fn history(&self, one_based: usize) -> R<String> {

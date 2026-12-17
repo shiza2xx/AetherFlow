@@ -2824,6 +2824,31 @@ fallback. Replacing the pair invalidates the old prompt for that slot without
 deleting it. The tools do not expose image bytes or local reference paths,
 generate a depth map, use legacy request IDs, or support texture projection.
 
+**Attach one saved Gallery image to a character.** At the current **Source
+artwork** stage, read `sourceAttachment.commonArguments` from
+`guided_workflow_get` for the exact existing character. Read the active
+concept ID, revision and image SHA-256 from `reference_list`, then send
+the combined arguments to `guided_source_add`. The current workflow
+revision and ordered source SHA-256 list are both required. The exact
+Gallery image must be unlinked or owned by that card. A repeat with the
+current roster and an already present image makes no changes. Stale
+requests, archived concepts and damaged sources are refused. This does
+not select a card, change stages, approve, or generate anything. Legacy
+artifact IDs and file paths are not accepted.
+
+On an already open **Source artwork** page, use **Refresh source
+references** to see a newly attached image without restarting. Refresh
+does not advance or approve anything. If the exact source list changed,
+the previous saved plan remains readable as **Earlier**. A dirty draft
+is preserved but cannot be saved against different references. With or
+without a plan, **Continue** refuses a source list that changed on disk
+until the on-screen list has been refreshed.
+Linux verification: 304 passed, 78 ignored. An additional GPUI run at
+1040×650 checked stale Continue, explicit Refresh, exact artwork pixels,
+preserved draft text and a cold portable reopen. A separate local MCP
+process showed all 71 earlier tool descriptions and schemas unchanged.
+Windows and live accounts were not tested.
+
 In **Source artwork**, **Use a reference plan** is optional and off for
 existing projects. Open **Artwork** to inspect the checked original, then
 use **Write or edit plan** to fill the nine Markdown sections. Label
@@ -3112,7 +3137,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
-| `guided_source_add` | Not yet |
+| `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |
 | `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). No legacy artifact IDs. |
 | `guided_context_get` | Not yet |
 | `guided_context_ack` | Not yet |

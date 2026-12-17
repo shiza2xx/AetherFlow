@@ -5,6 +5,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+mod source_add;
+pub(crate) use source_add::{GallerySourceAdd, add_gallery_source};
+
 pub(crate) const INDEX: &str = "characters.json";
 const MAX_INDEX: u64 = 512 * 1024;
 const MAX_IMAGE: u64 = 32 * 1024 * 1024;
@@ -695,10 +698,7 @@ fn persist_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-pub fn save_preview(path: &Path, image: &image::RgbaImage) -> Result<(), String> {
-    if path.is_file() {
-        return Ok(());
-    }
+fn preview_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)
@@ -709,7 +709,14 @@ pub fn save_preview(path: &Path, image: &image::RgbaImage) -> Result<(), String>
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|e| e.to_string())?;
-    persist_new(path, &bytes)
+    Ok(bytes)
+}
+
+pub fn save_preview(path: &Path, image: &image::RgbaImage) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    persist_new(path, &preview_png(image)?)
 }
 
 /// Summaries are only metadata; the heavy GLB and decoded maps remain in the selected review window.

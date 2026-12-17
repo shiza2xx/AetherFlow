@@ -19,6 +19,7 @@ mod character_reference_plan;
 mod color_correction;
 mod depth_views;
 mod session_header;
+mod source_refresh;
 mod texture_package_copy;
 
 #[derive(Default)]
@@ -39,6 +40,7 @@ pub struct ProductionUi {
     texture_view: Option<bool>,
     character_workbench: character_workbench::State,
     character_plan: character_reference_plan::State,
+    source_refresh: source_refresh::State,
     weights_view: bool,
     final_view: bool,
     pub card_final: Option<PathBuf>,
@@ -117,6 +119,7 @@ impl ProductionUi {
 
     pub(crate) fn clear_view_prompts(&mut self) {
         self.clear_character_plan();
+        self.source_refresh = Default::default();
         self.close_color_correction();
         self.view_prompt_job = Arc::new(());
         self.view_prompts = None;
@@ -879,6 +882,7 @@ impl Studio {
         let from_card = self.page == Page::Characters && matches!(job, Job::ExportFinal(_));
         if (self.page != Page::Production && !from_card)
             || (self.production_ui.fit_draft.is_some() && !matches!(job, Job::Fit(..)))
+            || (matches!(job, Job::Advance) && self.production_ui.source_refresh.busy())
             || self.import_busy
             || self.chat.busy()
             || !self.can_leave_prompt_editor(cx)
@@ -1145,7 +1149,7 @@ impl Studio {
                 Job::ExportAssembly(path) => initial.export_assembly_evidence(&root,&path).map(|p| Output::State(initial,
                     format!("Assembly and proof copies saved: {}",p.display()))),
                 Job::Advance => {
-                    let result = if initial.completed == 0 && initial.character_plan_enabled() {
+                    let result = if initial.completed == 0 {
                         source_plan.ok_or("Reopen the active Character Source artwork.")?.advance(&initial)
                     } else if matches!(initial.completed, 1 | 2) {
                         let (project, pid, cid) = managed.as_ref().ok_or("Open a character first.")?;
@@ -2072,13 +2076,7 @@ impl Studio {
                     "{} source references on the character card.",
                     source.len()
                 )))
-                .child(button(
-                    "guided-add-source",
-                    "+ Add source reference",
-                    false,
-                    cx,
-                    |s, cx| s.show_path(PathAction::Reference, cx),
-                ))
+                .child(self.source_refresh_controls(active, cx))
                 .children(self.character_reference_plan_panel(active, cx));
         } else if matches!(phase, 3 | 5) {
             let depth_blocker = (active && phase == 3)
@@ -2494,7 +2492,7 @@ impl Studio {
         let can_advance = active
             && !matches!(phase, 3 | 5 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15)
             && depth_blocker.is_none()
-            && (phase != 0 || ui.character_plan_can_continue())
+            && (phase != 0 || (!ui.source_refresh.busy() && ui.character_plan_can_continue()))
             && (phase != 7 || ui.route.group_run().is_some());
         let fit_review_ready = active
             && phase == 9

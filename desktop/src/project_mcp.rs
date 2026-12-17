@@ -392,6 +392,25 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"id":{"type":"string"}}), &["id"]),
         ),
         tool(
+            "guided_source_add",
+            "Copy one exact saved image from an active native Gallery concept into an existing character's active Source artwork stage. Read sourceAttachment from guided_workflow_get and the concept ID, revision and image SHA-256 from reference_list. No character selection, stage advance, approval, paths, or generation.",
+            false,
+            schema(
+                json!({
+                    "projectId":{"type":"string","pattern":"^project-[A-Za-z0-9]{12}$"},
+                    "id":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "expectedSourceSha256s":{"type":"array","maxItems":40,"uniqueItems":true,
+                        "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "conceptId":{"type":"string","pattern":"^concept-[A-Za-z0-9]{12}$"},
+                    "conceptRevision":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
+                    "imageSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                }),
+                &["projectId", "id", "expectedRevision", "expectedSourceSha256s",
+                  "conceptId", "conceptRevision", "imageSha256"],
+            ),
+        ),
+        tool(
             "guided_next_actions_get",
             "Read the next available character production stage and its missing file slots.",
             true,
@@ -1521,6 +1540,13 @@ impl Scope {
                 required(args, "operationId")?,
             );
         }
+        if name == "guided_source_add" {
+            let request: characters::GallerySourceAdd = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply the exact native project, character, workflow and ordered source roster, plus Gallery concept, revision and image SHA-256.")?;
+            return characters::add_gallery_source(&self.root, &self.id, request).map_err(|error| {
+                error.replace(self.root.to_string_lossy().as_ref(), "<project>")
+            });
+        }
         if name == "task_prepare_character" {
             return self.prepare_character(args).map_err(|error| {
                 // Storage errors may include a manifest's path. Expose only its
@@ -1990,6 +2016,19 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 0
+                        && crate::production::Route::open_character_source(&self.root, &ch.id)
+                            .is_ok_and(|current| current == route)
+                        && characters::check_link_target(&self.root, &ch.id)
+                            .is_ok_and(|live| live.get(&ch.id) == Some(ch))
+                    {
+                        out["sourceAttachment"] = json!({
+                            "tool":"guided_source_add", "galleryLookup":"reference_list",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedSourceSha256s":references},
+                            "maxReferences":40,
+                        });
+                    }
                     if let Some(staging) =
                         crate::production::texture_return_staging(&route, &references)
                     {
@@ -3019,6 +3058,10 @@ fn send(w: &mut impl Write, body: &J) -> R<()> {
         .and_then(|_| w.flush())
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "project_mcp_source_add_tests.rs"]
+mod source_add_tests;
 
 #[cfg(test)]
 #[path = "project_mcp_viewer_capture_tests.rs"]
