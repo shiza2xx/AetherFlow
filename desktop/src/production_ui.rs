@@ -2043,6 +2043,10 @@ impl Studio {
                 let pairing = self.production_ui.route.depth_pair_state(slot, Some(index));
                 row = row.child(small(pairing.label()));
             }
+            if let Some(note)=self.production_ui.route.texture_correction_note(slot,Some(index)) {
+                row=row.child(div().id(SharedString::from(format!("texture-correction-history-{}-{index}",slot.key())))
+                    .w_full().child(small(format!("Correction note: {note}"))));
+            }
             if !full && (!depth || self.depth_restore_ready(slot, index)) {
                 let restore_sha = artifact.sha256.clone();
                 let restore_scope = scope.clone();
@@ -3486,6 +3490,10 @@ impl Studio {
                 } else {
                     "Pending review"
                 }));
+            }
+            if let Some(note)=ui.route.texture_correction_note(slot,None) {
+                row=row.child(div().id(SharedString::from(format!("texture-correction-note-{}",slot.key())))
+                    .w_full().child(small(format!("Correction note: {note}"))));
             }
             if let Some(rejected) = ui.route.rejected_texture(slot) {
                 row = row.child(small(format!(

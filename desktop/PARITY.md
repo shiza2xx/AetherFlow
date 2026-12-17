@@ -3031,15 +3031,14 @@ fixture controls; manual prompts still work without a verified real session.
 
 ## MCP inventory
 
-The Electron registry currently lists 124 names. “Native endpoint” means
-that operation has a native handler; it does **not** mean all legacy
-payload shapes or workflow dependencies are compatible. Native-only
-`review_selection`, `review_checkout`, and `review_stage_candidate` do not
-count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 71 tools, including two
-native Review queries. Of these, 53 share a name with the Electron registry
-and 18 are native-only. These counts exclude the separate Review endpoint
-and do not measure feature parity.
+The Electron registry declares 124 names. The compiled native project
+endpoint following the approved FBX/OBJ confirmation change advertises
+127 descriptors: 103 share a name with Electron and 24 are native-only.
+These include the two native Review queries but exclude the separate
+Review endpoint. A shared name does not guarantee compatible parameters
+or equivalent workflows. A differently named native replacement may
+cover a legacy workflow without preserving its old payload. Use the
+end-to-end release gates above, not the registry counts, for parity.
 
 For native manual mesh intake, read `guided_workflow_get` for current
 `revision`, `meshCandidateHistory` slots and the source digest list.
@@ -3391,7 +3390,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_surface_run` | Partial: build `inventory` or `prepare-groups` at native Character Prepare component groups from the exact active segmented Head/Body SHA pair. Grouping requires the same saved inventory SHA and complete component assignments. `assemble-returns` prepares one separate native Assembly candidate from the exact accepted GLB of each named group and the same partition. After explicit human acceptance of the fit, `rig-source` generates the verified mesh-only FBX and local baselines and records the next native Handoff stage. With an already-filed native returned FBX, `restore-rig-materials` restores one mapping candidate from the exact current handoff and FBX; separate audit and human review remain required. No arbitrary paths, external upload, approval or real rigging. Other legacy surface modes are separate. |
 | `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
 | `guided_validate` | Partial: native independent local Receive rig audit for one exact saved mapping proof, stage 13. Produces or re-verifies exact structural audit and separate rest-pose GLB without approval or stage advance. Does not verify deformation visually or run Unity. Also supports explicit `texture-repair` / `keep` on the exact approved texture base, generating a separate read-back audit and GLB without changing materials. Neither mode approves or advances. Other legacy steps are not yet exposed here; read-only saved rig audit remains `guided_rig_return_verify`. |
-| `guided_correction_submit` | Partial: exact accepted native Texture reference, with a distinct checksum-bound inbox image and retained correction note and prior approved image history. Human review is separate. Color, Depth and mesh corrections have separate native workflows. |
+| `guided_correction_submit` | Partial: exact accepted native Texture reference, with a distinct checksum-bound inbox image and retained correction note and prior approved image history. Human review is separate. The exact note is visible on the current native review row and matching Versions history. Color, Depth and mesh corrections have separate native workflows. |
 | `guided_weight_prepare` | Native stage 15: explicitly keep compliant weights or cap a separate candidate to four influences from the exact approved texture master. Independent local structural audit and rest-pose GLB preview; no human approval or advance. |
 | `guided_export_prepare` | Native stage 16 candidate only: prepares and independently reopens one exact GLB from the approved weight master, with an audit report. Get exact arguments from `guided_workflow_get.finalExportPrepare`. Does not approve, issue a delivery, or run Unity. |
 | `guided_session_binding_get` | Partial: exact native local-only Character binding diagnostic; verifies app-owned header and work/profile ownership, omits paths and identifiers, and neither starts Codex nor verifies provider/account/thread/running state. |

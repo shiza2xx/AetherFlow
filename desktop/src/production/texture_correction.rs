@@ -36,6 +36,21 @@ impl Route {
         Ok(())
     }
 
+    pub(crate) fn texture_correction_note(&self,slot:Slot,version:Option<usize>)->Option<&str>{
+        if self.completed!=8 {return None;}
+        let Slot::Texture(group,Face::Front|Face::Back)=slot else {return None;};
+        let run=self.group_run()?;
+        let group=run.groups.get(group as usize)?;
+        let key=slot.key();
+        let (index,artifact)=if let Some(index)=version {
+            let (index,artifact)=self.view_history(slot).find(|(historical,_)|*historical==index)?;
+            (index,artifact)
+        } else { self.current_view(slot)? };
+        let note=self.texture_corrections.get(&key)?.get(&index)?;
+        (note.partition_sha256==run.manifest.sha256 && note.texture_group==group.id
+            && note.candidate_sha256==artifact.sha256).then_some(note.note.as_str())
+    }
+
     pub(crate) fn texture_correction_mcp_rows(&self)->Vec<Value> {
         if self.completed!=8 {return vec![];}
         let Some(run)=self.group_run() else {return vec![];};
@@ -235,6 +250,9 @@ mod tests {
         let (i,active)=staged.pending_texture(slot).unwrap();
         assert_eq!(active.sha256,sha);
         assert!(!staged.texture_accepted(slot));
+        assert_eq!(staged.texture_correction_note(slot,None),Some(note));
+        assert_eq!(staged.texture_correction_note(other,None),None);
+        assert_eq!(staged.texture_correction_note(slot,Some(i-1)),None);
         assert!(staged.texture_accepted(other));
         assert_eq!(fs::read(baseline.path(&folder)).unwrap(),prior);
         assert_eq!(fs::read(other_original.path(&folder)).unwrap(),sibling);
@@ -243,6 +261,15 @@ mod tests {
         let replica=lib.restore(&backup).unwrap();
         let copy=Route::read_owned_review_route(&replica.root,&card.id).unwrap();
         assert_eq!(copy.texture_correction_mcp_rows(),staged.texture_correction_mcp_rows());
+        let restored_scope=ViewPromptScope {
+            root:replica.root.clone(), project:replica.info.id.clone(), card:card.id.clone(),
+            revision:copy.revision, source:copy.source.clone(), texture_group:Some(group.clone()),
+        };
+        let returned=restored_scope.reject_texture_version(slot,i,&sha,&partition).unwrap();
+        assert_eq!(returned.texture_correction_note(slot,None),None);
+        assert_eq!(returned.texture_correction_note(slot,Some(i)),Some(note));
+        assert_eq!(returned.texture_correction_note(other,Some(i)),None);
+        assert!(returned.texture_accepted(other));
         let approved=scope(staged.revision).accept_texture_version(slot,i,&sha,&partition).unwrap();
         assert!(approved.texture_accepted(slot) && approved.texture_accepted(other));
         assert_eq!(approved.texture_correction_mcp_rows()[0]["note"],note);
