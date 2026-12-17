@@ -16,6 +16,7 @@ use gpui::{
 use std::{path::PathBuf, sync::Arc};
 mod character_workbench;
 mod character_reference_plan;
+mod color_correction;
 mod depth_views;
 mod session_header;
 
@@ -49,6 +50,7 @@ pub struct ProductionUi {
     pub(crate) mesh_history: Option<MeshHistory>,
     view_history: Option<ViewHistory>,
     depth_preview: Option<depth_views::Panel>,
+    color_correction: Option<color_correction::Panel>,
     depth_path: Option<depth_views::Intake>,
     depth_handoff_path: Option<depth_views::HandoffIntent>,
     retired_view_images: Vec<Arc<RenderImage>>,
@@ -113,6 +115,7 @@ impl ProductionUi {
 
     pub(crate) fn clear_view_prompts(&mut self) {
         self.clear_character_plan();
+        self.close_color_correction();
         self.view_prompt_job = Arc::new(());
         self.view_prompts = None;
         self.view_prompt_notice = None;
@@ -285,6 +288,7 @@ impl Studio {
             self.production_ui.mesh_history = None;
             if self.production_ui.root.as_ref() != Some(&root) {
                 self.production_ui.close_view_history();
+                self.production_ui.close_color_correction();
                 self.production_ui = ProductionUi {
                     root: Some(root.clone()),
                     retired_view_images: std::mem::take(
@@ -425,7 +429,7 @@ impl Studio {
     }
 
     fn open_view_prompt_editor(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if self.production_ui.view_prompt_draft.is_some() {
+        if self.production_ui.view_prompt_draft.is_some() || self.production_ui.color_correction.is_some() {
             return;
         }
         let Some(scope) = self.active_view_prompt_scope() else {
@@ -450,11 +454,16 @@ impl Studio {
                 match result {
                     Ok(target) => {
                         let editor = cx.new(|cx| {
-                            Editor::plain(
+                            let mut editor = Editor::plain(
                                 target.original.clone().unwrap_or_default(),
                                 production::MAX_PROMPT,
                                 cx,
-                            )
+                            );
+                            if matches!(slot, Slot::View(..)) {
+                                // Fit the first frame before its viewport has been measured.
+                                editor.width = px(480.);
+                            }
+                            editor
                         });
                         let subscription = cx.observe(&editor, |_, _, cx| cx.notify());
                         ui.view_prompt_draft = Some(ViewPromptDraft {
@@ -797,6 +806,7 @@ impl Studio {
                 .view_prompt_draft
                 .as_ref()
                 .is_some_and(|draft| !draft.clean(cx) || draft.saving)
+            || ui.color_correction.is_some()
             || !ui
                 .view_prompts
                 .as_ref()
@@ -2284,6 +2294,7 @@ impl Studio {
                     && phase == 1
                     && self.active_view_prompt_scope().is_some()
                     && ui.view_prompt_draft.is_none()
+                    && ui.color_correction.is_none()
                     && match slot {
                         Slot::View(part, face, true) => {
                             ui.route.get(Slot::View(part, face, false)).is_some()
@@ -2301,7 +2312,8 @@ impl Studio {
                     ));
                 }
                 if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
-                    row = row.children(self.local_reference_toggle(slot, cx));
+                    row = row.children(self.local_reference_toggle(slot, cx))
+                        .children(self.color_correction_button(slot, cx));
                 }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
@@ -2326,6 +2338,9 @@ impl Studio {
                     );
                 } else {
                     stage_view = stage_view.child(row);
+                }
+                if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
+                    stage_view = stage_view.children(self.color_correction_panel(slot, cx));
                 }
                 if depth {
                     stage_view = stage_view
@@ -2917,7 +2932,7 @@ impl Studio {
                             .id("view-prompt-saving")
                             .child(small("Checking the current references…"))
                     } else {
-                        div()
+                        let editor_box = div()
                             .id("view-prompt-editor")
                             .h(px(110.))
                             .px_2()
@@ -2927,8 +2942,41 @@ impl Studio {
                             .track_scroll(&scroll)
                             .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
                                 window.focus(&focus);
-                            })
-                            .child(draft.editor.clone())
+                            });
+                        let editor_box = if matches!(slot, Slot::View(..)) {
+                            let editor = draft.editor.downgrade();
+                            editor_box.relative().min_w_0().child(
+                                gpui::canvas(
+                                    move |bounds, window, cx| {
+                                        let width = px(f32::from(bounds.size.width).floor());
+                                        if let Some(editor) = editor.upgrade()
+                                            && width >= px(100.)
+                                            && editor.read(cx).width != width
+                                        {
+                                            let editor = editor.downgrade();
+                                            // Reflow the same draft; never replace its text or selection.
+                                            window.defer(cx, move |_, cx| {
+                                                let _ = editor.update(cx, |draft, cx| {
+                                                    if draft.width != width {
+                                                        draft.width = width;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .left_2()
+                                .right_2()
+                                .top_0()
+                                .h(px(1.)),
+                            )
+                        } else {
+                            editor_box
+                        };
+                        editor_box.child(draft.editor.clone())
                     })
                     .child(controls)
                     .children(draft.error.as_ref().map(|error| small(error.clone()))),
@@ -2949,7 +2997,7 @@ impl Studio {
                                 .justify_between()
                                 .gap_2()
                                 .child(small(format!("Saved image prompt · {}", slot.key())))
-                                .children(ui.view_prompt_draft.is_none().then(|| {
+                                .children((ui.view_prompt_draft.is_none() && ui.color_correction.is_none()).then(|| {
                                     button(
                                         SharedString::from(format!(
                                             "copy-view-prompt-{}",

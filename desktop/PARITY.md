@@ -2729,6 +2729,24 @@ prompt history, unchanged texture and Depth context, 16 byte-identical
 handoff files, and portable reopen. All 69 callable MCP definitions are
 unchanged. This does not test image generation or a live account.
 
+For one current head or body Color image, **Prepare correction** opens a
+local request. Choose **Edit current candidate** to describe a specific
+defect or **Fresh reference** to ask for a clean replacement. Both use
+verified original references, with at most one other Color view of the
+same part. **Preview request** shows the exact selected image for
+comparison only; it is never attached as a candidate input. A current
+reference plan is quoted separately, and the head hairstyle choice applies
+only to a head Color request. **Copy correction request** rechecks the
+selection and files before copying text. It does not create files, send
+anything, replace a view, approve it, or advance production. Importing a
+replacement remains separate. Longer text in the ordinary Character
+prompt editor wraps to the viewport without adding hard line breaks.
+Four independent Linux GPUI scenarios exercised both intents, exact copied
+text, checks after tampering or leaving the selected scope, cold restore,
+and the 1040×650 editor. All 69 Project MCP definitions and ordinary Color
+and Depth responses stayed unchanged. The final Linux suite passed 276
+tests (76 ignored), and the synthetic Blender 5.3.1 route ran all 16 stages.
+
 On an active color row with earlier candidates, **Versions** lists only that
 slot's current-lineage history. **View candidate** decodes verified stored
 bytes for the preview. **Restore as pending** appends a new version pointing

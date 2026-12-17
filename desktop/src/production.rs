@@ -201,6 +201,7 @@ mod manual_view_prompts;
 pub(crate) use manual_view_prompts::{texture_handoff_fixture, textured_triangle};
 mod view_history;
 pub(crate) use manual_view_prompts::{
+    ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
     LocalReferenceFiles, MAX_PROMPT, ViewPromptEdit, ViewPromptScope, VisibleViewPrompt,
     VisibleViewPrompts, manual_view_prompt_context, publish_reference_folder,
     save_manual_view_prompts,

@@ -5,6 +5,12 @@ use crate::{characters, projects, viewer_inspect::same_object};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "color_correction.rs"]
+mod color_correction;
+pub(crate) use color_correction::{
+    ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
+};
+
 pub(crate) const MAX_PROMPT: usize = 20_000;
 // Four color and four depth faces per part; front/back for up to 48 texture groups.
 const MAX_MANUAL_PROMPT_SLOTS: usize = 16 + 48 * 2;
