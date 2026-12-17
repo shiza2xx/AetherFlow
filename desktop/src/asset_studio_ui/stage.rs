@@ -27,6 +27,7 @@ impl Studio {
         let scope = (root.clone(), pid.clone(), draft.id.clone());
         self.asset_studio_ui.cancel_texture_actions();
         self.asset_studio_ui.cancel_assembly_open();
+        self.asset_studio_ui.image_review_queue = None;
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.foliage_atlas = None;
@@ -422,6 +423,9 @@ impl Studio {
             }));
         if let Err(reason) = catalog::require_images_catalog(draft) {
             return page.child(small(reason));
+        }
+        if draft.image_generation_mode == ImageMode::Manual {
+            page = page.child(self.studio_image_queue_buttons(draft, cx));
         }
         let status = image_roles::depth_setting(draft);
         if let Some(setting) = status {

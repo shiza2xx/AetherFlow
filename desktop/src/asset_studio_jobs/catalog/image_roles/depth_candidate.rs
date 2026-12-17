@@ -2,7 +2,7 @@
 use super::{
     candidate::with_candidate_file,
     depth_request::{self, Preview, Target},
-    request, *,
+    request, review_queue as queue, *,
 };
 use crate::{
     characters::valid_digest,
@@ -195,6 +195,68 @@ impl Record {
 }
 
 impl Records {
+    pub(super) fn queue_pending(&self) -> Vec<queue::Pending> {
+        self.0
+            .iter()
+            .filter(|r| r.status == Status::Pending)
+            .map(|r| queue::Pending {
+                key: queue::Key {
+                    item: r.target.item_id,
+                    role: r.target.role.clone(),
+                    id: r.id,
+                    sha256: r.sha256.clone(),
+                    lineage: r.lineage_sha256.clone(),
+                },
+                name: r.name.clone(),
+                dimensions: (r.width, r.height),
+            })
+            .collect()
+    }
+
+    pub(super) fn queue_index(&self, shown: &Preview, key: &queue::Key) -> R<(usize, usize)> {
+        if key.item != shown.target.item_id
+            || key.role != shown.target.role
+            || key.lineage != shown.candidate_lineage
+        {
+            return Err(queue::CHANGED.into());
+        }
+        let mut selected = None;
+        let mut count = 0;
+        for (i, r) in self.0.iter().enumerate().filter(|(_, r)| {
+            r.target == shown.target
+                && r.status == Status::Pending
+                && r.lineage_sha256 == key.lineage
+        }) {
+            count += 1;
+            if r.id == key.id && r.sha256 == key.sha256 {
+                selected = Some(i);
+            }
+        }
+        Ok((selected.ok_or(queue::CHANGED)?, count))
+    }
+
+    pub(super) fn queue_visual(&self, root: &Path, job: &str, i: usize) -> R<queue::Visual> {
+        self.0.get(i).ok_or(queue::CHANGED)?.queue_visual(root, job)
+    }
+
+    pub(super) fn queue_comparison(
+        &self,
+        root: &Path,
+        job: &str,
+        shown: &Preview,
+    ) -> R<Option<queue::Visual>> {
+        self.0
+            .iter()
+            .find(|r| {
+                r.target == shown.target
+                    && r.active
+                    && r.status == Status::Accepted
+                    && r.lineage_sha256 == shown.candidate_lineage
+            })
+            .map(|r| r.queue_visual(root, job))
+            .transpose()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -357,6 +419,20 @@ impl Records {
     }
 }
 
+impl Record {
+    fn queue_visual(&self, root: &Path, job: &str) -> R<queue::Visual> {
+        let image = self
+            .image(root, job)
+            .map_err(|_| "The exact saved depth image could not be verified. Restore its original to review it.")?;
+        Ok(queue::Visual {
+            id: self.id,
+            name: image.name,
+            dimensions: image.dimensions,
+            pixels: image.thumbnail,
+        })
+    }
+}
+
 fn snapshot(path: &Path, shown: &Preview) -> R<(Record, Vec<u8>)> {
     if !path.is_absolute()
         || !path
@@ -511,33 +587,13 @@ pub(crate) fn review_pending(
         return Err(reopen.into());
     }
     record.image(root, &draft.id)?;
-    let reviewed_at_unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .filter(|t| *t > 0)
-        .ok_or("Cannot timestamp this review.")?;
     if !Book::load(root)?.drafts.contains(expected)
         || depth_request::render(root, project, draft, shown.target.clone())? != checked
     {
         return Err(reopen.into());
     }
     record.verify(root, &record.path(&draft.id))?;
-    let records = &mut draft.depth_candidates.0;
-    match decision {
-        Decision::Accept => {
-            for r in records.iter_mut().filter(|r| r.target == shown.target) {
-                r.active = false;
-            }
-            records[i].status = Status::Accepted;
-            records[i].active = true;
-        }
-        Decision::Reject => records[i].status = Status::Rejected,
-    }
-    records[i].review = Some(HumanReview {
-        reviewed_at_unix_ms,
-        reviewed_by: Reviewer::Human,
-    });
+    apply_review(draft, i, decision)?;
     (
         checked.pending_count,
         checked.pending_name,
@@ -561,6 +617,39 @@ pub(crate) fn review_pending(
     let saved = draft.clone();
     scope.save(root, project)?;
     Ok((saved, checked, card))
+}
+
+/// The metadata transition is the same for an ordinary depth card and the
+/// queue; only the checked candidate selection contract differs.
+pub(super) fn apply_review(draft: &mut Draft, i: usize, decision: Decision) -> R<()> {
+    let records = &mut draft.depth_candidates.0;
+    let target = records
+        .get(i)
+        .filter(|r| r.status == Status::Pending)
+        .ok_or(queue::CHANGED)?
+        .target
+        .clone();
+    let reviewed_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .filter(|t| *t > 0)
+        .ok_or("Cannot timestamp this review.")?;
+    match decision {
+        Decision::Accept => {
+            for r in records.iter_mut().filter(|r| r.target == target) {
+                r.active = false;
+            }
+            records[i].status = Status::Accepted;
+            records[i].active = true;
+        }
+        Decision::Reject => records[i].status = Status::Rejected,
+    }
+    records[i].review = Some(HumanReview {
+        reviewed_at_unix_ms,
+        reviewed_by: Reviewer::Human,
+    });
+    Ok(())
 }
 
 #[cfg(test)]

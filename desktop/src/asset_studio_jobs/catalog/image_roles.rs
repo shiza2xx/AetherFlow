@@ -9,6 +9,7 @@ pub(crate) mod module_return;
 pub(crate) mod photo_export;
 pub(crate) mod readiness;
 pub(crate) mod request;
+pub(crate) mod review_queue;
 pub(crate) mod saved_prompt;
 pub(crate) mod shared_sheet;
 

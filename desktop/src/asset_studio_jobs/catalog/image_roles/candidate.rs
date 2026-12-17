@@ -1,7 +1,7 @@
 //! Manual color outputs and explicit human decisions, not generation receipts.
 use super::{
     request::{self, Preview, Target},
-    *,
+    review_queue as queue, *,
 };
 use image::ImageDecoder;
 use std::{collections::BTreeMap, io::Cursor};
@@ -293,6 +293,82 @@ impl Record {
 }
 
 impl Records {
+    pub(super) fn queue_pending(&self) -> Vec<queue::Pending> {
+        self.0
+            .iter()
+            .filter(|r| r.status == Status::Pending)
+            .map(|r| queue::Pending {
+                key: queue::Key {
+                    item: r.target.item_id,
+                    role: r.target.role.clone(),
+                    id: r.id,
+                    sha256: r.sha256.clone(),
+                    lineage: r.context_sha256.clone(),
+                },
+                name: r.name.clone(),
+                dimensions: (r.width, r.height),
+            })
+            .collect()
+    }
+
+    fn queue_current_accepted(&self, shown: &Preview) -> Option<&Record> {
+        self.0.iter().find(|r| {
+            r.target == shown.target
+                && r.active
+                && r.status == Status::Accepted
+                && r.context_sha256 == shown.color_context_sha256
+        })
+    }
+
+    // Metadata only; a Depth preview or decision must still verify the bytes
+    // of this exact accepted color, never use it in place of its original.
+    pub(super) fn queue_accepted_pin(
+        &self,
+        root: &Path,
+        job: &str,
+        shown: &Preview,
+    ) -> Option<AcceptedColor> {
+        self.queue_current_accepted(shown)
+            .map(|r| r.accepted_color(root, job))
+    }
+
+    pub(super) fn queue_index(&self, shown: &Preview, key: &queue::Key) -> R<(usize, usize)> {
+        if key.item != shown.target.item_id
+            || key.role != shown.target.role
+            || key.lineage != shown.color_context_sha256
+        {
+            return Err(queue::CHANGED.into());
+        }
+        let mut selected = None;
+        let mut count = 0;
+        for (i, r) in self.0.iter().enumerate().filter(|(_, r)| {
+            r.target == shown.target
+                && r.status == Status::Pending
+                && r.context_sha256 == key.lineage
+        }) {
+            count += 1;
+            if r.id == key.id && r.sha256 == key.sha256 {
+                selected = Some(i);
+            }
+        }
+        Ok((selected.ok_or(queue::CHANGED)?, count))
+    }
+
+    pub(super) fn queue_visual(&self, root: &Path, job: &str, i: usize) -> R<queue::Visual> {
+        self.0.get(i).ok_or(queue::CHANGED)?.queue_visual(root, job)
+    }
+
+    pub(super) fn queue_comparison(
+        &self,
+        root: &Path,
+        job: &str,
+        shown: &Preview,
+    ) -> R<Option<queue::Visual>> {
+        self.queue_current_accepted(shown)
+            .map(|r| r.queue_visual(root, job))
+            .transpose()
+    }
+
     pub(super) fn settled_foliage_color(
         &self,
         root: &Path,
@@ -519,6 +595,19 @@ impl Records {
             }
         }
         card
+    }
+}
+
+impl Record {
+    fn queue_visual(&self, root: &Path, job: &str) -> R<queue::Visual> {
+        Ok(queue::Visual {
+            id: self.id,
+            name: self.name.clone(),
+            dimensions: (self.width, self.height),
+            pixels: self
+                .read_preview(root, job)
+                .map_err(|_| "The exact saved color image could not be verified. Restore its original to review it.")?,
+        })
     }
 }
 
@@ -783,6 +872,27 @@ pub(crate) fn review_pending(
     if request::render(root, project, draft, shown.target.clone())? != *shown {
         return Err(reopen.into());
     }
+    apply_review(draft, index, decision)?;
+    let card = draft.color_candidates.card(root, &draft.id, shown);
+    if matches!(decision, Decision::Accept) && card.accepted.as_ref().map(|p| &p.key) != Some(key) {
+        return Err("The accepted image became unavailable before saving the review.".into());
+    }
+    let saved = draft.clone();
+    scope.save(root, project)?;
+    Ok((saved, card))
+}
+
+/// Shared state transition. Both callers resolve and verify authority first;
+/// the original one-card caller retains its latest-only selection behavior.
+pub(super) fn apply_review(draft: &mut Draft, index: usize, decision: Decision) -> R<()> {
+    let target = draft
+        .color_candidates
+        .0
+        .get(index)
+        .filter(|r| r.status == Status::Pending)
+        .ok_or(queue::CHANGED)?
+        .target
+        .clone();
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Cannot timestamp this review.")?
@@ -793,8 +903,8 @@ pub(crate) fn review_pending(
         Decision::Accept => {
             draft
                 .depth_candidates
-                .invalidate_color_view(shown.target.item_id, &shown.target.role);
-            for r in records.iter_mut().filter(|r| r.target == shown.target) {
+                .invalidate_color_view(target.item_id, &target.role);
+            for r in records.iter_mut().filter(|r| r.target == target) {
                 r.active = false;
             }
             records[index].active = true;
@@ -806,13 +916,7 @@ pub(crate) fn review_pending(
         reviewed_at_unix_ms,
         reviewed_by: Reviewer::Human,
     });
-    let card = draft.color_candidates.card(root, &draft.id, shown);
-    if matches!(decision, Decision::Accept) && card.accepted.as_ref().map(|p| &p.key) != Some(key) {
-        return Err("The accepted image became unavailable before saving the review.".into());
-    }
-    let saved = draft.clone();
-    scope.save(root, project)?;
-    Ok((saved, card))
+    Ok(())
 }
 
 #[cfg(test)]

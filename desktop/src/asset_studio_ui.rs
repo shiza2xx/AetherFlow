@@ -7,6 +7,7 @@ mod depth_review;
 mod foliage;
 mod image_candidate;
 mod image_prompt;
+mod image_queue;
 mod image_readiness;
 mod image_request;
 mod material_intake;
@@ -67,6 +68,7 @@ pub(crate) struct Ui {
     image_request_preview: Option<image_request::Preview>,
     depth_request_preview: Option<depth_request::Preview>,
     image_readiness: Option<image_readiness::Snapshot>,
+    image_review_queue: Option<image_queue::Queue>,
     shared_sheet: Option<shared_sheet::Snapshot>,
     photo_export: Option<asset_studio_jobs::catalog::image_roles::photo_export::Outcome>,
     module_rows: Vec<asset_studio_jobs::catalog::image_roles::module_return::Row>,
@@ -127,6 +129,7 @@ impl Ui {
         self.clear_texture_controls();
         self.crop_drag = None;
         self.image_readiness = None;
+        self.image_review_queue = None;
         self.shared_sheet = None;
         self.photo_export = None;
         self.module_rows.clear();
@@ -336,6 +339,7 @@ impl Studio {
         self.entry = None;
         self.asset_studio_ui.new_job = None;
         self.asset_studio_ui.image_readiness = None;
+        self.asset_studio_ui.image_review_queue = None;
         self.asset_studio_ui.shared_sheet = None;
         self.asset_studio_ui.photo_export = None;
         self.asset_studio_ui.module_rows.clear();
@@ -882,6 +886,8 @@ impl Studio {
             .gap_2();
         if let Some(form) = &self.asset_studio_ui.new_job {
             detail = detail.child(self.new_studio_job_form(form, cx));
+        } else if let Some(queue) = &self.asset_studio_ui.image_review_queue {
+            detail = detail.child(self.studio_image_queue(queue, cx));
         } else if let Some(form) = &self.asset_studio_ui.image_prompt_editor {
             detail = detail.child(self.studio_image_prompt_form(form, cx));
         } else if let Some(preview) = &self.asset_studio_ui.depth_request_preview {
@@ -1048,6 +1054,7 @@ impl Studio {
                             s.asset_studio_ui.reference_preview = None;
                             s.asset_studio_ui.composition_preview = None;
                             s.asset_studio_ui.image_request_preview = None;
+                            s.asset_studio_ui.image_review_queue = None;
                             s.asset_studio_ui.depth_request_preview = None;
                             s.asset_studio_ui.depth_review = None;
                             s.asset_studio_ui.image_candidate_card = None;

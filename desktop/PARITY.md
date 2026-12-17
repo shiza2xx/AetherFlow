@@ -539,7 +539,47 @@ the exact accepted color and the latest pending depth map side by side. Only
 an explicit **Accept depth map** changes the active result. **Return for
 changes** retains the current accepted map. Replaced and declined files remain
 in history. Accepting a replacement color retires just the corresponding
-earlier depth pair, and never deletes its files. **Check image readiness**
+earlier depth pair, and never deletes its files.
+
+In the active Manual Images job, **Review color images one by one** and
+**Review depth images one by one** open separate Pending queues. Required
+rows follow the accepted master order, then view and candidate ID. Each row
+identifies its exact master, role and candidate. **Previous** and **Next**
+preview one row at a time. **Refresh queue** and each decision clear the old
+preview; choose **Preview this candidate** to inspect the row again. Color
+can show the checked current accepted color. Depth requires the exact paired
+accepted color and can also show the checked current accepted depth.
+
+**Accept candidate** requires a checked preview and exactly one Pending
+candidate for the current inputs of this view. A damaged candidate cannot
+be previewed or decided, but a damaged current rival still blocks acceptance
+of an intact candidate. Earlier-input and no-longer-required rows only show
+a reason; they cannot be decided here or count as a current rival.
+**Reject candidate** acts only on the checked row and leaves the prior
+accepted version and other pending candidates in place. If that leaves an
+intact singleton, explicitly preview it before deciding. Each decision
+checks the exact job, candidate, file and input binding again; no fallback
+to the latest file. Accepting a replacement color retires just its paired
+depth and keeps its history; importing or rejecting it leaves depth current.
+
+**Back to Images** or leaving the selected job discards the queue view.
+The shared sheet keeps its own review. The queues do not import or generate
+images, approve a batch, add an MCP operation, or advance the stage.
+
+Five independent headless Linux GPUI checks rendered actual PNG, JPEG,
+WebP and grayscale depth images at 1040×650. Both queues rejected an exact
+rival and accepted the remaining candidate only after a fresh preview.
+A new Front color made only its paired depth inactive. Side, the separate
+sheet review and saved files stayed unchanged. Earlier missing files did
+not block a current singleton, but a damaged current rival did. Tampering
+with a selected image, its paired color or crop refused the action without
+a write. A byte-identical result under a new ID and a late preview after
+leaving the queue could not reuse a decision. A cold process and a portable
+restore under a new project ID preserved exact decisions and images, not
+the transient queue. Blender and live providers were not called; Windows
+and Unity were not tested.
+
+**Check image readiness**
 shows a read-only snapshot of required views by master. Only verified, current,
 human-accepted originals count as ready; pending review is reported separately.
 Depth off never creates missing roles, and enabled depth waits for its exact
