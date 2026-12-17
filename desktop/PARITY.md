@@ -2412,6 +2412,14 @@ topology remap or a claim that the model looks right in Unity.
 
 ## Native Character Model Review viewport capture
 
+Character Model Review exposes distinct orthographic **Front**, **Right**,
+**Left**, **Back** and **Top** presets plus free **Orbit**. Right keeps the
+old positive-X Side view; left looks from negative X. Top looks straight
+down +Y and fits X/Z without using the model's height to frame the view.
+These controls change the displayed camera, not the current model,
+candidate, review outcome, or production stage. The legacy remote
+`viewer_set_view` command still needs a live renderer acknowledgment.
+
 **Save viewport PNG** saves only the fully presented **Material** viewport
 of the selected character in Model Review. It uses the pixels already
 drawn, not a second render or a desktop screenshot. Wait for the view to

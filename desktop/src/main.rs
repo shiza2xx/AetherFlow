@@ -953,12 +953,7 @@ impl Studio {
     }
 
     fn view(&self) -> raster::View {
-        let (yaw, pitch) = match self.camera {
-            Camera::Front => (0., 0.),
-            Camera::Side => (std::f32::consts::FRAC_PI_2, 0.),
-            Camera::Back => (std::f32::consts::PI, 0.),
-            Camera::Orbit => (self.angle, self.pitch),
-        };
+        let (yaw, pitch) = self.camera.angles(self.angle, self.pitch);
         raster::View {
             yaw,
             pitch,
@@ -2075,9 +2070,11 @@ impl Studio {
             )
             .child(self.versions(cx));
         let mut controls = div().flex().flex_wrap().gap_1();
-        for camera in [Camera::Front, Camera::Side, Camera::Back, Camera::Orbit] {
+        for camera in [
+            Camera::Front, Camera::Side, Camera::Left, Camera::Back, Camera::Top, Camera::Orbit,
+        ] {
             controls = controls.child(button(
-                camera.label(),
+                if camera == Camera::Side { "Side" } else { camera.label() },
                 camera.label(),
                 self.camera == camera,
                 cx,
@@ -2300,7 +2297,7 @@ impl Studio {
                 .child(small(if self.glb.is_some() {
                     "Drag to orbit. Shift + drag to pan. Scroll to zoom."
                 } else {
-                    "Use Front, Side and Back for orthographic views."
+                    "Use Front, Right, Left, Back and Top for orthographic views."
                 }))
                 .children(self.glb.as_ref().map(|m| {
                     div()

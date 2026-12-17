@@ -299,13 +299,21 @@ impl Projection {
         let up = Vec3::new(-sy * sp, cp, -cy * sp);
         let (min, max) = view.frame.unwrap_or((scene.min, scene.max));
         let extent = max - min;
+        // The ordinary turntable keeps one scale as it turns. A true top
+        // preset has no visible height on screen: fit depth instead of Y.
+        // Leave existing orbit/front/side/back framing byte-identical.
+        let (vertical, horizontal) = if cp.abs() < 1e-6 {
+            (extent.dot(up.abs()), extent.dot(right.abs()))
+        } else {
+            (extent.y, Vec2::new(extent.x, extent.z).length())
+        };
         Self {
             right,
             up,
             face: right.cross(up).normalize_or_zero(),
             center: (min + max) * 0.5,
-            scale: (h as f32 * 0.91 / extent.y.max(1e-7))
-                .min(w as f32 * 0.92 / Vec2::new(extent.x, extent.z).length().max(1e-7))
+            scale: (h as f32 * 0.91 / vertical.max(1e-7))
+                .min(w as f32 * 0.92 / horizontal.max(1e-7))
                 * view.zoom,
             offset: Vec2::new(w as f32, h as f32) * 0.5 + view.pan * h as f32,
         }
@@ -819,6 +827,60 @@ mod tests {
             frame: None,
         };
         (scene, view)
+    }
+
+    #[test]
+    fn exact_camera_presets_render_each_near_face_and_fit_top_depth() {
+        let (mut scene, view) = review_fixture();
+        let side = |x, i, positive: bool| {
+            let mut part = scene.parts[0].clone();
+            let normal = if positive { Vec3::X } else { Vec3::NEG_X };
+            for (v, pos) in part.verts.iter_mut().zip([
+                Vec3::new(x, -0.5, -2.), Vec3::new(x, 0.5, -2.), Vec3::new(x, 0., 2.),
+            ]) {
+                v.pos = pos;
+                v.normal = normal;
+            }
+            if !positive { part.tris[0].swap(1, 2); }
+            part.mat = i;
+            part
+        };
+        let mut top = scene.parts[0].clone();
+        for (v, pos) in top.verts.iter_mut().zip([
+            Vec3::new(-1., 0.5, 2.), Vec3::new(1., 0.5, 2.), Vec3::new(0., 0.5, -2.),
+        ]) {
+            v.pos = pos;
+            v.normal = Vec3::Y;
+        }
+        let mut green = scene.materials[0].clone();
+        green.base = Vec4::Y;
+        top.mat = 2;
+        scene.parts = vec![side(1., 0, true), side(-1., 1, false), top];
+        scene.materials.push(green);
+        scene.triangles = 3;
+        scene.min = Vec3::new(-1., -0.5, -2.);
+        scene.max = Vec3::new(1., 0.5, 2.);
+        // GPUI consumes BGRA even though ImageBuffer's container type is Rgba.
+        for (camera, primitive, channel) in [
+            (crate::Camera::Side, 0, 2),
+            (crate::Camera::Left, 1, 0),
+            (crate::Camera::Top, 2, 1),
+        ] {
+            let (yaw, pitch) = camera.angles(2.0, -0.8);
+            let mut frame = view;
+            frame.yaw = yaw;
+            frame.pitch = pitch;
+            let image = render(&scene, frame, 240, 180);
+            assert_eq!(pick(&scene, frame, 240, 180, Vec2::new(120., 90.)).unwrap().primitive, primitive);
+            let sample = image.get_pixel(120, 90);
+            assert!(sample[channel] > 45 && u16::from(sample[channel]) > u16::from(sample[(channel + 1) % 3]) * 2
+                && u16::from(sample[channel]) > u16::from(sample[(channel + 2) % 3]) * 2, "{}: {sample:?}", camera.label());
+            if camera == crate::Camera::Top {
+                let edge = |x, y| { let p = image.get_pixel(x,y); p[1] > 45 && p[1] > p[0] };
+                assert!(!edge(120, 4) && !edge(120, 175));
+                assert!(edge(120, 16) && edge(120, 163));
+            }
+        }
     }
 
     #[test]

@@ -211,32 +211,40 @@ fn parse(input: impl BufRead, name: String) -> Result<Mesh, String> {
 pub enum Camera {
     Front,
     Side,
+    Left,
     Back,
+    Top,
     Orbit,
 }
 impl Camera {
     pub fn label(self) -> &'static str {
         match self {
             Self::Front => "Front",
-            Self::Side => "Side",
+            Self::Side => "Right",
+            Self::Left => "Left",
             Self::Back => "Back",
+            Self::Top => "Top",
             Self::Orbit => "Orbit",
         }
     }
-    fn transform(self, V(x, y, z): V, orbit_angle: f32) -> V {
-        let a = match self {
-            Self::Front => 0.,
-            Self::Side => std::f32::consts::FRAC_PI_2,
-            Self::Back => std::f32::consts::PI,
-            Self::Orbit => orbit_angle,
-        };
-        let (s, c) = a.sin_cos();
-        let k = z * c - x * s;
-        if self == Self::Orbit {
-            V(x * c + z * s, y * 0.985 - k * 0.173, y * 0.173 + k * 0.985)
-        } else {
-            V(x * c + z * s, y, k)
+    pub fn angles(self, orbit_yaw: f32, orbit_pitch: f32) -> (f32, f32) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        match self {
+            Self::Front => (0., 0.),
+            Self::Side => (FRAC_PI_2, 0.),
+            Self::Left => (-FRAC_PI_2, 0.),
+            Self::Back => (PI, 0.),
+            Self::Top => (0., FRAC_PI_2),
+            Self::Orbit => (orbit_yaw, orbit_pitch),
         }
+    }
+
+    fn transform(self, V(x, y, z): V, orbit_angle: f32) -> V {
+        let (yaw, pitch) = self.angles(orbit_angle, 10_f32.to_radians());
+        let (sy, cy) = yaw.sin_cos();
+        let k = z * cy - x * sy;
+        let (sp, cp) = if self == Self::Orbit { (0.173, 0.985) } else { pitch.sin_cos() };
+        V(x * cy + z * sy, y * cp - k * sp, y * sp + k * cp)
     }
 }
 pub struct Face {
@@ -298,5 +306,26 @@ mod tests {
         assert!(!f.is_empty() && !s.is_empty());
         assert_ne!(f[0].xy, s[0].xy);
         assert!(f.windows(2).all(|a| a[0].z <= a[1].z));
+    }
+}
+
+
+#[test]
+fn camera_presets_show_distinct_sides_and_true_top() {
+    fn close(actual: V, expected: V) {
+        assert!((actual.0 - expected.0).abs() < 1e-5);
+        assert!((actual.1 - expected.1).abs() < 1e-5);
+        assert!((actual.2 - expected.2).abs() < 1e-5);
+    }
+    let p = V(2., 3., 5.);
+    for (camera, expected) in [
+        (Camera::Front, V(2., 3., 5.)),
+        (Camera::Side, V(5., 3., -2.)),
+        (Camera::Left, V(-5., 3., 2.)),
+        (Camera::Back, V(-2., 3., -5.)),
+        (Camera::Top, V(2., -5., 3.)),
+    ] {
+        close(camera.transform(p, 0.3), expected);
+        close(camera.transform(p, 2.9), expected);
     }
 }
