@@ -832,14 +832,16 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_validate",
-            "Run or reverify the local native structural Receive rig audit on the exact restored material mapping. Use guided_workflow_get rigReturnAuditPrepare. Reads saved project files only; may write audit and a rest-pose GLB candidate, never approval, stage advance, deformation certification or Unity import.",
+            "Run the structural Receive rig audit or explicitly keep and audit the exact approved texture base. Get exact pins in guided_workflow_get rigReturnAuditPrepare or textureKeepPrepare. Local candidate and report only; no approval, stage advance, visual certification or Unity.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "stepKey":{"enum":["receive-rig"]},
+                    "stepKey":{"enum":["receive-rig","texture-repair"]},
+                    "choice":{"enum":["keep"]},
+                    "expectedTextureBaseSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedMappingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &["projectId","id","expectedRevision","stepKey","expectedMappingSha256"],
+                &["projectId","id","expectedRevision","stepKey"],
             ),
         ),
         tool(
@@ -1909,11 +1911,22 @@ impl Scope {
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_validate" {
-            let req: crate::production::AuditReceiveRigMcp =
-                serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Only an exact native Receive rig audit is supported here.")?;
-            return crate::production::audit_receive_rig_mcp(&self.root, &self.id, req)
-                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+            let checked = match required(args, "stepKey")? {
+                "receive-rig" => {
+                    let req: crate::production::AuditReceiveRigMcp =
+                        serde_json::from_value(J::Object(args.clone()))
+                            .map_err(|_| "Supply the exact native Receive rig audit mapping arguments.")?;
+                    crate::production::audit_receive_rig_mcp(&self.root, &self.id, req)
+                }
+                "texture-repair" => {
+                    let req: crate::production::AuditTextureKeepMcp =
+                        serde_json::from_value(J::Object(args.clone()))
+                            .map_err(|_| "Supply an explicit keep decision and exact texture base pin.")?;
+                    crate::production::audit_texture_keep_mcp(&self.root, &self.id, req)
+                }
+                _ => Err("Only an exact native Receive rig or texture-keep audit is supported here.".into()),
+            };
+            return checked.map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_rig_return_verify" {
             if required(args, "projectId")? != self.id {
@@ -2542,6 +2555,17 @@ impl Scope {
                                 "expectedRevision":route.revision,"expectedAssemblySha256":assembly.model.sha256},
                             "currentCandidateSha256":route.fitted().map(|f| &f.model.sha256),
                             "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
+                    if route.check_source(&references).is_ok()
+                        && let Some(base_sha) = route.texture_keep_prepare_pin()
+                    {
+                        out["textureKeepPrepare"] = json!({
+                            "tool":"guided_validate",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"stepKey":"texture-repair",
+                                "expectedTextureBaseSha256":base_sha},
+                            "choiceRequired":"keep","byteVerification":"notCheckedUntilAudit",
                         });
                     }
                     if route.completed == 14 && route.weight_candidate().is_none()

@@ -238,7 +238,74 @@ fn read_png(path: &Path, target: &TextureTarget) -> R<(Artifact, Vec<u8>)> {
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AuditTextureKeepMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    step_key: TextureAuditStep,
+    choice: TextureAuditChoice,
+    expected_texture_base_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum TextureAuditStep {
+    TextureRepair,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum TextureAuditChoice {
+    Keep,
+}
+
+pub(crate) fn audit_texture_keep_mcp(
+    root: &Path,
+    session: &str,
+    req: AuditTextureKeepMcp,
+) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let TextureAuditStep::TextureRepair = req.step_key;
+    let TextureAuditChoice::Keep = req.choice;
+    let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (references, before) = initial.load()?;
+    let exact = before.texture_keep_prepare_pin()
+        .ok_or("Use active Texture repair and finish reviewing earlier material candidates first.")?;
+    if exact != req.expected_texture_base_sha256 {
+        return Err("Select the exact verified texture base BLEND SHA-256.".into());
+    }
+    let scope = super::staged_return::Scope::new(
+        root, session, &req.project_id, &req.id, req.expected_revision, &references,
+    )?;
+    if scope.load()? != before {
+        return Err("The texture base or source changed. Read the workflow again.".into());
+    }
+    let next = before.repair_texture_checked(&scope.folder, None, || scope.lock_for_commit(&before))?;
+    let saved = next.texture_candidate().ok_or("The audited texture candidate was not saved.")?;
+    if saved.model.sha256 != exact {
+        return Err("The preserved texture candidate differs from the verified base.".into());
+    }
+    Ok(json!({
+        "projectId":session,"id":req.id,"stepKey":"texture-repair","choice":"keep",
+        "status":"pending-review","workflowRevision":next.revision,"completed":next.completed,
+        "textureBaseSha256":exact,"modelSha256":saved.model.sha256,
+        "auditSha256":saved.report.sha256,"previewSha256":saved.preview.sha256,
+        "approved":false,"stageAdvanced":false,"artisticQualityVerified":false,
+    }))
+}
+
 impl Route {
+    pub(crate) fn texture_keep_prepare_pin(&self) -> Option<&str> {
+        (self.completed == 13 && self.texture_candidate().is_none()
+            && self.pending_character_correction().is_none())
+            .then(|| self.texture_base().map(|(model, _)| model.sha256.as_str()))
+            .flatten()
+    }
+
     pub fn texture_targets(&self) -> Option<&[TextureTarget]> {
         self.polish
             .scan
@@ -364,6 +431,12 @@ impl Route {
         Ok(next)
     }
     pub fn repair_texture(&self, dir: &Path, select: Option<(usize, &Path)>) -> R<Self> {
+        self.repair_texture_checked(dir, select, || self.guard(dir))
+    }
+
+    fn repair_texture_checked<G>(
+        &self, dir: &Path, select: Option<(usize, &Path)>, lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         if self.completed != 13 {
             return Err("Open the Texture repair stage first.".into());
         }
@@ -441,7 +514,8 @@ impl Route {
             return Err("Independent texture, geometry, UV and skin verification did not match the requested repair.".into());
         }
         let (preview, scene) = checked_preview(preview_path, &audit, root.triangles, root.bones)?;
-        let _lock = self.guard(dir)?;
+        let _lock = lock_for_commit()?;
+        self.verify_returned(dir)?;
         self.verify_character_correction(dir)?;
         for a in [source, before, &root.proof] {
             check_artifact(dir, a)?;
