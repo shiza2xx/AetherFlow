@@ -164,6 +164,191 @@ fn index(root: &Path) -> Value {
     serde_json::from_slice(&fs::read(root.join(INDEX)).unwrap()).unwrap()
 }
 
+fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+    let binary = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").expect("Set the pinned app path");
+    let mut child = Command::new(binary)
+        .arg("--project-mcp")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    for (offset, (tool, args)) in calls.iter().enumerate() {
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":offset+2,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let reply: Value = serde_json::from_str(line).unwrap();
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains(&root.to_string_lossy().to_string()));
+            let body: Value = serde_json::from_str(text).unwrap();
+            assert_ne!(body["ok"], reply["result"]["isError"]);
+            body
+        })
+        .collect();
+    assert_eq!(replies.len(), calls.len());
+    replies
+}
+
+#[test]
+fn plan_asset_create_stores_only_exact_manual_drafts_through_real_mcp() {
+    let mut f = Fixture::new();
+    let decoy = f.decoy();
+    let (selected, second, gate) = (f.scope.task, f.other_task, f.dependency);
+    f.edit(|b| {
+        let p = b.new_id()?;
+        b.plans.push(plan::Plan {
+            id: p,
+            name: "Winter gate".into(),
+            ..Default::default()
+        });
+        for (id, name) in [(selected, "First task"), (second, "Second task")] {
+            let task = b.task_mut(id)?;
+            task.plan_id = Some(p);
+            task.name = name.into();
+        }
+        b.task_mut(gate)?.status = Status::Todo;
+        Ok(())
+    });
+    let root = &f.scope.root;
+    let discovery = plan_wire(
+        root,
+        &[(
+            "plan_get_context",
+            json!({"kind":"plan","name":"Winter gate"}),
+        )],
+    );
+    let details = &discovery[0]["data"];
+    let first = details["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "First task")
+        .unwrap();
+    let second = details["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Second task")
+        .unwrap();
+    let gallery = Gallery::open(root).unwrap();
+    let concept = gallery.get(&f.concept).unwrap();
+    let other_concept = gallery.get(&f.other_concept).unwrap();
+    let mut args = json!({"projectId":f.scope.project,"id":details["target"]["id"],"kind":"plan",
+        "taskId":first["id"],"intent":"asset","mode":"create","name":NAME,
+        "assetMode":"composite","target":BRIEF,
+        "conceptId":concept.id,"conceptRevision":concept.revision,
+        "imageSha256":f.image.sha256,"expectedRevision":details["target"]["revision"]});
+    let before = tree(root);
+    let result = plan_wire(root, &[("plan_start", args.clone())]);
+    assert!(
+        result[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Exact prerequisite")
+    );
+    assert_eq!(tree(root), before);
+    let (ready, ()) = f
+        .board
+        .update(root, |b| {
+            b.task_mut(gate)?.status = Status::Done;
+            Ok(())
+        })
+        .unwrap();
+    let before = tree(root);
+    // Identical source bytes in a different Gallery entry are not a match.
+    let mut denied = args.clone();
+    denied["expectedRevision"] = json!(ready.revision());
+    denied["conceptId"] = json!(other_concept.id);
+    denied["conceptRevision"] = json!(other_concept.revision);
+    let result = plan_wire(
+        root,
+        &[("plan_start", args.clone()), ("plan_start", denied)],
+    );
+    assert!(result.iter().all(|body| body["ok"] == false), "{result:?}");
+    assert_eq!(tree(root), before);
+    args["expectedRevision"] = json!(ready.revision());
+    let first_create = plan_wire(root, &[("plan_start", args.clone())]);
+    assert_eq!(first_create[0]["ok"], true, "{first_create:?}");
+    let created = &first_create[0]["data"];
+    let job = created["assetJobId"].as_str().unwrap();
+    assert_ne!(job, decoy.id);
+    assert_eq!(created["stage"], "source");
+    assert_eq!(created["imageGenerationMode"], "manual");
+    assert_eq!(created["startsGeneration"], false);
+    assert_eq!(index(root)["plannerLinks"].as_array().unwrap().len(), 1);
+    let after_first = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("plan_start", args.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), after_first);
+    let mut resume = args.clone();
+    for key in [
+        "name",
+        "conceptId",
+        "conceptRevision",
+        "imageSha256",
+        "assetMode",
+        "target",
+    ] {
+        resume.as_object_mut().unwrap().remove(key);
+    }
+    resume["mode"] = json!("resume");
+    resume["assetJobId"] = json!(job);
+    let resumed = plan_wire(root, &[("plan_start", resume)]);
+    assert_eq!(resumed[0]["data"]["context"]["job"]["id"], job);
+    assert_eq!(resumed[0]["data"]["context"]["job"]["stage"], "source");
+    assert_eq!(tree(root), after_first);
+
+    let mut second_args = args.clone();
+    second_args["taskId"] = second["id"].clone();
+    second_args["assetMode"] = json!("prop-set");
+    second_args["conceptId"] = json!(other_concept.id);
+    second_args["conceptRevision"] = json!(other_concept.revision);
+    let second_created = plan_wire(root, &[("plan_start", second_args)]);
+    assert_eq!(second_created[0]["ok"], true, "{second_created:?}");
+    let prop = second_created[0]["data"]["assetJobId"].as_str().unwrap();
+    assert_ne!(prop, job);
+    let book = index(root);
+    assert_eq!(book["plannerLinks"].as_array().unwrap().len(), 2);
+    assert!(
+        book["plannerLinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["jobId"] == prop && r["mode"] == "prop-set")
+    );
+    assert_eq!(Board::load(root).unwrap(), ready);
+    assert_eq!(Gallery::open(root).unwrap(), gallery);
+    let draft = open(&f.scope, job).unwrap().draft;
+    let ticket = jobs::archive::prepare(root, &f.scope.project, &draft).unwrap();
+    jobs::archive::confirm(&ticket, || Ok(())).unwrap();
+    let archived = tree(root);
+    let denied = plan_wire(root, &[("plan_start", args)]);
+    assert_eq!(denied[0]["error"]["message"], ARCHIVED);
+    assert_eq!(tree(root), archived);
+}
+
 #[test]
 fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp() {
     let mut f = Fixture::new();
@@ -193,54 +378,9 @@ fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp()
         Ok(())
     });
 
-    fn query(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
-        let binary =
-            std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").expect("Set the pinned app path");
-        let mut child = Command::new(binary)
-            .arg("--project-mcp")
-            .arg(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
-        )
-        .unwrap();
-        for (offset, (tool, args)) in calls.iter().enumerate() {
-            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":offset+2,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
-        }
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
-            .unwrap()
-            .lines()
-            .skip(1)
-            .map(|line| {
-                let reply: Value = serde_json::from_str(line).unwrap();
-                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-                assert!(!text.contains(&root.to_string_lossy().to_string()));
-                let body: Value = serde_json::from_str(text).unwrap();
-                assert_ne!(body["ok"], reply["result"]["isError"]);
-                body
-            })
-            .collect();
-        assert_eq!(replies.len(), calls.len());
-        replies
-    }
 
     let root = &f.scope.root;
-    let discovery = query(
+    let discovery = plan_wire(
         root,
         &[
             (
@@ -273,7 +413,7 @@ fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp()
         calls.push(("plan_start", request));
     }
     let original = tree(root);
-    let result = query(root, &calls);
+    let result = plan_wire(root, &calls);
     assert_eq!(result[0], result[1]);
     assert_eq!(result[0]["ok"], true);
     assert_eq!(result[0]["data"]["context"]["job"]["id"], id);
@@ -288,12 +428,12 @@ fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp()
     let ticket = jobs::archive::prepare(root, &f.scope.project, &draft).unwrap();
     let archive = jobs::archive::confirm(&ticket, || Ok(())).unwrap();
     let archived = tree(root);
-    let result = query(root, &[("plan_start", args.clone())]);
+    let result = plan_wire(root, &[("plan_start", args.clone())]);
     assert_eq!(result[0]["error"]["message"], ARCHIVED);
     assert_eq!(tree(root), archived);
     jobs::archive::restore(&archive.archived, &id, || Ok(())).unwrap();
     let restored = tree(root);
-    let result = query(root, &[("plan_start", args.clone())]);
+    let result = plan_wire(root, &[("plan_start", args.clone())]);
     assert_eq!(result[0]["data"]["context"]["job"]["stage"], "composition");
     assert_eq!(tree(root), restored);
 
@@ -301,7 +441,7 @@ fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp()
     let bytes = fs::read(&original_source).unwrap();
     fs::write(&original_source, b"damaged").unwrap();
     let damaged = tree(root);
-    assert_eq!(query(root, &[("plan_start", args.clone())])[0]["ok"], false);
+    assert_eq!(plan_wire(root, &[("plan_start", args.clone())])[0]["ok"], false);
     assert_eq!(tree(root), damaged);
     fs::write(original_source, bytes).unwrap();
     let (blocked, ()) = f
@@ -314,7 +454,7 @@ fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp()
     let mut current = args;
     current["expectedRevision"] = json!(blocked.revision());
     let before = tree(root);
-    let result = query(root, &[("plan_start", current)]);
+    let result = plan_wire(root, &[("plan_start", current)]);
     assert!(
         result[0]["error"]["message"]
             .as_str()

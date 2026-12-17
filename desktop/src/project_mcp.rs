@@ -38,7 +38,8 @@ fn plan_start_schema() -> J {
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
             "intent":{"enum":["character","asset"]},"mode":{"enum":["resume","create"]},"taskId":{"type":"string"},
             "assetJobId":{"type":"string"},
-            "name":{"type":"string","minLength":1,"maxLength":64},
+            "name":{"type":"string","minLength":1,"maxLength":240},
+            "assetMode":{"enum":["composite","prop-set"]},"target":{"type":"string","minLength":1,"maxLength":4000},
             "characterId":{"type":"string"},"conceptId":{"type":"string"},
             "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
             "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
@@ -55,13 +56,17 @@ fn plan_start_schema() -> J {
     result["oneOf"] = json!([
         {"properties":{"intent":{"const":"character"},"mode":{"const":"resume"}},
             "required":["characterId","conceptId","imageSha256","conceptRevision"],
-            "not":{"anyOf":[{"required":["assetJobId"]},{"required":["name"]}]}},
-        {"properties":{"intent":{"const":"character"},"mode":{"const":"create"}},
+            "not":{"anyOf":[{"required":["assetJobId"]},{"required":["name"]},{"required":["assetMode"]},{"required":["target"]}]}},
+        {"properties":{"intent":{"const":"character"},"mode":{"const":"create"},"name":{"maxLength":64}},
             "required":["name","conceptId","imageSha256","conceptRevision"],
-            "not":{"anyOf":[{"required":["characterId"]},{"required":["assetJobId"]}]}},
+            "not":{"anyOf":[{"required":["characterId"]},{"required":["assetJobId"]},{"required":["assetMode"]},{"required":["target"]}]}},
         {"properties":{"intent":{"const":"asset"},"mode":{"const":"resume"}},"required":["assetJobId"],
             "not":{"anyOf":[{"required":["characterId"]},{"required":["conceptId"]},
-                {"required":["imageSha256"]},{"required":["conceptRevision"]},{"required":["name"]}]}}
+                {"required":["imageSha256"]},{"required":["conceptRevision"]},{"required":["name"]},
+                {"required":["assetMode"]},{"required":["target"]}]}},
+        {"properties":{"intent":{"const":"asset"},"mode":{"const":"create"}},
+            "required":["name","assetMode","target","conceptId","imageSha256","conceptRevision"],
+            "not":{"anyOf":[{"required":["characterId"]},{"required":["assetJobId"]}]}}
     ]);
     result
 }
@@ -1133,7 +1138,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_start",
-            "Resume one linked Character or Asset Studio job from an exact plan and member task, or explicitly create one Character for a member without a link. Read plan_get_context first. Character modes require the exact pinned Gallery fields, plus characterId for resume or name for create. Asset Studio resume uses assetJobId and is read-only. No automatic selection, approval, advancement, or generation.",
+            "Explicitly create or resume one linked Character or Asset Studio job from an exact plan and selected member task. Read plan_get_context first. Create requires exact pinned Gallery fields and name; Asset Studio create also requires assetMode and target and uses Manual image inputs. Character resume requires characterId and exact Gallery fields; read-only Asset Studio resume uses assetJobId. No automatic selection, approval, advancement, or generation.",
             false,
             plan_start_schema(),
         ),
@@ -2460,6 +2465,13 @@ impl Scope {
         if required(args, "kind")? != "plan" {
             return Err("Choose an exact plan and one of its member tasks.".into());
         }
+        if intent == "character"
+            && ["assetMode", "target"]
+                .iter()
+                .any(|key| args.contains_key(*key))
+        {
+            return Err("Character operations do not accept Asset Studio creation inputs.".into());
+        }
         match (intent, required(args, "mode")?) {
             ("character", "resume")
                 if !args.contains_key("assetJobId") && !args.contains_key("name") =>
@@ -2470,6 +2482,7 @@ impl Scope {
                 Err("Character resume does not accept an assetJobId or name.".into())
             }
             ("character", "create") => self.create_plan_character(args),
+            ("asset", "create") => self.create_plan_asset(args),
             ("asset", "resume") => {
                 if [
                     "characterId",
@@ -2477,6 +2490,8 @@ impl Scope {
                     "conceptRevision",
                     "imageSha256",
                     "name",
+                    "assetMode",
+                    "target",
                 ]
                 .iter()
                 .any(|key| args.contains_key(*key))
@@ -2555,6 +2570,57 @@ impl Scope {
             "projectId":self.id, "planId":plan, "taskId":task,
             "characterId":result.card_id, "created":result.created,
             "boardRevision":result.board.revision(),"startsGeneration":false
+        }))
+    }
+
+    fn create_plan_asset(&self, args: &Map<String, J>) -> R<J> {
+        use crate::asset_studio_jobs::{self as jobs, planner_link};
+        if args.contains_key("characterId") || args.contains_key("assetJobId") {
+            return Err("Asset Studio creation does not accept an existing card or job ID.".into());
+        }
+        if required(args, "projectId")? != self.id {
+            return Err("The requested project does not match this session.".into());
+        }
+        let board = plan::Board::load_owned(&self.root)?;
+        Self::revision(&board, args)?;
+        let plan = required(args, "id")?;
+        let task = required(args, "taskId")?;
+        let plan_id = self.plan_id(&board, plan)?;
+        let scope = planner_link::Scope {
+            root: self.root.clone(),
+            project: self.id.clone(),
+            task: self.task_id(&board, task)?,
+        };
+        let name = required(args, "name")?;
+        let target = required(args, "target")?;
+        let mode = match required(args, "assetMode")? {
+            "composite" => jobs::Mode::Composite,
+            "prop-set" => jobs::Mode::PropSet,
+            _ => return Err("Choose composite or prop-set.".into()),
+        };
+        let concept = required(args, "conceptId")?;
+        let revision = int_arg(args, "conceptRevision")?
+            .filter(|rev| *rev > 0)
+            .ok_or("conceptRevision must be a positive integer.")?;
+        let digest = required(args, "imageSha256")?;
+        if !crate::characters::valid_digest(digest) {
+            return Err("Provide the exact pinned source SHA-256.".into());
+        }
+        let prepared = planner_link::prepare_in_plan(scope, &board, plan_id)?;
+        if prepared.reference.concept_id != concept
+            || prepared.reference.concept_revision != revision
+            || prepared.reference.image.sha256 != digest
+        {
+            return Err("Choose the exact Gallery source pinned to this task.".into());
+        }
+        let job = planner_link::confirm(&prepared, mode, name, target, || Ok(()))?;
+        let opened = planner_link::open_in_plan(prepared.scope(), &job, &board, plan_id)?;
+        let context = jobs::get(&self.root, &self.id, &job)?;
+        opened.recheck(prepared.scope())?;
+        Ok(json!({
+            "projectId":self.id,"planId":plan,"taskId":task,"assetJobId":job,
+            "boardRevision":board.revision(),"stage":context["job"]["stage"],
+            "imageGenerationMode":context["job"]["imageGenerationMode"],"startsGeneration":false
         }))
     }
 

@@ -195,6 +195,14 @@ pub(crate) fn linked_job(scope: &Scope) -> R<Option<LinkedJob>> {
 }
 
 pub(crate) fn prepare(scope: Scope, expected: &Board) -> R<(Prepared, Vec<u8>)> {
+    prepare_checked(scope, expected, None)
+}
+
+pub(crate) fn prepare_in_plan(scope: Scope, expected: &Board, plan_id: Id) -> R<Prepared> {
+    prepare_checked(scope, expected, Some(plan_id)).map(|(prepared, _)| prepared)
+}
+
+fn prepare_checked(scope: Scope, expected: &Board, plan_id: Option<Id>) -> R<(Prepared, Vec<u8>)> {
     let ((board_sha256, reference, preview), _) =
         projects::capture_project_reads(&scope.root, || {
             scope.check()?;
@@ -212,7 +220,11 @@ pub(crate) fn prepare(scope: Scope, expected: &Board) -> R<(Prepared, Vec<u8>)> 
                 }
                 .into());
             }
-            board.check_production_handoff(task)?;
+            if let Some(plan_id) = plan_id {
+                board.check_plan_handoff(plan_id, task)?;
+            } else {
+                board.check_production_handoff(task)?;
+            }
             let (reference, source) = scope.verified_image(task)?;
             Ok((hash(&board)?, reference, source.preview))
         })?;

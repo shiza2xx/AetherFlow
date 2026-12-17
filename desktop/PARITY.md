@@ -309,8 +309,12 @@ which stays usable until its replacement has passed the acceptance scenarios.
   new card and recovers that card if saving its task link is interrupted.
   A completed creation requires a fresh read and explicit resume rather
   than creating again. It does not change the active character or create
-  links to sibling tasks. No branch approves anything or starts a
-  session. Task-only actions are unchanged.
+  links to sibling tasks. With `intent: asset`, `mode: create`,
+  supply `name`, `assetMode`, `target` and the exact Gallery PNG pin.
+  The native Planner receipt creates one linked Manual draft in Source.
+  Use explicit resume after creation; another job is not substituted.
+  No branch approves anything or starts a session. Task-only actions
+  are unchanged.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -3270,7 +3274,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
 | `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial: explicit Character creation or Character/Asset Studio resume from one task in a verified whole plan. No implicit creation, Asset Studio creation, plan-wide fan-out links, approval, or session launch. |
+| `plan_start` | Partial: explicit Character or Asset Studio creation/resume for one selected task in a verified whole plan. No implicit creation, fan-out links, approval, or session launch. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
