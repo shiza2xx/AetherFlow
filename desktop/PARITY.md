@@ -3320,7 +3320,7 @@ copies never overwrite an existing folder. No provider is started.
 | `operation_begin` | Partial: exact native Character Texture Workbench only; creates or reuses the real protected source checkpoint and separate editable BLEND. No Blender, acceptance, or advance. |
 | `operation_finish` | Partial: audits the existing exact approved-source Character Texture edit and stages only Pending review. Does not accept generic success reports, modify Current or advance. Other legacy operation modes are separate. |
 | `blender_export` | Not yet |
-| `blender_weight_repair` | Not yet |
+| `blender_weight_repair` | Partial: exact active Character Weight cleanup with approved texture BLEND. Pins named mesh, topology and selected normalized rows; explicitly allowed existing groups only. Pending independently reopened candidate. No paths, bulk cross-character edits, approval or visual deformation proof. |
 | `blender_weight_transfer` | Partial: exact approved texture master and distinct retained native returned-rig donor at active Character Weight cleanup. Selected meshes, topology, vertices/regions, groups and distance must be explicit. Independent reopen audit and Pending rest preview only. No caller paths, approval, or deformation acceptance. |
 | `blender_uv_surface` | Scoped Stage 14 mask, capture and restore modes. Restore produces a separately audited BLEND candidate with matching topology; no automatic adoption. |
 | `blender_assembly_join` | Not yet |

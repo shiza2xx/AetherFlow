@@ -1321,6 +1321,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "blender_weight_repair",
+            "Set explicit selected rows of the exact active Character Weight cleanup BLEND. Requires pinned topology and a bounded group allowlist. Verifies all untouched rows, rig and materials on reopen. Stages Pending only, without approval or deformation certification.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"targetSha":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "object":{"type":"string","maxLength":160},"targetVertexCount":{"type":"integer","minimum":1,"maximum":2000000},
+                "topologySha":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "allowedGroups":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"string","maxLength":160}},
+                "rows":{"type":"array","minItems":1,"maxItems":512,"items":schema(json!({
+                    "vertex":{"type":"integer","minimum":0},"weights":{"type":"object","minProperties":1,
+                    "maxProperties":4,"additionalProperties":{"type":"number","exclusiveMinimum":0,"maximum":1}}}),
+                    &["vertex","weights"])}
+                }),
+                &["projectId","characterId","expectedRevision","targetSha","object","targetVertexCount","topologySha","allowedGroups","rows"]),
+        ),
+        tool(
             "blender_weight_transfer",
             "Stage a guarded weight-transfer Candidate at exact Character Weight cleanup. The distinct donor is the exact retained native returned rig, not an arbitrary file; require named meshes, pinned target topology, explicit vertices/groups and bounded distance. Independently reopens and verifies the candidate. No approval, stage advance, or deformation-quality claim.",
             false,
@@ -2484,6 +2500,12 @@ impl Scope {
             return crate::production::prepare_head_fit(&self.root, &self.id, req)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
+        if name=="blender_weight_repair" {
+            let request:crate::production::WeightRepairMcp=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Supply the exact native Weight cleanup scope and explicit selected rows.")?;
+            return crate::production::prepare_local_weight_edit(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
         if name=="blender_weight_transfer" {
             let request:crate::production::WeightTransferMcp=serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_|"Supply the exact native Weight cleanup scope, target, donor and selected vertices.")?;
@@ -3183,6 +3205,14 @@ impl Scope {
                                 "expectedRevision":route.revision,"expectedTextureMasterSha256":texture.model.sha256},
                             "choices":["keep","cap"],"byteVerification":"notCheckedUntilPreparation",
                         });
+                        if route.returned_rig().is_some_and(|r|r.max_influences<=4) {
+                            out["weightRepairPrepare"]=json!({"tool":"blender_weight_repair",
+                                "commonArguments":{"projectId":self.id,"characterId":ch.id,
+                                    "expectedRevision":route.revision,"targetSha":texture.model.sha256},
+                                "explicitEvidenceRequired":["object","targetVertexCount","topologySha","allowedGroups","rows"],
+                                "byteVerification":"notCheckedUntilPreparation","deformationQualityVerified":false,
+                            });
+                        }
                         if let Some(donor)=route.returned_rig()
                             && donor.model.sha256!=texture.model.sha256 && donor.max_influences<=4 {
                             out["weightTransferPrepare"]=json!({"tool":"blender_weight_transfer",
