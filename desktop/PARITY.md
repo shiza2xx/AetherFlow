@@ -3299,8 +3299,8 @@ copies never overwrite an existing folder. No provider is started.
 | `artifact_register_version` | Not yet |
 | `artifact_list_versions` | Limited native equivalent `review_list_versions`; native Review slots and bounded accepted-version archive, not Electron artifact lineage, searches or pagination |
 | `artifact_get_manifest` | Limited native equivalent `review_get_manifest`; scoped verification of active/archived GLB bytes, not Electron artifact entities, links or dependencies |
-| `operation_begin` | Not yet |
-| `operation_finish` | Not yet |
+| `operation_begin` | Partial: exact native Character Texture Workbench only; creates or reuses the real protected source checkpoint and separate editable BLEND. No Blender, acceptance, or advance. |
+| `operation_finish` | Partial: audits the existing exact approved-source Character Texture edit and stages only Pending review. Does not accept generic success reports, modify Current or advance. Other legacy operation modes are separate. |
 | `blender_export` | Not yet |
 | `blender_weight_repair` | Not yet |
 | `blender_weight_transfer` | Not yet |

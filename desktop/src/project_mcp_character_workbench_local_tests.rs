@@ -400,3 +400,78 @@ fn native_character_workbench_real_edit_reopens_audits_and_keeps_exact_versions(
         );
     }
 }
+
+#[test]
+fn typed_operation_dispatch_rejects_unscoped_modes_and_unverified_completion() {
+    let t=tempfile::tempdir().unwrap();
+    let s=fixture(&t.path().join("fresh"),"project-AABBCCDDEEFF");
+    let hash="a".repeat(64);
+    let start=json!({"mode":"generic","projectId":s.id,"id":CHAR,"expectedRevision":1,
+        "artifactId":hash,"expectedSourceHash":hash,"note":"User-approved cloth edit","targetObjects":["Cloth"]});
+    let before=hashes(&s.root);
+    call(&s,"operation_begin",start,Some("only"));
+    let finish=json!({"mode":"character-texture","projectId":s.id,"id":CHAR,"expectedRevision":1,
+        "action":"complete","operationId":hash});
+    call(&s,"operation_finish",finish,Some("audited and filed for review"));
+    assert_eq!(hashes(&s.root),before);
+}
+
+#[test]
+#[ignore = "requires genuinely prepared Stage 14 fixture and stock Blender 5.3.1 for exact packed edits and independent audit"]
+fn typed_operation_places_verified_texture_candidate_without_changing_approved_master() {
+    use crate::glb;
+    use std::collections::BTreeSet;
+    let source=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").expect("Use genuine Stage 14 fixture"));
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").expect("Use the exact fixture card");
+    let t=tempfile::tempdir().unwrap();
+    let project=t.path().join("disposable");
+    clone_fixture(&source,&project);
+    let s=read_scope(&project);
+    let dir=s.root.join("characters").join(&cid);
+    let initial=Route::open(&dir).unwrap();
+    assert_eq!(initial.completed,13);
+    let source=initial.character_workbench_source_id().unwrap().to_owned();
+    let original=dir.join("production-files").join(format!("{source}.blend"));
+    let baseline=fs::read(&original).unwrap();
+    let context=call(&s,"model_workbench_get_context",json!({"id":cid,"projectId":s.id,
+        "expectedRevision":initial.revision,"artifactId":source}),None);
+    let preview=context["source"]["previewSha256"].as_str().unwrap();
+    let scene=glb::load(&dir.join("production-files").join(format!("{preview}.glb"))).unwrap();
+    let targets=scene.parts.iter().filter_map(|part|part.owner.as_ref().map(|(_,name)|name.to_string()))
+        .collect::<BTreeSet<_>>();
+    assert!(!targets.is_empty());
+    let request=json!({"mode":"character-texture","projectId":s.id,"id":cid,
+        "expectedRevision":initial.revision,"artifactId":source,"expectedSourceHash":source,
+        "note":"Lab fixture: replace only packed Base Color.","targetObjects":targets});
+    let opened=call(&s,"operation_begin",request.clone(),None);
+    assert_eq!(opened["status"],"editing");
+    assert_eq!(opened["reviewApproved"],false);
+    assert_eq!(opened["submitted"],false);
+    assert_eq!(Route::open(&dir).unwrap().revision,initial.revision);
+    let same=call(&s,"operation_begin",request,None);
+    assert_eq!(same["idempotent"],true);
+    assert_eq!(opened["operationId"],same["operationId"]);
+    let relative=PathBuf::from(opened["workingCopy"]["relativePath"].as_str().unwrap());
+    assert!(!relative.is_absolute() && !relative.components().any(|part|part==std::path::Component::ParentDir));
+    let work=s.root.join(relative);
+    let checkpoint=s.root.join(opened["checkpoint"]["relativePath"].as_str().unwrap());
+    assert_eq!(fs::read(&work).unwrap(),baseline);
+    assert_eq!(fs::read(&checkpoint).unwrap(),baseline);
+    stock_edit("edit",&work,t.path(),83).unwrap();
+    let finish=json!({"mode":"character-texture","projectId":s.id,"id":cid,
+        "expectedRevision":initial.revision,"action":"submit-for-review","operationId":opened["operationId"]});
+    let pending=call(&s,"operation_finish",finish.clone(),None);
+    assert_eq!(pending["status"],"pending-review");
+    assert_eq!(pending["reviewApproved"],false);
+    assert_ne!(pending["candidateArtifactId"],source);
+    let state=Route::open(&dir).unwrap();
+    assert_eq!(state.completed,initial.completed);
+    assert_eq!(state.character_workbench_source_id(),Some(source.as_str()));
+    assert_eq!(fs::read(&checkpoint).unwrap(),baseline);
+    assert_eq!(fs::read(&original).unwrap(),baseline);
+    let files=hashes(&s.root);
+    let replay=call(&s,"operation_finish",finish,None);
+    assert_eq!(replay["candidateArtifactId"],pending["candidateArtifactId"]);
+    assert_eq!(replay["idempotent"],true);
+    assert_eq!(hashes(&s.root),files);
+}

@@ -1219,6 +1219,29 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","purpose"]),
         ),
         tool(
+            "operation_begin",
+            "Start or resume the source-preserving native Character Texture Workbench operation for exact approved source and mesh targets. Returns the real checkpoint and editable working copy. Does not run Blender, submit, or approve. Other legacy operation modes are not exposed.",
+            false,
+            schema(json!({"mode":{"enum":["character-texture"]},"projectId":{"type":"string"},
+                "id":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "note":{"type":"string","minLength":1,"maxLength":4000},
+                "targetObjects":{"type":"array","minItems":1,"maxItems":128,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"maxLength":255}}}),
+                &["mode","projectId","id","expectedRevision","artifactId","expectedSourceHash","note","targetObjects"]),
+        ),
+        tool(
+            "operation_finish",
+            "Audit the exact saved native Character Texture Workbench operation and file only a verified Pending candidate. An operation cannot claim success from an agent report. No path, external input, approval, stage advance or original change.",
+            false,
+            schema(json!({"mode":{"enum":["character-texture"]},"action":{"enum":["submit-for-review"]},
+                "projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "operationId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["mode","action","projectId","id","expectedRevision","operationId"]),
+        ),
+        tool(
             "model_workbench_begin_correction",
             "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve.",
             false,
@@ -2343,6 +2366,33 @@ impl Scope {
             return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::prepare_mcp(
                 &self.root, &self.id, request,
             ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if matches!(name,"operation_begin"|"operation_finish") {
+            if required(args,"projectId")?!=self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            if required(args,"mode")?!="character-texture" {
+                return Err("This native lifecycle currently supports the exact Character Texture Workbench only.".into());
+            }
+            let mut wire=args.clone();
+            wire.remove("mode");
+            // Both tools dispatch to the existing exact native owner, source,
+            // operation and audit checks. Never accept generic success reports.
+            let result=if name=="operation_begin" {
+                wire.insert("purpose".into(),json!("textures"));
+                let request=serde_json::from_value(J::Object(wire))
+                    .map_err(|_| "Invalid exact Character Texture Workbench operation arguments.")?;
+                crate::production::begin_character_correction(&self.root,&self.id,request)
+            } else {
+                if required(args,"action")?!="submit-for-review" {
+                    return Err("The operation must be audited and filed for review.".into());
+                }
+                wire.remove("action");
+                let request=serde_json::from_value(J::Object(wire))
+                    .map_err(|_| "Invalid exact Character Texture Workbench submission arguments.")?;
+                crate::production::submit_character_workbench(&self.root,&self.id,request)
+            };
+            return result.map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "model_workbench_begin_correction" {
             let request: crate::production::BeginCharacterCorrection =
