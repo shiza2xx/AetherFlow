@@ -1068,14 +1068,23 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "model_workbench_get_context",
-            "Verify the active native character rigged-model BLEND and any pending texture correction. Get the exact artifactId and expectedRevision from guided_workflow_get. Texture repair only. Read only; no Blender run or review decision.",
+            "Read the exact managed native Character texture source or, with mode asset-module, the approved Geometry Module for an exact job and item. Source verification only; not a live preview, Blender operation or review decision.",
             true,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+            {
+                let mut shape=schema(json!({
+                    "projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &["projectId", "id", "expectedRevision", "artifactId"],
-            ),
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "mode":{"type":"string","enum":["asset-module"]},
+                    "assetJobId":{"type":"string","maxLength":160},
+                    "assetItemId":{"type":"string","format":"uuid"}
+                }), &["projectId","expectedRevision"]);
+                shape["oneOf"]=json!([
+                    {"required":["id","artifactId"],"not":{"anyOf":[{"required":["mode"]},{"required":["assetJobId"]},{"required":["assetItemId"]}]}},
+                    {"required":["mode","assetJobId","assetItemId"],"not":{"required":["id"]}}
+                ]);
+                shape
+            },
         ),
         tool(
             "model_workbench_begin_correction",
@@ -2154,6 +2163,16 @@ impl Scope {
         if name == "model_workbench_get_context" {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
+            }
+            if args.contains_key("mode") {
+                let request = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply the exact Module mode, project, job, item and revision.")?;
+                return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::context_mcp(
+                    &self.root, &self.id, request,
+                ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+            }
+            if args.contains_key("assetJobId") || args.contains_key("assetItemId") {
+                return Err("Use asset-module mode for an exact Module item.".into());
             }
             return crate::production::character_workbench_context(
                 &self.root,

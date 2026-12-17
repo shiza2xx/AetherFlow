@@ -268,6 +268,73 @@ pub(crate) fn inspect(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(crate) struct ReadContext {
+    pub project_id: String,
+    pub asset_job_id: String,
+    pub asset_item_id: Uuid,
+    pub expected_revision: u64,
+    pub artifact_id: Option<String>,
+    #[serde(rename="mode")]
+    pub _mode: ContextMode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="kebab-case")]
+pub(crate) enum ContextMode { AssetModule }
+
+/// Resolve the exact native editable source, not a loaded renderer window.
+/// The user-owned work copy remains a separate explicit action.
+pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<serde_json::Value> {
+    if req.project_id != project || req.asset_item_id.is_nil() {
+        return Err("Supply the exact project and Module item.".into());
+    }
+    if req.artifact_id.as_ref().is_some_and(|id| !crate::characters::valid_digest(id)) {
+        return Err("The Module artifactId must be its exact approved SHA-256.".into());
+    }
+    let draft = crate::asset_studio_jobs::open_drafts(root,project)?.into_iter()
+        .find(|row| row.id == req.asset_job_id && row.stage == Stage::Geometry)
+        .ok_or("This active saved job is not in Geometry.")?;
+    if revision(&draft,project,b"workflow") != req.expected_revision {
+        return Err(CHANGED.into());
+    }
+    if !retained_items(&draft).iter().any(|item| item.id == Some(req.asset_item_id) && item.route == Route::Module) {
+        return Err("The exact item does not belong to this Module job.".into());
+    }
+    let lineages = photo_export::current_module_lineages(root, project, &draft)?;
+    let lineage = lineages.get(&req.asset_item_id).ok_or(CHANGED)?;
+    let belongs = |row: &&Record| row.item_id == req.asset_item_id && &row.lineage_sha256 == lineage;
+    if draft.module_returns.0.iter().filter(belongs).any(|row| row.status == Status::Pending) {
+        return Err(PENDING.into());
+    }
+    let key = draft.module_returns.0.iter().filter(belongs)
+        .find(|row| row.active && row.status == Status::Accepted)
+        .map(Key::of).ok_or("The exact Module has no verified accepted source available for Workbench.")?;
+    if req.artifact_id.as_ref().is_some_and(|id| id != &key.sha256) {
+        return Err(CHANGED.into());
+    }
+    let scope = inspect(root,project,&draft,&key)?;
+    let limit = 128;
+    let target_count = scope.targets.len();
+    Ok(serde_json::json!({
+        "mode":"asset-module",
+        "projectId":project,
+        "assetJobId":scope.binding.job,
+        "assetItemId":scope.binding.item,
+        "workflowRevision":scope.binding.revision,
+        "source":{"role":"geometry","artifactId":scope.binding.source_sha256,
+                  "acceptedCandidateId":scope.binding.parent,"bytes":scope.binding.source_bytes},
+        "moduleName":scope.module_name,
+        "targets":scope.targets.iter().take(limit).collect::<Vec<_>>(),
+        "targetCount":target_count,"targetsTruncated":target_count>limit,
+        "status":"verified-managed-source",
+        "rendererConfirmed":false,
+        "startsBlender":false,
+        "mutatesProject":false
+    }))
+}
+
 impl WorkbenchScope {
     fn expected(&self) -> R<()> {
         request::check_expected_read(&self.root, &self.project, &self.draft)

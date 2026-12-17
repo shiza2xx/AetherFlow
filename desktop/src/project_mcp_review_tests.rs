@@ -2680,3 +2680,64 @@ fn scoped_review_versions_over_stdio_follow_actual_accept_and_restore() {
     assert!(library.restore(&backup).is_err());
     assert_eq!(fs::read_dir(home).unwrap().count(), before_failed_restore);
 }
+
+#[test]
+fn scoped_module_workbench_context_over_stdio_only_reads_exact_approved_geometry() {
+    use crate::asset_studio_jobs::{self as jobs, catalog::Decision};
+    use std::borrow::Cow;
+    let t = tempfile::tempdir().unwrap();
+    let (s, _, draft, model, mut args) = module_registration_fixture(t.path());
+    let raw = fs::read(&model).unwrap();
+    let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
+    let mut doc: J = serde_json::from_slice(&glb.json).unwrap();
+    doc["nodes"][0]["name"] = json!("Exact Module mesh");
+    glb.json = Cow::Owned(serde_json::to_vec(&doc).unwrap());
+    let bytes = glb.to_vec().unwrap();
+    fs::write(s.root.join("production-model-inbox/model.glb"),&bytes).unwrap();
+    let hash=format!("{:x}",Sha256::digest(&bytes));
+    args["expectedSha256"]=json!(hash);
+    let req=register_for_submit(&s,&args);
+    let pending=call(&s,RETURN_SUBMIT,req.clone(),None);
+    let waiting=json!({"projectId":s.id,"mode":"asset-module",
+        "assetJobId":draft.id,"assetItemId":args["itemId"],"expectedRevision":pending["workflowRevision"]});
+    let waiting_files=hashes(&s.root);
+    call(&s,"model_workbench_get_context",waiting,Some("Review the current pending Module"));
+    assert_eq!(hashes(&s.root),waiting_files);
+    let approved=review_submitted(&s,Decision::Accept);
+    let stage=jobs::get(&s.root,&s.id,&draft.id).unwrap();
+    let input=json!({"projectId":s.id,"mode":"asset-module",
+        "assetJobId":approved.id,"assetItemId":args["itemId"],"expectedRevision":stage["workflow"]["revision"]});
+    let before=hashes(&s.root);
+    let result=call(&s,"model_workbench_get_context",input.clone(),None);
+    assert_eq!(result["mode"],"asset-module");
+    assert_eq!(result["assetJobId"],approved.id);
+    assert_eq!(result["assetItemId"],args["itemId"]);
+    assert_eq!(result["source"]["artifactId"],hash);
+    assert_eq!(result["source"]["acceptedCandidateId"],pending["candidateIds"][0]);
+    assert_eq!(result["targets"],json!([{"node":0,"name":"Exact Module mesh"}]));
+    assert_eq!(result["rendererConfirmed"],false);
+    assert_eq!(result["startsBlender"],false);
+    assert_eq!(result["mutatesProject"],false);
+    let mut bound=input.clone();bound["artifactId"]=json!(hash);
+    assert_eq!(call(&s,"model_workbench_get_context",bound.clone(),None),result);
+    bound["artifactId"]=json!("f".repeat(64));
+    let refusal=call(&s,"model_workbench_get_context",bound,Some("approved inputs changed"));
+    assert!(!refusal.to_string().contains(&s.root.to_string_lossy().to_string()));
+    let mut wrong=input.clone();wrong["assetItemId"]=json!(uuid::Uuid::new_v4());
+    call(&s,"model_workbench_get_context",wrong,Some("does not belong"));
+    let mut mixed=input.clone();mixed["id"]=json!("character-wrong");
+    call(&s,"model_workbench_get_context",mixed,Some("exact Module mode"));
+    let mut stale=input.clone();stale["expectedRevision"]=req["expectedRevision"].clone();
+    call(&s,"model_workbench_get_context",stale,Some("approved inputs changed"));
+    assert_eq!(hashes(&s.root),before);
+    let shown=jobs::archive::prepare(&s.root,&s.id,&approved).unwrap();
+    jobs::archive::confirm(&shown,||Ok(())).unwrap();
+    let archived=hashes(&s.root);
+    call(&s,"model_workbench_get_context",input.clone(),Some("not in Geometry"));
+    assert_eq!(hashes(&s.root),archived);
+    let rows=jobs::archive::list(&s.root,&s.id).unwrap();
+    jobs::archive::restore(&rows,&approved.id,||Ok(())).unwrap();
+    let restored=hashes(&s.root);
+    call(&s,"model_workbench_get_context",input,Some("approved inputs changed"));
+    assert_eq!(hashes(&s.root),restored);
+}

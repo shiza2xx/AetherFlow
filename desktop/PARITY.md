@@ -3387,7 +3387,7 @@ copies never overwrite an existing folder. No provider is started.
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |
 | `model_workbench_open` | Not yet |
-| `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |
+| `model_workbench_get_context` | Read-only context for the exact Character Texture repair source or approved Geometry Module. Checks saved source and lineage without reading arbitrary paths or opening a renderer. |
 | `model_workbench_prepare_request` | Not yet |
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
 | `model_workbench_submit_correction` | Character Texture repair only: audit one exact saved Workbench operation with local Blender and stage a separate Pending BLEND + GLB preview. Requires original operation ID and revision. No path, rig/geometry update, approval or advance. The native Stage 14 folder action remains separate. |
