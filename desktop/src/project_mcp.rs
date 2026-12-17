@@ -566,11 +566,12 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_update",
-            "Update one active Asset Studio Source draft. Edit its brief, set its sourceCrop in original pixels or clear it with null (both require expectedSourceSha256), or attach a first source to an empty draft with a separate sourceGallery object containing the exact Gallery concept, revision and image SHA-256. Use the exact project, draft ID and job.revision from asset_job_get. Does not replace a source, approve, change stages, or start generation.",
+            "Update one active Asset Studio draft: Source brief, exact sourceCrop, first sourceGallery attachment, or a separate explicit Source/Composition transition. A transition requires both stage and expectedStage and runs the normal native readiness checks. Use the exact project, draft ID and job.revision from asset_job_get. No jumps, source replacement, approval or generation.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
+                "expectedStage":{"enum":["source","composition"]},"stage":{"enum":["source","composition"]},
                 "name":{"type":"string","maxLength":240},"target":{"type":"string","maxLength":4000},
                 "inclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
                 "exclusions":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":500}},
@@ -1920,6 +1921,15 @@ impl Scope {
         }
         match name {
             "asset_job_update" => {
+                if args.contains_key("stage") || args.contains_key("expectedStage") {
+                    let request = serde_json::from_value(J::Object(args.clone())).map_err(
+                        |_| "Provide only an explicit Source/Composition stage transition.",
+                    )?;
+                    return crate::asset_studio_jobs::update_stage(&self.root, &self.id, request)
+                        .map_err(|error| {
+                            error.replace(self.root.to_string_lossy().as_ref(), "<project>")
+                        });
+                }
                 if args.contains_key("sourceGallery") {
                     let request = serde_json::from_value(J::Object(args.clone()))
                         .map_err(|_| "Provide only the exact Gallery source for this empty Asset Studio draft.")?;

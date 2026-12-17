@@ -956,6 +956,16 @@ pub(crate) struct AttachGallery {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UpdateStage {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_stage: Stage,
+    stage: Stage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExplicitGallerySource {
     concept_id: String,
     concept_revision: u64,
@@ -968,6 +978,17 @@ fn draft_for_source_update<'a>(
     id: &str,
     expected_revision: u64,
 ) -> R<&'a Draft> {
+    let draft = draft_for_update(book, project, id, expected_revision)?;
+    draft.require_source_stage()?;
+    Ok(draft)
+}
+
+fn draft_for_update<'a>(
+    book: &'a Book,
+    project: &str,
+    id: &str,
+    expected_revision: u64,
+) -> R<&'a Draft> {
     let draft = book.drafts.iter().find(|row| row.id == id).ok_or_else(|| {
         if book.archived_drafts.iter().any(|row| row.draft.id == id) {
             archive::RESTORE_FIRST
@@ -975,11 +996,30 @@ fn draft_for_source_update<'a>(
             "Asset Studio draft not found in this project."
         }
     })?;
-    draft.require_source_stage()?;
     if expected_revision != catalog::revision(draft, project, b"job") {
         return Err("The draft changed. Read the current job revision and retry.".into());
     }
     Ok(draft)
+}
+
+pub(crate) fn update_stage(root: &Path, project: &str, req: UpdateStage) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !matches!(
+        (req.expected_stage, req.stage),
+        (Stage::Source, Stage::Composition) | (Stage::Composition, Stage::Source)
+    ) {
+        return Err("This action only switches between Source and Composition.".into());
+    }
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = draft_for_update(&book, project, &req.id, req.expected_revision)?;
+    if draft.stage != req.expected_stage {
+        return Err("The saved stage changed. Read the current draft and retry.".into());
+    }
+    let saved = set_stage(root, project, draft, req.stage)?;
+    Ok(saved.detail(project))
 }
 
 pub(crate) fn attach_gallery(root: &Path, project: &str, req: AttachGallery) -> R<Value> {

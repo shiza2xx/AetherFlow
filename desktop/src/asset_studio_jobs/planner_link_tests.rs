@@ -210,6 +210,107 @@ fn plan_wire(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
+fn asset_job_update_switches_only_source_and_composition_through_real_mcp() {
+    let f = Fixture::new();
+    let id = f.make(&f.prepare());
+    let neighbor = f.decoy();
+    let root = &f.scope.root;
+    let get = json!({"projectId":f.scope.project,"id":id});
+    let read = || plan_wire(root, &[("asset_job_get", get.clone())]);
+    let start = read();
+    let source = &start[0]["data"]["job"];
+    let before = tree(root);
+    let mut args = json!({"projectId":f.scope.project,"id":id,"expectedRevision":source["revision"],
+        "expectedStage":"source","stage":"composition"});
+    let mut negative = Vec::new();
+    for (field, value) in [
+        ("id", json!(neighbor.id)),
+        ("projectId", json!("project-otherOwner12")),
+        ("stage", json!("images")),
+        ("expectedStage", json!("composition")),
+        ("target", json!("must not save a mixed request")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        negative.push(("asset_job_update", bad));
+    }
+    let mut implicit = args.clone();
+    implicit.as_object_mut().unwrap().remove("expectedStage");
+    negative.push(("asset_job_update", implicit));
+    assert!(
+        plan_wire(root, &negative)
+            .iter()
+            .all(|body| body["ok"] == false)
+    );
+    assert_eq!(tree(root), before);
+
+    let current = open(&f.scope, &id).unwrap().draft;
+    let (enabled, _) = jobs::reference_plan::apply(
+        root,
+        &f.scope.project,
+        &current,
+        jobs::reference_plan::Action::Toggle(true),
+    )
+    .unwrap();
+    args["expectedRevision"] = read()[0]["data"]["job"]["revision"].clone();
+    let with_plan = tree(root);
+    let blocked = plan_wire(root, &[("asset_job_update", args.clone())]);
+    assert!(
+        blocked[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Import and accept the reference plan")
+    );
+    assert_eq!(tree(root), with_plan);
+    jobs::reference_plan::apply(
+        root,
+        &f.scope.project,
+        &enabled,
+        jobs::reference_plan::Action::Toggle(false),
+    )
+    .unwrap();
+    args["expectedRevision"] = read()[0]["data"]["job"]["revision"].clone();
+
+    let preview = current.source.as_ref().unwrap().preview(root, &id);
+    let preview_bytes = fs::read(&preview).unwrap();
+    fs::write(&preview, b"wrong bytes").unwrap();
+    let damaged = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", args.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), damaged);
+    fs::write(&preview, preview_bytes).unwrap();
+    let result = plan_wire(root, &[("asset_job_update", args.clone())]);
+    assert_eq!(result[0]["ok"], true, "{result:?}");
+    let composition = &result[0]["data"]["job"];
+    assert_eq!(composition["stage"], "composition");
+    assert_eq!(composition["source"], source["source"]);
+    assert_eq!(composition["target"], source["target"]);
+    assert_eq!(result[0]["data"]["startsGeneration"], false);
+    let advanced = tree(root);
+    assert_eq!(
+        plan_wire(root, &[("asset_job_update", args.clone())])[0]["ok"],
+        false
+    );
+    assert_eq!(tree(root), advanced);
+    assert!(
+        before
+            .iter()
+            .all(|(p, b)| p == Path::new(INDEX) || advanced.get(p) == Some(b))
+    );
+    assert_eq!(advanced.len(), before.len());
+
+    args["expectedRevision"] = composition["revision"].clone();
+    args["expectedStage"] = json!("composition");
+    args["stage"] = json!("source");
+    let reverted = plan_wire(root, &[("asset_job_update", args)]);
+    assert_eq!(reverted[0]["ok"], true, "{reverted:?}");
+    assert_eq!(reverted[0]["data"]["job"]["stage"], "source");
+    assert_eq!(tree(root), before);
+}
+
+#[test]
 fn asset_job_update_attaches_one_exact_gallery_image_only_to_an_empty_draft_through_real_mcp() {
     let f = Fixture::new();
     let root = &f.scope.root;
