@@ -52,7 +52,7 @@ impl Owner {
         folder(&self.card)
     }
 
-    fn check(&self) -> R<()> {
+    pub(crate) fn check(&self) -> R<()> {
         if !characters::valid_id(&self.card) {
             return Err(STALE.into());
         }
@@ -98,11 +98,13 @@ pub(crate) struct Source {
     pub revision: Revision,
 }
 
+#[derive(Clone)]
 struct Member {
     path: PathBuf,
     stamp: Metadata,
 }
 
+#[derive(Clone)]
 pub(crate) struct SourceSeal {
     source: Source,
     members: Vec<Member>,
@@ -143,7 +145,7 @@ fn member_stamp(root: &Path, path: &Path) -> R<Metadata> {
 }
 
 impl SourceSeal {
-    fn recheck(&self) -> R<()> {
+    pub(crate) fn recheck(&self) -> R<()> {
         for member in &self.members {
             let stamp = member_stamp(&self.source.owner.root, &member.path).map_err(|_| STALE)?;
             if !same_object(&member.stamp, &stamp) {
@@ -153,7 +155,7 @@ impl SourceSeal {
         Ok(())
     }
 
-    fn verify(&self, model: &glb::Scene) -> R<()> {
+    pub(crate) fn verify(&self, model: &glb::Scene) -> R<()> {
         self.recheck()?;
         let Source {
             owner,
@@ -186,6 +188,17 @@ impl SourceSeal {
         size: (u32, u32),
         view: raster::View,
     ) -> R<Prepared> {
+        self.prepare_reserved(model, bgra, size, view, Uuid::new_v4())
+    }
+
+    pub(crate) fn prepare_reserved(
+        self,
+        model: &glb::Scene,
+        bgra: &[u8],
+        size: (u32, u32),
+        view: raster::View,
+        id: Uuid,
+    ) -> R<Prepared> {
         self.verify(model)?;
         let owner = &self.source.owner;
         let camera = Camera::from_view(view)?;
@@ -204,54 +217,56 @@ impl SourceSeal {
         // those reads in the same bounded proof as the new package so that an
         // in-place changed historical receipt cannot race the next ordinal.
         let parent_stamp = parent_stamp(&parent)?;
-        let id = Uuid::new_v4();
         let relative = stage.path().strip_prefix(&owner.root).map_err(|_| STALE)?;
-        let (receipt, stage_proof) = projects::capture_project_reads(&owner.root, || {
-            let rows = all_receipts(&owner.root, &owner.card)?;
-            if rows.len() >= MAX_CAPTURES {
-                return Err("This character already has 64 saved viewport captures.".into());
-            }
-            let ordinal = rows
-                .iter()
-                .map(|record| record.receipt.ordinal)
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or("The capture sequence is full.")?;
-            let receipt = Receipt {
-                format: 1,
-                capture: id,
-                ordinal,
-                project_at_capture: owner.project.clone(),
-                card: owner.card.clone(),
-                revision: self.source.revision.id().to_owned(),
-                slot_at_capture: self.source.slot.label().into(),
-                width: size.0,
-                height: size.1,
-                camera,
-                png_bytes: png.len() as u64,
-                png_sha256: sha(&png),
-                rgba_sha256: sha(&rgba),
-            };
-            if !receipt.valid(&owner.card, id) {
-                return Err(UNSAFE.into());
-            }
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(stage.path().join(FRAME))
-                .map_err(|_| SAVE_FAILED)?;
-            f.write_all(&png)
-                .and_then(|()| f.sync_all())
-                .map_err(|_| SAVE_FAILED)?;
-            projects::write_json(stage.path(), RECEIPT, &receipt, true).map_err(|_| SAVE_FAILED)?;
-            projects::sync_dir(stage.path());
-            if read_package(&owner.root, relative, &owner.card, id)?.receipt != receipt {
-                return Err(UNSAFE.into());
-            }
-            Ok(receipt)
-        })
-        .map_err(capture_proof_error)?;
+        let ((receipt, receipt_sha), stage_proof) =
+            projects::capture_project_reads(&owner.root, || {
+                let rows = all_receipts(&owner.root, &owner.card)?;
+                if rows.len() >= MAX_CAPTURES {
+                    return Err("This character already has 64 saved viewport captures.".into());
+                }
+                let ordinal = rows
+                    .iter()
+                    .map(|record| record.receipt.ordinal)
+                    .max()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or("The capture sequence is full.")?;
+                let receipt = Receipt {
+                    format: 1,
+                    capture: id,
+                    ordinal,
+                    project_at_capture: owner.project.clone(),
+                    card: owner.card.clone(),
+                    revision: self.source.revision.id().to_owned(),
+                    slot_at_capture: self.source.slot.label().into(),
+                    width: size.0,
+                    height: size.1,
+                    camera,
+                    png_bytes: png.len() as u64,
+                    png_sha256: sha(&png),
+                    rgba_sha256: sha(&rgba),
+                };
+                if !receipt.valid(&owner.card, id) {
+                    return Err(UNSAFE.into());
+                }
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(stage.path().join(FRAME))
+                    .map_err(|_| SAVE_FAILED)?;
+                f.write_all(&png)
+                    .and_then(|()| f.sync_all())
+                    .map_err(|_| SAVE_FAILED)?;
+                projects::write_json(stage.path(), RECEIPT, &receipt, true)
+                    .map_err(|_| SAVE_FAILED)?;
+                projects::sync_dir(stage.path());
+                let checked = read_package(&owner.root, relative, &owner.card, id)?;
+                if checked.receipt != receipt {
+                    return Err(UNSAFE.into());
+                }
+                Ok((receipt, checked.receipt_sha))
+            })
+            .map_err(capture_proof_error)?;
         check_parent(&parent, &parent_stamp)?;
         self.recheck()?;
         Ok(Prepared {
@@ -261,6 +276,7 @@ impl SourceSeal {
             parent,
             parent_stamp,
             receipt,
+            receipt_sha,
         })
     }
 }
@@ -405,17 +421,54 @@ pub(crate) struct Prepared {
     parent: PathBuf,
     parent_stamp: Metadata,
     receipt: Receipt,
+    receipt_sha: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureProof {
+    pub id: Uuid,
+    pub receipt_sha256: String,
+    pub png_sha256: String,
+}
+
+impl CaptureProof {
+    pub(crate) fn valid(&self) -> bool {
+        !self.id.is_nil()
+            && characters::valid_digest(&self.receipt_sha256)
+            && characters::valid_digest(&self.png_sha256)
+    }
 }
 
 impl Prepared {
+    pub(crate) fn can_reply_to(&self, owner: &Owner, slot: &str, revision: &str) -> bool {
+        &self.source.source.owner == owner
+            && self.receipt.slot_at_capture == slot
+            && self.receipt.revision == revision
+            && self.receipt.png_bytes <= MAX_MCP_PNG
+    }
+
+    pub(crate) fn proof(&self) -> CaptureProof {
+        CaptureProof {
+            id: self.receipt.capture,
+            receipt_sha256: self.receipt_sha.clone(),
+            png_sha256: self.receipt.png_sha256.clone(),
+        }
+    }
+
     // Invoked only inside the still-current GPUI window callback, after its
     // exact painted stamp is compared again. No read/encode on the UI thread.
     pub(crate) fn publish(self) -> R<(u32, u32)> {
+        self.publish_checked(|| Ok(()))
+    }
+
+    pub(crate) fn publish_checked(self, admit: impl FnOnce() -> R<()>) -> R<(u32, u32)> {
         self.source.recheck()?;
         self.stage_proof
             .recheck(&self.source.source.owner.root)
             .map_err(|_| UNSAFE)?;
         let to = self.parent.join(name(self.receipt.capture));
+        admit()?;
         crate::production::publish_reference_folder_checked(
             self.stage.path(),
             &to,
@@ -613,6 +666,7 @@ pub(crate) struct Opened {
     id: Uuid,
     stamp: projects::DeliveryReads,
     parent: Metadata,
+    receipt_sha: String,
 }
 
 pub(crate) fn latest(owner: Owner) -> R<Opened> {
@@ -678,6 +732,7 @@ fn verify_capture(
             id: row.receipt.capture,
             stamp,
             parent,
+            receipt_sha: row.receipt_sha,
         },
         row.receipt,
         png,
@@ -685,7 +740,7 @@ fn verify_capture(
 }
 
 impl Opened {
-    fn recheck(&self) -> R<()> {
+    pub(crate) fn recheck(&self) -> R<()> {
         self.stamp.recheck(&self.owner.root).map_err(|_| UNSAFE)?;
         check_parent(&self.owner.root.join(self.owner.folder()), &self.parent)
     }
@@ -699,6 +754,44 @@ impl Opened {
             .join(name(self.id))
             .join(FRAME))
     }
+}
+
+// Only the already reserved capture ID is admissible. This does not inspect
+// the latest row, nor does a saved historical receipt authorize a live view.
+pub(crate) fn verify_reservation(
+    owner: Owner,
+    slot: &str,
+    revision: &str,
+    expected: &CaptureProof,
+) -> R<Option<Opened>> {
+    owner.check()?;
+    if !expected.valid() || Slot::parse(slot).is_none() || !characters::valid_digest(revision) {
+        return Err(UNSAFE.into());
+    }
+    let path = owner.folder().join(name(expected.id));
+    if projects::checked(&owner.root, &path)
+        .map_err(|_| UNSAFE)?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let project = owner.project.clone();
+    let (opened, receipt, _) = verify_capture(
+        owner,
+        Target::Exact {
+            id: expected.id,
+            expected_png: &expected.png_sha256,
+        },
+        MAX_MCP_PNG,
+    )?;
+    if opened.receipt_sha != expected.receipt_sha256
+        || receipt.project_at_capture != project
+        || receipt.slot_at_capture != slot
+        || receipt.revision != revision
+    {
+        return Err(UNSAFE.into());
+    }
+    Ok(Some(opened))
 }
 
 pub(crate) struct McpCapture {

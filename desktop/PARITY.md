@@ -2290,8 +2290,42 @@ directory; it cannot detect an entire package erased outside the app.
 A portable project's current ID scopes the call. The original project,
 source slot, and revision SHA are shown as history, not permissions.
 Neither mode opens Model Review, asks it to render or capture, writes to
-disk, or returns any filesystem path. Agent-triggered live
-`viewer_capture` remains unported.
+disk, or returns any filesystem path.
+
+### One local request for an already open viewport
+
+In ordinary Character Model Review, wait for the **Material** view to
+settle and choose **Arm one local request**. This offers that exact
+painted frame for up to 60 seconds. A local Project MCP client may call
+`viewer_capture_request` in `offer` mode with the exact `projectId`
+and `characterId`. For `submit` and `status`, use the matching
+`offerId`, one client-generated `requestId`, `slot`, and
+`expectedRevisionSha256`. A submitted request does not authenticate
+the caller or prove the window acknowledged it. It does not navigate
+the app, adjust the view, or save an image.
+
+In the same view, choose **Save requested PNG** or **Decline**. The
+ordinary **Save viewport PNG** does not consent to an agent's request.
+Moving the view, changing the project or revision, or replacing the
+exact model cancels the offer; a closed or interrupted app does not
+acknowledge or replay it. An expired or superseded request cannot be
+reused. The app can verify a completed reply only against the exact
+reserved PNG and receipt, never by substituting the latest capture.
+Once `status` returns the exact `captureId` and `pngSha256`, use
+`viewer_capture_read` for the PNG. The in-flight offer is not
+backed up; the ordinary committed PNG and receipt are. This is a
+consent-gated native alternative to the legacy live `viewer_capture`
+command, not compatibility with legacy command IDs or remote control.
+
+The local request rollout passed 293 Linux tests (78 ignored), three
+independent native GPUI checks at 1040×650, and a separate cold native
+run. Two independent MCP processes competed for one armed capture, and
+the PNG saved after native consent matched every pixel of the painted
+frame. Changing the view, source file identity or window blocked stale
+requests even after encoding. A portable restoration preserved the
+capture, not the request. The 70 earlier MCP descriptors are unchanged;
+the catalog adds only the local request tool. Windows and Unity were
+not exercised.
 
 The MCP retrieval rollout passed 290 Linux tests (78 ignored) and 61
 independent assertions with real stock stdio processes. These checks used
@@ -2756,9 +2790,9 @@ that operation has a native handler; it does **not** mean all legacy
 payload shapes or workflow dependencies are compatible. Native-only
 `review_selection`, `review_checkout`, and `review_stage_candidate` do not
 count as ports of old tool names. The native project endpoint
-(`desktop/src/project_mcp.rs`, `catalog()`) lists 70 tools, including two
+(`desktop/src/project_mcp.rs`, `catalog()`) lists 71 tools, including two
 native Review queries. Of these, 53 share a name with the Electron registry
-and 17 are native-only. These counts exclude the separate Review endpoint
+and 18 are native-only. These counts exclude the separate Review endpoint
 and do not measure feature parity.
 
 For native manual mesh intake, read `guided_workflow_get` for current
@@ -3014,7 +3048,7 @@ copies never overwrite an existing folder. No provider is started.
 | `viewer_pause_animation` | Not yet |
 | `viewer_seek_animation` | Not yet |
 | `viewer_rest_pose` | Not yet |
-| `viewer_capture` | Live capture not yet. Local `viewer_capture_read` verifies and returns an already saved Character PNG by exact project, character, capture ID and PNG SHA. |
+| `viewer_capture` | Consent-gated native alternative: arm an already visible Character viewport and accept one exact `viewer_capture_request`; retrieve the committed PNG through `viewer_capture_read`. No unattended capture or legacy command IDs. |
 | `unity_report_create` | Native draft with scoped Planner links (not a recorded report) |
 | `unity_report_attach` | Native revision-guarded draft slots; staged PNG/MP4 basenames only |
 | `unity_report_publish` | Native endpoint (see scope below) |

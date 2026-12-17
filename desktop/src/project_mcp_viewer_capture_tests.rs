@@ -107,12 +107,16 @@ fn read_args(metadata: &J) -> J {
 }
 
 fn wire(project: &projects::Project, protocol: &str, arguments: J) -> J {
+    wire_named(project, protocol, VIEWER_CAPTURE_READ, arguments)
+}
+
+fn wire_named(project: &projects::Project, protocol: &str, name: &str, arguments: J) -> J {
     let mut input = Vec::new();
     for msg in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":protocol}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-               "params":{"name":VIEWER_CAPTURE_READ,"arguments":arguments}}),
+               "params":{"name":name,"arguments":arguments}}),
     ] {
         send(&mut input, &msg).unwrap();
     }
@@ -136,6 +140,9 @@ fn wire(project: &projects::Project, protocol: &str, arguments: J) -> J {
     assert_eq!(replies[1]["id"], 2);
     replies.into_iter().last().unwrap()["result"].clone()
 }
+
+#[path = "project_mcp_viewer_capture_request_tests.rs"]
+mod request_tests;
 
 fn tool(project: &projects::Project, args: J) -> J {
     wire(project, PROTOCOLS[0], args)

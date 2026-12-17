@@ -47,6 +47,7 @@ mod review_mcp;
 mod unity_report;
 mod unity_ui;
 mod viewer_capture;
+mod viewer_capture_request;
 mod viewer_capture_ui;
 mod viewer_inspect;
 mod workbench;
@@ -413,25 +414,26 @@ impl Studio {
                                 root,
                                 studio.review_state.clone(),
                                 studio.asset_comparison.proof(),
+                                studio.viewport_request_probe(),
                             )
                         })
                     }
                 });
-                let Ok(Some((root, expected, comparison))) = query else {
+                let Ok(Some((root, expected, comparison, capture_request))) = query else {
                     if query.is_err() {
                         break;
                     }
                     continue;
                 };
                 let scope = root.clone();
-                let (read, changed_comparison) = worker
+                let (read, changed_comparison, capture_request) = worker
                     .spawn(async move {
                         let stale = comparison.filter(|proof| proof.recheck().is_err());
-                        (Review::open(&root), stale)
+                        (Review::open(&root), stale, capture_request.map(|probe| probe.run()))
                     })
                     .await;
                 let changed = read.ok().filter(|rev| rev != &expected);
-                if (changed.is_some() || changed_comparison.is_some())
+                if (changed.is_some() || changed_comparison.is_some() || capture_request.is_some())
                     && this
                         .update(cx, |studio, cx| {
                             if let Some(proof) = changed_comparison
@@ -446,6 +448,9 @@ impl Studio {
                                 && studio.workspace.as_ref() == Some(&scope)
                             {
                                 studio.consume_workspace_update(revision, cx);
+                            }
+                            if let Some(result) = capture_request {
+                                studio.apply_viewport_request_probe(result, cx);
                             }
                         })
                         .is_err()
@@ -2432,7 +2437,7 @@ impl Render for Studio {
         self.release_workbench_map_images(window);
         self.production_ui.release_view_history_images(window);
         self.sync_asset_comparison(window, cx);
-        self.sync_viewport_capture();
+        self.sync_viewport_capture(window, cx);
         let capture_page = if self.page == Page::Review && self.in_character_scope() {
             Some(self.capture_page_settled.clone())
         } else {

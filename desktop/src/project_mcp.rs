@@ -14,6 +14,7 @@ const MAX_REQUEST: u64 = 512 * 1024;
 const MAX_PARTITION_REQUEST: u64 = 4 * 1024 * 1024;
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const VIEWER_CAPTURE_READ: &str = "viewer_capture_read";
+const VIEWER_CAPTURE_REQUEST: &str = "viewer_capture_request";
 
 #[derive(Clone)]
 struct Scope {
@@ -48,6 +49,32 @@ fn viewer_capture_read_schema() -> J {
         {"properties":{"mode":{"const":"latest"}},
          "not":{"anyOf":[{"required":["captureId"]},{"required":["expectedPngSha256"]}]}},
         {"properties":{"mode":{"const":"read"}},"required":["captureId","expectedPngSha256"]},
+    ]);
+    result
+}
+
+fn viewer_capture_request_schema() -> J {
+    let mut result = schema(
+        json!({
+            "projectId":{"type":"string"},
+            "characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+            "mode":{"enum":["offer","submit","status"]},
+            "offerId":{"type":"string","format":"uuid",
+                "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+            "requestId":{"type":"string","format":"uuid",
+                "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+            "slot":{"enum":["current","candidate","previous"]},
+            "expectedRevisionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        }),
+        &["projectId", "characterId", "mode"],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"mode":{"const":"offer"}},"not":{"anyOf":[
+            {"required":["offerId"]},{"required":["requestId"]},
+            {"required":["slot"]},{"required":["expectedRevisionSha256"]},
+        ]}},
+        {"properties":{"mode":{"enum":["submit","status"]}},
+         "required":["offerId","requestId","slot","expectedRevisionSha256"]},
     ]);
     result
 }
@@ -917,6 +944,12 @@ fn catalog() -> Vec<Tool> {
             viewer_capture_read_schema(),
         ),
         tool(
+            VIEWER_CAPTURE_REQUEST,
+            "Ask for one native Character viewport PNG. Mode offer reads a short-lived offer the user deliberately armed, not proof that a viewer is still listening. Submit an exact offer, slot, revision and client request ID; status checks that same request and reports its capture only after verifying the exact committed PNG. A request never operates the viewer or saves an image without a separate native click. Use viewer_capture_read for a saved result.",
+            false,
+            viewer_capture_request_schema(),
+        ),
+        tool(
             "plan_list",
             "List plans in the scoped project.",
             true,
@@ -1295,6 +1328,34 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if name == VIEWER_CAPTURE_REQUEST {
+            use crate::viewer_capture_request::{self as request, Binding};
+            if required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            let character = required(args, "characterId")?;
+            if !characters::valid_id(character) {
+                return Err("Provide an exact Character card ID.".into());
+            }
+            let mode = required(args, "mode")?;
+            return match mode {
+                "offer" if args.len() == 3 => request::discover(&self.root, &self.id, character),
+                "offer" => Err("Offer discovery takes only the project and Character scope.".into()),
+                "submit" | "status" => request::submit_or_status(
+                    &self.root,
+                    Binding {
+                        project_id: self.id.clone(),
+                        character_id: character.into(),
+                        slot: required(args, "slot")?.into(),
+                        revision_sha256: required(args, "expectedRevisionSha256")?.into(),
+                    },
+                    request::parse_id(required(args, "offerId")?)?,
+                    request::parse_id(required(args, "requestId")?)?,
+                    mode == "submit",
+                ),
+                _ => Err("Choose offer, submit or status.".into()),
+            };
+        }
         if name == "asset_job_manual_image_prompts_save" {
             if args.contains_key("mode") {
                 let req = serde_json::from_value(J::Object(args.clone())).map_err(
@@ -2876,7 +2937,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if t.name == VIEWER_CAPTURE_READ || matches!(t.name, "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST | "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -2903,7 +2964,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                                 if let Some(key) =
                                     a.keys().find(|k| t.schema["properties"].get(*k).is_none())
                                 {
-                                    if t.name == VIEWER_CAPTURE_READ {
+                                    if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST) {
                                         return Err("Unknown viewport capture argument.".into());
                                     }
                                     return Err(format!("Unknown argument: {key}."));
