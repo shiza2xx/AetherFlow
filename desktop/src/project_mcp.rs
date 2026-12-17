@@ -533,6 +533,18 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "texture_annotation_get",
+            "Read one native saved pixel note by noteId from texture_annotation_list, pinned to the same project, asset, live slot and GLB SHA-256. Read only; does not open a repair operation or expose brush drafts.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
+                    "slot":{"enum":["current","candidate"]},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "noteId":{"type":"integer","minimum":1,"maximum":9007199254740991u64}}),
+                &["projectId", "assetId", "slot", "expectedSha256", "noteId"],
+            ),
+        ),
+        tool(
             "asset_job_create",
             "Save an Asset Studio Composite or Prop Set draft at Source in this project. Stores the brief and image workflow preference, but does not import a source, create an asset card, or start generation.",
             false,
@@ -2091,7 +2103,7 @@ impl Scope {
                     name == "asset_job_validate",
                 );
             }
-            "texture_annotation_list" => {
+            "texture_annotation_list" | "texture_annotation_get" => {
                 if required(args, "projectId")? != self.id {
                     return Err("The requested project does not match this session.".into());
                 }
@@ -2103,13 +2115,19 @@ impl Scope {
                         )
                     })
                     .ok_or("Choose current or candidate.")?;
+                let request = crate::workbench_asset::Request {
+                    root: self.root.clone(),
+                    asset: required(args, "assetId")?.to_owned(),
+                    slot,
+                    digest: required(args, "expectedSha256")?.to_owned(),
+                };
+                if name == "texture_annotation_get" {
+                    return crate::workbench_asset_notes::get_saved_pixel_note(
+                        request, &self.id, int_arg(args, "noteId")?.ok_or("noteId is required.")?,
+                    );
+                }
                 return crate::workbench_asset_notes::list_saved_pixel_notes(
-                    crate::workbench_asset::Request {
-                        root: self.root.clone(),
-                        asset: required(args, "assetId")?.to_owned(),
-                        slot,
-                        digest: required(args, "expectedSha256")?.to_owned(),
-                    },
+                    request,
                     &self.id,
                     int_arg(args, "offset")?.unwrap_or(0) as usize,
                     int_arg(args, "limit")?.unwrap_or(32) as usize,
@@ -3472,7 +3490,7 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST | "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST | "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "texture_annotation_get" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,
@@ -3964,6 +3982,7 @@ mod tests {
         assert!(names.contains(&"unity_report_create"));
         assert!(names.contains(&"unity_report_attach"));
         assert!(names.contains(&"viewer_inspect"));
+        assert!(names.contains(&"texture_annotation_get"));
         assert!(names.contains(&"review_list_versions"));
         assert!(names.contains(&"review_get_manifest"));
         assert!(names.contains(&"model_workbench_submit_correction"));
@@ -3998,6 +4017,81 @@ mod tests {
                 .unwrap();
         assert_eq!(result["data"]["counts"]["task"], 0);
     }
+    #[test]
+    #[ignore = "requires an exact embedded Base Color and Normal GLB fixture"]
+    fn saved_texture_note_stdio_reads_only_the_pinned_native_pixel() {
+        use crate::{
+            assets_catalog::{Catalog, Kind},
+            workbench::{MapRole, managed_maps},
+            workbench_asset::Request,
+            workbench_asset_notes::{Book, INDEX},
+            workbench_map_notes::{Edit, ImagePoint},
+            workspace::Slot,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("native"));
+        let p = lib.create("Exact saved pixel").unwrap();
+        let raw = std::fs::read(std::env::var_os("AETHERFLOW_QA_ASSET_MAP_GLB").unwrap()).unwrap();
+        let (catalog, v1) = Catalog::default().add(&p.root, "Same.glb", Kind::Prop, &raw).unwrap();
+        let (catalog, _) = catalog.add(&p.root, "Same.glb", Kind::Prop, &raw).unwrap();
+        let digest = v1.current.as_ref().unwrap().id();
+        let id = &catalog.entries[0].id;
+        let decoy = &catalog.entries[1].id;
+        let (open, _) = Request {
+            root: p.root.clone(), asset: id.clone(), slot: Slot::Current, digest: digest.into(),
+        }.open().unwrap();
+        let map = managed_maps(&open).unwrap().into_iter()
+            .find(|m| m.request.channel == MapRole::BaseColor).unwrap();
+        Book::load(&open).unwrap().write(&open, &map, Edit::Add(
+            ImagePoint { u: 0.3, v: 0.5 }, "Color edge".into()
+        )).unwrap();
+        let before = std::fs::read(p.root.join(INDEX)).unwrap();
+        let common = json!({"projectId":p.info.id,"assetId":id,"slot":"current","expectedSha256":digest});
+        let mut good = common.clone();
+        good["noteId"] = json!(1);
+        let mut wrong_card = good.clone();
+        wrong_card["assetId"] = json!(decoy);
+        let mut wrong_slot = good.clone();
+        wrong_slot["slot"] = json!("candidate");
+        let mut legacy = common.clone();
+        legacy["operationId"] = json!("not-a-note");
+        let mut missing = good.clone();
+        missing["noteId"] = json!(2);
+
+        let mut frames = vec![
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        ];
+        for (i, (name, args)) in [
+            ("texture_annotation_list", common), ("texture_annotation_get", good),
+            ("texture_annotation_get", wrong_card), ("texture_annotation_get", wrong_slot),
+            ("texture_annotation_get", legacy), ("texture_annotation_get", missing),
+        ].into_iter().enumerate() {
+            frames.push(json!({"jsonrpc":"2.0","id":i+3,"method":"tools/call",
+                "params":{"name":name,"arguments":args}}));
+        }
+        let input = frames.iter().map(|f| f.to_string() + "\n").collect::<String>();
+        let mut output = Vec::new();
+        run(scope(&p), input.as_bytes(), &mut output).unwrap();
+        let replies: Vec<J> = std::str::from_utf8(&output).unwrap().lines()
+            .map(|s| serde_json::from_str(s).unwrap()).collect();
+        let tool = replies[1]["result"]["tools"].as_array().unwrap().iter()
+            .find(|t| t["name"] == "texture_annotation_get").unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let body = |i: usize| serde_json::from_str::<J>(
+            replies[i]["result"]["content"][0]["text"].as_str().unwrap()
+        ).unwrap();
+        assert_eq!(body(2)["data"]["notes"][0], body(3)["data"]["note"]);
+        assert_eq!(body(3)["data"]["note"]["text"], "Color edge");
+        for (i, expected) in [(4, "exact asset slot"), (5, "verify the asset"),
+            (6, "Unknown argument"), (7, "exact asset slot")] {
+            assert_eq!(replies[i]["result"]["isError"], true, "{:?}", replies[i]);
+            assert!(body(i)["error"]["message"].as_str().unwrap().contains(expected), "{}", body(i));
+        }
+        assert_eq!(std::fs::read(p.root.join(INDEX)).unwrap(), before);
+    }
+
     #[test]
     fn files_outside_inbox_are_not_read() {
         let temp = tempfile::tempdir().unwrap();

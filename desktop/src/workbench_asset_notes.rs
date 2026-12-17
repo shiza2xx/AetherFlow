@@ -219,6 +219,55 @@ pub(crate) fn list_saved_pixel_notes(
     }))
 }
 
+/// An exact saved note is native metadata, not a legacy repair operation.
+/// Do not infer the owning card, live slot, revision, or pixel binding.
+pub(crate) fn get_saved_pixel_note(
+    request: crate::workbench_asset::Request,
+    project: &str,
+    note_id: u64,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+
+    if note_id == 0 || note_id > 9_007_199_254_740_991 {
+        return Err("Supply a valid native pixel note ID from texture_annotation_list.".into());
+    }
+    let (open, scene) = request
+        .open()
+        .map_err(|_| "Cannot verify the asset card, selected slot or GLB bytes.")?;
+    drop(scene);
+    if open.project_id() != project {
+        return Err("The requested project does not match the asset scope.".into());
+    }
+    let root = &open.request.root;
+    let index = Index::load(root).map_err(|_| "Cannot verify the saved texture notes index.")?;
+    let note = index
+        .notes
+        .binary_search_by_key(&note_id, |n| n.id)
+        .ok()
+        .and_then(|i| index.notes.get(i))
+        .filter(|n| n.key.asset == open.request.asset && n.key.glb == open.request.digest)
+        .ok_or("That saved pixel note does not belong to this exact asset slot and GLB.")?;
+    if !crate::workbench::managed_maps(&open)
+        .map_err(|_| "Cannot inspect the exact asset texture bindings.")?
+        .contains(&note.key.map)
+    {
+        return Err("A saved texture note does not match the active GLB binding.".into());
+    }
+    if Index::load(root).map_err(|_| "Cannot recheck the saved texture notes index.")? != index {
+        return Err("Saved texture notes changed during reading; retry.".into());
+    }
+    open.recheck()
+        .map_err(|_| "The asset slot or GLB changed during reading.")?;
+    Ok(json!({
+        "scope":"savedNativeAssetPixelNote","projectId":project,
+        "assetId":open.request.asset,"slot":open.request.slot.label(),
+        "sourceSha256":open.request.digest,"byteVerification":"sha256Matched",
+        "coordinateConvention":"zero-based pixel, origin top-left of original image",
+        "note":{"noteId":note.id,"x":note.x,"y":note.y,"text":note.text,"binding":note.key.map},
+        "brushDraftsIncluded":false,"legacyOperationsIncluded":false
+    }))
+}
+
 impl Book {
     pub fn load(open: &Opened) -> Result<Self, String> {
         open.recheck()?;
@@ -593,6 +642,21 @@ mod tests {
         assert_eq!(book.matching(&current, &current_normal).count(), 1);
         assert!(book.write(&a, base, Edit::Remove(id)).is_err());
 
+        let pin = fs::read(root.join(INDEX)).unwrap();
+        let listed = list_saved_pixel_notes(first.clone(), &project.info.id, 0, 1).unwrap();
+        assert_eq!(listed["pagination"]["total"], 2);
+        let fetched = get_saved_pixel_note(first.clone(), &project.info.id, id).unwrap();
+        assert_eq!(fetched["note"], listed["notes"][0]);
+        assert_eq!(fetched["note"]["text"], "Normal seam");
+        assert_eq!(fetched["sourceSha256"], first.digest);
+        for bad in [&current_req, &other_req] {
+            assert!(get_saved_pixel_note(bad.clone(), &project.info.id, id).is_err());
+        }
+        assert!(get_saved_pixel_note(first.clone(), "foreign-scope", id).is_err());
+        assert!(get_saved_pixel_note(first.clone(), &project.info.id, u64::MAX).is_err());
+        assert!(get_saved_pixel_note(first.clone(), &project.info.id, id + 20).is_err());
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), pin);
+
         let mut forged = normal.clone();
         forged.request.payload_sha256 = "f".repeat(64);
         assert!(book.write(&a, &forged, add("Invalid image")).is_err());
@@ -602,10 +666,12 @@ mod tests {
         damaged[20] ^= 1;
         fs::write(&live_glb, damaged).unwrap();
         assert!(book.write(&a, normal, add("Stale after tamper")).is_err());
+        assert!(get_saved_pixel_note(first.clone(), &project.info.id, id).is_err());
         assert!(lib.backup(&project, None).is_err());
         fs::write(&live_glb, &bytes).unwrap();
         let a = open(&first);
         staged.accept(&folder).unwrap();
+        assert!(get_saved_pixel_note(first.clone(), &project.info.id, id).is_err());
         assert!(
             book.write(&a, normal, add("Candidate no longer live"))
                 .is_err()

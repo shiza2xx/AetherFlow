@@ -3318,7 +3318,7 @@ copies never overwrite an existing folder. No provider is started.
 | `character_restore` | Not yet |
 | `character_list_deleted` | Not yet |
 | `texture_annotation_list` | Partial: read saved native pixel notes on an exact active Assets Current/Candidate GLB. Verifies the slot, full GLB bytes, and exact material/channel/image/UV binding. Does not expose brushes, completed legacy markup operations, or exported masks. |
-| `texture_annotation_get` | Not yet |
+| `texture_annotation_get` | Partial: read one saved native note by the `noteId` returned by the list, on the same project/card/live Current or Candidate GLB SHA-256. Checks the stored texture and pixel binding again; does not turn a note into brush markup or expose legacy repair operations. |
 | `texture_annotation_prepare_repair` | Not yet |
 | `storage_layout_status` | Not yet |
 | `storage_audit` | Not yet |
