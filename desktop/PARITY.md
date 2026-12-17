@@ -2358,14 +2358,35 @@ The result gives the project-relative files, receipt and per-mesh summary.
 A repeated identical capture reuses the saved entry. Snapshots are kept
 with their exact Character, verified in backups, and restored as data only.
 The app refuses outdated approval, a pending Workbench correction and
-an archived Character. This mode does not restore a saved surface onto
-a model; the legacy restore action is still out of scope.
+an archived Character. Capture itself does not restore a surface onto
+the model.
 
 With Blender 5.3.1 the two-mesh fixture matched the legacy UV coordinates,
 material bindings and corner normals within 1e-10. Another actual Stage 14
 project verified the MCP capture and mask modes, deterministic retry, and
 byte-identical portability after archiving. The BLEND and stage were
 unchanged. No Windows, Unity or live provider was used.
+
+## Native Character surface restore candidate
+
+The same `blender_uv_surface` tool accepts mode **restore**. Start with
+`uvSurfaceRestore.commonArguments` from `guided_workflow_get` and supply
+the exact same-Character capture `snapshotId`. The current approved Stage
+14 BLEND must have the same object set, positions, edge topology, indexed
+faces and corner order. The worker applies the saved UV coordinates and
+layer order, active/render UV selections, data-linked material bindings
+and normals to a disposable candidate, then independently reopens it.
+It verifies the restored state and protected geometry, rig, weights,
+animation, graphs, textures and other scene properties before publishing.
+
+The result is a separate `candidate.blend` and receipt with exact digests.
+It is available as a project file for manual review and in portable backups.
+This operation does not accept a replacement, set Current, or move the
+stage. Repeating the exact request returns the already verified file.
+External dependencies, shared mesh datablocks and empty/object-linked
+material slots are refused. An older multi-layer native snapshot without
+UV layer order must be captured again before restore. This is not a
+topology remap or a claim that the model looks right in Unity.
 
 ## Native Character Model Review viewport capture
 
@@ -3183,7 +3204,7 @@ copies never overwrite an existing folder. No provider is started.
 | `blender_export` | Not yet |
 | `blender_weight_repair` | Not yet |
 | `blender_weight_transfer` | Not yet |
-| `blender_uv_surface` | Not yet |
+| `blender_uv_surface` | Scoped Stage 14 mask, capture and restore modes. Restore produces a separately audited BLEND candidate with matching topology; no automatic adoption. |
 | `blender_assembly_join` | Not yet |
 | `blender_job_list` | Not yet |
 | `blender_job_events` | Not yet |

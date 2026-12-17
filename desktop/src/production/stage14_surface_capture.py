@@ -69,6 +69,7 @@ def capture(obj):
         "corners": len(mesh.loops),
         "uvLayers": {layer.name: [[float(v.uv.x), float(v.uv.y)] for v in layer.data]
                      for layer in mesh.uv_layers},
+        "uvLayerOrder": [layer.name for layer in mesh.uv_layers],
         "activeUvLayer": mesh.uv_layers.active.name if mesh.uv_layers.active is not None else None,
         "renderUvLayer": next((layer.name for layer in mesh.uv_layers if layer.active_render), None),
         "materialSlots": [{"name": slot.material.name if slot.material else None, "link": slot.link}

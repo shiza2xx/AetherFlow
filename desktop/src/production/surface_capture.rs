@@ -4,6 +4,11 @@ use crate::projects;
 use serde_json::json;
 use std::time::Duration;
 
+mod restore;
+pub(crate) use restore::{
+    SurfaceRestoreRequest, allowed_restore_payload, backup_restores, restore_surface,
+};
+
 const SCRIPT: &str = "stage14_surface_capture.py";
 const MASK_HELPER: &str = "stage14_uv_mask.py";
 const PROFILE: &str = "native-character-uv-surface-capture";
@@ -75,6 +80,8 @@ struct MeshSurface {
     faces: usize,
     corners: usize,
     uv_layers: BTreeMap<String, Vec<[f64; 2]>>,
+    #[serde(default)]
+    uv_layer_order: Option<Vec<String>>,
     active_uv_layer: Option<String>,
     render_uv_layer: Option<String>,
     material_slots: Vec<MaterialBinding>,
@@ -112,6 +119,11 @@ impl MeshSurface {
             || self.faces == 0
             || self.faces > self.corners / 3
             || self.uv_layers.len() > MAX_LAYERS
+            || self.uv_layer_order.as_ref().is_some_and(|order| {
+                order.len() != self.uv_layers.len()
+                    || order.iter().collect::<std::collections::BTreeSet<_>>()
+                        != self.uv_layers.keys().collect()
+            })
             || self.material_slots.len() > MAX_MATERIALS
             || self.face_material_indices.len() != self.faces
             || self

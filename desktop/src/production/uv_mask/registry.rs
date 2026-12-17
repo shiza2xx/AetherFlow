@@ -162,17 +162,24 @@ impl Stage {
         })
     }
 
-    fn write_and_publish(mut self, files: [(&str, &[u8]); 2]) -> R<()> {
+    fn write_and_publish(self, files: [(&str, &[u8]); 2]) -> R<()> {
+        self.write_with(|anchored| {
+            for (file, data) in files {
+                let mut out = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(anchored.join(file))
+                    .map_err(err)?;
+                out.write_all(data).map_err(err)?;
+                out.sync_all().map_err(err)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn write_with(mut self, write: impl FnOnce(&Path) -> R<()>) -> R<()> {
         let anchored = self.contents.anchored();
-        for (f, data) in files {
-            let mut out = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(anchored.join(f))
-                .map_err(err)?;
-            out.write_all(data).map_err(err)?;
-            out.sync_all().map_err(err)?;
-        }
+        write(&anchored)?;
         sync_dir(&anchored);
         let folder = self.target.parent().ok_or("Missing UV mask folder.")?;
         let stamp = self.parent.current(folder).map_err(err)?;
@@ -205,6 +212,25 @@ pub(in crate::production) fn publish_surface_sidecar(
     files: [(&str, &[u8]); 2],
 ) -> R<()> {
     Stage::new(folder, target)?.write_and_publish(files)
+}
+
+pub(in crate::production) fn publish_surface_candidate(
+    folder: &Path,
+    target: PathBuf,
+    source: &Path,
+    artifact: &Artifact,
+    receipt: &[u8],
+) -> R<()> {
+    Stage::new(folder, target)?.write_with(|stage| {
+        copy_checked(source, &stage.join("candidate.blend"), artifact)?;
+        let mut out = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(stage.join(RECEIPT))
+            .map_err(err)?;
+        out.write_all(receipt).map_err(err)?;
+        out.sync_all().map_err(err)
+    })
 }
 
 pub(crate) fn save_uv_mask(root: &Path, req: &UvMaskRequest) -> R<serde_json::Value> {

@@ -5,8 +5,8 @@ use serde_json::json;
 use std::{collections::BTreeSet, time::Duration};
 
 mod registry;
-pub(super) use registry::publish_surface_sidecar;
 pub(crate) use registry::{allowed_mask_payload, backup_uv_masks, save_uv_mask};
+pub(super) use registry::{publish_surface_candidate, publish_surface_sidecar};
 
 const SCRIPT: &str = "stage14_uv_mask.py";
 const MAX_PNG: u64 = 20 * 1024 * 1024;

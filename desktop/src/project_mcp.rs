@@ -411,13 +411,14 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "blender_uv_surface",
-            "From the exact current managed Character Texture repair BLEND, mode mask saves a selected region PNG and mode capture saves UVs, per-corner normals and material bindings. Neither mode edits the BLEND, route, or approval. Restore is not available in this native tool yet.",
+            "From the exact current managed Character Texture repair BLEND, mask saves a UV region PNG, capture saves corner state, and restore builds one separately audited BLEND candidate from an exact saved snapshot ID. No mode replaces the approved BLEND, edits the route, or accepts the candidate.",
             false,
             {
-                let mut shape = schema(json!({"mode":{"type":"string","enum":["mask","capture"]},
+                let mut shape = schema(json!({"mode":{"type":"string","enum":["mask","capture","restore"]},
                     "projectId":{"type":"string"},"characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "expectedBlendSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "snapshotId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "object":{"type":"string","minLength":1,"maxLength":160},"uvLayer":{"type":"string","minLength":1,"maxLength":120},
                     "width":{"type":"integer","minimum":4,"maximum":4096},"height":{"type":"integer","minimum":4,"maximum":4096},
                     "materialName":{"type":["string","null"],"minLength":1,"maxLength":160},
@@ -429,6 +430,10 @@ fn catalog() -> Vec<Tool> {
                     "else":{"not":{"anyOf":[{"required":["object"]},{"required":["uvLayer"]},
                         {"required":["width"]},{"required":["height"]},{"required":["materialName"]},
                         {"required":["faceIndices"]}]}}
+                }, {
+                    "if":{"properties":{"mode":{"const":"restore"}}},
+                    "then":{"required":["snapshotId"]},
+                    "else":{"not":{"required":["snapshotId"]}}
                 }]);
                 shape
             },
@@ -1416,7 +1421,14 @@ impl Scope {
                         })?;
                     crate::production::save_surface(&self.root, &request)
                 }
-                _ => Err("Choose mask or capture. Native restore is not yet available.".into()),
+                "restore" => {
+                    let request: crate::production::SurfaceRestoreRequest =
+                        serde_json::from_value(J::Object(fields)).map_err(|_| {
+                            "Restore takes the exact project, character, revision, approved BLEND SHA-256 and snapshot ID."
+                        })?;
+                    crate::production::restore_surface(&self.root, &request)
+                }
+                _ => Err("Choose mask, capture, or restore.".into()),
             };
         }
         if matches!(name, "character_list_deleted" | "character_delete_preview" | "character_delete" | "character_restore") {
@@ -2147,6 +2159,13 @@ impl Scope {
                             "tool":"blender_uv_surface",
                             "commonArguments":{"mode":"capture","projectId":self.id,"characterId":ch.id,
                                 "expectedRevision":route.revision,"expectedBlendSha256":model.sha256},
+                        });
+                        out["uvSurfaceRestore"] = json!({
+                            "tool":"blender_uv_surface",
+                            "requiredSnapshot":"Use an exact saved snapshot ID from capture.",
+                            "commonArguments":{"mode":"restore","projectId":self.id,"characterId":ch.id,
+                                "expectedRevision":route.revision,"expectedBlendSha256":model.sha256},
+                            "candidateOnly":true,
                         });
                     }
                     if route.completed == 0
