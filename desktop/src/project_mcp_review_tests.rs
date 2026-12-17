@@ -2977,3 +2977,49 @@ fn manual_asset_version_import_preserves_exact_parent_and_only_stages_candidate(
     let parent_path=Path::new("assets").join(&card.id).join("objects").join(format!("{parent}.glb"));
     assert_eq!(fs::read(backup.join("files").join(parent_path)).unwrap(),original);
 }
+
+#[test]
+fn scoped_photo_recovery_restores_exact_receipt_without_replacing_partial_files() {
+    let t=tempfile::tempdir().unwrap();
+    let (s,_project,draft,_model,source)=module_registration_fixture(t.path());
+    let op=&source["operationId"];
+    let relative=format!("asset-studio-photo-exports/{}/{}",draft.id,op.as_str().unwrap());
+    let directory=s.root.join(&relative);
+    let args=json!({"projectId":s.id,"id":draft.id,"expectedRevision":source["expectedRevision"],"operationId":op});
+    let frozen=hashes(&s.root);
+    let bytes=hashes(&directory);
+    assert!(!bytes.is_empty());
+    let data=call(&s,"asset_job_photos_recreate",args.clone(),None);
+    assert_eq!(data["status"],"already-intact");
+    assert_eq!(data["newOperationRegistered"],false);
+    assert_eq!(hashes(&s.root),frozen);
+
+    let mut foreign=args.clone();foreign["operationId"]=json!(uuid::Uuid::new_v4());
+    call(&s,"asset_job_photos_recreate",foreign,Some("no longer registered"));
+    let mut stale=args.clone();stale["expectedRevision"]=json!(0);
+    assert!(s.call("asset_job_photos_recreate",stale.as_object().unwrap()).is_err());
+    assert_eq!(hashes(&s.root),frozen);
+
+    let outside=t.path().join("removed-original-managed-copy");
+    fs::rename(&directory,&outside).unwrap();
+    // An existing empty/partially damaged folder is not permission to replace
+    // its contents, even though a valid detached receipt remains.
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("keep-me.txt"),b"fixture marker").unwrap();
+    let partial=hashes(&s.root);
+    call(&s,"asset_job_photos_recreate",args.clone(),Some("not overwritten"));
+    assert_eq!(hashes(&s.root),partial);
+    fs::remove_file(directory.join("keep-me.txt")).unwrap();
+    fs::remove_dir(&directory).unwrap();
+
+    let data=call(&s,"asset_job_photos_recreate",args.clone(),None);
+    assert_eq!(data["status"],"recreated");
+    assert_eq!(data["operationId"],*op);
+    assert_eq!(data["directory"],relative);
+    assert_eq!(data["newOperationRegistered"],false);
+    assert_eq!(hashes(&directory),bytes);
+    assert_eq!(hashes(&s.root),frozen);
+    let read=call(&s,"asset_job_photos_read",args,None);
+    assert_eq!(read["operationId"],*op);
+    assert_eq!(read["current"],true);
+}

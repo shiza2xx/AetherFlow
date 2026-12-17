@@ -2,7 +2,7 @@
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
 mod receipt;
-pub(crate) use receipt::{export_for_mcp, latest, latest_linked, read, recorded_id};
+pub(crate) use receipt::{export_for_mcp, latest, latest_linked, read, recorded_id, recreate};
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -486,39 +486,10 @@ fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Ve
         .prefix(".staging-")
         .tempdir_in(&folder)
         .map_err(err)?;
-    for directory in ["colored", "depth-map"] {
-        fs::create_dir(stage.path().join(directory)).map_err(err)?;
-    }
-    for f in planned.files.values() {
-        let source = projects::open_regular_member(root, &f.source)?;
-        let dest = stage.path().join(&f.receipt.path);
-        let mut target = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest)
-            .map_err(err)?;
-        let (_, actual) = projects::stream(source, &mut target, f.receipt.bytes)?;
-        if actual != f.receipt.sha256 {
-            return Err(format!(
-                "Source changed while exporting {}.",
-                f.receipt.path.display()
-            ));
-        }
-        target.sync_all().map_err(err)?;
-    }
     let id = Uuid::new_v4();
     let relative = parent.join(id.to_string());
-    let receipt = json!({
-        "schemaVersion": 1, "jobId": expected.id, "workflowId": expected.workflow_id,
-        "exportId": id, "projectId": project, "status": if planned.waiting.is_empty() { "ready" } else { "partial" },
-        "entries": planned.entries, "waiting": planned.waiting, "sheetMap": planned.sheet_map,
-        "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
-    });
-    projects::write_json(stage.path(), "photos.json", &receipt, true)?;
+    fill_staging(root,project,expected,id,&planned,stage.path())?;
     let anchor = receipt::Anchor::from_export(root, project, expected, id, stage.path(), &planned)?;
-    for directory in ["colored", "depth-map"] {
-        projects::sync_dir(&stage.path().join(directory));
-    }
     check_project(root, project)?;
     if !Book::load(root)?.drafts.contains(expected)
         || make_plan(root, project, expected)? != planned
@@ -549,4 +520,40 @@ fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Ve
         current: true,
     };
     Ok((outcome, planned.entries))
+}
+
+fn fill_staging(
+    root:&Path,project:&str,expected:&Draft,id:Uuid,planned:&Plan,stage:&Path,
+)->R<()> {
+    for directory in ["colored", "depth-map"] {
+        fs::create_dir(stage.join(directory)).map_err(err)?;
+    }
+    for f in planned.files.values() {
+        let source = projects::open_regular_member(root, &f.source)?;
+        let dest = stage.join(&f.receipt.path);
+        let mut target = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(err)?;
+        let (_, actual) = projects::stream(source, &mut target, f.receipt.bytes)?;
+        if actual != f.receipt.sha256 {
+            return Err(format!(
+                "Source changed while exporting {}.",
+                f.receipt.path.display()
+            ));
+        }
+        target.sync_all().map_err(err)?;
+    }
+    let receipt = json!({
+        "schemaVersion": 1, "jobId": expected.id, "workflowId": expected.workflow_id,
+        "exportId": id, "projectId": project, "status": if planned.waiting.is_empty() { "ready" } else { "partial" },
+        "entries": planned.entries, "waiting": planned.waiting, "sheetMap": planned.sheet_map,
+        "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
+    });
+    projects::write_json(stage, "photos.json", &receipt, true)?;
+    for directory in ["colored", "depth-map"] {
+        projects::sync_dir(&stage.join(directory));
+    }
+    Ok(())
 }

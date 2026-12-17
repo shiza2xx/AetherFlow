@@ -459,3 +459,55 @@ pub(crate) fn read(
         }
     }))
 }
+
+/// Recreate the exact missing managed package from the still-current sealed
+/// originals. Never replace partial files, repair an altered folder, or
+/// register a new operation. The detached receipt's bytes are the oracle.
+pub(crate) fn recreate(
+    root:&Path,project:&str,id:&str,expected_revision:u64,operation_id:&str,
+)->R<Value> {
+    let operation=Uuid::try_parse(operation_id).ok()
+        .filter(|op|!op.is_nil() && op.to_string()==operation_id)
+        .ok_or("Use the exact registered photo operation ID.")?;
+    let draft=scoped_geometry(root,project,id,expected_revision)?;
+    let _lease=request::lock_expected(root,project,&draft)?.into_lease();
+    let anchor=read_anchor(root,project,&draft)?
+        .filter(|r|r.export_id==operation)
+        .ok_or("The exact photo export is no longer registered.")?;
+    let plan=make_plan(root,project,&draft)?;
+    if plan.files.is_empty() || plan_digest(&plan)?!=anchor.plan_sha256 {
+        return Err("The original photo inputs are not the exact current plan. Nothing was recreated.".into());
+    }
+    let relative=Path::new(STORE).join(id).join(operation.to_string());
+    let response=|restored|json!({
+        "projectId":project,"jobId":id,"workflowRevision":expected_revision,"operationId":operation,
+        "status":if restored{"recreated"}else{"already-intact"},"newOperationRegistered":false,
+        "manifestSha256":anchor.manifest_sha256,"directory":format!("{STORE}/{id}/{operation}"),
+    });
+    if projects::checked(root,&relative)?.is_some() {
+        verify_package(root,&relative,&anchor)
+            .map_err(|_|"The existing photo package is incomplete or changed. It was not overwritten.")?;
+        request::check_expected_read(root,project,&draft)?;
+        if read_anchor(root,project,&draft)?.as_ref()!=Some(&anchor) {
+            return Err("The registered receipt changed during verification.".into());
+        }
+        return Ok(response(false));
+    }
+    let parent=export_parent(root,id)?;
+    let folder=root.join(parent);
+    let stage=tempfile::Builder::new().prefix(".restoring-").tempdir_in(&folder).map_err(err)?;
+    fill_staging(root,project,&draft,operation,&plan,stage.path())?;
+    verify_package(root,stage.path().strip_prefix(root).map_err(err)?,&anchor)
+        .map_err(|_|"Package bytes no longer match the exact receipt. Nothing was recreated.")?;
+    request::check_expected_read(root,project,&draft)?;
+    if read_anchor(root,project,&draft)?.as_ref()!=Some(&anchor)
+        || make_plan(root,project,&draft)?!=plan
+        || projects::directory(&folder)?!=folder
+        || projects::checked(root,&relative)?.is_some() {
+        return Err("The source, receipt, or destination changed. Nothing was recreated.".into());
+    }
+    let directory=root.join(relative);
+    crate::production::publish_reference_folder(stage.path(),&directory).map_err(err)?;
+    projects::sync_dir(&folder);
+    Ok(response(true))
+}

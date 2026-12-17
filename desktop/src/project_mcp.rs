@@ -996,6 +996,15 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "asset_job_photos_recreate",
+            "Recreate only the exact registered Geometry photo package if its entire managed directory is missing and the original input plan is still current. Checks the original receipt and exact bytes, never overwrites, registers new IDs, or changes the job. No external path.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                "operationId":{"type":"string","format":"uuid"}}),
+                &["projectId","id","expectedRevision","operationId"]),
+        ),
+        tool(
             "asset_job_photos_read",
             "Verify the last registered native Geometry photo export, not an arbitrary folder. Use workflow.revision and workflow.photoExport.operationId from asset_job_get. Returns the saved role hashes and waiting slots, current waiting slots, and ready/partial/outdated status. No paths or writes.",
             true,
@@ -2200,7 +2209,7 @@ impl Scope {
         }
         if matches!(
             name,
-            "asset_job_shared_sheets" | "asset_job_photos_read" | "asset_job_photos_export"
+            "asset_job_shared_sheets" | "asset_job_photos_read" | "asset_job_photos_export" | "asset_job_photos_recreate"
         ) {
             use crate::asset_studio_jobs::catalog::image_roles::{photo_export, shared_sheet};
             if required(args, "projectId")? != self.id {
@@ -2214,6 +2223,10 @@ impl Scope {
             }
             if name == "asset_job_photos_export" {
                 return photo_export::export_for_mcp(&self.root, &self.id, id, revision);
+            }
+            if name=="asset_job_photos_recreate" {
+                return photo_export::recreate(&self.root,&self.id,id,revision,required(args,"operationId")?)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
             }
             return photo_export::read(
                 &self.root,
