@@ -610,6 +610,32 @@ fn catalog() -> Vec<Tool> {
             manual_prompt_save_schema(),
         ),
         tool(
+            "asset_job_image_context",
+            "Read the current exact Manual Images return context for one native Asset Studio item and role. Does not stage an image or approve it. Depth requires the exact accepted paired Color.",
+            true,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "itemId":{"type":"string","format":"uuid"},"role":{"type":"string","maxLength":80},
+                    "kind":{"enum":["color","depth"]}}),
+                &["projectId","id","itemId","role","kind"],
+            ),
+        ),
+        tool(
+            "asset_job_image_stage",
+            "Stage one exact project-local PNG/JPEG/WebP color or grayscale PNG depth image for manual review in Asset Studio. Read asset_job_image_context and use production-image-inbox/<filename>. Supply its exact file SHA-256. Never accepts, replaces approved images, dispatches generation, or changes the stage.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "itemId":{"type":"string","format":"uuid"},"role":{"type":"string","maxLength":80},
+                    "kind":{"enum":["color","depth"]},
+                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "expectedContextSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "relativePath":{"type":"string","maxLength":183}}),
+                &["projectId","id","itemId","role","kind","expectedRevision","expectedContextSha256","expectedSha256","relativePath"],
+            ),
+        ),
+        tool(
             "asset_job_return_submit",
             "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
             false,
@@ -1902,6 +1928,20 @@ impl Scope {
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "expectedReceiptSha256")?,
             );
+        }
+        if name == "asset_job_image_context" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact Asset Studio image context arguments.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::inbox_return::context(
+                &self.root, &self.id, req,
+            ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "asset_job_image_stage" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact Asset Studio image return arguments.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::inbox_return::stage(
+                &self.root, &self.id, req,
+            ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_rig_return_stage" {
             let req: crate::production::StageRigReturnMcp =
@@ -4272,6 +4312,8 @@ mod tests {
         assert!(names.contains(&"guided_mesh_zip_list"));
         assert!(names.contains(&"guided_validate"));
         assert!(names.contains(&"guided_rig_return_stage"));
+        assert!(names.contains(&"asset_job_image_context"));
+        assert!(names.contains(&"asset_job_image_stage"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));

@@ -4,6 +4,7 @@ pub(crate) mod candidate;
 pub(crate) mod depth_candidate;
 pub(crate) mod depth_request;
 pub(crate) mod foliage;
+pub(crate) mod inbox_return;
 mod model_inbox;
 pub(crate) mod module_return;
 pub(crate) mod photo_export;
