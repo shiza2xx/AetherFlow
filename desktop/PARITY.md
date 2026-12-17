@@ -291,8 +291,15 @@ which stays usable until its replacement has passed the acceptance scenarios.
   the exact pinned `imageSha256`. It returns `referenceAdded`, board and
   saved route revisions, completed stage count and the next saved stage
   (null when finished). It never changes active selection, the task,
-  Review, or route progress. Neither path launches an agent or implements
-  the legacy `plan_start` MCP endpoint.
+  Review, or route progress. Neither path launches an agent.
+  Native `plan_start` covers explicit whole-plan Character resume
+  (`kind: plan`, `intent: character`, `mode: resume`). Send the exact
+  plan ID as `id`, a selected member's `taskId`, plus the same project,
+  revision, Character and Gallery pins used by `task_prepare_character`.
+  It checks prerequisites across the plan, then prepares only that
+  task's already-linked Character without changing the saved stage.
+  It does not create cards, add links, attach artwork to other tasks,
+  or start a session. The existing task-only action is unchanged.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -3252,7 +3259,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
 | `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Task-local native flows prepare character production or create/reopen one exact Manual Asset Studio draft. `task_prepare_character` is for an existing linked character only; no legacy tool, plan-wide or session operation. |
+| `plan_start` | Partial: explicit existing Character resume from one task in a verified whole plan. Whole-plan fan-out links, implicit creation, Asset Studio intent and Codex session launch are not available through this endpoint. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

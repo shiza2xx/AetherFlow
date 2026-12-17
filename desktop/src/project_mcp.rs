@@ -1099,6 +1099,31 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "plan_start",
+            "Resume one already-linked character from an exact plan and selected member task. Read plan_get_context for both records first. Rechecks plan prerequisites and the pinned Gallery source; does not create, select, approve, advance, or start generation.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
+                    "intent":{"enum":["character"]},"mode":{"enum":["resume"]},"taskId":{"type":"string"},
+                    "characterId":{"type":"string"},"conceptId":{"type":"string"},
+                    "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
+                &[
+                    "projectId",
+                    "id",
+                    "kind",
+                    "intent",
+                    "mode",
+                    "taskId",
+                    "characterId",
+                    "conceptId",
+                    "imageSha256",
+                    "conceptRevision",
+                    "expectedRevision",
+                ],
+            ),
+        ),
+        tool(
             "plan_create",
             "Create a native plan. Supply an idempotency key before retrying.",
             false,
@@ -1676,8 +1701,8 @@ impl Scope {
                 error.replace(self.root.to_string_lossy().as_ref(), "<project>")
             });
         }
-        if name == "task_prepare_character" {
-            return self.prepare_character(args).map_err(|error| {
+        if matches!(name, "task_prepare_character" | "plan_start") {
+            return self.prepare_character(args, name == "plan_start").map_err(|error| {
                 // Storage errors may include a manifest's path. Expose only its
                 // project-relative location, not the machine's directory.
                 let root = self.root.to_string_lossy();
@@ -2411,7 +2436,7 @@ impl Scope {
         }
     }
 
-    fn prepare_character(&self, args: &Map<String, J>) -> R<J> {
+    fn prepare_character(&self, args: &Map<String, J>, from_plan: bool) -> R<J> {
         if required(args, "projectId")? != self.id {
             return Err("The requested project does not match this session.".into());
         }
@@ -2421,7 +2446,19 @@ impl Scope {
         }
         let board = plan::Board::load(&self.root)?;
         Self::revision(&board, args)?;
-        let task = required(args, "id")?;
+        let plan = if from_plan {
+            if required(args, "kind")? != "plan"
+                || required(args, "intent")? != "character"
+                || required(args, "mode")? != "resume"
+            {
+                return Err("Only explicit Character resume from a plan is supported.".into());
+            }
+            Some(required(args, "id")?)
+        } else {
+            None
+        };
+        let plan_id = plan.map(|id| self.plan_id(&board, id)).transpose()?;
+        let task = required(args, if from_plan { "taskId" } else { "id" })?;
         let task_id = self.task_id(&board, task)?;
         let character = required(args, "characterId")?;
         let concept = required(args, "conceptId")?;
@@ -2436,7 +2473,7 @@ impl Scope {
         let concept_revision = int_arg(args, "conceptRevision")?
             .filter(|rev| *rev > 0)
             .ok_or("conceptRevision must be a positive integer.")?;
-        let prepared = plan::Board::prepare_character(
+        let prepared = plan::Board::prepare_character_in_plan(
             &self.root,
             &self.id,
             plan::CharacterPreparation {
@@ -2448,16 +2485,21 @@ impl Scope {
                 source_digest: source,
             },
             false,
+            plan_id,
         )?;
         let stage = crate::production::STEPS
             .get(prepared.completed)
             .map(|(key, label, _)| json!({"key":key, "label":label}));
-        Ok(json!({
+        let mut reply = json!({
             "projectId":self.id,"taskId":task,"characterId":character,
             "conceptId":concept,"imageSha256":source,"referenceAdded":prepared.added,
             "boardRevision":board.revision(),"routeRevision":prepared.route_revision,
             "completed":prepared.completed,"stage":stage
-        }))
+        });
+        if let Some(plan) = plan {
+            reply["planId"] = json!(plan);
+        }
+        Ok(reply)
     }
 
     fn unity_draft(&self, name: &str, args: &Map<String, J>) -> R<J> {
@@ -3229,6 +3271,174 @@ mod tests {
     }
     fn call(s: &Scope, name: &str, args: J) -> R<J> {
         s.call(name, args.as_object().unwrap())
+    }
+
+    #[test]
+    fn plan_start_resumes_only_the_exact_linked_character_after_plan_prerequisites() {
+        use crate::{characters::Catalog, gallery::Gallery, production::Route};
+        let temp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(temp.path().join("native"));
+        let project = lib.create("North").unwrap();
+        let project_scope = scope(&project);
+        let foreign = lib.create("South").unwrap();
+        let root = &project.root;
+        let initial = Catalog::default().create(root, "Aster").unwrap();
+        let character = initial.active.clone().unwrap();
+        let initial = initial.create(root, "Aster").unwrap();
+        let decoy = initial.active.clone().unwrap();
+        let route_dir = initial.get(&character).unwrap().path(root);
+        let initial_route = Route::open(&route_dir).unwrap();
+        let art = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([32, 68, 128, 255]))
+            .save(&art)
+            .unwrap();
+        let (gallery, concept) = Gallery::open(root)
+            .unwrap()
+            .import(root, None, &[art], Some("Front"), None)
+            .unwrap();
+        let entry = gallery.get(&concept).unwrap();
+        let digest = &entry.images[0].sha256;
+        let rev = entry.revision;
+
+        let (board, [plan_id, other_plan, task_id, gate, sibling, outsider]) =
+            plan::Board::load(root)
+                .unwrap()
+                .update(root, |b| {
+                    let mut ids = [0; 6];
+                    for id in &mut ids {
+                        *id = b.new_id()?;
+                    }
+                    let [plan_id, other_plan, task_id, gate, sibling, outsider] = ids;
+                    for id in [plan_id, other_plan] {
+                        b.plans.push(plan::Plan {
+                            id,
+                            name: "Same name".into(),
+                            ..Default::default()
+                        });
+                    }
+                    b.tasks.extend([
+                        plan::Task {
+                            id: task_id,
+                            name: "Aster".into(),
+                            plan_id: Some(plan_id),
+                            character_id: Some(character.clone()),
+                            ..Default::default()
+                        },
+                        plan::Task {
+                            id: gate,
+                            name: "Read alley reference".into(),
+                            ..Default::default()
+                        },
+                        plan::Task {
+                            id: sibling,
+                            name: "Second task".into(),
+                            plan_id: Some(plan_id),
+                            dependencies: vec![gate],
+                            ..Default::default()
+                        },
+                        plan::Task {
+                            id: outsider,
+                            name: "Foreign task".into(),
+                            plan_id: Some(other_plan),
+                            ..Default::default()
+                        },
+                    ]);
+                    Ok(ids)
+                })
+                .unwrap();
+        let linked = board
+            .update_concept_link(root, board.revision(), task_id, Some(&concept))
+            .unwrap();
+        let pinned = linked
+            .update_source(
+                root,
+                linked.revision(),
+                task_id,
+                &concept,
+                Some((digest, rev)),
+            )
+            .unwrap();
+        let args = json!({"projectId":project.info.id,"kind":"plan","intent":"character","mode":"resume",
+            "id":project_scope.id("plan",plan_id),"taskId":project_scope.id("task",task_id),
+            "characterId":character,"conceptId":concept,"conceptRevision":rev,"imageSha256":digest,
+            "expectedRevision":pinned.revision()});
+        let check = |args| -> R<J> {
+            let input = [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plan_start","arguments":args}}),
+            ]
+            .map(|r| r.to_string())
+            .join("\n");
+            let mut output = Vec::new();
+            run(scope(&project), input.as_bytes(), &mut output)?;
+            let line = std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap();
+            let reply: J = serde_json::from_str(line).unwrap();
+            assert_eq!(reply["id"], 2);
+            let payload: J =
+                serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            if reply["result"]["isError"] == true {
+                Err(payload["error"]["message"].as_str().unwrap().to_string())
+            } else {
+                assert_eq!(payload["ok"], true);
+                Ok(payload["data"].clone())
+            }
+        };
+        assert!(
+            check(args.clone())
+                .unwrap_err()
+                .contains("Read alley reference")
+        );
+        assert_eq!(Catalog::open(root).unwrap(), initial);
+        let (ready, ()) = pinned
+            .update(root, |b| {
+                b.task_mut(gate)?.status = plan::Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        assert!(check(args.clone()).unwrap_err().contains("Plan changed"));
+        let mut args = args;
+        args["expectedRevision"] = json!(ready.revision());
+        let mut wrong = args.clone();
+        wrong["id"] = json!(project_scope.id("plan", other_plan));
+        assert!(check(wrong).unwrap_err().contains("not a member"));
+        let mut wrong = args.clone();
+        wrong["characterId"] = json!(decoy);
+        assert!(check(wrong).is_err());
+        let mut wrong = args.clone();
+        wrong["taskId"] = json!(project_scope.id("task", outsider));
+        assert!(check(wrong).is_err());
+        let mut wrong = args.clone();
+        wrong["mode"] = json!("create");
+        assert!(check(wrong).is_err());
+        assert!(call(&scope(&foreign), "plan_start", args.clone()).is_err());
+        assert_eq!(Catalog::open(root).unwrap(), initial);
+
+        let prepared = check(args.clone()).unwrap();
+        assert_eq!(prepared["planId"], args["id"]);
+        assert_eq!(prepared["taskId"], args["taskId"]);
+        assert_eq!(prepared["characterId"], args["characterId"]);
+        assert_eq!(prepared["referenceAdded"], true);
+        let replay = check(args).unwrap();
+        assert_eq!(replay["referenceAdded"], false);
+        assert_eq!(replay["routeRevision"], prepared["routeRevision"]);
+        let result = Catalog::open(root).unwrap();
+        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.active, Some(decoy.clone()));
+        assert_eq!(result.get(&decoy), initial.get(&decoy));
+        assert_eq!(
+            result.get(&character).unwrap().references[0].digest(),
+            digest.as_str()
+        );
+        assert_eq!(Route::open(&route_dir).unwrap(), initial_route);
+        assert_eq!(plan::Board::load(root).unwrap(), ready);
+        assert_eq!(ready.task(sibling).unwrap().dependencies, [gate]);
+        assert_eq!(Gallery::open(root).unwrap(), gallery);
     }
     #[test]
     fn planner_mcp_is_durable_revision_checked_and_bound_to_one_project() {

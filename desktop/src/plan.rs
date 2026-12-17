@@ -414,6 +414,31 @@ impl Board {
         self.check_production_handoff(task)
     }
 
+    fn check_plan_character_handoff(&self, plan_id: Id, task: &Task) -> Result<(), String> {
+        if self.plan(plan_id).is_none() || task.plan_id != Some(plan_id) {
+            return Err("The selected task is not a member of this plan.".into());
+        }
+        self.check_character_handoff(task)?;
+        for member in self
+            .tasks
+            .iter()
+            .filter(|item| item.plan_id == Some(plan_id))
+        {
+            for id in &member.dependencies {
+                let dependency = self
+                    .task(*id)
+                    .ok_or("The plan has a missing prerequisite.")?;
+                if dependency.status != Status::Done {
+                    return Err(format!(
+                        "Complete the plan prerequisite first: {}",
+                        dependency.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_production_handoff(&self, task: &Task) -> Result<(), String> {
         if task.archived {
             return Err("Archived tasks cannot hand off to production.".into());
@@ -598,6 +623,16 @@ impl Board {
         request: CharacterPreparation<'_>,
         select: bool,
     ) -> Result<PreparedCharacter, String> {
+        Self::prepare_character_in_plan(root, project_id, request, select, None)
+    }
+
+    pub(crate) fn prepare_character_in_plan(
+        root: &Path,
+        project_id: &str,
+        request: CharacterPreparation<'_>,
+        select: bool,
+        plan_id: Option<Id>,
+    ) -> Result<PreparedCharacter, String> {
         let CharacterPreparation {
             task_id,
             board_revision,
@@ -622,7 +657,12 @@ impl Board {
         {
             return Err("The task or its links changed. Reopen the task and choose again.".into());
         }
-        board.check_character_handoff(task)?;
+        if let Some(plan_id) = plan_id {
+            board.check_plan_character_handoff(plan_id, task)?;
+        } else {
+            board.check_character_handoff(task)?;
+        }
+        // update() verifies the same Board snapshot while holding the board lock.
         let (_gallery, source) = crate::gallery::Gallery::locked_source(
             root,
             concept_id,
