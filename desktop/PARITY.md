@@ -303,9 +303,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   verifies the saved task-to-job receipt and retained source, then
   returns the active job's saved stage. An archived or damaged job is
   refused, not substituted. No current Gallery pin is needed for an
-  Asset Studio resume. Neither branch creates cards or jobs, adds links,
-  attaches artwork to other tasks, or starts a session. Task-only actions
-  are unchanged.
+  Asset Studio resume. With `intent: character`, `mode: create`,
+  replace `characterId` with an explicit `name` for one unlinked task.
+  The native Planner receipt binds the confirmed Gallery source to the
+  new card and recovers that card if saving its task link is interrupted.
+  A completed creation requires a fresh read and explicit resume rather
+  than creating again. It does not change the active character or create
+  links to sibling tasks. No branch approves anything or starts a
+  session. Task-only actions are unchanged.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -3265,7 +3270,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
 | `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial: explicit Character or Asset Studio resume from one task in a verified whole plan. No automatic creation, plan-wide fan-out links, approval, or session launch. |
+| `plan_start` | Partial: explicit Character creation or Character/Asset Studio resume from one task in a verified whole plan. No implicit creation, Asset Studio creation, plan-wide fan-out links, approval, or session launch. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

@@ -36,8 +36,9 @@ fn schema(properties: J, required: &[&str]) -> J {
 fn plan_start_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
-            "intent":{"enum":["character","asset"]},"mode":{"enum":["resume"]},"taskId":{"type":"string"},
+            "intent":{"enum":["character","asset"]},"mode":{"enum":["resume","create"]},"taskId":{"type":"string"},
             "assetJobId":{"type":"string"},
+            "name":{"type":"string","minLength":1,"maxLength":64},
             "characterId":{"type":"string"},"conceptId":{"type":"string"},
             "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
             "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
@@ -52,12 +53,15 @@ fn plan_start_schema() -> J {
         ],
     );
     result["oneOf"] = json!([
-        {"properties":{"intent":{"const":"character"}},
+        {"properties":{"intent":{"const":"character"},"mode":{"const":"resume"}},
             "required":["characterId","conceptId","imageSha256","conceptRevision"],
-            "not":{"required":["assetJobId"]}},
-        {"properties":{"intent":{"const":"asset"}},"required":["assetJobId"],
+            "not":{"anyOf":[{"required":["assetJobId"]},{"required":["name"]}]}},
+        {"properties":{"intent":{"const":"character"},"mode":{"const":"create"}},
+            "required":["name","conceptId","imageSha256","conceptRevision"],
+            "not":{"anyOf":[{"required":["characterId"]},{"required":["assetJobId"]}]}},
+        {"properties":{"intent":{"const":"asset"},"mode":{"const":"resume"}},"required":["assetJobId"],
             "not":{"anyOf":[{"required":["characterId"]},{"required":["conceptId"]},
-                {"required":["imageSha256"]},{"required":["conceptRevision"]}]}}
+                {"required":["imageSha256"]},{"required":["conceptRevision"]},{"required":["name"]}]}}
     ]);
     result
 }
@@ -1129,7 +1133,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_start",
-            "Resume one already-linked Character or Asset Studio job from an exact plan and selected member task. Read plan_get_context first. Character resume requires the exact pinned Gallery fields; Asset Studio resume requires only the exact assetJobId in addition to the common fields and is read-only. Does not create, select, approve, advance, or start generation.",
+            "Resume one linked Character or Asset Studio job from an exact plan and member task, or explicitly create one Character for a member without a link. Read plan_get_context first. Character modes require the exact pinned Gallery fields, plus characterId for resume or name for create. Asset Studio resume uses assetJobId and is read-only. No automatic selection, approval, advancement, or generation.",
             false,
             plan_start_schema(),
         ),
@@ -2453,18 +2457,29 @@ impl Scope {
 
     fn resume_plan(&self, args: &Map<String, J>) -> R<J> {
         let intent = required(args, "intent")?;
-        if required(args, "kind")? != "plan" || required(args, "mode")? != "resume" {
-            return Err(
-                "Only explicit Character or Asset Studio resume from a plan is supported.".into(),
-            );
+        if required(args, "kind")? != "plan" {
+            return Err("Choose an exact plan and one of its member tasks.".into());
         }
-        match intent {
-            "character" if !args.contains_key("assetJobId") => self.prepare_character(args, true),
-            "character" => Err("Character resume does not accept an assetJobId.".into()),
-            "asset" => {
-                if ["characterId", "conceptId", "conceptRevision", "imageSha256"]
-                    .iter()
-                    .any(|key| args.contains_key(*key))
+        match (intent, required(args, "mode")?) {
+            ("character", "resume")
+                if !args.contains_key("assetJobId") && !args.contains_key("name") =>
+            {
+                self.prepare_character(args, true)
+            }
+            ("character", "resume") => {
+                Err("Character resume does not accept an assetJobId or name.".into())
+            }
+            ("character", "create") => self.create_plan_character(args),
+            ("asset", "resume") => {
+                if [
+                    "characterId",
+                    "conceptId",
+                    "conceptRevision",
+                    "imageSha256",
+                    "name",
+                ]
+                .iter()
+                .any(|key| args.contains_key(*key))
                 {
                     return Err(
                         "Asset Studio resume does not accept Character or Gallery inputs.".into(),
@@ -2498,8 +2513,49 @@ impl Scope {
                     "boardRevision":board.revision(),"context":context,"startsGeneration":false
                 }))
             }
-            _ => Err("Choose an explicit Character or Asset Studio intent.".into()),
+            _ => Err("Choose an explicit supported intent and mode.".into()),
         }
+    }
+
+    fn create_plan_character(&self, args: &Map<String, J>) -> R<J> {
+        if args.contains_key("characterId") || args.contains_key("assetJobId") {
+            return Err("Character creation does not accept an existing card or job ID.".into());
+        }
+        if required(args, "projectId")? != self.id {
+            return Err("The requested project does not match this session.".into());
+        }
+        let board = plan::Board::load_owned(&self.root)?;
+        Self::revision(&board, args)?;
+        let plan = required(args, "id")?;
+        let task = required(args, "taskId")?;
+        let plan_id = self.plan_id(&board, plan)?;
+        let task_id = self.task_id(&board, task)?;
+        let name = required(args, "name")?;
+        let digest = required(args, "imageSha256")?;
+        let concept_revision = int_arg(args, "conceptRevision")?
+            .filter(|rev| *rev > 0)
+            .ok_or("conceptRevision must be a positive integer.")?;
+        if !crate::characters::valid_digest(digest) {
+            return Err("Provide the exact pinned source SHA-256.".into());
+        }
+        let result = plan::Board::create_character_in_plan(
+            &self.root,
+            &self.id,
+            &plan::CharacterCreation {
+                task_id,
+                board_revision: board.revision(),
+                concept_id: required(args, "conceptId")?.to_owned(),
+                concept_revision,
+                image_sha256: digest.to_owned(),
+                name: name.to_owned(),
+            },
+            plan_id,
+        )?;
+        Ok(json!({
+            "projectId":self.id, "planId":plan, "taskId":task,
+            "characterId":result.card_id, "created":result.created,
+            "boardRevision":result.board.revision(),"startsGeneration":false
+        }))
     }
 
     fn prepare_character(&self, args: &Map<String, J>, from_plan: bool) -> R<J> {
@@ -3331,6 +3387,136 @@ mod tests {
     }
     fn call(s: &Scope, name: &str, args: J) -> R<J> {
         s.call(name, args.as_object().unwrap())
+    }
+
+    #[test]
+    fn plan_character_create_is_explicit_scoped_and_leaves_existing_selection() {
+        use crate::{characters::Catalog, gallery::Gallery, production::Route};
+        let temp = tempfile::tempdir().unwrap();
+        let project = projects::Library::at(temp.path().join("native"))
+            .create("North")
+            .unwrap();
+        let root = &project.root;
+        let scoped = scope(&project);
+        let initial = Catalog::default().create(root, "Aster").unwrap();
+        let art = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([32, 68, 128, 255]))
+            .save(&art)
+            .unwrap();
+        let (gallery, concept) = Gallery::open(root)
+            .unwrap()
+            .import(root, None, &[art], Some("Front"), None)
+            .unwrap();
+        let image = gallery.get(&concept).unwrap();
+        let (board, [plan_id, other_plan, task_id, sibling, gate]) = plan::Board::load(root)
+            .unwrap()
+            .update(root, |b| {
+                let mut ids = [0; 5];
+                for id in &mut ids {
+                    *id = b.new_id()?;
+                }
+                let [plan_id, other_plan, task_id, sibling, gate] = ids;
+                for id in [plan_id, other_plan] {
+                    b.plans.push(plan::Plan {
+                        id,
+                        name: "Same plan name".into(),
+                        ..Default::default()
+                    });
+                }
+                b.tasks.extend([
+                    plan::Task {
+                        id: task_id,
+                        name: "Aster".into(),
+                        plan_id: Some(plan_id),
+                        ..Default::default()
+                    },
+                    plan::Task {
+                        id: sibling,
+                        name: "Sibling".into(),
+                        plan_id: Some(plan_id),
+                        dependencies: vec![gate],
+                        ..Default::default()
+                    },
+                    plan::Task {
+                        id: gate,
+                        name: "Take a reference photo".into(),
+                        ..Default::default()
+                    },
+                ]);
+                Ok(ids)
+            })
+            .unwrap();
+        let linked = board
+            .update_concept_link(root, board.revision(), task_id, Some(&concept))
+            .unwrap();
+        let digest = &image.images[0].sha256;
+        let pinned = linked
+            .update_source(
+                root,
+                linked.revision(),
+                task_id,
+                &concept,
+                Some((digest, image.revision)),
+            )
+            .unwrap();
+        let mut args = json!({"projectId":project.info.id,"id":scoped.id("plan",plan_id),"kind":"plan",
+            "taskId":scoped.id("task",task_id),"intent":"character","mode":"create","name":"Aster",
+            "conceptId":concept,"conceptRevision":image.revision,"imageSha256":digest,"expectedRevision":pinned.revision()});
+        let create = |args| call(&scoped, "plan_start", args);
+        assert!(
+            create(args.clone())
+                .unwrap_err()
+                .contains("Take a reference photo")
+        );
+        assert_eq!(Catalog::open(root).unwrap(), initial);
+        let (ready, ()) = pinned
+            .update(root, |b| {
+                b.task_mut(gate)?.status = plan::Status::Done;
+                Ok(())
+            })
+            .unwrap();
+        assert!(create(args.clone()).unwrap_err().contains("Plan changed"));
+        args["expectedRevision"] = json!(ready.revision());
+        for (f, value) in [
+            ("id", json!(scoped.id("plan", other_plan))),
+            ("characterId", json!(initial.active)),
+            ("projectId", json!("project-otherOwner12")),
+            ("imageSha256", json!("a".repeat(64))),
+        ] {
+            let mut denied = args.clone();
+            denied[f] = value;
+            assert!(create(denied).is_err());
+        }
+        assert_eq!(Catalog::open(root).unwrap(), initial);
+        assert_eq!(plan::Board::load(root).unwrap(), ready);
+        let created = create(args.clone()).unwrap();
+        assert_eq!(created["created"], true);
+        assert_eq!(created["startsGeneration"], false);
+        let id = created["characterId"].as_str().unwrap();
+        let result = Catalog::open(root).unwrap();
+        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.active, initial.active);
+        assert_eq!(result.entries[0], initial.entries[0]);
+        let card = result.get(id).unwrap();
+        assert_eq!(card.name, "Aster");
+        assert_eq!(card.references[0].digest(), digest.as_str());
+        assert_eq!(Route::open(&card.path(root)).unwrap(), Route::default());
+        let finished = plan::Board::load(root).unwrap();
+        assert_eq!(
+            finished.task(task_id).unwrap().character_id.as_deref(),
+            Some(id)
+        );
+        assert_eq!(finished.task(sibling), ready.task(sibling));
+        assert!(create(args.clone()).is_err());
+        args["expectedRevision"] = json!(finished.revision());
+        assert!(
+            create(args)
+                .unwrap_err()
+                .contains("already has a character")
+        );
+        assert_eq!(Catalog::open(root).unwrap(), result);
+        assert_eq!(plan::Board::load(root).unwrap(), finished);
+        assert_eq!(Gallery::open(root).unwrap(), gallery);
     }
 
     #[test]

@@ -432,6 +432,7 @@ impl Catalog {
         root: &Path,
         origin: PlannerOrigin,
         source: &crate::gallery::AssetReference,
+        select: bool,
     ) -> Result<(Self, String, bool), String> {
         if !origin.valid() {
             return Err("Use a character name of 1–64 visible characters.".into());
@@ -447,7 +448,7 @@ impl Catalog {
                 return Err("A character was already created for this task with different inputs. Link that card explicitly; no new card was created.".into());
             }
             let id = card.id.clone();
-            let (catalog, _) = self.adopt_planner_source(root, &id, source, false, true)?;
+            let (catalog, _) = self.adopt_planner_source(root, &id, source, false, select)?;
             return Ok((catalog, id, false));
         }
         let bytes = verified_gallery_bytes(root, source)?;
@@ -496,7 +497,9 @@ impl Catalog {
                 .map_err(|e| e.to_string())?;
         }
         let mut next = self.clone();
-        next.active = Some(id.clone());
+        if select {
+            next.active = Some(id.clone());
+        }
         next.entries.push(Character {
             id: id.clone(),
             name: origin.requested_name.clone(),

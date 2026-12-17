@@ -709,10 +709,29 @@ impl Board {
         Self::create_character_with_checkpoint(root, project_id, request, || Ok(()))
     }
 
+    pub(crate) fn create_character_in_plan(
+        root: &Path,
+        project_id: &str,
+        request: &CharacterCreation,
+        plan_id: Id,
+    ) -> Result<CreatedCharacter, String> {
+        Self::create_character_bound(root, project_id, request, Some(plan_id), || Ok(()))
+    }
+
     fn create_character_with_checkpoint(
         root: &Path,
         project_id: &str,
         request: &CharacterCreation,
+        after_catalog: impl FnOnce() -> Result<(), String>,
+    ) -> Result<CreatedCharacter, String> {
+        Self::create_character_bound(root, project_id, request, None, after_catalog)
+    }
+
+    fn create_character_bound(
+        root: &Path,
+        project_id: &str,
+        request: &CharacterCreation,
+        plan_id: Option<Id>,
         after_catalog: impl FnOnce() -> Result<(), String>,
     ) -> Result<CreatedCharacter, String> {
         let (canonical, info) = crate::projects::inspect_project(root)?;
@@ -739,7 +758,11 @@ impl Board {
                     .into(),
             );
         }
-        board.check_character_handoff(task)?;
+        if let Some(plan_id) = plan_id {
+            board.check_plan_handoff(plan_id, task)?;
+        } else {
+            board.check_character_handoff(task)?;
+        }
         let (_gallery, source) = crate::gallery::Gallery::locked_source(
             root,
             &request.concept_id,
@@ -768,7 +791,8 @@ impl Board {
                 preview_sha256: pin.preview_sha256.clone(),
                 requested_name: request.name.trim().into(),
             };
-            let (catalog, id, created) = catalog.create_planned(root, origin, &source)?;
+            let (catalog, id, created) =
+                catalog.create_planned(root, origin, &source, plan_id.is_none())?;
             after_catalog()?;
             item.character_id = Some(id.clone());
             Ok((catalog, id, created))
