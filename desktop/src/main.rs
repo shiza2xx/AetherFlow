@@ -242,6 +242,7 @@ struct Studio {
     asset_reference_index: usize,
     asset_studio_ui: asset_studio_ui::Ui,
     shared_mapping_verify: Option<std::sync::Arc<()>>,
+    image_prompt_batch_verify: Option<std::sync::Arc<()>>,
     #[cfg(test)]
     production_session_fixture: Option<(
         production::production_session::Store,
@@ -376,6 +377,7 @@ impl Studio {
             asset_reference_index: 0,
             asset_studio_ui: Default::default(),
             shared_mapping_verify: None,
+            image_prompt_batch_verify: None,
             #[cfg(test)]
             production_session_fixture: None,
             asset_job_open: false,

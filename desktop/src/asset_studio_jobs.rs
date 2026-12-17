@@ -1120,7 +1120,7 @@ pub(crate) fn get_detail(
     root: &Path,
     project: &str,
     id: &str,
-    prompt_target: Option<catalog::image_roles::saved_prompt::FrontTarget>,
+    prompt_target: Option<catalog::image_roles::saved_prompt::PromptTarget>,
 ) -> R<Value> {
     check_project(root, project)?;
     let book = Book::load(root)?;
@@ -1130,7 +1130,7 @@ pub(crate) fn get_detail(
         .find(|row| row.id == id)
         .ok_or("Asset Studio draft not found in this project.")?;
     let prompt_status = if let Some(target) = prompt_target {
-        Some(catalog::image_roles::saved_prompt::status_front_mcp(
+        Some(catalog::image_roles::saved_prompt::status_mcp(
             root, project, draft, target,
         )?)
     } else if draft.stage != Stage::Source {

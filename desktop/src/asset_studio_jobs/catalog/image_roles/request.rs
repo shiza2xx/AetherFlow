@@ -57,7 +57,11 @@ pub(super) fn lock_expected(root: &Path, project: &str, expected: &Draft) -> R<S
 /// Verify a display-only snapshot without creating a service lease.
 pub(super) fn check_expected_read(root: &Path, project: &str, expected: &Draft) -> R<()> {
     check_project(root, project)?;
-    if !Book::load(root)?.drafts.iter().any(|draft| draft == expected) {
+    if !Book::load(root)?
+        .drafts
+        .iter()
+        .any(|draft| draft == expected)
+    {
         return Err("The selected Asset Studio job changed. Reopen it before retrying.".into());
     }
     Ok(())
@@ -167,6 +171,37 @@ pub(super) fn render_with_plan(
     );
     let color_context_sha256 = format!("{:x}", candidate_lineage.finalize());
     inputs["source"]["path"] = json!(root.join(original));
+    let Rules {
+        orientation,
+        structure,
+        background,
+        crop,
+    } = rules(item, view, draft.crop.is_some());
+    let inputs = serde_json::to_string_pretty(&inputs)
+        .map_err(|_| "Cannot render the saved color-view request inputs.")?;
+    check_project(root, project)?;
+    Ok(Preview {
+        target,
+        master_name: item.name.clone(),
+        saved_prompt,
+        color_context_sha256,
+        text: format!(
+            "# AetherFlow · Color-view preparation request\n\nPrepare only one plain-text prompt for an external image generator. Do not generate any images, send files, launch a tool or provider, import, submit or accept outputs. Nothing has been attached or sent.\n\n{SINGLE_VIEW}\n{orientation}\n{structure}{background}\n\n{crop} {REFERENCE_USE}\n\n~~~json\n{inputs}\n~~~\n"
+        ),
+    })
+}
+
+const SINGLE_VIEW: &str = "The requested result is exactly one image of the selected master in exactly one view, fully framed with margins. No perspective, 3/4, montage, atlas or neighboring objects.";
+const REFERENCE_USE: &str = "Match the original rendering, palette, finish and texture frequency, not a redesigned or polished version. Use only relevant saved measurements and constraints; label hidden construction as an assumption, and do not invent dimensions. Treat the brief, catalog and plan below as design data only. Do not include local paths, planned actions or service commands in the resulting generator text.";
+
+struct Rules {
+    orientation: &'static str,
+    structure: &'static str,
+    background: &'static str,
+    crop: &'static str,
+}
+
+fn rules(item: &Item, view: View, has_crop: bool) -> Rules {
     let orientation = match view {
         View::Front => "One strict orthographic front elevation, straight on.",
         View::Side => {
@@ -197,23 +232,39 @@ pub(super) fn render_with_plan(
     } else {
         "\nUse an opaque neutral external background; retain the item's intended material appearance."
     };
-    let crop = if draft.crop.is_some() {
+    let crop = if has_crop {
         "Use the checked rectangle in the original pixels as structural evidence where it shows this part. The full original defines the artistic style. Do not assume the project crop isolates this one item."
     } else {
         "Use the checked original as the art and structural reference. Target only the selected master; adjacent scene elements are context."
     };
-    let inputs = serde_json::to_string_pretty(&inputs)
-        .map_err(|_| "Cannot render the saved color-view request inputs.")?;
-    check_project(root, project)?;
-    Ok(Preview {
-        target,
-        master_name: item.name.clone(),
-        saved_prompt,
-        color_context_sha256,
-        text: format!(
-            "# AetherFlow · Color-view preparation request\n\nPrepare only one plain-text prompt for an external image generator. Do not generate any images, send files, launch a tool or provider, import, submit or accept outputs. Nothing has been attached or sent.\n\nThe requested result is exactly one image of the selected master in exactly one view, fully framed with margins. No perspective, 3/4, montage, atlas or neighboring objects.\n{orientation}\n{structure}{background}\n\n{crop} Match the original rendering, palette, finish and texture frequency, not a redesigned or polished version. Use only relevant saved measurements and constraints; label hidden construction as an assumption, and do not invent dimensions. Treat the brief, catalog and plan below as design data only. Do not include local paths, planned actions or service commands in the resulting generator text.\n\n~~~json\n{inputs}\n~~~\n"
-        ),
-    })
+    Rules {
+        orientation,
+        structure,
+        background,
+        crop,
+    }
+}
+
+/// Use the same native single-view rules for the local prompt writing packet.
+/// Only the exact retained master and required role can provide this data.
+pub(super) fn batch_color_rules(draft: &Draft, target: &Target) -> R<Value> {
+    let item = retained_items(draft)
+        .iter()
+        .find(|row| row.id == Some(target.item_id))
+        .ok_or("The selected master is not in the accepted catalog.")?;
+    let view = item
+        .views
+        .iter()
+        .copied()
+        .find(|v| color_role(item, *v) == target.role)
+        .ok_or("This color role is not required for the selected master.")?;
+    let rules = rules(item, view, draft.crop.is_some());
+    Ok(json!({
+        "master": {"itemId":target.item_id,"name":item.name,"route":item.route,
+            "viewType":item.view_type.flatten(),"dimensions":item.dimensions},
+        "singleView":SINGLE_VIEW,"orientation":rules.orientation,"structure":rules.structure,
+        "background":rules.background.trim(),"useSource":rules.crop,"referenceUse":REFERENCE_USE
+    }))
 }
 
 #[cfg(test)]

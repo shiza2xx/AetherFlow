@@ -16,6 +16,25 @@ pub(crate) struct FrontTarget {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PromptTarget {
+    Front(FrontTarget),
+    Batch(super::prompt_batch::Target),
+}
+
+pub(crate) fn status_mcp(
+    root: &Path,
+    project: &str,
+    draft: &Draft,
+    target: PromptTarget,
+) -> R<Value> {
+    match target {
+        PromptTarget::Front(target) => status_front_mcp(root, project, draft, target),
+        PromptTarget::Batch(target) => super::prompt_batch::status(root, project, draft, target),
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FrontOutput {
     item_id: String,

@@ -75,7 +75,20 @@ fn scoped_front_prompt_over_stdio_replays_without_writes_and_histories_only_on_n
         .unwrap()
         .clone();
     assert_eq!(spec["annotations"]["readOnlyHint"], false);
-    assert_eq!(spec["inputSchema"]["properties"]["outputs"]["maxItems"], 1);
+    assert_eq!(spec["inputSchema"]["properties"]["outputs"]["maxItems"], 8);
+    assert_eq!(
+        spec["inputSchema"]["oneOf"][0]["not"]["required"],
+        json!(["mode"])
+    );
+    assert_eq!(
+        spec["inputSchema"]["oneOf"][0]["properties"]["outputs"]["maxItems"],
+        1
+    );
+    assert_eq!(
+        spec["inputSchema"]["oneOf"][0]["properties"]["outputs"]["items"]["properties"]["role"]["const"],
+        "image:front"
+    );
+    assert_eq!(spec["inputSchema"]["oneOf"][1]["required"], json!(["mode"]));
     assert_eq!(
         spec["inputSchema"]["properties"]["outputs"]["items"]["additionalProperties"],
         false

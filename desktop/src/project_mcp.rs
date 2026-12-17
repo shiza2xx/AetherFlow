@@ -31,6 +31,40 @@ fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
+fn manual_prompt_target_schema() -> J {
+    use crate::asset_studio_jobs::catalog::image_roles::prompt_batch::ROLES;
+    let mut target = schema(json!({
+        "itemId":{"type":"string","format":"uuid"},"role":{"enum":ROLES},
+        "mode":{"const":"batch"},
+    }), &["itemId","role"]);
+    target["oneOf"] = json!([
+        {"not":{"required":["mode"]},"properties":{"role":{"const":"image:front"}}},
+        {"required":["mode"]},
+    ]);
+    target
+}
+
+fn manual_prompt_save_schema() -> J {
+    use crate::asset_studio_jobs::catalog::image_roles::prompt_batch::{MAX_ROWS, ROLES};
+    let mut request = schema(json!({
+        "projectId":{"type":"string"},"id":{"type":"string"},"mode":{"const":"batch"},
+        "expectedJobRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+        "expectedWorkflowRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+        "outputs":{"type":"array","minItems":1,"maxItems":MAX_ROWS,"items":schema(json!({
+            "itemId":{"type":"string","format":"uuid"},"role":{"enum":ROLES},
+            "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+            "prompt":{"type":"string","maxLength":20000},
+        }),&["itemId","role","lineageHash","prompt"])}
+    }),&["projectId","id","expectedJobRevision","expectedWorkflowRevision","outputs"]);
+    request["oneOf"] = json!([
+        {"not":{"required":["mode"]},"properties":{
+            "outputs":{"maxItems":1,"items":{"properties":{"role":{"const":"image:front"}}}}
+        }},
+        {"required":["mode"]},
+    ]);
+    request
+}
+
 fn surface_schema() -> J {
     use crate::production::{MAX_PARTITION_ROW_FACES, MAX_PARTITION_ROWS};
     let mut result = schema(
@@ -364,38 +398,19 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_get",
-            "Read an exact Asset Studio draft within its project (omit assetId), or a native manual Prop job by project, assetId and id. Draft promptTarget optionally checks an exact Manual Images module/shared-prop image:front lineage. Its status never includes the prompt, preparation text or paths. Read only.",
+            "Read an exact Asset Studio draft within its project (omit assetId), or a native manual Prop job by project, assetId and id. Draft promptTarget checks an exact Manual Images image:front lineage by default; promptTarget.mode:'batch' checks one exact supported required color, foliage or depth role. Status never includes prompt text, preparation text or paths. Read only.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"assetId":{"type":"string"},"id":{"type":"string"},
-                    "promptTarget":schema(json!({"itemId":{"type":"string","format":"uuid"},
-                        "role":{"enum":["image:front"]}}),&["itemId","role"])}),
+                    "promptTarget":manual_prompt_target_schema()}),
                 &["projectId", "id"],
             ),
         ),
         tool(
             "asset_job_manual_image_prompts_save",
-            "Save plain prompt text for one exact Manual Images module/shared-prop image:front. Use current job/workflow revisions and workflow.manualImagePrompt.lineageHash from asset_job_get with promptTarget. Retains an already-saved prompt in the same verified lineage. No generation, image import, review or stage change.",
+            "Save text only in Manual Images. Omit mode for one strict module/shared-prop image:front output. Explicit mode:'batch' accepts 1–8 exact required color, foliage or eligible depth outputs, reporting each result and committing eligible new text once. Use both current revisions and the exact lineage from a checked local packet or asset_job_get promptTarget. Does not overwrite current text or generate/import/review images or change stages.",
             false,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "expectedJobRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "expectedWorkflowRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "outputs":{"type":"array","minItems":1,"maxItems":1,"items":schema(json!({
-                        "itemId":{"type":"string","format":"uuid"},
-                        "role":{"enum":["image:front"]},
-                        "lineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                        "prompt":{"type":"string","maxLength":20000}
-                    }),&["itemId","role","lineageHash","prompt"])}
-                }),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedJobRevision",
-                    "expectedWorkflowRevision",
-                    "outputs",
-                ],
-            ),
+            manual_prompt_save_schema(),
         ),
         tool(
             "asset_job_return_submit",
@@ -1254,6 +1269,14 @@ impl Scope {
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
         if name == "asset_job_manual_image_prompts_save" {
+            if args.contains_key("mode") {
+                let req = serde_json::from_value(J::Object(args.clone())).map_err(
+                    |_| "Supply mode:'batch', exact job/workflow revisions and 1–8 closed manual prompt outputs.",
+                )?;
+                return crate::asset_studio_jobs::catalog::image_roles::prompt_batch::save(
+                    &self.root, &self.id, req,
+                );
+            }
             let req = serde_json::from_value(J::Object(args.clone())).map_err(
                 |_| "Supply exact job/workflow revisions and one image:front prompt output.",
             )?;
@@ -1623,9 +1646,13 @@ impl Scope {
                     if asset_id.is_some() || !crate::asset_studio_jobs::valid_id(id) {
                         return Err("promptTarget needs an exact native Asset Studio draft, without assetId.".into());
                     }
-                    let target = serde_json::from_value(target.clone()).map_err(
-                        |_| "Supply an exact itemId and image:front role for promptTarget.",
-                    )?;
+                    let target = serde_json::from_value(target.clone()).map_err(|_| {
+                        if target.get("mode").is_some() {
+                            "Supply mode:'batch' and an exact itemId and role for promptTarget."
+                        } else {
+                            "Supply an exact itemId and image:front role for promptTarget."
+                        }
+                    })?;
                     return crate::asset_studio_jobs::get_detail(
                         &self.root,
                         &self.id,

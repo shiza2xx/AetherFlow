@@ -28,6 +28,7 @@ impl Studio {
         self.asset_studio_ui.cancel_texture_actions();
         self.asset_studio_ui.cancel_assembly_open();
         self.asset_studio_ui.image_review_queue = None;
+        self.asset_studio_ui.image_prompt_batch = None;
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.module_preview = None;
         self.asset_studio_ui.foliage_atlas = None;
@@ -425,7 +426,8 @@ impl Studio {
             return page.child(small(reason));
         }
         if draft.image_generation_mode == ImageMode::Manual {
-            page = page.child(self.studio_image_queue_buttons(draft, cx));
+            page = page.child(self.studio_image_prompt_batch_button(draft, cx))
+                .child(self.studio_image_queue_buttons(draft, cx));
         }
         let status = image_roles::depth_setting(draft);
         if let Some(setting) = status {

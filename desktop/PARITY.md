@@ -491,8 +491,60 @@ before storing plain text. A `saved` result returns new `jobRevision` and
 keeps the existing text and both tokens, even if the supplied text differs.
 An earlier prompt is retained in history when saving for a new lineage.
 Stale revisions fail even on a repeat. The UI's explicit **Save** and **Copy
-image prompt** still work. No bulk writes, other roles, image import,
-provider calls, review changes or stage advancement.
+image prompt** still work. Omitting `mode` keeps this single-slot contract.
+
+**Prepare image prompts** opens a checked summary for the current Manual
+Images job: up to eight required roles per page in accepted master order,
+color before depth for each master. It distinguishes missing or earlier
+prompt text from already-saved text and waiting inputs. It does not choose
+targets by whether an image has already been imported. **Copy prompt-writing
+request** checks the same page and its actual references again and copies
+only eligible rows from that page, up to 480 KiB of request text. A page
+with nothing eligible or a failed check does not change the clipboard.
+Color uses the checked original and crop. Depth uses the exact verified
+accepted color of the same view, never a Pending replacement. Get the
+bundled style sample via that Depth card’s **Open reference folder**.
+The packet is local context for writing prompts, not generator text or a
+terminal dispatch. Nothing is sent, generated or saved by Copy.
+
+**Save a prompt batch over the same Project MCP tools.** Read one role
+with `asset_job_get({projectId,id,promptTarget:{mode:"batch",itemId,role}})`
+without `assetId`, or use the checked local packet. The read returns
+`workflow.manualImagePrompt` with `itemId`, `role`, `lineageHash` and
+`status` (`empty`, `stale`, `current` or `waiting`). A waiting role has a
+`null` lineage and a reason; the read never includes prompt text or paths.
+The supported targets are the catalog-required `image:front`/`image:side`
+or the four `foliage:*` color views, plus enabled and ready solid depth
+(`depth:front`/`depth:side` for Modules where required, only `depth:front`
+for Shared Props). No foliage depth or sheet role is included.
+
+Call `asset_job_manual_image_prompts_save` with `mode:"batch"`, `projectId`,
+`id`, `expectedJobRevision`, `expectedWorkflowRevision`, and 1–8 closed
+`outputs: [{itemId,role,lineageHash,prompt}]` entries. Send only completed
+plain text for exact roles in the same project. Results are in request
+order: `saved`, `already-saved`, `duplicate`, `stale-or-owner-mismatch`
+or `invalid`. Only the first occurrence of a canonical item and role is
+considered, even if it is refused. The writer checks both revisions and
+references and keeps existing current text and earlier versions. Valid new
+text commits in one write. A stale revision or changed checked inputs abort
+the write. The reply does not echo the text; it returns both revision tokens
+and `saved` and `remaining` counts for this call.
+Prepare or refresh the next page explicitly after saving; do not reuse an
+old packet with new revision tokens. This never launches Codex or a provider,
+imports images, decides review or advances the stage.
+
+Four independent Linux checks covered the headless GPUI flow at 1040×650
+and the stock local Project MCP stream. Manual Copy reached only the
+test clipboard and omitted waiting and already-saved roles. The stream
+saved three of eight mixed outputs in one write and kept hand-written
+current text. A late crop change, a different accepted color for Depth,
+or closing the page blocked stale Copy; an unsaved editor kept its text.
+The same project’s saved prompts were current after a cold restart. A
+portable restore kept the exact text, history and media under a new project
+ID, but an old packet could not be reused, even with its project ID edited.
+Fresh Copy and explicit save rebound only the selected restored Front and
+retained its prior text in history. This did not test a physical clipboard,
+Windows, Unity or a live Codex session or image provider.
 
 Returning to **Assets** without an active prompt editor reloads the same
 selected Manual Images job if it is still at that stage, not an old preview
@@ -2632,11 +2684,11 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or exact Composite / Prop Set draft mode. |
-| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images Color Front metadata; unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. |
+| `asset_job_get` | Native manual job and Review slots, or exact Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. |
 | `asset_job_update` | Not yet |
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Not yet |
-| `asset_job_manual_image_prompts_save` | Partial: save one verified Manual Images `image:front` text without overwriting its current lineage; no bulk or other roles. |
+| `asset_job_manual_image_prompts_save` | Manual Images text only: strict single Color Front by default; `mode:"batch"` for 1–8 supported required roles, partial results and one checked commit without overwriting current text. No terminal dispatch, generation, import or human review. |
 | `asset_job_list_deleted` | Not yet |
 | `asset_job_delete_preview` | Not yet |
 | `asset_job_delete` | Not yet |
