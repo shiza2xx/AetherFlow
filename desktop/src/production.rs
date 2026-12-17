@@ -196,7 +196,7 @@ pub(crate) use polish::{
 };
 mod rig;
 pub(crate) use rig::{
-    AuditReceiveRigMcp, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, verify_saved_handoff,
+    AuditReceiveRigMcp, StageRigReturnMcp, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, stage_rig_return_mcp, verify_saved_handoff,
     verify_saved_return,
 };
 mod mesh_fbx;

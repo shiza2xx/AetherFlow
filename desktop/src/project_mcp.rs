@@ -807,6 +807,19 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_rig_return_stage",
+            "File one exact binary returned FBX for a current native Character manual handoff, from production-model-inbox/<filename>.fbx. Read guided_workflow_get rigReturnFiling. Verifies bytes and handoff, but does not replace a different filed FBX, restore, audit, run Blender, approve or advance.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedHandoffSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "relativePath":{"type":"string","maxLength":256},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","expectedHandoffSha256","relativePath","expectedSha256"],
+            ),
+        ),
+        tool(
             "guided_validate",
             "Run or reverify the local native structural Receive rig audit on the exact restored material mapping. Use guided_workflow_get rigReturnAuditPrepare. Reads saved project files only; may write audit and a rest-pose GLB candidate, never approval, stage advance, deformation certification or Unity import.",
             false,
@@ -1858,6 +1871,13 @@ impl Scope {
                 required(args, "expectedReceiptSha256")?,
             );
         }
+        if name == "guided_rig_return_stage" {
+            let req: crate::production::StageRigReturnMcp =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact returned-rig filing arguments.")?;
+            return crate::production::stage_rig_return_mcp(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_validate" {
             let req: crate::production::AuditReceiveRigMcp =
                 serde_json::from_value(J::Object(args.clone()))
@@ -2404,6 +2424,19 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.check_source(&references).is_ok()
+                        && let Some(filing) = route.rig_return_filing_pins()
+                    {
+                        out["rigReturnFiling"] = json!({
+                            "tool":"guided_rig_return_stage",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,
+                                "expectedHandoffSha256":filing["expectedHandoffSha256"]},
+                            "inbox":filing["inbox"],"relativePathExample":filing["relativePathExample"],
+                            "maxInputBytes":filing["maxInputBytes"],"currentFbxSha256":filing["currentFbxSha256"],
+                            "byteVerification":"notCheckedUntilFiling",
+                        });
+                    }
                     if route.completed == 12 && route.check_source(&references).is_ok()
                         && let Some(mapping) = route.rig_restoration()
                     {
@@ -4154,6 +4187,7 @@ mod tests {
         assert!(names.contains(&"guided_mesh_zip_stage"));
         assert!(names.contains(&"guided_mesh_zip_list"));
         assert!(names.contains(&"guided_validate"));
+        assert!(names.contains(&"guided_rig_return_stage"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));

@@ -328,15 +328,120 @@ pub(crate) fn audit_receive_rig_mcp(
     }))
 }
 
-fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
-    if !path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
+const RIG_RETURN_INBOX: &str = "production-model-inbox";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StageRigReturnMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_handoff_sha256: String,
+    relative_path: String,
+    expected_sha256: String,
+}
+
+fn returned_fbx_member(path: &str) -> R<&Path> {
+    let name = path.strip_prefix("production-model-inbox/")
+        .and_then(staged_return::plain_basename)
+        .ok_or("Use production-model-inbox/<filename>.fbx, with no subfolders.")?;
+    if !name.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
+        return Err("Select one binary FBX in the production-model-inbox.".into());
+    }
+    Ok(Path::new(path))
+}
+
+#[cfg(test)]
+#[test]
+fn returned_fbx_member_rejects_non_local_or_wrong_format_paths() {
+    assert!(returned_fbx_member("production-model-inbox/Риг.fbx").is_ok());
+    for name in [
+        "/production-model-inbox/model.fbx", "production-model-inbox/../model.fbx",
+        "production-model-inbox/path/model.fbx", "production-model-inbox/model.glb",
+        "production-model-inbox/model.fbx/.", "production-model-inbox/C:model.fbx",
+        "production-model-inbox/path\\model.fbx", "model.fbx",
+    ] {
+        assert!(returned_fbx_member(name).is_err(), "{name}");
+    }
+}
+
+pub(crate) fn stage_rig_return_mcp(root: &Path, session: &str, req: StageRigReturnMcp) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let initial = RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (source, before) = initial.load()?;
+    let receipt = before.rig_handoff_receipt().filter(|_| before.completed == 12)
+        .ok_or("Complete the manual rig handoff before filing a returned FBX.")?;
+    if receipt.sha256 != req.expected_handoff_sha256 {
+        return Err("Select the exact manual rig handoff SHA-256.".into());
+    }
+    if !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact binary FBX SHA-256.".into());
+    }
+    let member = returned_fbx_member(&req.relative_path)?;
+    if before.staged_rig_fbx().is_some_and(|a| a.sha256 != req.expected_sha256)
+        || before.returned_rig().is_some_and(|r| r.input.sha256 != req.expected_sha256)
     {
+        return Err("Another FBX is already filed for this handoff. Nothing was replaced.".into());
+    }
+    let scope = staged_return::Scope::new(
+        root, session, &req.project_id, &req.id, req.expected_revision, &source,
+    )?;
+    let input = scope.open_inbox(member)?;
+    let stamp = input.metadata().map_err(|_| "Cannot inspect the exact inbox FBX.")?;
+    let next = before.capture_rig_return_checked(
+        &scope.folder,
+        |path| {
+            let a = stage_input_reader(member, input, path)?;
+            if a.sha256 != req.expected_sha256 || a.bytes != stamp.len() {
+                return Err("The selected inbox FBX SHA-256 or size does not match.".into());
+            }
+            Ok(a)
+        },
+        || {
+            let locks = scope.lock_for_commit(&before)?;
+            let after = scope.open_inbox(member)?.metadata().map_err(|_| "Cannot recheck the inbox FBX.")?;
+            if !crate::viewer_inspect::same_object(&stamp, &after) {
+                return Err("The selected inbox FBX changed during capture.".into());
+            }
+            Ok(locks)
+        },
+    )?;
+    let saved = next.staged_rig_fbx()
+        .or_else(|| next.returned_rig().map(|r| &r.input))
+        .ok_or("The returned FBX was not filed.")?;
+    Ok(json!({
+        "projectId":session,"id":req.id,"workflowRevision":next.revision,"completed":next.completed,
+        "handoffSha256":receipt.sha256,"returnedFbxSha256":saved.sha256,"sizeBytes":saved.bytes,
+        "status":"filed","reused":before.revision==next.revision,"materialsRestored":next.rig_restoration().is_some(),
+        "auditCompleted":next.returned_rig().is_some(),"approved":false,"stageAdvanced":false,
+    }))
+}
+
+impl Route {
+    pub(crate) fn rig_return_filing_pins(&self) -> Option<Value> {
+        if self.completed != 12 {
+            return None;
+        }
+        let receipt = self.rig_handoff_receipt()?;
+        Some(json!({
+            "expectedHandoffSha256":receipt.sha256,"inbox":RIG_RETURN_INBOX,
+            "relativePathExample":"production-model-inbox/returned.fbx",
+            "currentFbxSha256":self.staged_rig_fbx().map(|a| &a.sha256),
+            "maxInputBytes":MAX_MODEL,
+        }))
+    }
+}
+
+fn stage_input(path: &Path, output: &Path) -> R<Artifact> {
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
         return Err("Choose a single binary FBX with a skeleton and skin weights. GLB and ZIP are not supported here.".into());
     }
-    let mut input = marked(path)?;
+    stage_input_reader(path, marked(path)?, output)
+}
+
+fn stage_input_reader(path: &Path, mut input: File, output: &Path) -> R<Artifact> {
     let size = input.metadata().map_err(err)?.len();
     if size < 32 || size > MAX_MODEL {
         return Err("Rig FBX file is empty, truncated, or too large.".into());
@@ -574,6 +679,13 @@ impl Route {
     }
 
     pub(crate) fn capture_rig_return(&self, dir: &Path, upload: &Path) -> R<Self> {
+        self.capture_rig_return_checked(dir, |out| stage_input(upload, out), || self.guard(dir))
+    }
+
+    fn capture_rig_return_checked<G>(
+        &self, dir: &Path, stage: impl FnOnce(&Path) -> R<Artifact>,
+        lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         if self.completed != 12 {
             return Err("Complete the manual rig handoff before importing a returned FBX.".into());
         }
@@ -592,11 +704,11 @@ impl Route {
         let out = work.join("outputs");
         fs::create_dir(&out).map_err(err)?;
         let path = out.join("returned.fbx");
-        let input = stage_input(upload, &path)?;
+        let input = stage(&path)?;
         if input.sha256 == source.mesh.sha256 {
             return Err("This is the mesh-only upload, not the returned rig.".into());
         }
-        let _lock = self.guard(dir)?;
+        let _lock = lock_for_commit()?;
         self.verify_manual_rig_continue(dir)?;
         let same = self
             .staged_rig_fbx()

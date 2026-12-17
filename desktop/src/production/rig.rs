@@ -227,7 +227,7 @@ pub(crate) fn verify_saved_handoff(
     }))
 }
 pub(crate) use returned::{
-    AuditReceiveRigMcp, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, verify_saved_return,
+    AuditReceiveRigMcp, StageRigReturnMcp, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, stage_rig_return_mcp, verify_saved_return,
 };
 
 fn validated_counts(
