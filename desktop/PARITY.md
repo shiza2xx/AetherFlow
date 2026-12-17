@@ -2229,17 +2229,36 @@ revision. No revision is approved, restored, or changed by comparing it.
 
 The mode verifies the exact project, card, both review records, and both
 GLBs. A changed input cancels the comparison instead of falling back to
-another revision. Comparison is limited to the supported self-contained
-static GLB profile without animation clips and a combined 256 MiB encoded size. Previous, cross-card
-comparisons, and synchronized animation are not covered by this mode.
+another revision. Comparison is limited to supported self-contained GLBs
+and a combined 256 MiB encoded size. Previous, cross-card comparisons,
+and synchronized BLEND or FBX playback are not covered.
 
-The final Linux suite passed 282 tests (78 ignored). Three independent
+If each GLB has one supported skeletal clip with the same explicit name
+and exactly matching raw start and end times, **Play both** starts one
+shared clock. Clips must start at zero. The end of the shared interval is
+rounded down to a whole millisecond. Pause and timeline controls apply to
+both versions together. The time display only advances when both poses
+are drawn; a failed sample leaves the last complete frame unchanged.
+**Rest pose** restores the authored view rather than sampling frame zero.
+If motion cannot be matched or exceeds the comparison budget, the panel
+explains why and keeps the static comparison available. Nothing is
+written, sent, exported, or automatically approved.
+
+For the initial static rollout, the Linux suite passed 282 tests
+(78 ignored). Three independent
 native 1040×650 checks used two real Blender-authored GLBs to verify
 unchanged framing, moved and coincident landmarks, front/back occlusion,
 pixel-identical Hide, return to the exact original selection, rejection of
 damaged or replaced files, and cold reopen of original and portable
 projects. All 69 Project MCP definitions are unchanged. This check did not
 require Blender at runtime; Windows and Unity were not exercised.
+
+The synchronized rollout passed 284 Linux tests (78 ignored), four new
+native 1040×650 comparisons, and three earlier static comparisons. Real
+Blender-authored clips independently matched both poses at one presented
+time. A Candidate sampling error preserved the previous picture and
+timestamp, while unsupported pairs still opened at rest. The single-GLB
+Workbench sampler and all 69 Project MCP definitions were unchanged.
 
 ## Native Assets → Workbench
 

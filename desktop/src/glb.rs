@@ -244,11 +244,6 @@ fn parse_reusing(
     let d = gltf::Gltf::from_slice(&binary.json)
         .map_err(|e| format!("Invalid or unsupported GLB: {e}"))?
         .document;
-    if comparison && d.animations().len() != 0 {
-        return Err(
-            "Version comparison is available only for static GLBs without animation clips.".into(),
-        );
-    }
     let (max_vertices, max_triangles, max_texels) = if comparison {
         (COMPARE_VERTICES, COMPARE_TRIANGLES, COMPARE_TEXELS)
     } else {

@@ -83,11 +83,22 @@ struct Request {
     interactive: bool,
     marks_version: u64,
     time_ms: u32,
+    comparison: Option<ComparisonSample>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ComparisonSample {
+    // Authored rest is distinct from the first animated sample at 0.
+    time_ms: Option<u32>,
+    generation: u64,
 }
 
 struct Comparison {
     wire: Arc<raster::ComparisonWire>,
     proof: Arc<crate::asset_version_compare::Proof>,
+    motion: Option<Arc<crate::asset_version_compare::SharedMotion>>,
+    sample: ComparisonSample,
+    painted_request: Rc<Cell<Option<Request>>>,
     shown: bool,
     invalid: bool,
 }
@@ -136,13 +147,18 @@ impl ModelSurface {
     pub(crate) fn new_comparison(
         current: Arc<glb::Scene>,
         wire: Arc<raster::ComparisonWire>,
-        view: raster::View,
+        mut view: raster::View,
         proof: Arc<crate::asset_version_compare::Proof>,
+        motion: Option<Arc<crate::asset_version_compare::SharedMotion>>,
     ) -> Self {
+        view.frame.get_or_insert((current.min, current.max));
         let mut surface = Self::new(current, view);
         surface.comparison = Some(Comparison {
             wire,
             proof,
+            motion,
+            sample: ComparisonSample::default(),
+            painted_request: Default::default(),
             shown: true,
             invalid: false,
         });
@@ -154,7 +170,63 @@ impl ModelSurface {
             && layer.shown != shown
         {
             layer.shown = shown;
+            if self.render_error.is_some() {
+                // A different wire view can recover using the last complete
+                // sample, never retry just half of a failed time sample.
+                layer.sample.time_ms = layer
+                    .painted_request
+                    .get()
+                    .and_then(|r| r.comparison?.time_ms);
+                layer.sample.generation = layer.sample.generation.wrapping_add(1);
+            }
             self.marks_version = self.marks_version.wrapping_add(1);
+            self.render_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn comparison_position(&self) -> Option<u32> {
+        self.comparison.as_ref()?.sample.time_ms
+    }
+
+    pub(crate) fn comparison_painted_time(&self) -> Option<u32> {
+        self.comparison
+            .as_ref()?
+            .painted_request
+            .get()?
+            .comparison?
+            .time_ms
+    }
+
+    pub(crate) fn comparison_clock_ready(&self) -> bool {
+        self.comparison.as_ref().is_some_and(|layer| {
+            self.playing
+                && !self.running
+                && self.render_error.is_none()
+                && self.completed.as_ref().is_some_and(|(r, _)| {
+                    layer.painted_request.get() == Some(*r)
+                        && r.comparison == Some(layer.sample)
+                        && r.marks_version == self.marks_version
+                        && r.view == self.requested_view
+                })
+        })
+    }
+
+    pub(crate) fn set_comparison_sample(
+        &mut self,
+        time_ms: Option<u32>,
+        play: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(layer) = &mut self.comparison
+            && let Some(motion) = &layer.motion
+            && time_ms.is_none_or(|ms| ms <= motion.duration_ms())
+        {
+            layer.sample = ComparisonSample {
+                time_ms,
+                generation: layer.sample.generation.wrapping_add(1),
+            };
+            self.playing = play && time_ms.is_some();
             self.render_error = None;
             cx.notify();
         }
@@ -343,6 +415,7 @@ impl ModelSurface {
             || req.view != self.requested_view
             || req.interactive != (self.interactive || self.playing)
             || req.time_ms != self.time_ms
+            || req.comparison != self.comparison.as_ref().map(|layer| layer.sample)
             || req.marks_version != self.marks_version
         {
             return;
@@ -352,6 +425,10 @@ impl ModelSurface {
         let pins = self.pins.clone();
         let clip = self.clip.clone();
         let fit = self.fit.clone();
+        let motion = self
+            .comparison
+            .as_ref()
+            .and_then(|layer| layer.motion.clone());
         let wire = self
             .comparison
             .as_ref()
@@ -361,6 +438,16 @@ impl ModelSurface {
             !gate.seen && gate.required_look.is_none_or(|look| look == req.view.look)
         });
         let task = cx.background_executor().spawn(async move {
+            let pair = if let Some(time) = req.comparison.and_then(|frame| frame.time_ms) {
+                Some(
+                    motion
+                        .as_ref()
+                        .ok_or("Shared playback is no longer available.")?
+                        .poses(time)?,
+                )
+            } else {
+                None
+            };
             let posed = if let Some((draft, fit)) = fit {
                 if fit == FitTransform::default() {
                     None
@@ -370,7 +457,11 @@ impl ModelSurface {
             } else {
                 clip.as_ref().map(|c| c.pose(req.time_ms)).transpose()?
             };
-            let model = posed.as_ref().unwrap_or(&model);
+            let model = pair
+                .as_ref()
+                .map(|(current, _)| current)
+                .or(posed.as_ref())
+                .unwrap_or(&model);
             let (w, h) = req.size;
             let aa = !req.interactive && w.max(h) <= 1200 && req.view.look != raster::Look::Wire;
             let (rw, rh) = if aa { (w * 3 / 2, h * 3 / 2) } else { (w, h) };
@@ -378,10 +469,12 @@ impl ModelSurface {
                 let (image, pixels) = raster::render_review(model, req.view, rw, rh);
                 (image, Some(Arc::new(pixels)))
             } else if let Some(wire) = wire {
-                (
-                    raster::render_comparison(model, &wire, req.view, rw, rh)?,
-                    None,
-                )
+                let image = if let Some((_, candidate)) = &pair {
+                    raster::render_comparison_pose(model, &wire, Some(candidate), req.view, rw, rh)?
+                } else {
+                    raster::render_comparison(model, &wire, req.view, rw, rh)?
+                };
+                (image, None)
             } else {
                 (raster::render(model, req.view, rw, rh), None)
             };
@@ -400,7 +493,11 @@ impl ModelSurface {
             let _ = this.update(cx, |s, cx| {
                 s.running = false;
                 if let Some(layer) = s.comparison.as_mut() {
-                    if s.marks_version != req.marks_version || s.requested_view != req.view {
+                    if s.marks_version != req.marks_version
+                        || s.requested_view != req.view
+                        || req.interactive != (s.interactive || s.playing)
+                        || req.comparison != Some(layer.sample)
+                    {
                         cx.notify();
                         return;
                     }
@@ -425,7 +522,14 @@ impl ModelSurface {
                         }
                     }
                     Ok(_) => (),
-                    Err(e) => s.render_error = Some(e),
+                    Err(e) => {
+                        if s.comparison.is_some() {
+                            // Nothing replaces the last complete two-model
+                            // frame, including when just one pose failed.
+                            s.playing = false;
+                        }
+                        s.render_error = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -447,6 +551,15 @@ impl Render for ModelSurface {
         let view = self.requested_view;
         let interactive = self.interactive || self.playing;
         let comparison = self.comparison.is_some();
+        let comparison_sample = self.comparison.as_ref().map(|layer| layer.sample);
+        let compare_painted = self
+            .comparison
+            .as_ref()
+            .map(|layer| layer.painted_request.clone());
+        let shared_duration = self
+            .comparison
+            .as_ref()
+            .and_then(|layer| layer.motion.as_ref().map(|m| m.duration_ms()));
         let image = self
             .completed
             .as_ref()
@@ -455,6 +568,24 @@ impl Render for ModelSurface {
             .map(|(_, image)| image.clone());
         let preparing_comparison = comparison && image.is_none();
         let complete = self.completed.as_ref().map(|(r, _)| *r);
+        let compare_displayed = complete.and_then(|req| req.comparison);
+        let compare_caption = if image.is_some() {
+            compare_displayed
+                .zip(shared_duration)
+                .map(|(frame, duration)| {
+                    if let Some(time) = frame.time_ms {
+                        format!(
+                            "{:.3} / {:.3} s · both revisions",
+                            f64::from(time) / 1000.,
+                            f64::from(duration) / 1000.
+                        )
+                    } else {
+                        "Authored rest pose".to_owned()
+                    }
+                })
+        } else {
+            None
+        };
         let qualifies = self.exact_review_frame(
             self.review_frame.as_ref().and_then(|g| g.required_look),
             complete,
@@ -485,6 +616,7 @@ impl Render for ModelSurface {
                                 interactive,
                                 marks_version,
                                 time_ms,
+                                comparison: comparison_sample,
                                 size: ((w * scale).round() as u32, (h * scale).round() as u32),
                             };
                             if complete != Some(req) {
@@ -514,6 +646,12 @@ impl Render for ModelSurface {
                         let painted = window
                             .paint_image(bounds, Default::default(), image.clone(), 0, false)
                             .is_ok();
+                        if painted
+                            && let Some(compare) = compare_painted
+                            && bounds.intersects(&window.content_mask().bounds)
+                        {
+                            compare.set(complete);
+                        }
                         let Some((gate, review_entity)) = review else {
                             return;
                         };
@@ -549,6 +687,19 @@ impl Render for ModelSurface {
                 )
                 .size_full(),
             )
+            .children(compare_caption.map(|caption| {
+                div()
+                    .id("review-compare-motion-time")
+                    .absolute()
+                    .bottom_3()
+                    .left_3()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(0x171717))
+                    .text_size(px(11.))
+                    .text_color(rgb(0xe0e0e0))
+                    .child(caption)
+            }))
             .children(self.clip.as_ref().map(|clip| {
                 div()
                     .absolute()

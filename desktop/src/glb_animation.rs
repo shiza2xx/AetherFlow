@@ -53,6 +53,8 @@ pub struct Clip {
     pub name: String,
     pub length_ms: u32,
     pub first_seconds: f32,
+    end_seconds: f32,
+    keys: usize,
     pub base: Arc<Scene>,
     pub bounds: (Vec3, Vec3),
     pub source_sha256: String,
@@ -95,11 +97,34 @@ pub fn load(path: &Path) -> R<Clip> {
         return Err("Choose a regular animation GLB under 256 MiB.".into());
     }
     let base = glb::load_stream(path.to_owned(), File::open(path).map_err(err)?, None)?;
-    std::panic::catch_unwind(|| decode(Arc::new(base)))
+    std::panic::catch_unwind(|| decode(Arc::new(base), false))
         .map_err(|_| "Invalid GLB animation data.".to_string())?
 }
 
-fn decode(base: Arc<Scene>) -> R<Clip> {
+pub(crate) fn comparison_geometry_budget(current: &Scene, candidate: &Scene) -> R<()> {
+    // Both posed revisions together fit the existing one-motion geometry budget.
+    let vertices = current
+        .parts
+        .iter()
+        .chain(&candidate.parts)
+        .map(|p| p.verts.len())
+        .sum::<usize>();
+    if vertices > MAX_VERTICES || current.triangles + candidate.triangles > MAX_TRIANGLES {
+        return Err("The two revisions exceed the shared playback geometry limit.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_comparison(base: Arc<Scene>, sha: &str) -> R<Clip> {
+    let clip = std::panic::catch_unwind(|| decode(base, true))
+        .map_err(|_| "Invalid GLB animation data.".to_string())??;
+    if clip.source_sha256 != sha {
+        return Err("The animation does not match its saved revision.".into());
+    }
+    Ok(clip)
+}
+
+fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
     use sha2::{Digest, Sha256};
     let container = gltf::binary::Glb::from_slice(&base.bytes).map_err(err)?;
     let bin = container
@@ -109,6 +134,22 @@ fn decode(base: Arc<Scene>) -> R<Clip> {
     let doc = gltf::Gltf::from_slice(&container.json)
         .map_err(err)?
         .document;
+    if comparison && doc.animations().len() != 1 {
+        return Err(if doc.animations().len() == 0 {
+            "No saved animation clip."
+        } else {
+            "Shared playback needs exactly one clip in each revision."
+        }
+        .into());
+    }
+    let exact_name = if comparison {
+        Some(doc.animations().next().and_then(|a| a.name())
+            .filter(|n| !n.trim().is_empty() && n.chars().count() <= 96
+                && !n.chars().any(char::is_control))
+            .ok_or("Shared playback needs an explicit clip name (up to 96 characters, without controls).")?)
+    } else {
+        None
+    };
     if doc.animations().len() != 1
         || doc.scenes().len() != 1
         || doc.skins().len() != 1
@@ -356,13 +397,15 @@ fn decode(base: Arc<Scene>) -> R<Clip> {
     if end < 0.05 || tracks.is_empty() {
         return Err("GLB has no playable animation duration.".into());
     }
-    let name = animation
-        .name()
-        .unwrap_or("Animation")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(96)
-        .collect::<String>();
+    let name = exact_name.map(str::to_owned).unwrap_or_else(|| {
+        animation
+            .name()
+            .unwrap_or("Animation")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(96)
+            .collect::<String>()
+    });
     let mut clip = Clip {
         name: if name.trim().is_empty() {
             "Animation".into()
@@ -374,6 +417,8 @@ fn decode(base: Arc<Scene>) -> R<Clip> {
             .iter()
             .map(|t| t.times[0])
             .fold(f32::INFINITY, f32::min),
+        end_seconds: end,
+        keys: total,
         bounds: (base.min, base.max),
         source_sha256: format!("{:x}", Sha256::digest(&*base.bytes)),
         base,
@@ -403,8 +448,35 @@ fn lookup(times: &[f32], step: bool, time: f32) -> (usize, usize, f32) {
 }
 
 impl Clip {
+    pub(crate) fn shared_duration(&self, other: &Self) -> R<u32> {
+        if self.name != other.name {
+            return Err("The saved clip names do not match exactly.".into());
+        }
+        if self.first_seconds != 0. || other.first_seconds != 0. {
+            return Err("Both clips must start at 0 seconds for shared playback.".into());
+        }
+        if self.end_seconds.to_bits() != other.end_seconds.to_bits() {
+            return Err("The saved clip end times do not match exactly.".into());
+        }
+        if self.keys + other.keys > MAX_KEYS {
+            return Err("The two clips exceed the shared playback keyframe limit.".into());
+        }
+        // Use the exact endpoint, not Workbench's rounded-up display duration.
+        Ok((f64::from(self.end_seconds) * 1000.).floor() as u32)
+    }
+
+    pub(crate) fn comparison_pose(&self, seconds: f32) -> R<Scene> {
+        if !seconds.is_finite() || !(0.0..=self.end_seconds).contains(&seconds) {
+            return Err("That sample is outside the shared clip interval.".into());
+        }
+        self.pose_seconds(seconds)
+    }
+
     pub fn pose(&self, ms: u32) -> R<Scene> {
-        let time = ms.min(self.length_ms) as f32 * 0.001;
+        self.pose_seconds(ms.min(self.length_ms) as f32 * 0.001)
+    }
+
+    fn pose_seconds(&self, time: f32) -> R<Scene> {
         let mut nodes = self.nodes.clone();
         for track in &self.tracks {
             let (a, b, f) = lookup(&track.times, track.step, time);

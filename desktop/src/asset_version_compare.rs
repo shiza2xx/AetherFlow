@@ -10,6 +10,9 @@ use gpui::{
 };
 use std::{fs::File, path::PathBuf, sync::Arc};
 
+mod motion;
+pub(crate) use motion::SharedMotion;
+
 const MAX_PAIR_BYTES: u64 = 256 * 1024 * 1024;
 const CHANGED: &str = "A compared revision changed. Open Compare again for the saved pair.";
 
@@ -28,7 +31,7 @@ impl Pair {
     }
 
     fn read(self, reuse: Option<Arc<glb::Scene>>) -> Result<Loaded, String> {
-        let ((current, wire), reads) = projects::capture_project_reads(&self.root, || {
+        let ((current, wire, motion), reads) = projects::capture_project_reads(&self.root, || {
             let folder = self.folder();
             viewer_inspect::check_card_path(&self.root, &self.project, &self.asset, &folder)
                 .map_err(|_| CHANGED)?;
@@ -78,9 +81,28 @@ impl Pair {
                     }
                 })
             }
-            let current = decode(&self.current, "Current", first, a, reuse.as_deref())?;
-            let candidate = decode(&self.candidate, "Candidate", second, b, Some(&current))?;
-            Ok((current, raster::ComparisonWire::from_scene(candidate)))
+            let current = Arc::new(decode(
+                &self.current,
+                "Current",
+                first,
+                a,
+                reuse.as_deref(),
+            )?);
+            let candidate = Arc::new(decode(
+                &self.candidate,
+                "Candidate",
+                second,
+                b,
+                Some(&current),
+            )?);
+            let wire = raster::ComparisonWire::from_scene(&candidate);
+            let motion = SharedMotion::read(
+                current.clone(),
+                self.current.id(),
+                candidate,
+                self.candidate.id(),
+            );
+            Ok((current, wire, motion))
         })
         .map_err(|error| {
             // Keep custody diagnostics local to this feature, not Assembly's
@@ -93,8 +115,9 @@ impl Pair {
         })?;
         Ok(Loaded {
             proof: Arc::new(Proof { pair: self, reads }),
-            current: Arc::new(current),
+            current,
             wire: Arc::new(wire),
+            motion,
         })
     }
 }
@@ -118,6 +141,7 @@ struct Loaded {
     proof: Arc<Proof>,
     current: Arc<glb::Scene>,
     wire: Arc<raster::ComparisonWire>,
+    motion: Result<Arc<SharedMotion>, String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -132,6 +156,8 @@ struct Active {
     proof: Arc<Proof>,
     surface: Entity<ModelSurface>,
     shown: bool,
+    motion: Result<Arc<SharedMotion>, String>,
+    clock: Option<Arc<()>>,
 }
 
 #[derive(Default)]
@@ -290,6 +316,7 @@ impl Studio {
                                 loaded.wire,
                                 view,
                                 proof.clone(),
+                                loaded.motion.as_ref().ok().cloned(),
                             )
                         });
                         cx.observe(&surface, move |s, rendered, cx| {
@@ -297,6 +324,12 @@ impl Studio {
                                 && s.asset_comparison.retire_changed(&proof)
                             {
                                 s.adjust(cx);
+                            } else if rendered.read(cx).motion_error()
+                                && let Some(active) = &mut s.asset_comparison.active
+                                && Arc::ptr_eq(&active.proof, &proof)
+                                && active.clock.take().is_some()
+                            {
+                                cx.notify();
                             }
                         })
                         .detach();
@@ -305,6 +338,8 @@ impl Studio {
                             proof: loaded.proof,
                             surface,
                             shown: true,
+                            motion: loaded.motion,
+                            clock: None,
                         });
                     }
                     Err(error) => s.asset_comparison.notice = Some(error),
@@ -386,7 +421,7 @@ impl Studio {
             .gap_2()
             .p_2()
             .child(title("Version comparison"))
-            .child(small("Static rest view · one camera · authored placement"))
+            .child(small("One camera · authored placement"))
             .child(small(format!(
                 "Current solid · {}",
                 &pair.current.id()[..12]
@@ -428,6 +463,7 @@ impl Studio {
                         |s, cx| s.close_asset_comparison(cx),
                     )),
             )
+            .child(self.comparison_motion_controls(active, cx))
     }
 }
 
@@ -613,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn animated_glb_stays_in_normal_review_not_in_static_comparison() {
+    fn unsupported_animated_glb_remains_available_in_rest_comparison() {
         // A valid authored translation sampler on the (static mesh) node.
         let bytes = triangle(2.);
         let mut raw = gltf::binary::Glb::from_slice(&bytes).unwrap();
@@ -640,13 +676,14 @@ mod tests {
         let encoded = raw.to_vec().unwrap();
         let f = fixture(&encoded);
         assert!(glb::load(&f.pair.candidate.path(&f.pair.folder())).is_ok());
+        let result = f.pair.clone().read(None).unwrap();
+        assert!(result.proof.recheck().is_ok());
         assert!(
-            f.pair
-                .clone()
-                .read(None)
+            result
+                .motion
                 .err()
                 .unwrap()
-                .contains("static GLBs without animation")
+                .contains("No saved animation clip.")
         );
     }
 }

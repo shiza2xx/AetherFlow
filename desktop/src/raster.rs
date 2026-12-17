@@ -600,8 +600,8 @@ fn solid_frame(
     surface
 }
 
-/// Static comparison deliberately ignores Candidate materials. Cache only its
-/// authored world-space triangle edges, not a second set of textures or bytes.
+/// Comparison deliberately ignores Candidate materials. Cache authored rest
+/// positions and exact triangle edge indexes, reused unchanged for a pose.
 pub(crate) struct ComparisonWire(Vec<WirePart>);
 
 struct WirePart {
@@ -610,15 +610,16 @@ struct WirePart {
 }
 
 impl ComparisonWire {
-    pub(crate) fn from_scene(scene: Scene) -> Self {
+    pub(crate) fn from_scene(scene: &Scene) -> Self {
         Self(
             scene
                 .parts
-                .into_iter()
+                .iter()
                 .map(|part| {
                     let mut edges: Vec<_> = part
                         .tris
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .flat_map(|[a, b, c]| {
                             [
                                 [a.min(b), a.max(b)],
@@ -631,7 +632,7 @@ impl ComparisonWire {
                     edges.sort_unstable();
                     edges.dedup();
                     WirePart {
-                        vertices: part.verts.into_iter().map(|v| v.pos).collect(),
+                        vertices: part.verts.iter().map(|v| v.pos).collect(),
                         edges,
                     }
                 })
@@ -652,6 +653,20 @@ pub(crate) fn render_comparison(
     w: u32,
     h: u32,
 ) -> Result<image::RgbaImage, String> {
+    render_comparison_pose(current, candidate, None, view, w, h)
+}
+
+pub(crate) fn render_comparison_pose(
+    current: &Scene,
+    candidate: &ComparisonWire,
+    posed: Option<&Scene>,
+    view: View,
+    w: u32,
+    h: u32,
+) -> Result<image::RgbaImage, String> {
+    if posed.is_some_and(|mesh| mesh.parts.len() != candidate.0.len()) {
+        return Err("The Candidate pose does not match the saved wire geometry.".into());
+    }
     // Reuse precisely the same projection and depth buffer as Current. The
     // candidate cannot recenter, rescale or change the lighting of Current.
     let projection = Projection::new(current, view, w, h);
@@ -665,8 +680,16 @@ pub(crate) fn render_comparison(
         (COMPARISON_BLUE >> 16) as u8,
         255,
     ]);
-    for part in &candidate.0 {
-        let vertices: Vec<_> = part.vertices.iter().map(|&p| projection.pos(p)).collect();
+    for (index, part) in candidate.0.iter().enumerate() {
+        let vertices: Vec<_> = if let Some(mesh) = posed {
+            let pose = &mesh.parts[index].verts;
+            if pose.len() != part.vertices.len() {
+                return Err("The Candidate pose does not match the saved wire geometry.".into());
+            }
+            pose.iter().map(|v| projection.pos(v.pos)).collect()
+        } else {
+            part.vertices.iter().map(|&p| projection.pos(p)).collect()
+        };
         for &[i, j] in &part.edges {
             let (a, za) = vertices[i as usize];
             let (b, zb) = vertices[j as usize];
@@ -812,7 +835,7 @@ mod tests {
             // These bounds belong to Candidate, not to the camera framing.
             scene.min = Vec3::new(dx - scale, -scale, z);
             scene.max = Vec3::new(dx + scale, scale, z);
-            ComparisonWire::from_scene(scene)
+            ComparisonWire::from_scene(&scene)
         };
         let layer =
             render_comparison(&current, &candidate(1.35, 0.36, 2.), view, 200, 200).unwrap();
