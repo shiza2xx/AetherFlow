@@ -270,6 +270,88 @@ pub(crate) fn get_manifest(
     }))
 }
 
+/// Retained native Asset version family. Only the explicit manual import
+/// receipt creates an edge; slot order or byte-identical other cards cannot.
+pub(crate) fn native_asset_family(
+    root: &Path, project_id: &str, id: &str, artifact: &str,
+    query: &str, offset: usize, limit: usize,
+) -> Result<Value,String> {
+    use std::collections::{BTreeMap,BTreeSet};
+    if !crate::assets_catalog::valid_id(id) || !characters::valid_digest(artifact)
+        || !(1..=100).contains(&limit) || offset>512 || query.chars().count()>100
+    {
+        return Err("Supply the exact saved Asset card and artifact SHA-256 with a bounded page.".into());
+    }
+    let card=Card::open(root,id)?;
+    let saved=recorded(root,&card)?;
+    let mut versions=BTreeMap::new();
+    for (slot,rev) in [Slot::Current,Slot::Candidate,Slot::Previous].into_iter()
+        .filter_map(|slot|saved.get(slot).map(|r|(slot.label(),r)))
+        .chain(saved.archived().iter().map(|r|("archived",r)))
+    {
+        match versions.entry(rev.id()){
+            std::collections::btree_map::Entry::Vacant(e)=>{e.insert((slot,rev));},
+            std::collections::btree_map::Entry::Occupied(e)=>{
+                let (_,already):&(&str,&Revision)=e.get();
+                if already.manual_version!=rev.manual_version {
+                    return Err("One retained artifact has ambiguous native version provenance.".into());
+                }
+            }
+        }
+    }
+    let trace=|digest:&str|->Result<(String,usize,bool),String>{
+        let mut at=digest.to_owned();
+        let mut seen=BTreeSet::new();
+        while let Some((_,revision))=versions.get(at.as_str()){
+            if !seen.insert(at.clone()) {return Err("A retained version has a circular parent receipt.".into());}
+            let Some(parent)=revision.manual_version.as_ref() else {
+                return Ok((at,seen.len()-1,true));
+            };
+            if parent.asset_id!=id{return Err("A version parent belongs to another card.".into());}
+            if !versions.contains_key(parent.baseline_sha256.as_str()){
+                // Do not treat a shared but unknown ancestor as a retained artifact
+                // or group additional histories through that missing parent.
+                return Ok((at,seen.len()-1,false));
+            }
+            at=parent.baseline_sha256.clone();
+        }
+        Err("That artifact is not a retained version on the Asset card.".into())
+    };
+    let (family,_,complete)=trace(artifact)?;
+    let query=query.trim().to_lowercase();
+    let mut rows=Vec::new();
+    for (sha,(slot,revision)) in &versions{
+        let (key,depth,_)=trace(sha)?;
+        if key==family && revision.display_name().to_lowercase().contains(&query){
+            rows.push((depth,*sha,revision_metadata(slot,revision)));
+        }
+    }
+    rows.sort_unstable_by(|a,b|(a.0,a.1).cmp(&(b.0,b.1)));
+    if !is_current_project(root,project_id) || Card::open(root,id)?!=card || recorded(root,&card)?!=saved{
+        return Err("The project, asset or version index changed during the read.".into());
+    }
+    let total=rows.len();
+    let page=rows.into_iter().skip(offset).take(limit).map(|(_,_,r)|r).collect::<Vec<_>>();
+    Ok(json!({"scope":"retainedNativeAssetFamily","projectId":project_id,"card":card_binding(&card),
+        "artifactId":artifact,"retainedRootArtifactId":family,"lineageComplete":complete,
+        "versions":page,"total":total,"offset":offset,"limit":limit,"byteVerification":"notChecked"}))
+}
+
+/// Verify the selected GLB and report its recorded manual provenance, if any.
+/// The parent edge is receipt metadata and never claims a second file audit.
+pub(crate) fn native_asset_manifest(
+    root:&Path,project_id:&str,id:&str,slot:ManifestSlot,artifact:&str,
+)->Result<Value,String>{
+    if !crate::assets_catalog::valid_id(id){return Err("Supply the exact native Asset card ID.".into());}
+    let mut result=get_manifest(root,project_id,id,slot,artifact)?;
+    result["scope"]=json!("nativeAssetArtifactManifest");
+    result["artifactId"]=json!(artifact);
+    result["dependencies"]=result["revision"]["manualVersion"]["parentArtifactId"].as_str()
+        .map(|sha|vec![json!({"kind":"importBaseline","sha256":sha,"byteVerification":"notChecked"})])
+        .map_or_else(||json!([]),|rows|json!(rows));
+    Ok(result)
+}
+
 pub(crate) fn inspect(
     root: &Path,
     project_id: &str,

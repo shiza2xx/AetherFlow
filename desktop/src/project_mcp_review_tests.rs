@@ -3001,6 +3001,36 @@ fn manual_asset_version_import_preserves_exact_parent_and_only_stages_candidate(
     let result=call(&s,"review_get_manifest",json!({"projectId":s.id,"id":card.id,"slot":"candidate",
         "expectedSha256":sha}),None);
     assert_eq!(result["revision"]["manualVersion"]["parentArtifactId"],parent);
+    let family=|artifact:&str,limit:u64,offset:u64|json!({"projectId":s.id,"id":card.id,
+        "artifactId":artifact,"limit":limit,"offset":offset});
+    let manifest=|artifact:&str,slot:&str|json!({"projectId":s.id,"id":card.id,"artifactId":artifact,"slot":slot});
+    let frozen_before=hashes(&s.root);
+    let family_of_child=call(&s,"artifact_list_versions",family(&sha,10,0),None);
+    assert_eq!(family_of_child["retainedRootArtifactId"],parent);
+    assert_eq!(family_of_child["lineageComplete"],true);
+    assert_eq!(family_of_child["versions"][0]["sha256"],parent);
+    assert_eq!(family_of_child["versions"][1]["sha256"],sha);
+    assert_eq!(family_of_child["byteVerification"],"notChecked");
+    let second_page=call(&s,"artifact_list_versions",family(&parent,1,1),None);
+    assert_eq!(second_page["total"],2);
+    assert_eq!(second_page["versions"][0]["sha256"],sha);
+    let proof=call(&s,"artifact_get_manifest",manifest(&sha,"candidate"),None);
+    assert_eq!(proof["object"]["byteVerification"],"sha256Matched");
+    assert_eq!(proof["dependencies"][0]["sha256"],parent);
+    assert_eq!(proof["dependencies"][0]["byteVerification"],"notChecked");
+    let reported=candidate.path(&folder);
+    let mut altered=bytes.clone(); altered[12]^=1;
+    fs::write(&reported,&altered).unwrap();
+    let damage_snapshot=hashes(&s.root);
+    call(&s,"artifact_get_manifest",manifest(&sha,"candidate"),Some("does not match its SHA-256"));
+    assert_eq!(call(&s,"artifact_list_versions",family(&sha,10,0),None)["byteVerification"],"notChecked");
+    assert_eq!(hashes(&s.root),damage_snapshot);
+    fs::write(&reported,&bytes).unwrap();
+    call(&s,"artifact_get_manifest",manifest(&sha,"current"),Some("does not match"));
+    let mut foreign=family(&sha,10,0);foreign["projectId"]=json!("another");
+    call(&s,"artifact_list_versions",foreign,Some("not match"));
+    call(&s,"artifact_list_versions",family(&"a".repeat(64),10,0),Some("not a retained version"));
+    assert_eq!(hashes(&s.root),frozen_before);
     assert_eq!(call(&s,"artifact_register_version",good.clone(),None)["idempotent"],true);
     let mut damaged=bytes.clone();
     *damaged.last_mut().unwrap()^=1;
@@ -3023,6 +3053,14 @@ fn manual_asset_version_import_preserves_exact_parent_and_only_stages_candidate(
     }
     assert!(live.archived().iter().any(|r|r.id()==sha));
     assert!(!live.archived().iter().any(|r|r.id()==parent));
+    let frozen=hashes(&s.root);
+    let retained=call(&s,"artifact_list_versions",family(&sha,10,0),None);
+    assert_eq!(retained["retainedRootArtifactId"],sha);
+    assert_eq!(retained["lineageComplete"],false);
+    assert_eq!(retained["total"],1);
+    assert_eq!(call(&s,"artifact_get_manifest",manifest(&sha,"archived"),None)["dependencies"][0]["sha256"],parent);
+    call(&s,"artifact_list_versions",family(&parent,10,0),Some("not a retained version"));
+    assert_eq!(hashes(&s.root),frozen);
     let parent_dir=t.path().join("backups");
     fs::create_dir(&parent_dir).unwrap();
     let backup=project.backup(&parent_dir).unwrap();
@@ -3074,4 +3112,57 @@ fn scoped_photo_recovery_restores_exact_receipt_without_replacing_partial_files(
     let read=call(&s,"asset_job_photos_read",args,None);
     assert_eq!(read["operationId"],*op);
     assert_eq!(read["current"],true);
+}
+
+#[test]
+fn native_character_stage_artifacts_verify_exact_index_and_never_use_fallback_bytes() {
+    use crate::production::{Route,Part,Face,Slot};
+    let temp=tempfile::tempdir().unwrap();
+    let lib=projects::Library::at(temp.path().join("library"));
+    let p=lib.create("Native production stage history").unwrap();
+    let s=Scope{root:p.root.clone(),id:p.info.id.clone()};
+    let first=temp.path().join("first.png");
+    let second=temp.path().join("second.png");
+    image::RgbImage::from_pixel(36,32,image::Rgb([81,45,120])).save(&first).unwrap();
+    image::RgbImage::from_pixel(36,32,image::Rgb([71,55,110])).save(&second).unwrap();
+    let cat=characters::Catalog::default().create(&s.root,"Character").unwrap();
+    let id=cat.selected().unwrap().id.clone();
+    let cat=cat.import_reference(&s.root,&id,&first).unwrap().create(&s.root,"Character").unwrap();
+    let other=cat.selected().unwrap().id.clone();
+    let cat=cat.import_reference(&s.root,&other,&first).unwrap();
+    let card=cat.get(&id).unwrap();
+    let refs=card.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+    let folder=card.path(&s.root);
+    let slot=Slot::View(Part::Head,Face::Front,false);
+    let same_pixels_elsewhere=Slot::View(Part::Body,Face::Front,false);
+    let old=Route::open(&folder).unwrap().advance(&folder,&refs).unwrap().ingest(&folder,slot,&first).unwrap();
+    let first_sha=old.get(slot).unwrap().sha256.clone();
+    let current=old.ingest(&folder,slot,&second).unwrap().ingest(&folder,same_pixels_elsewhere,&first).unwrap();
+    let second_sha=current.get(slot).unwrap().sha256.clone();
+    let b=|v,h:&str|json!({"projectId":s.id,"id":id,"mode":"character-stage","expectedRevision":current.revision,
+        "expectedSourceSha256s":refs,"stageSlot":slot.key(),"artifactId":h,"version":v});
+    let pinned=hashes(&s.root);
+    let history=call(&s,"artifact_list_versions",b(0,&first_sha),None);
+    assert_eq!(history["versions"].as_array().unwrap().len(),2);
+    assert_eq!(history["versions"][0]["state"],"retained");
+    assert_eq!(history["versions"][1]["state"],"current");
+    let exact=call(&s,"artifact_get_manifest",b(0,&first_sha),None);
+    assert_eq!(exact["byteVerification"],"sha256Matched");
+    assert!(exact.get("path").is_none());
+    call(&s,"artifact_get_manifest",b(1,&first_sha),Some("does not match"));
+    let mut other_slot=b(1,&second_sha);other_slot["stageSlot"]=json!(same_pixels_elsewhere.key());
+    call(&s,"artifact_get_manifest",other_slot,Some("does not match"));
+    let mut foreign=b(0,&first_sha);foreign["id"]=json!(other);
+    call(&s,"artifact_get_manifest",foreign,Some("Cannot read the saved production route"));
+    let mut stale=b(0,&first_sha);stale["expectedRevision"]=json!(old.revision);
+    call(&s,"artifact_list_versions",stale,Some("revision changed"));
+    assert_eq!(hashes(&s.root),pinned);
+    let target=current.get(slot).unwrap().path(&folder);
+    let mut damaged=fs::read(&target).unwrap();
+    damaged[12]^=1;
+    fs::write(&target,damaged).unwrap();
+    let inactive=hashes(&s.root);
+    call(&s,"artifact_get_manifest",b(1,&second_sha),Some("does not match its SHA-256"));
+    assert_eq!(call(&s,"artifact_list_versions",b(1,&second_sha),None)["byteVerification"],"notChecked");
+    assert_eq!(hashes(&s.root),inactive);
 }

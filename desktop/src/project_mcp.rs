@@ -33,6 +33,35 @@ fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
+fn scoped_artifact_read_schema(verify:bool)->J{
+    let mut properties=json!({
+        "projectId":{"type":"string"},"id":{"type":"string"},
+        "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "mode":{"enum":["character-stage"]},
+        "expectedRevision":{"type":"integer","minimum":0},
+        "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+        "stageSlot":{"type":"string","maxLength":80},
+        "version":{"type":"integer","minimum":0,"maximum":127},
+    });
+    if verify {
+        properties["slot"]=json!({"enum":["current","candidate","previous","archived"]});
+    } else {
+        properties["query"]=json!({"type":"string","maxLength":100});
+        properties["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
+        properties["offset"]=json!({"type":"integer","minimum":0,"maximum":512});
+    }
+    let mut shape=schema(properties,&["projectId","id","artifactId"]);
+    let mut asset=json!({"not":{"anyOf":[{"required":["mode"]},{"required":["expectedRevision"]},
+        {"required":["expectedSourceSha256s"]},{"required":["stageSlot"]},{"required":["version"]}]}});
+    if verify {asset["required"]=json!(["slot"]);}
+    let mut character=json!({"required":["mode","expectedRevision","expectedSourceSha256s","stageSlot","version"]});
+    character["not"]=if verify {json!({"required":["slot"]})}
+        else {json!({"anyOf":[{"required":["query"]},{"required":["limit"]},{"required":["offset"]}]})};
+    shape["oneOf"]=json!([asset,character]);
+    shape
+}
+
 fn plan_start_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
@@ -1068,6 +1097,16 @@ fn catalog() -> Vec<Tool> {
             "Read verified local Asset Studio Assembly readiness with projectId and exact native job id, including every retained master, scene states and separate canExport/exportBlocker for the current delivery. For a native manual Prop job, supply assetId as before to verify its exact stored image, preview and populated Review hashes. No writes, Blender, uploads or approval.",
             true,
             asset_job_validate_schema(),
+        ),
+        tool(
+            "artifact_list_versions",
+            "List the retained Asset GLB family linked by explicit import receipts, or use mode character-stage to read the indexed versions of one exact Character production slot. Metadata only; never infers relatives from names or verifies bytes.",
+            true,scoped_artifact_read_schema(false),
+        ),
+        tool(
+            "artifact_get_manifest",
+            "Verify one exact registered GLB or a mode character-stage slot version by SHA-256. Returns metadata only for that selected artifact; does not validate linked bytes, mutate files or receive arbitrary paths.",
+            true,scoped_artifact_read_schema(true),
         ),
         tool(
             "review_list_versions",
@@ -2755,6 +2794,31 @@ impl Scope {
                     Ok(json!({"projectId":self.id,"ownerId":id,"staged":staged,"approved":false}))
                 }
             }.map_err(|e: String|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
+        if matches!(name,"artifact_list_versions"|"artifact_get_manifest") {
+            if required(args,"projectId")?!=self.id{
+                return Err("The requested project does not match this session.".into());
+            }
+            if let Some(mode)=args.get("mode") {
+                if mode.as_str()!=Some("character-stage"){return Err("Choose the exact Character production slot mode.".into());}
+                let mut bound=args.clone();
+                bound.remove("mode");
+                let request=serde_json::from_value(J::Object(bound))
+                    .map_err(|_|"Use the exact Character route, ordered sources, slot version, and SHA-256.")?;
+                return crate::production::stage_artifact_read::read(&self.root,&self.id,request,name=="artifact_get_manifest");
+            }
+            if ["expectedRevision","expectedSourceSha256s","stageSlot","version"].iter().any(|key|args.contains_key(*key)){
+                return Err("Use character-stage mode for native production slot arguments.".into());
+            }
+            let id=required(args,"id")?;
+            let artifact=required(args,"artifactId")?;
+            if name=="artifact_list_versions"{
+                let (query,offset,limit)=page(args)?;
+                return crate::viewer_inspect::native_asset_family(&self.root,&self.id,id,artifact,&query,offset,limit);
+            }
+            let slot=crate::viewer_inspect::ManifestSlot::parse(required(args,"slot")?)
+                .ok_or("Choose the exact saved Asset Review slot.")?;
+            return crate::viewer_inspect::native_asset_manifest(&self.root,&self.id,id,slot,artifact);
         }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
@@ -5371,8 +5435,8 @@ mod tests {
         assert!(names.contains(&"review_get_manifest"));
         assert!(names.contains(&"model_workbench_submit_correction"));
         assert!(!names.contains(&"model_workbench_review"));
-        assert!(!names.contains(&"artifact_list_versions"));
-        assert!(!names.contains(&"artifact_get_manifest"));
+        assert!(names.contains(&"artifact_list_versions"));
+        assert!(names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"guided_rig_handoff_verify"));
         assert!(names.contains(&"guided_rig_handoff_prepare"));
         assert!(names.contains(&"guided_rig_return_verify"));
