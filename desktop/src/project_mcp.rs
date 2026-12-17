@@ -33,6 +33,35 @@ fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
+fn plan_start_schema() -> J {
+    let mut result = schema(
+        json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
+            "intent":{"enum":["character","asset"]},"mode":{"enum":["resume"]},"taskId":{"type":"string"},
+            "assetJobId":{"type":"string"},
+            "characterId":{"type":"string"},"conceptId":{"type":"string"},
+            "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
+        &[
+            "projectId",
+            "id",
+            "kind",
+            "intent",
+            "mode",
+            "taskId",
+            "expectedRevision",
+        ],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"intent":{"const":"character"}},
+            "required":["characterId","conceptId","imageSha256","conceptRevision"],
+            "not":{"required":["assetJobId"]}},
+        {"properties":{"intent":{"const":"asset"}},"required":["assetJobId"],
+            "not":{"anyOf":[{"required":["characterId"]},{"required":["conceptId"]},
+                {"required":["imageSha256"]},{"required":["conceptRevision"]}]}}
+    ]);
+    result
+}
+
 fn viewer_capture_read_schema() -> J {
     let mut result = schema(
         json!({
@@ -1100,28 +1129,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_start",
-            "Resume one already-linked character from an exact plan and selected member task. Read plan_get_context for both records first. Rechecks plan prerequisites and the pinned Gallery source; does not create, select, approve, advance, or start generation.",
+            "Resume one already-linked Character or Asset Studio job from an exact plan and selected member task. Read plan_get_context first. Character resume requires the exact pinned Gallery fields; Asset Studio resume requires only the exact assetJobId in addition to the common fields and is read-only. Does not create, select, approve, advance, or start generation.",
             false,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
-                    "intent":{"enum":["character"]},"mode":{"enum":["resume"]},"taskId":{"type":"string"},
-                    "characterId":{"type":"string"},"conceptId":{"type":"string"},
-                    "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-                    "conceptRevision":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}}),
-                &[
-                    "projectId",
-                    "id",
-                    "kind",
-                    "intent",
-                    "mode",
-                    "taskId",
-                    "characterId",
-                    "conceptId",
-                    "imageSha256",
-                    "conceptRevision",
-                    "expectedRevision",
-                ],
-            ),
+            plan_start_schema(),
         ),
         tool(
             "plan_create",
@@ -1702,7 +1712,12 @@ impl Scope {
             });
         }
         if matches!(name, "task_prepare_character" | "plan_start") {
-            return self.prepare_character(args, name == "plan_start").map_err(|error| {
+            let result = if name == "plan_start" {
+                self.resume_plan(args)
+            } else {
+                self.prepare_character(args, false)
+            };
+            return result.map_err(|error| {
                 // Storage errors may include a manifest's path. Expose only its
                 // project-relative location, not the machine's directory.
                 let root = self.root.to_string_lossy();
@@ -2436,6 +2451,57 @@ impl Scope {
         }
     }
 
+    fn resume_plan(&self, args: &Map<String, J>) -> R<J> {
+        let intent = required(args, "intent")?;
+        if required(args, "kind")? != "plan" || required(args, "mode")? != "resume" {
+            return Err(
+                "Only explicit Character or Asset Studio resume from a plan is supported.".into(),
+            );
+        }
+        match intent {
+            "character" if !args.contains_key("assetJobId") => self.prepare_character(args, true),
+            "character" => Err("Character resume does not accept an assetJobId.".into()),
+            "asset" => {
+                if ["characterId", "conceptId", "conceptRevision", "imageSha256"]
+                    .iter()
+                    .any(|key| args.contains_key(*key))
+                {
+                    return Err(
+                        "Asset Studio resume does not accept Character or Gallery inputs.".into(),
+                    );
+                }
+                if required(args, "projectId")? != self.id {
+                    return Err("The requested project does not match this session.".into());
+                }
+                let (real, info) = projects::inspect_project(&self.root)?;
+                if real != self.root || info.id != self.id {
+                    return Err("The MCP project has changed. Reconnect.".into());
+                }
+                let plan = required(args, "id")?;
+                let task = required(args, "taskId")?;
+                let job = required(args, "assetJobId")?;
+                let board = plan::Board::load(&self.root)?;
+                Self::revision(&board, args)?;
+                let plan_id = self.plan_id(&board, plan)?;
+                let scope = crate::asset_studio_jobs::planner_link::Scope {
+                    root: self.root.clone(),
+                    project: self.id.clone(),
+                    task: self.task_id(&board, task)?,
+                };
+                let opened = crate::asset_studio_jobs::planner_link::open_in_plan(
+                    &scope, job, &board, plan_id,
+                )?;
+                let context = crate::asset_studio_jobs::get(&self.root, &self.id, job)?;
+                opened.recheck(&scope)?;
+                Ok(json!({
+                    "projectId":self.id,"planId":plan,"taskId":task,"assetJobId":job,
+                    "boardRevision":board.revision(),"context":context,"startsGeneration":false
+                }))
+            }
+            _ => Err("Choose an explicit Character or Asset Studio intent.".into()),
+        }
+    }
+
     fn prepare_character(&self, args: &Map<String, J>, from_plan: bool) -> R<J> {
         if required(args, "projectId")? != self.id {
             return Err("The requested project does not match this session.".into());
@@ -2447,12 +2513,6 @@ impl Scope {
         let board = plan::Board::load(&self.root)?;
         Self::revision(&board, args)?;
         let plan = if from_plan {
-            if required(args, "kind")? != "plan"
-                || required(args, "intent")? != "character"
-                || required(args, "mode")? != "resume"
-            {
-                return Err("Only explicit Character resume from a plan is supported.".into());
-            }
             Some(required(args, "id")?)
         } else {
             None

@@ -380,9 +380,29 @@ impl Opened {
 /// Read the owned draft at its retained stage. Current Gallery selection and
 /// admission status do not control an already saved task-to-draft link.
 pub(crate) fn open(scope: &Scope, expected_id: &str) -> R<Opened> {
+    open_checked(scope, expected_id, None)
+}
+
+pub(crate) fn open_in_plan(
+    scope: &Scope,
+    expected_id: &str,
+    expected_board: &Board,
+    plan_id: Id,
+) -> R<Opened> {
+    open_checked(scope, expected_id, Some((expected_board, plan_id)))
+}
+
+fn open_checked(scope: &Scope, expected_id: &str, plan: Option<(&Board, Id)>) -> R<Opened> {
     let ((draft, rows), stamps) = projects::capture_project_reads(&scope.root, || {
         scope.check()?;
-        scope.task(&scope.board()?)?;
+        let board = scope.board()?;
+        let task = scope.task(&board)?;
+        if let Some((expected, plan_id)) = plan {
+            if &board != expected {
+                return Err(PLAN_CHANGED.into());
+            }
+            board.check_plan_handoff(plan_id, task)?;
+        }
         let book = scope.read_book()?;
         let link = scope
             .link(&book)

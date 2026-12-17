@@ -414,11 +414,11 @@ impl Board {
         self.check_production_handoff(task)
     }
 
-    fn check_plan_character_handoff(&self, plan_id: Id, task: &Task) -> Result<(), String> {
+    pub(crate) fn check_plan_handoff(&self, plan_id: Id, task: &Task) -> Result<(), String> {
         if self.plan(plan_id).is_none() || task.plan_id != Some(plan_id) {
             return Err("The selected task is not a member of this plan.".into());
         }
-        self.check_character_handoff(task)?;
+        self.check_production_handoff(task)?;
         for member in self
             .tasks
             .iter()
@@ -658,7 +658,7 @@ impl Board {
             return Err("The task or its links changed. Reopen the task and choose again.".into());
         }
         if let Some(plan_id) = plan_id {
-            board.check_plan_character_handoff(plan_id, task)?;
+            board.check_plan_handoff(plan_id, task)?;
         } else {
             board.check_character_handoff(task)?;
         }

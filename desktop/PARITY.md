@@ -298,8 +298,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
   revision, Character and Gallery pins used by `task_prepare_character`.
   It checks prerequisites across the plan, then prepares only that
   task's already-linked Character without changing the saved stage.
-  It does not create cards, add links, attach artwork to other tasks,
-  or start a session. The existing task-only action is unchanged.
+  With `intent: asset`, send only the exact `assetJobId` alongside the
+  project, plan, task, mode and board revision. This read-only branch
+  verifies the saved task-to-job receipt and retained source, then
+  returns the active job's saved stage. An archived or damaged job is
+  refused, not substituted. No current Gallery pin is needed for an
+  Asset Studio resume. Neither branch creates cards or jobs, adds links,
+  attaches artwork to other tasks, or starts a session. Task-only actions
+  are unchanged.
   Gallery reads/updates native concepts; asset reads return native cards
   and review slots, not the Electron artifact catalog. Passing an
   unsupported field is an error, not a silently dropped change.
@@ -341,10 +347,10 @@ retained status without opening model previews, exporting photos or
 opening folders automatically. Portable backup keeps the link and owned files
 with the task; a restored project uses its own project identity.
 
-This is a native offline task-local handoff, not attaching an arbitrary
-job, the legacy plan-wide `plan_start`, or a new Project MCP action. It
-does not launch Codex, Blender, an image provider or Unity. Any later
-job actions and approval remain separate.
+This native UI handoff is offline and task-local. The separate scoped
+`plan_start` read cannot create, replace or open arbitrary jobs. Neither
+path launches Codex, Blender, an image provider or Unity. Later job
+actions and approval remain separate.
 
 Six independent headless Linux GPUI checks exercised both modes and the
 confirmation at 1040×650. A separate process and a portable restore with
@@ -3259,7 +3265,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
 | `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
 | `plan_get_context` | Native endpoint (see scope below) |
-| `plan_start` | Partial: explicit existing Character resume from one task in a verified whole plan. Whole-plan fan-out links, implicit creation, Asset Studio intent and Codex session launch are not available through this endpoint. |
+| `plan_start` | Partial: explicit Character or Asset Studio resume from one task in a verified whole plan. No automatic creation, plan-wide fan-out links, approval, or session launch. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |

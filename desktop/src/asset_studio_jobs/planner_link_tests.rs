@@ -165,6 +165,166 @@ fn index(root: &Path) -> Value {
 }
 
 #[test]
+fn plan_asset_resume_keeps_exact_saved_stage_and_is_read_only_through_real_mcp() {
+    let mut f = Fixture::new();
+    let id = f.make(&f.prepare());
+    let decoy = f.decoy();
+    let opened = open(&f.scope, &id).unwrap();
+    let draft = jobs::set_stage(
+        &f.scope.root,
+        &f.scope.project,
+        &opened.draft,
+        Stage::Composition,
+    )
+    .unwrap();
+    let (selected, outsider) = (f.scope.task, f.other_task);
+    f.edit(|b| {
+        let p = b.new_id()?;
+        let q = b.new_id()?;
+        for (id, name) in [(p, "Selected Plan"), (q, "Other Plan")] {
+            b.plans.push(plan::Plan {
+                id,
+                name: name.into(),
+                ..Default::default()
+            });
+        }
+        b.task_mut(selected)?.plan_id = Some(p);
+        b.task_mut(outsider)?.plan_id = Some(q);
+        Ok(())
+    });
+
+    fn query(root: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
+        let binary =
+            std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").expect("Set the pinned app path");
+        let mut child = Command::new(binary)
+            .arg("--project-mcp")
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
+        for (offset, (tool, args)) in calls.iter().enumerate() {
+            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":offset+2,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let reply: Value = serde_json::from_str(line).unwrap();
+                let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(!text.contains(&root.to_string_lossy().to_string()));
+                let body: Value = serde_json::from_str(text).unwrap();
+                assert_ne!(body["ok"], reply["result"]["isError"]);
+                body
+            })
+            .collect();
+        assert_eq!(replies.len(), calls.len());
+        replies
+    }
+
+    let root = &f.scope.root;
+    let discovery = query(
+        root,
+        &[
+            (
+                "plan_get_context",
+                json!({"kind":"plan","name":"Selected Plan"}),
+            ),
+            (
+                "plan_get_context",
+                json!({"kind":"plan","name":"Other Plan"}),
+            ),
+        ],
+    );
+    let exact = &discovery[0]["data"];
+    let other = &discovery[1]["data"];
+    let args = json!({"projectId":f.scope.project,"id":exact["target"]["id"],
+        "kind":"plan","intent":"asset","mode":"resume","assetJobId":id,
+        "taskId":exact["tasks"][0]["id"],"expectedRevision":exact["target"]["revision"]});
+    let mut calls = vec![("plan_start", args.clone()), ("plan_start", args.clone())];
+    for (field, wrong) in [
+        ("id", other["target"]["id"].clone()),
+        ("taskId", other["tasks"][0]["id"].clone()),
+        ("assetJobId", json!(decoy.id)),
+        ("projectId", json!("project-otherOwner12")),
+        ("expectedRevision", json!(f.board.revision() - 1)),
+        ("mode", json!("create")),
+        ("characterId", Value::Null),
+    ] {
+        let mut request = args.clone();
+        request[field] = wrong;
+        calls.push(("plan_start", request));
+    }
+    let original = tree(root);
+    let result = query(root, &calls);
+    assert_eq!(result[0], result[1]);
+    assert_eq!(result[0]["ok"], true);
+    assert_eq!(result[0]["data"]["context"]["job"]["id"], id);
+    assert_eq!(result[0]["data"]["context"]["job"]["stage"], "composition");
+    assert_eq!(result[0]["data"]["startsGeneration"], false);
+    assert!(
+        result[2..].iter().all(|body| body["ok"] == false),
+        "{result:?}"
+    );
+    assert_eq!(tree(root), original);
+
+    let ticket = jobs::archive::prepare(root, &f.scope.project, &draft).unwrap();
+    let archive = jobs::archive::confirm(&ticket, || Ok(())).unwrap();
+    let archived = tree(root);
+    let result = query(root, &[("plan_start", args.clone())]);
+    assert_eq!(result[0]["error"]["message"], ARCHIVED);
+    assert_eq!(tree(root), archived);
+    jobs::archive::restore(&archive.archived, &id, || Ok(())).unwrap();
+    let restored = tree(root);
+    let result = query(root, &[("plan_start", args.clone())]);
+    assert_eq!(result[0]["data"]["context"]["job"]["stage"], "composition");
+    assert_eq!(tree(root), restored);
+
+    let original_source = root.join(&draft.source.as_ref().unwrap().members(&id)[0].0);
+    let bytes = fs::read(&original_source).unwrap();
+    fs::write(&original_source, b"damaged").unwrap();
+    let damaged = tree(root);
+    assert_eq!(query(root, &[("plan_start", args.clone())])[0]["ok"], false);
+    assert_eq!(tree(root), damaged);
+    fs::write(original_source, bytes).unwrap();
+    let (blocked, ()) = f
+        .board
+        .update(root, |b| {
+            b.task_mut(f.dependency)?.status = Status::Todo;
+            Ok(())
+        })
+        .unwrap();
+    let mut current = args;
+    current["expectedRevision"] = json!(blocked.revision());
+    let before = tree(root);
+    let result = query(root, &[("plan_start", current)]);
+    assert!(
+        result[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Exact prerequisite")
+    );
+    assert_eq!(tree(root), before);
+}
+
+#[test]
 fn planner_link_stays_owned_when_job_archived_and_requires_a_new_exact_open_after_restore() {
     let f = Fixture::new();
     let decoy = f.decoy();
