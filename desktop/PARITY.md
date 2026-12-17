@@ -3401,7 +3401,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
 | `blender_assembly_transform` | Not yet |
-| `model_workbench_asset_preview_status` | Not yet |
+| `model_workbench_asset_preview_status` | Native direct approved Module GLB preview readiness with exact geometry lineage and fresh decoded scene. Does not start a conversion, confirm a rendered window or alter selection. |
 | `model_workbench_asset_preview_retry` | Not yet |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |

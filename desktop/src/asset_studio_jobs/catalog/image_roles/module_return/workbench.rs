@@ -342,11 +342,58 @@ pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<ser
         "moduleName":scope.module_name,
         "targets":scope.targets.iter().take(limit).collect::<Vec<_>>(),
         "targetCount":target_count,"targetsTruncated":target_count>limit,
+        "previewStatus":{"tool":"model_workbench_asset_preview_status","arguments":{
+            "projectId":project,"assetJobId":scope.binding.job,"assetItemId":scope.binding.item,
+            "expectedRevision":scope.binding.revision,"artifactId":scope.binding.source_sha256}},
         "status":"verified-managed-source",
         "rendererConfirmed":false,
         "startsBlender":false,
         "mutatesProject":false
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(crate) struct PreviewStatusRequest {
+    project_id:String,
+    asset_job_id:String,
+    asset_item_id:Uuid,
+    expected_revision:u64,
+    artifact_id:String,
+}
+
+/// Unlike the Electron conversion queue, native Module Workbench uses the
+/// exact accepted GLB directly. Confirm a fresh verified scene is available;
+/// this does not confirm a window draw or authorize a renderer action.
+pub(crate) fn preview_status_mcp(root:&Path,project:&str,req:PreviewStatusRequest)->R<serde_json::Value>{
+    if req.project_id!=project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !crate::characters::valid_digest(&req.artifact_id) {
+        return Err("Use the exact approved Module GLB SHA-256.".into());
+    }
+    let (result,_)=projects::capture_project_reads(root,||{
+        let (draft,key)=resolve_context_key(root,project,ReadContext {
+            project_id:req.project_id, asset_job_id:req.asset_job_id, asset_item_id:req.asset_item_id,
+            expected_revision:req.expected_revision, artifact_id:Some(req.artifact_id), _mode:ContextMode::AssetModule,
+        })?;
+        let source=source_bytes(root,project,&draft,&key)?;
+        let model=crate::glb::parse_staged_bytes("Approved module.glb".into(),source)
+            .map_err(|_|"The exact approved Module GLB could not be decoded for preview.")?;
+        if model.triangles==0 || model.parts.is_empty() {
+            return Err("The exact approved Module GLB has no renderable geometry.".into());
+        }
+        request::check_expected_read(root,project,&draft)?;
+        Ok(serde_json::json!({"projectId":project,"assetJobId":draft.id,"assetItemId":key.item,
+            "workflowRevision":revision(&draft,project,b"workflow"),"acceptedCandidateId":key.parent,
+            "artifactId":key.sha256,"sourceSha256":key.sha256,"sourceBytes":key.bytes,
+            "status":"ready-for-native-preview","previewKind":"direct-accepted-glb",
+            "triangles":model.triangles,"meshParts":model.parts.len(),
+            "usedMaterialCount":model.parts.iter().map(|p|p.mat).collect::<std::collections::BTreeSet<_>>().len(),
+            "byteVerification":"sha256Matched","rendererConfirmed":false,
+            "startsBlender":false,"mutatesProject":false,"legacyConversionJobChecked":false}))
+    })?;
+    Ok(result)
 }
 
 #[derive(Deserialize)]

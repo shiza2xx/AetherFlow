@@ -2743,6 +2743,58 @@ fn scoped_module_workbench_context_over_stdio_only_reads_exact_approved_geometry
 }
 
 #[test]
+fn scoped_module_preview_status_decodes_only_the_approved_direct_glb() {
+    use crate::asset_studio_jobs::{self as jobs,catalog::{Decision,image_roles::module_return}};
+    let t=tempfile::tempdir().unwrap();
+    let (scope,_,draft,model,mut source)=module_registration_fixture(t.path());
+    let raw=fs::read(model).unwrap();
+    let mut glb=gltf::binary::Glb::from_slice(&raw).unwrap();
+    let mut doc:J=serde_json::from_slice(&glb.json).unwrap();
+    doc["nodes"][0]["name"]=json!("Audited direct-preview mesh");
+    let mut encoded=serde_json::to_vec(&doc).unwrap();
+    encoded.resize(encoded.len().next_multiple_of(4),b' ');
+    glb.json=std::borrow::Cow::Owned(encoded);
+    let model=glb.to_vec().unwrap();
+    fs::write(scope.root.join("production-model-inbox/model.glb"),&model).unwrap();
+    let expected_sha=format!("{:x}",Sha256::digest(&model));
+    source["expectedSha256"]=json!(expected_sha);
+    let submitted=call(&scope,RETURN_SUBMIT,register_for_submit(&scope,&source),None);
+    let args=|revision:J|json!({"projectId":scope.id,"assetJobId":draft.id,"assetItemId":source["itemId"],
+        "expectedRevision":revision,"artifactId":expected_sha});
+    let tool="model_workbench_asset_preview_status";
+    let pending=hashes(&scope.root);
+    call(&scope,tool,args(submitted["workflowRevision"].clone()),Some("Review the current pending Module"));
+    assert_eq!(hashes(&scope.root),pending);
+    let accepted=review_submitted(&scope,Decision::Accept);
+    let rev=jobs::get(&scope.root,&scope.id,&draft.id).unwrap()["workflow"]["revision"].clone();
+    let bound=args(rev.clone());
+    let before=hashes(&scope.root);
+    let context=call(&scope,"model_workbench_get_context",json!({"projectId":scope.id,"mode":"asset-module",
+        "assetJobId":draft.id,"assetItemId":source["itemId"],"expectedRevision":rev}),None);
+    assert_eq!(context["previewStatus"]["arguments"],bound);
+    let status=call(&scope,tool,bound.clone(),None);
+    assert_eq!(status["status"],"ready-for-native-preview");
+    assert_eq!(status["previewKind"],"direct-accepted-glb");
+    assert_eq!(status["sourceSha256"],expected_sha);
+    assert_eq!(status["acceptedCandidateId"],submitted["candidateIds"][0]);
+    assert!(status["triangles"].as_u64().unwrap()>0);
+    assert_eq!(status["rendererConfirmed"],false);
+    assert_eq!(status["startsBlender"],false);
+    let mut wrong=bound.clone();wrong["assetItemId"]=json!(uuid::Uuid::new_v4());
+    call(&scope,tool,wrong,Some("does not belong"));
+    let mut wrong=bound.clone();wrong["artifactId"]=json!("0".repeat(64));
+    call(&scope,tool,wrong,Some("approved inputs changed"));
+    assert_eq!(hashes(&scope.root),before);
+    let source_path=scope.root.join(module_return::STORE).join(&accepted.id).join(source["itemId"].as_str().unwrap())
+        .join(format!("{}.glb",submitted["candidateIds"][0].as_str().unwrap()));
+    let mut damaged=fs::read(&source_path).unwrap();damaged[12]^=1;
+    fs::write(&source_path,&damaged).unwrap();
+    let frozen=hashes(&scope.root);
+    call(&scope,tool,bound,Some("exact approved Module GLB changed"));
+    assert_eq!(hashes(&scope.root),frozen);
+}
+
+#[test]
 fn scoped_module_workbench_prepares_exact_color_brief_without_writes() {
     use crate::asset_studio_jobs::{self as jobs, catalog::Decision};
     use std::borrow::Cow;

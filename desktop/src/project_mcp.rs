@@ -1240,6 +1240,15 @@ fn catalog() -> Vec<Tool> {
             },
         ),
         tool(
+            "model_workbench_asset_preview_status",
+            "Verify the exact active accepted Module GLB and check that it decodes as a native preview. Use the Module Workbench context's previewStatus arguments. Does not open a window, write files or start Blender.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"assetJobId":{"type":"string","maxLength":160},
+                "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","assetJobId","assetItemId","expectedRevision","artifactId"]),
+        ),
+        tool(
             "model_workbench_prepare_request",
             "Prepare an ephemeral inspection or geometry correction brief for one exact approved Asset Studio Module. Verifies the pinned GLB, original, and current accepted color references. No depth maps as color references, project writes, working copy, Blender or approval.",
             true,
@@ -2489,6 +2498,13 @@ impl Scope {
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "artifactId")?,
             );
+        }
+        if name == "model_workbench_asset_preview_status" {
+            let request=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact accepted Module GLB and Geometry revision.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::preview_status_mcp(
+                &self.root,&self.id,request
+            ).map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "model_workbench_prepare_request" {
             let request = serde_json::from_value(J::Object(args.clone()))
