@@ -93,6 +93,10 @@ pub struct UnityUi {
 }
 
 impl UnityUi {
+    pub(crate) fn remote_navigation_blocked(&self) -> bool {
+        self.entry.is_some() || self.playing
+    }
+
     fn selected(&self) -> Option<&Report> {
         self.selected.as_deref().and_then(|id| self.book.get(id))
     }

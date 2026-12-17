@@ -2922,9 +2922,22 @@ authorize a new command. Acknowledgment includes the currently painted
 target, not just a queued UI change. Orbit, zoom, navigation, capture,
 asset updates and approvals are not granted by this feature.
 
+For top-level navigation, choose **Copy temporary screen-navigation
+config**. It is separate from the read-only UI and camera-control
+configs. Read the current `ui_get_context` result and pass its
+`navigationTarget`, an explicit `commandId` and one destination screen
+to `ui_navigate`. The app confirms the requested screen only after it
+is painted in that same window. A stale proof, an open edit, a pending
+dialog or an unsupported sub-screen refuses instead of discarding work.
+Current project, model revision, approved state and saved workflow
+stage are unchanged. This first navigation slice opens only the
+top-level Dashboard, Projects, Characters, Assets, Gallery, Notebook,
+Planner, Unity Activity and Settings. Opening exact production steps,
+assets and workbench inspections through this tool is not yet ported.
+
 If no live connection or paint arrives, report that rather than claiming
-the user saw a given card. Remote navigation and the remaining viewer
-commands are not advertised.
+the user saw a given card. The remaining viewer commands are not
+advertised.
 
 ### Character Production chat: metadata, not live continuation
 
@@ -3352,7 +3365,7 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_asset_preview_status` | Not yet |
 | `model_workbench_asset_preview_retry` | Not yet |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
-| `ui_navigate` | Not yet |
+| `ui_navigate` | Partial: separate opt-in for top-level screens within an exact open project. Confirms the new paint and protects unsaved edits; no artifact, asset item, stage or workbench routing yet. |
 | `model_workbench_open` | Not yet |
 | `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |
 | `model_workbench_prepare_request` | Not yet |

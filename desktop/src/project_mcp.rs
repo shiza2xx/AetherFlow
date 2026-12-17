@@ -444,6 +444,27 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","commandId","preset","cameraTarget"]),
         ),
         tool(
+            "ui_navigate",
+            "Switch an exact opted-in native window to a top-level screen and wait for its paint. Requires a fresh navigationTarget from ui_get_context. No paths, model edits, draft discard, stage changes or asset adoption.",
+            false,
+            {
+                let screens=json!({"type":"string","enum":["dashboard","projects","characters","assets","gallery","notebook","planner","unity-activity","settings"]});
+                schema(json!({
+                    "projectId":{"type":"string","maxLength":96},
+                    "commandId":{"type":"string","format":"uuid"},
+                    "screen":screens,
+                    "navigationTarget":{"type":"object","additionalProperties":false,
+                        "required":["projectId","windowInstance","screen","screenProof"],
+                        "properties":{
+                            "projectId":{"type":"string","maxLength":96},
+                            "windowInstance":{"type":"string","format":"uuid"},
+                            "screen":screens,
+                            "screenProof":{"type":"string","format":"uuid"}
+                        }}
+                }), &["projectId","commandId","screen","navigationTarget"])
+            },
+        ),
+        tool(
             "project_get_status",
             "Read totals and pending model reviews in this native project.",
             true,
@@ -3983,7 +4004,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view") {
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -3991,6 +4012,12 @@ fn run_with_ui(
                                     }
                                     if t.name == "ui_get_context" {
                                         return crate::ui_context_live::request(ui, &scope.root, &scope.id);
+                                    }
+                                    if t.name == "ui_navigate" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::NavigationCommand>(
+                                            json!({"id":a["commandId"],"target":a["screen"],"from":a["navigationTarget"]}),
+                                        ).map_err(|_| "Pass the exact navigation target, a command UUID, and a supported screen.".to_string())?;
+                                        return crate::ui_context_live::request_navigation(ui, &scope.root, &scope.id, command);
                                     }
                                     let command = serde_json::from_value::<crate::ui_context_live::CameraCommand>(
                                         json!({"id":a["commandId"],"preset":a["preset"],"target":a["cameraTarget"]}),

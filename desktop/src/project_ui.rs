@@ -381,6 +381,20 @@ impl Studio {
                                     cx.notify();
                                 }
                             ))
+                            .child(button(
+                                "project-ui-navigation-config", "Copy temporary screen-navigation config", false, cx,
+                                move |s,cx| {
+                                    if !enabled { return; }
+                                    s.project_note = Some(match s.temporary_navigation_config(cx) {
+                                        Ok(cfg) => {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(cfg));
+                                            "Copied a private config for switching this window’s top-level screens. It cannot change a model, open a project, or discard a draft. Expires in 30 minutes.".into()
+                                        }
+                                        Err(e) => e,
+                                    });
+                                    cx.notify();
+                                }
+                            ))
                             .children(self.live_ui_context.enabled().then(|| button(
                                 "project-ui-context-disconnect", "Disconnect live UI", false, cx,
                                 |s,cx| {

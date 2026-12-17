@@ -61,6 +61,12 @@ pub struct GalleryUi {
     load_error: Option<String>,
 }
 
+impl GalleryUi {
+    pub(crate) fn remote_navigation_blocked(&self) -> bool {
+        self.editing.is_some() || self.remove_pending.is_some() || self.asset_pick.is_some()
+    }
+}
+
 impl Studio {
     fn gallery_sync(&mut self) {
         if self.gallery.root == self.catalog_root {

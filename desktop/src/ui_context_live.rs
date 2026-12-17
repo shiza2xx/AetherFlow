@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod camera;
+mod navigation;
+use navigation::{NavWitness, OpenScreen, Screen};
 mod transport;
 use camera::{Command, Preset, Witness};
 pub(crate) use transport::{Capability, scope_tag};
@@ -21,6 +23,10 @@ struct Live {
     camera_enabled: bool,
     proof: Rc<RefCell<Option<PaintProof>>>,
     awaiting: Option<AwaitingCamera>,
+    navigation_enabled: bool,
+    nav: Rc<RefCell<Option<NavWitness>>>,
+    observed_screen: Option<Screen>,
+    nav_acknowledgement: Option<(transport::NativeQuery, OpenScreen)>,
 }
 
 #[derive(Clone)]
@@ -83,10 +89,20 @@ fn screen(page: Page) -> &'static str {
 
 impl Studio {
     pub(crate) fn temporary_ui_context_config(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
-        self.temporary_viewer_config(false, cx)
+        self.temporary_ui_config(false, false, cx)
     }
 
     pub(crate) fn temporary_viewer_config(&mut self, camera_enabled: bool, cx: &mut Context<Self>)
+        -> Result<String, String>
+    {
+        self.temporary_ui_config(camera_enabled, false, cx)
+    }
+
+    pub(crate) fn temporary_navigation_config(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
+        self.temporary_ui_config(false, true, cx)
+    }
+
+    fn temporary_ui_config(&mut self, camera_enabled: bool, navigation_enabled: bool, cx: &mut Context<Self>)
         -> Result<String, String>
     {
         self.live_ui_context.stop();
@@ -96,7 +112,7 @@ impl Studio {
             return Err("The exact project window changed. Reopen Projects.".into());
         }
         let base = crate::project_mcp::command_config(&root)?;
-        let (endpoint, rx) = transport::Endpoint::start_scoped(info.id.clone(), scope_tag(&root,&info.id), SESSION, camera_enabled)
+        let (endpoint, rx) = transport::Endpoint::start_scoped(info.id.clone(), scope_tag(&root,&info.id), SESSION, camera_enabled, navigation_enabled)
             .map_err(str::to_string)?;
         let cap = endpoint.current_capability().ok_or(transport::NOT_LIVE)?;
         let (port, proof) = cap.values();
@@ -106,7 +122,7 @@ impl Studio {
                 let updated = entity.update(cx, |studio, cx| {
                     let Some(state) = studio.live_ui_context.0.as_mut() else { return; };
                     if state.instance != instance || state.project != request.requested_project
-                        || Instant::now() >= request.expires || state.pending.is_some() || state.awaiting.is_some() {
+                        || Instant::now() >= request.expires || state.pending.is_some() || state.awaiting.is_some() || state.nav_acknowledgement.is_some() {
                         return;
                     }
                     state.pending = Some(request);
@@ -124,6 +140,10 @@ impl Studio {
             camera_enabled,
             proof: Default::default(),
             awaiting: None,
+            navigation_enabled,
+            nav: Default::default(),
+            observed_screen: None,
+            nav_acknowledgement: None,
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -242,12 +262,89 @@ impl Studio {
         window.request_animation_frame();
     }
 
-    pub(crate) fn live_ui_paint(&mut self) -> Option<AnyElement> {
+    fn remote_can_leave_screen(&self, cx: &Context<Self>) -> bool {
+        if self.entry.is_some() || self.drag.is_some() || self.import_busy || self.chat.busy()
+            || self.viewport_capture.camera_change_blocked() || self.archive_ui.open
+        {
+            return false;
+        }
+        match self.page {
+            Page::References => !self.gallery.remote_navigation_blocked(),
+            Page::Notebook => !self.notebook.remote_navigation_blocked(cx),
+            Page::Tasks => !self.planner.remote_navigation_blocked(),
+            Page::Unity => !self.unity_ui.remote_navigation_blocked(),
+            Page::Assets => !self.asset_studio_ui.open && !self.asset_workflow_open
+                && !self.sets_ui.open && !self.layout_ui.open && !self.asset_job_open
+                && self.asset_job_operation.is_none() && self.asset_batch_queue.is_empty(),
+            Page::Characters => !self.character_archive.remote_navigation_blocked(),
+            Page::Dashboard | Page::Projects | Page::Settings => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
+        let current = Screen::from_page(self.page);
+        let can_leave = self.remote_can_leave_screen(cx);
+        let Some(state) = self.live_ui_context.0.as_mut() else { return; };
+        if state.observed_screen != current {
+            state.observed_screen = current;
+            state.nav.borrow_mut().take();
+        }
+        if !state.pending.as_ref().is_some_and(|q| q.navigation.is_some()) { return; }
+        let mut query = state.pending.take().unwrap();
+        let command = query.navigation.take().unwrap();
+        if Instant::now() >= query.expires
+            || !self.project.as_ref().is_some_and(|p| p.info.id == state.project && self.catalog_root.as_ref() == Some(&p.root))
+            || command.confirm_input(state.navigation_enabled, state.nav.borrow().as_ref(), can_leave).is_err()
+        {
+            return;
+        }
+        let new_page = command.target.page();
+        let same = self.page == new_page;
+        // Enter the exact active Assets catalog, not a stale roster from a
+        // different viewport. Opening an already selected asset is a no-op on
+        // the catalog; we never select another card on behalf of this command.
+        if !same && new_page == Page::Assets {
+            let Some(root) = self.catalog_root.as_ref() else { return; };
+            let Ok(latest) = crate::assets_catalog::Catalog::open(root) else { return; };
+            self.assets = latest;
+        }
+        if !same {
+            state.nav.borrow_mut().take();
+            self.navigate(new_page, cx);
+        }
+        if self.page != new_page { return; }
+        let state = self.live_ui_context.0.as_mut().unwrap();
+        state.observed_screen = Screen::from_page(self.page);
+        state.nav_acknowledgement = Some((query,command));
+    }
+
+    pub(crate) fn live_ui_paint(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let safe_navigation = self.remote_can_leave_screen(cx);
         let state = self.live_ui_context.0.as_mut()?;
+        let completed_nav = state.nav_acknowledgement.take();
+        if let Some((query,command)) = completed_nav {
+            let shown = Screen::from_page(self.page)?;
+            let id = state.instance;
+            let project_id = state.project.clone();
+            let proof = state.nav.clone();
+            return Some(canvas(|_,_,_| (), move |_,(),_,_| {
+                let issued = NavWitness { project_id, window_instance:id, screen:shown, screen_proof:Uuid::new_v4() };
+                if command.confirm_presentation(&issued).is_ok() {
+                    let result = json!({"commandId":command.id,"projectId":issued.project_id,
+                        "screen":issued.screen, "uiLive":true,"navigationTarget":issued});
+                    *proof.borrow_mut() = Some(issued);
+                    query.reply(Some(result));
+                }
+            }).absolute().top_0().left_0().w(px(1.)).h(px(1.)).into_any_element());
+        }
         let query = state.pending.take()?;
         let project_id = state.project.clone();
         let instance = state.instance;
         let camera_enabled = state.camera_enabled;
+        let navigation_enabled = state.navigation_enabled;
+        let nav_screen = (navigation_enabled && safe_navigation).then(|| Screen::from_page(self.page)).flatten();
+        let nav = state.nav.clone();
         let proof = state.proof.clone();
         let view_serial = self.live_ui_context.1.get();
         let camera_target = camera_enabled.then(|| self.camera_target(&project_id, instance)).flatten();
@@ -271,7 +368,7 @@ impl Studio {
                 Page::Review=>"model-review",_=>"screen",
             },
             "characterId":character.map(|c|c.id.clone()),"assetId":asset.map(|a|a.id.clone()),
-            "viewer":null, "viewerStatus":"not-verified","cameraControl":camera_enabled,
+            "viewer":null, "viewerStatus":"not-verified","cameraControl":camera_enabled,"screenNavigation":navigation_enabled,
         });
         if self.page == Page::Production && exposed_character {
             context["production"] = self.production_ui.live_steps(self.workspace.as_deref());
@@ -315,6 +412,16 @@ impl Studio {
                         }
                     }
                 }
+                if let Some(shown) = nav_screen {
+                    let mut last = nav.borrow_mut();
+                    let issued = last.as_ref().filter(|n| n.project_id == project_id
+                        && n.window_instance == instance && n.screen == shown).cloned().unwrap_or_else(||
+                            NavWitness { project_id, window_instance:instance, screen:shown, screen_proof:Uuid::new_v4() });
+                    context["navigationTarget"] = json!(issued);
+                    *last = Some(issued);
+                } else {
+                    nav.borrow_mut().take();
+                }
                 query.reply(Some(context));
             }
         ).absolute().top_0().left_0().w(px(1.)).h(px(1.)).into_any_element())
@@ -344,6 +451,25 @@ pub(crate) fn request_camera(cap: Option<Capability>, root: &std::path::Path, pr
         .map_err(|_| transport::NOT_LIVE)?;
     let no_op = value["alreadyInView"].as_bool().ok_or(transport::NOT_LIVE)?;
     command.verify_ack(&shown, Some(command.preset), no_op)?;
+    Ok(value)
+}
+
+pub(crate) use navigation::OpenScreen as NavigationCommand;
+
+pub(crate) fn request_navigation(cap: Option<Capability>, root: &std::path::Path, project: &str,
+                                  command: OpenScreen) -> Result<Value,String> {
+    if command.from.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let value = cap.ok_or(transport::NOT_LIVE)
+        .and_then(|cap| cap.navigate(project, scope_tag(root,project),command.clone()))
+        .map_err(str::to_owned)?;
+    if value["commandId"] != json!(command.id) || value["uiLive"] != true || value["screen"] != json!(command.target) {
+        return Err(transport::NOT_LIVE.into());
+    }
+    let shown = serde_json::from_value::<NavWitness>(value["navigationTarget"].clone())
+        .map_err(|_| transport::NOT_LIVE)?;
+    command.confirm_presentation(&shown)?;
     Ok(value)
 }
 

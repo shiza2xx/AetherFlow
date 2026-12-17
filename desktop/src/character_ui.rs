@@ -37,6 +37,12 @@ struct FinalCopyTarget {
     route: crate::production::Route,
 }
 
+impl CharacterArchive {
+    pub(crate) fn remote_navigation_blocked(&self) -> bool {
+        self.showing
+    }
+}
+
 impl Studio {
     pub fn open_characters(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Characters;

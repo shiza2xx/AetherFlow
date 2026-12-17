@@ -46,6 +46,10 @@ struct Form {
 }
 
 impl State {
+    pub(super) fn remote_navigation_blocked(&self) -> bool {
+        self.action.is_some() || self.form.is_some()
+    }
+
     fn after_character_entry(&mut self, page: Page) {
         if page != Page::Tasks {
             *self = Self::default();

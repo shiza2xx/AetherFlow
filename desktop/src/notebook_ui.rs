@@ -992,6 +992,14 @@ struct Draft {
 }
 
 impl NotebookUi {
+    pub(crate) fn remote_navigation_blocked(&self, cx: &Context<Studio>) -> bool {
+        !self.pending.is_empty() || self.dirty(cx) || self.visible.as_ref().is_some_and(|notes| {
+            notes.confirm_delete || notes.editing.as_ref().is_some_and(|edit| {
+                edit.title.read(cx).is_composing() || edit.document.read(cx).is_composing()
+            })
+        })
+    }
+
     fn dirty(&self, cx: &Context<Studio>) -> bool {
         self.visible
             .as_ref()

@@ -129,6 +129,13 @@ pub struct PlannerUi {
     note: Option<String>,
 }
 
+impl PlannerUi {
+    pub(crate) fn remote_navigation_blocked(&self) -> bool {
+        self.create_character.is_some() || self.workbench_draft.is_some()
+            || self.choose.is_some() || self.editor.is_some() || self.asset_job.remote_navigation_blocked()
+    }
+}
+
 impl Studio {
     pub(crate) fn begin_workbench_task_link(
         &mut self,
