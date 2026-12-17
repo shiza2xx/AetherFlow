@@ -1183,6 +1183,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_asset_preview_retry",
+            "Recover a wholly missing rest-pose GLB for the current registered returned Character rig. Uses the saved audit and the original preview SHA-256; a differing export or existing corrupt file is refused. No stage or approval change.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","artifactId","expectedPreviewSha256"]),
+        ),
+        tool(
             "guided_material_audit",
             "Read saved native Texture repair evidence for the exact active BLEND. Reports the recorded Base Color/Normal slot scan and any independently saved texture-repair audit. Does not cover the legacy derived-preview report, diagnose visual quality, or run Blender.",
             true,
@@ -2424,6 +2434,12 @@ impl Scope {
                     .map_err(|_| "Invalid saved preview status arguments.")?;
             return crate::production::read_preview_status(&self.root, &self.id, request);
         }
+        if name == "guided_asset_preview_retry" {
+            let request:crate::production::PreviewRetryRequest=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact returned rig and saved preview SHA-256.")?;
+            return crate::production::retry_saved_rig_preview(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
         if name == "guided_material_audit" {
             let request: crate::production::MaterialEvidenceRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -3065,6 +3081,13 @@ impl Scope {
                         "arguments":{"projectId":self.id,"id":ch.id,
                             "expectedRevision":route.revision,"artifactId":model.sha256},
                     });
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some((model,preview))=route.saved_rig_preview_retry_pins() {
+                    out["savedPreviewRetry"]=json!({"tool":"guided_asset_preview_retry",
+                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
+                            "artifactId":model,"expectedPreviewSha256":preview},
+                        "onlyRestoresMissingExactPreview":true});
                 }
                 if route.check_source(&references).is_ok()
                     && let Some(model) = route.material_evidence_source()

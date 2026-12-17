@@ -6,7 +6,7 @@ use std::time::Duration;
 mod material_evidence;
 mod preview_status;
 pub(crate) use material_evidence::{MaterialEvidenceRequest, read_material_evidence};
-pub(crate) use preview_status::{PreviewStatusRequest, read_preview_status};
+pub(crate) use preview_status::{PreviewRetryRequest, PreviewStatusRequest, read_preview_status, retry_saved_rig_preview};
 mod workbench;
 use workbench::Corrections;
 pub(crate) use workbench::{
