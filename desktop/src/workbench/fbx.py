@@ -186,7 +186,93 @@ def collect_media(parsed, directory, max_pixels=MAX_PIXELS):
     return media, embedded
 
 
-def open_closed(raw, directory, max_pixels=MAX_PIXELS):
+def single_bone_animation(parsed):
+    """One explicit stack/layer graph, with only one armature and its bones keyed.
+
+    Called only for the direct Workbench inspection profile, after the same
+    bounded structural/media scan. Ordinary import can still show inventory
+    for every otherwise closed FBX. No raw identifiers become file paths.
+    """
+    objects = [e for e in parsed.elems if e.id == b"Objects"]
+    connections = [e for e in parsed.elems if e.id == b"Connections"]
+    if len(objects) != 1 or len(connections) != 1:
+        return None
+    nodes = {}
+    types = {}
+    for o in objects[0].elems:
+        if o.props_type != b"LSS" or not 0 < o.props[0] <= 2**63 - 1 or o.props[0] in nodes:
+            return None
+        if (o.id == b"Constraint" or
+                o.id == b"Deformer" and o.props[2] in (b"BlendShape", b"BlendShapeChannel")):
+            return None
+        nodes[o.props[0]] = o
+        types.setdefault(o.id, []).append(o.props[0])
+    stacks, layers = types.get(b"AnimationStack", ()), types.get(b"AnimationLayer", ())
+    targets, curves = set(types.get(b"AnimationCurveNode", ())), set(types.get(b"AnimationCurve", ()))
+    if len(stacks) != 1 or len(layers) != 1 or not targets or not curves:
+        return None
+    stack, layer = stacks[0], layers[0]
+    linked_layer, channel_targets, used_channel_nodes, layer_connections = {}, {}, {}, 0
+    model_parents = {}
+    for c in connections[0].elems:
+        if c.id != b"C" or c.props_type[:3] != b"SLL":
+            continue
+        method, child, parent = c.props[:3]
+        if child == layer or parent == stack:
+            if c.props_type != b"SLL" or method != b"OO" or (child, parent) != (layer, stack):
+                return None
+            layer_connections += 1
+        if child in targets and method == b"OO":
+            if c.props_type != b"SLL" or parent != layer or child in linked_layer:
+                return None
+            linked_layer[child] = parent
+        if child in targets and method == b"OP":
+            model = nodes.get(parent)
+            if (c.props_type != b"SLLS" or model is None or model.id != b"Model"
+                    or model.props[2] not in (b"LimbNode", b"Null", b"Root")
+                    or c.props[3] not in (b"Lcl Translation", b"Lcl Rotation", b"Lcl Scaling")
+                    or child in channel_targets):
+                return None
+            channel_targets[child] = (parent, c.props[3])
+        if (c.props_type == b"SLL" and method == b"OO" and child in nodes and parent in nodes
+                and nodes[child].id == nodes[parent].id == b"Model" and nodes[child].props[2] == b"LimbNode"):
+            model_parents.setdefault(child, []).append(parent)
+        if child in curves:
+            if (c.props_type != b"SLLS" or method != b"OP" or parent not in targets
+                    or c.props[3] not in (b"d|X", b"d|Y", b"d|Z") or child in used_channel_nodes):
+                return None
+            used_channel_nodes[child] = (parent, c.props[3])
+    if (layer_connections != 1 or set(linked_layer) != targets or set(channel_targets) != targets
+            or set(used_channel_nodes) != curves or {n for n, _ in used_channel_nodes.values()} != targets
+            or len(set(channel_targets.values())) != len(targets)
+            or len(set(used_channel_nodes.values())) != len(curves)):
+        return None
+    keyed = {model for model, _ in channel_targets.values()}
+    bones = {model for model in keyed if nodes[model].props[2] == b"LimbNode"}
+    rig_targets = keyed - bones
+    if not 1 <= len(bones) <= 256 or len(rig_targets) > 1:
+        return None
+    # The Blender exporter can bake transform tracks on the armature Object
+    # as well. A keyed non-bone must be the single typed ancestor of EVERY
+    # exact keyed bone, not a different animated null/mesh.
+    if rig_targets:
+        rig_target, = rig_targets
+        for model in bones:
+            for _ in range(256):
+                parents = model_parents.get(model)
+                if parents is None or len(parents) != 1:
+                    return None
+                model = parents[0]
+                if model == rig_target:
+                    break
+                if nodes[model].props[2] != b"LimbNode":
+                    return None
+            else:
+                return None
+    return {"stackId": stack, "layerId": layer}
+
+
+def open_closed(raw, directory, max_pixels=MAX_PIXELS, *, inspect_motion=False):
     version, blocks = envelope(raw)
     default_inflate = parse_fbx._decompress_and_insert_array
     try:
@@ -232,5 +318,8 @@ def open_closed(raw, directory, max_pixels=MAX_PIXELS):
         import_fbx.blen_read_texture_image = saved_texture
     if "FINISHED" not in status:
         raise ValueError("Blender refused this binary FBX.")
-    return {"sourceVersion": version, "blocks": blocks, "expandedBytes": raw.stat().st_size,
-            "packedFileImages": len(images), "driverListsDisabled": 0}
+    facts = {"sourceVersion": version, "blocks": blocks, "expandedBytes": raw.stat().st_size,
+             "packedFileImages": len(images), "driverListsDisabled": 0}
+    if inspect_motion:
+        facts["animationGraph"] = single_bone_animation(parsed[0])
+    return facts

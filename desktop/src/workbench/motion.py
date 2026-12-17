@@ -1,5 +1,9 @@
-"""One exact checked BLEND action, baked once to a temporary single-clip GLB."""
+"""One exact checked action, baked once to a temporary single-clip GLB."""
+import hashlib
 import math
+import struct
+import sys
+from array import array
 
 import bpy
 
@@ -37,7 +41,62 @@ def frame_limits(action, fps):
     return (start, stop) if start >= 0 and stop - start <= 3600 and 0.05 <= duration <= 120 else None
 
 
-def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, request, facts, label, digest):
+def fbx_binding(graph, rig, meshes, actions, scene, label):
+    """Bind the admitted raw FBX graph to Blender's actual sole rig action."""
+    from pose import binding
+    if (not graph or len(actions) != 1 or sum(len(o.data.vertices) for o in meshes) > 240000
+            or not eligible_rig(rig, meshes, scene)):
+        return None, None
+    action = actions[0]
+    slot = binding(rig, action, exact_active_only=True)
+    bounds = frame_limits(action, scene.render.fps)
+    if (slot is None or bounds is None or tuple(action.frame_range) != bounds or bpy.data.shape_keys
+            or any(not name or name != label(name) or len(name) > 96
+                   for name in [action.name, slot.identifier, rig.name, *(o.name for o in meshes)])):
+        return None, None
+
+    # Compare the actual imported rest mesh tables on the two independent
+    # opens, not just a name or a total. This is local proof, not a file export.
+    h = hashlib.sha256(b"AetherFlow FBX playback source geometry 1\0")
+
+    def text(value):
+        payload = value.encode("utf-8")
+        h.update(struct.pack("<I", len(payload)))
+        h.update(payload)
+
+    def table(collection, prop, fmt, width):
+        values = array(fmt, [0]) * (len(collection) * width)
+        collection.foreach_get(prop, values)
+        if sys.byteorder != "little":
+            values.byteswap()
+        h.update(struct.pack("<I", len(values)))
+        h.update(values)
+
+    triangles = 0
+    for o in sorted(meshes, key=lambda o: o.name):
+        m = o.data
+        m.calc_loop_triangles()
+        triangles += len(m.loop_triangles)
+        if (not m.loop_triangles or triangles > 240000
+                or len(m.loops) > 720000 or len(m.uv_layers) > 1):
+            return None, None
+        text(o.name)
+        table(m.vertices, "co", "f", 3)
+        table(m.loops, "vertex_index", "i", 1)
+        table(m.polygons, "loop_total", "i", 1)
+        table(m.polygons, "material_index", "i", 1)
+        h.update(struct.pack("<I", len(m.uv_layers)))
+        for uv in m.uv_layers:
+            text(uv.name)
+            table(uv.uv, "vector", "f", 2)
+
+    return slot, {**graph, "rig": rig.name, "slot": slot.identifier,
+                  "fps": scene.render.fps, "frameRange": bounds,
+                  "geometrySha256": h.hexdigest()}
+
+
+def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, request, facts, label, digest,
+               fbx_binding=None):
     from pose import sample
     index = request["actionIndex"]
     if type(index) is not int or not 0 <= index < len(slots) or slots[index] is None:
@@ -76,7 +135,10 @@ def write_clip(root, raw, expected, scene, layer, rig, meshes, actions, slots, r
     )
     if "FINISHED" not in result or not out.is_file() or digest(raw) != expected:
         raise ValueError("The temporary clip export failed or its source copy changed.")
-    return {"schema": 1, "kind": "blend-motion", "sourceSha256": expected,
+    typed_source = {"kind": "blend-motion"} if fbx_binding is None else {
+        "kind": "fbx-motion", "fbxBinding": fbx_binding, "fbxPreflight": facts,
+    }
+    return {"schema": 1, **typed_source, "sourceSha256": expected,
             "previewSha256": digest(out), "actionIndex": index, "actionName": name,
             "rig": label(rig.name), "frameRange": bounds, "fps": fps,
             "sourceBones": len(rig.data.bones), "visibleMeshes": sorted(label(o.name) for o in meshes),

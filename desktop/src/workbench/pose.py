@@ -39,7 +39,7 @@ def isolated_rig(rigs, scene):
     return rig
 
 
-def binding(rig, action):
+def binding(rig, action, *, exact_active_only=False):
     if rig is None or len(action.slots) != 1 or len(action.layers) != 1:
         return None
     slot = action.slots[0]
@@ -47,6 +47,8 @@ def binding(rig, action):
         return None
     d = rig.animation_data
     exact_active = d and d.action == action and d.action_slot == slot
+    if exact_active_only and not exact_active:
+        return None
     # Inactive clips only accept the exact saved slot identity of this rig, never
     # just "first armature", structural similarity, or a guessed name prefix.
     if not exact_active and not (

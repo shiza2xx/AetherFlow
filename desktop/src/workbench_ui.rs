@@ -27,7 +27,7 @@ struct Motion {
     anchor_ms: u32,
     start: Option<std::time::Instant>,
     token: u64,
-    blend: Option<workbench::MotionProof>,
+    prepared: Option<workbench::MotionProof>,
 }
 
 struct MapSelection {
@@ -1335,7 +1335,7 @@ impl Studio {
                             anchor_ms: 0,
                             start: None,
                             token: 0,
-                            blend: None,
+                            prepared: None,
                         });
                         s.workbench_ui.inspection = None;
                         s.workbench_ui.source = None;
@@ -1356,7 +1356,7 @@ impl Studio {
         .detach();
     }
 
-    fn play_clip_from_blend(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn play_inspected_clip(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.page != Page::Workbench
             || self.import_busy
             || self.chat.busy()
@@ -1374,6 +1374,9 @@ impl Studio {
             return;
         };
         let path = path.clone();
+        let worker_path = path.clone();
+        let worker_request = request.clone();
+        let project = self.catalog_root.clone();
         let origin = surface.clone();
         let action = proof.actions[index].name.clone();
         self.close_workbench_map();
@@ -1382,16 +1385,29 @@ impl Studio {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { workbench::prepare_motion(&path, &request) });
+            .spawn(async move { workbench::prepare_motion(&worker_path, &worker_request) });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.import_busy = false;
-                if s.page != Page::Workbench || s.workbench_ui.preview.as_ref() != Some(&origin) {
+                if s.page != Page::Workbench
+                    || s.catalog_root != project
+                    || s.workbench_ui.preview.as_ref() != Some(&origin)
+                    || s.workbench_ui.source.as_deref() != Some(path.as_path())
+                    || !s
+                        .workbench_ui
+                        .inspection
+                        .as_ref()
+                        .is_some_and(|i| i.source_sha256 == request.source_hash())
+                {
                     s.status = None;
                     cx.notify();
                     return;
                 }
+                let res = res.and_then(|prepared| {
+                    request.check_dispatch(&path)?;
+                    Ok(prepared)
+                });
                 match res {
                     Ok((proof, clip)) => {
                         let v = origin.read(cx).camera_view();
@@ -1406,7 +1422,7 @@ impl Studio {
                             anchor_ms: 0,
                             start: None,
                             token: 0,
-                            blend: Some(proof),
+                            prepared: Some(proof),
                         });
                         s.status = None;
                         // Starting this clip was the explicit button action.
@@ -1420,7 +1436,7 @@ impl Studio {
         .detach();
     }
 
-    fn return_from_blend_clip(&mut self, cx: &mut Context<Self>) {
+    fn return_from_inspected_clip(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.workbench_ui.parked_preview.is_none() {
             return;
         }
@@ -1568,21 +1584,29 @@ impl Studio {
             .child(button("motion-next", "+0.25 s", false, cx, |s, cx| {
                 s.seek_workbench_motion(250, false, cx)
             }))
-            .children(m.blend.is_some().then(|| {
+            .children(m.prepared.is_some().then(|| {
                 button(
-                    "motion-return-blend",
+                    if m.prepared
+                        .as_ref()
+                        .is_some_and(workbench::MotionProof::is_fbx)
+                    {
+                        "motion-return-fbx"
+                    } else {
+                        "motion-return-blend"
+                    },
                     "Back to inspection",
                     false,
                     cx,
-                    |s, cx| s.return_from_blend_clip(cx),
+                    |s, cx| s.return_from_inspected_clip(cx),
                 )
             }));
-        let source_details = if let Some(proof) = &m.blend {
+        let source_details = if let Some(proof) = &m.prepared {
             format!(
-                "Frames {}–{} at {} fps · BLEND SHA-256 {}",
+                "Frames {}–{} at {} fps · {} SHA-256 {}",
                 proof.frame_range.0,
                 proof.frame_range.1,
                 proof.fps,
+                if proof.is_fbx() { "FBX" } else { "BLEND" },
                 &proof.source_sha256[..12]
             )
         } else {
@@ -1600,17 +1624,25 @@ impl Studio {
             .child(small(format!(
                 "{} · {} bones · {} triangles · {}",
                 self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles,
-                if m.blend.is_some() { "BLEND clip preview" } else { "GLB motion" }
+                match m.prepared.as_ref() {
+                    Some(p) if p.is_fbx() => "FBX clip preview",
+                    Some(_) => "BLEND clip preview",
+                    None => "GLB motion",
+                }
             )))
             .child(controls)
             .child(views)
             .child(div().flex_1().min_h_0().child(surface))
             .child(small(source_details))
-            .children(m.blend.as_ref().and_then(|b| {
+            .children(m.prepared.as_ref().and_then(|b| {
                 if b.preserve_volume_approx && b.driver_lists_disabled>0 {
                     Some(small("Linear skinning approximates Preserve Volume; driver-based correctives are disabled. Sample a frame to inspect its evaluated geometry."))
                 } else if b.preserve_volume_approx {
-                    Some(small("Linear skinning approximates Preserve Volume; sample a frame for evaluated geometry."))
+                    Some(small(if b.is_fbx() {
+                        "Linear skinning approximates Preserve Volume in this preview."
+                    } else {
+                        "Linear skinning approximates Preserve Volume; sample a frame for evaluated geometry."
+                    }))
                 } else if b.driver_lists_disabled>0 {
                     Some(small("Driver-based correctives are disabled in this preview."))
                 } else {None}
@@ -1735,8 +1767,12 @@ impl Studio {
             }))
             .child(small(if ui.asset_origin.is_some() {
                 "Read-only · Exact managed asset GLB · Static preview"
-            } else if ui.motion.as_ref().is_some_and(|m| m.blend.is_some()) {
-                "Read-only · Temporary BLEND clip · Original and review slots untouched"
+            } else if let Some(proof) = ui.motion.as_ref().and_then(|m| m.prepared.as_ref()) {
+                if proof.is_fbx() {
+                    "Read-only · Temporary FBX clip · Original and review slots untouched"
+                } else {
+                    "Read-only · Temporary BLEND clip · Original and review slots untouched"
+                }
             } else if ui.motion.is_some() {
                 "Read-only · Local GLB motion · Original and review slots untouched"
             } else if ui
@@ -1754,7 +1790,7 @@ impl Studio {
         }
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
             return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
-                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. For geometry only, open an OBJ. For motion, open an animated GLB. External files are never loaded.")));
+                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. OBJ is geometry only. To play motion, use an animated GLB or an eligible BLEND or FBX clip. Linked files are never loaded.")));
         };
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, name, yaw, pitch) in [
@@ -2044,18 +2080,20 @@ impl Studio {
                 proof.bone_count
             }
             Details::Actions => {
-                rows = rows.child(small(if proof.source_format == "blend" {
-                    "Sample an exact frame or play an eligible single-rig clip."
-                } else {
-                    if proof.source_format=="obj" { "OBJ polygon files do not contain rig animation." }
-                    else { "Source action inventory only. Frame preview currently requires a packed BLEND." }
+                rows = rows.child(small(match proof.source_format.as_str() {
+                    "blend" => "Sample an exact frame or play an eligible single-rig clip.",
+                    "fbx" if proof.actions.iter().any(|a| a.playable) => {
+                        "Play the verified FBX clip without editing the original."
+                    }
+                    "fbx" => {
+                        "Inventory only. FBX playback needs one supported clip bound to one skinned rig."
+                    }
+                    "obj" => "OBJ polygon files do not contain rig animation.",
+                    _ => "Source action inventory only.",
                 }));
                 for (i, a) in proof.actions.iter().enumerate() {
-                    let facts = if let Some((lo, hi)) = a.frame_range() {
-                        format!(
-                            "Frames {lo}–{hi} · {}",
-                            a.sample_rig.as_deref().unwrap_or("")
-                        )
+                    let facts = if let Some((rig, (lo, hi))) = proof.playback_range(i) {
+                        format!("Frames {lo}–{hi} · {rig}")
                     } else {
                         format!("Frames {:.1}–{:.1} · inventory only", a.first, a.last)
                     };
@@ -2064,7 +2102,11 @@ impl Studio {
                         .as_ref()
                         .is_some_and(|sample| sample.action_index == i);
                     let mut controls = div().flex().flex_wrap().gap_1();
-                    if a.sample_rig.is_some() && !self.import_busy && !self.chat.busy() {
+                    if proof.source_format == "blend"
+                        && a.sample_rig.is_some()
+                        && !self.import_busy
+                        && !self.chat.busy()
+                    {
                         controls = controls.child(button(
                             ("sample-frame", i),
                             "Sample frame",
@@ -2075,11 +2117,18 @@ impl Studio {
                     }
                     if a.playable && !self.import_busy && !self.chat.busy() {
                         controls = controls.child(button(
-                            ("play-blend-clip", i),
+                            (
+                                if proof.source_format == "fbx" {
+                                    "play-fbx-clip"
+                                } else {
+                                    "play-blend-clip"
+                                },
+                                i,
+                            ),
                             "Play clip",
                             false,
                             cx,
-                            move |s, cx| s.play_clip_from_blend(i, cx),
+                            move |s, cx| s.play_inspected_clip(i, cx),
                         ));
                     }
                     rows = rows.child(row(a.name.clone(), facts).child(controls));

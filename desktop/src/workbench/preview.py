@@ -1,4 +1,4 @@
-"""Generate an audited rest-pose preview from a disposable, validated BLEND copy."""
+"""Generate read-only previews from disposable, checked Workbench copies."""
 import hashlib
 import json
 import math
@@ -85,7 +85,7 @@ def inspect_and_preview(root, source_hash):
             raise ValueError("Blender refused the checked inspection file.")
     else:
         from fbx import open_closed
-        facts = open_closed(raw, root / "embedded-media")
+        facts = open_closed(raw, root / "embedded-media", inspect_motion=True)
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     if bpy.data.libraries or bpy.data.cache_files or bpy.data.movieclips or bpy.data.sounds or bpy.data.volumes:
         raise ValueError("The opened scene references external data. Only self-contained BLENDs are supported.")
@@ -117,30 +117,39 @@ def inspect_and_preview(root, source_hash):
     motion_request = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
     frame_path = root / "frame.json"
     request = json.loads(frame_path.read_text(encoding="utf-8")) if frame_path.is_file() else None
-    if (request is not None or motion_request is not None) and fmt != "blend":
+    if request is not None and fmt != "blend":
         raise ValueError("Frame preview currently requires a packed BLEND.")
+    from pose import isolated_rig, binding, sample
+    from motion import eligible_rig, frame_limits, fbx_binding, write_clip
+    rig = isolated_rig(rigs, scene)
+    fbx_clip = fbx_slot = None
     if fmt == "blend":
-        from pose import isolated_rig, binding, sample
-        from motion import eligible_rig, frame_limits, write_clip
-        rig = isolated_rig(rigs, scene)
         motion_ok = eligible_rig(rig, visible, scene)
     else:
-        rig = None
         motion_ok = False
+        fbx_slot, fbx_clip = fbx_binding(facts.pop("animationGraph"), rig, visible, actions, scene, label)
     clips = []
     slots = []
     for a in actions[:MAX_ROWS]:
         first, last = map(float, a.frame_range)
         if not math.isfinite(first) or not math.isfinite(last):
             raise ValueError("Source contains an invalid action range.")
-        slot = binding(rig, a) if rig is not None else None
+        slot = binding(rig, a) if fmt == "blend" and rig is not None else fbx_slot
         slots.append(slot)
         clips.append({"name": label(a.name), "first": first, "last": last,
-                      "sampleRig": label(rig.name) if slot else None,
-                      "playable": bool(slot and motion_ok and frame_limits(a, scene.render.fps))})
+                      "sampleRig": label(rig.name) if fmt == "blend" and slot else None,
+                      "playable": bool(fbx_clip or slot and motion_ok and frame_limits(a, scene.render.fps))})
     if motion_request is not None:
+        if fmt == "fbx":
+            # Pin the exact original, closed import, slot and timing across both
+            # opens; do not select Blender's first action or an NLA substitute.
+            if (fbx_clip is None or motion_request.get("actionIndex") != 0
+                    or motion_request.get("actionName") != actions[0].name
+                    or motion_request.get("fbxBinding") != {**fbx_clip, "frameRange": list(fbx_clip["frameRange"])}
+                    or motion_request.get("fbxPreflight") != facts):
+                raise ValueError("The exact FBX rig, action or closed source changed. Reopen the model.")
         return write_clip(root, raw, source_hash, scene, layer, rig, visible, actions,
-                          slots, motion_request, facts, label, digest)
+                          slots, motion_request, facts, label, digest, fbx_clip)
     bones = []
     for obj in rigs:
         for bone in obj.data.bones:
@@ -210,7 +219,7 @@ def inspect_and_preview(root, source_hash):
             "boneCount": sum(len(r.data.bones) for r in rigs), "actionCount": len(actions),
             "objects": item_rows, "materials": mat_rows, "bones": bones, "actions": clips, "preflight": facts,
             "blenderVersion": bpy.app.version_string, "scriptsDisabled": True, "restPose": sampled is None, "sampled": sampled,
-            "sourceSaved": False, "sourceFormat": fmt}
+            "sourceSaved": False, "sourceFormat": fmt, **({"fbxPlayback": fbx_clip} if fbx_clip else {})}
 
 
 if __name__ == "__main__":
