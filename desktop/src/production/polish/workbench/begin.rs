@@ -41,6 +41,26 @@ pub(crate) struct BeginCharacterCorrection {
     target_objects: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SubmitCharacterWorkbench {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    operation_id: String,
+}
+
+pub(crate) fn submit_character_workbench(
+    root: &Path,
+    project: &str,
+    req: SubmitCharacterWorkbench,
+) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    submit_managed(root, project, &req.id, req.expected_revision, &req.operation_id)
+}
+
 fn valid_note(note: &str) -> bool {
     note.trim() == note
         && !note.is_empty()
@@ -409,9 +429,7 @@ fn copy_working(root: &Path, relative: &Path, sink: impl Write) -> R<String> {
     Ok(crate::projects::stream(file, sink, bytes)?.1)
 }
 
-/// Used internally only until the full Blender 5.3 handoff is validated.
 /// An exact replay is allowed only while this operation's candidate is pending.
-#[allow(dead_code)]
 fn submit_managed(
     root: &Path,
     project: &str,

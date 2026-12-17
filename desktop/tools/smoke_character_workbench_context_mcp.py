@@ -92,8 +92,8 @@ def run(binary, objects, initial, accepted, temp):
         tools = c.rpc("tools/list")["tools"]
         tool = next(t for t in tools if t["name"] == TOOL)
         assert tool["annotations"]["readOnlyHint"] and not tool["inputSchema"]["additionalProperties"]
-        assert not any(t["name"] in ("model_workbench_submit_correction",
-                                    "model_workbench_review") for t in tools)
+        assert any(t["name"] == "model_workbench_submit_correction" for t in tools)
+        assert not any(t["name"] == "model_workbench_review" for t in tools)
         unopened = dict(initial, completed=12)
         emit(index, unopened)
         assert "characterWorkbenchContext" not in c.call("guided_workflow_get", {"id": CHAR})

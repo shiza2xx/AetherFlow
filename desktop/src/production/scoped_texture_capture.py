@@ -6,15 +6,20 @@ from scoped_texture_policy import packed_environment
 from workbench_audit import capture_loaded, graph
 
 
-def safe_image(image):
+def safe_image(image, owners=()):
+    # Blender 5.3 gives its runtime Viewer buffers one internal user,
+    # without an ID owner. This is not a saved image dependency.
+    ephemeral = (image.type in {"RENDER_RESULT", "COMPOSITING"}
+                 and image.source == "VIEWER" and image.users == 1
+                 and not image.use_fake_user and not image.filepath and not owners)
     return {"name": image.name, "type": image.type, "source": image.source,
-            "users": image.users, "packed": bool(image.packed_file),
+            "users": 0 if ephemeral else image.users, "packed": bool(image.packed_file),
             "packedCount": len(image.packed_files)}
 
 
 def open_packed(path):
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
-    bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)
+    bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False, use_scripts=False)
     bpy.context.preferences.filepaths.use_scripts_auto_execute = False
     data = bpy.data
     trees = list(data.node_groups)
@@ -27,7 +32,8 @@ def open_packed(path):
                 or any(node.bl_idname == "ShaderNodeScript" or
                        (node.bl_idname == "ShaderNodeTexIES" and node.mode == "EXTERNAL")
                        for tree in trees for node in tree.nodes))
-    packed_environment(data.libraries, external, map(safe_image, data.images),
+    owners = data.user_map()
+    packed_environment(data.libraries, external, (safe_image(image, owners.get(image, ())) for image in data.images),
                        any(obj.instance_type != "NONE" for obj in data.objects))
     clear_image_fingerprint_cache()
     bpy.context.view_layer.update()

@@ -188,8 +188,9 @@ mod static_copy_kernel;
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
-    MaterialEvidenceRequest, PreviewStatusRequest, begin_character_correction,
-    character_workbench_context, read_material_evidence, read_preview_status,
+    MaterialEvidenceRequest, PreviewStatusRequest, SubmitCharacterWorkbench,
+    begin_character_correction, character_workbench_context, read_material_evidence,
+    read_preview_status, submit_character_workbench,
 };
 mod rig;
 pub(crate) use rig::{

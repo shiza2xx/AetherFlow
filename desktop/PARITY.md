@@ -3311,7 +3311,7 @@ copies never overwrite an existing folder. No provider is started.
 | `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |
 | `model_workbench_prepare_request` | Not yet |
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
-| `model_workbench_submit_correction` | Not registered. The internal scoped correction pipeline has synthetic-runner coverage; the human Stage 14 folder submission is a separate native UI action. |
+| `model_workbench_submit_correction` | Character Texture repair only: audit one exact saved Workbench operation with local Blender and stage a separate Pending BLEND + GLB preview. Requires original operation ID and revision. No path, rig/geometry update, approval or advance. The native Stage 14 folder action remains separate. |
 | `model_workbench_open_blender` | Not registered. Native Stage 14 can explicitly launch Blender for its freshly saved working copy only. |
 | `character_delete_preview` | Not yet |
 | `character_delete` | Not yet |

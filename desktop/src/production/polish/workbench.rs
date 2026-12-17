@@ -2,7 +2,10 @@
 use super::*;
 mod begin;
 mod local;
-pub(crate) use begin::{BeginCharacterCorrection, begin_character_correction};
+pub(crate) use begin::{
+    BeginCharacterCorrection, SubmitCharacterWorkbench, begin_character_correction,
+    submit_character_workbench,
+};
 pub(crate) use local::{CharacterWorkingCopy, EditorOpen};
 #[cfg(test)]
 pub(crate) use local::TestEditorRequest;

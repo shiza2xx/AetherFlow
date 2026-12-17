@@ -911,6 +911,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "model_workbench_submit_correction",
+            "Audit the saved working.blend of one exact Character texture Workbench operation from model_workbench_begin_correction. Supply the original operationId and revision. Local Blender may stage one Pending candidate only; it cannot approve, advance, edit the original, or accept a path.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "operationId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","operationId"],
+            ),
+        ),
+        tool(
             "guided_color_view_stage",
             "Store one verified image from production-image-inbox in an empty native color view slot. Read guided_workflow_get for the revision, source digest list, and slot. Does not replace, approve or advance.",
             false,
@@ -1832,6 +1843,13 @@ impl Scope {
                 serde_json::from_value(J::Object(args.clone()))
                     .map_err(|_| "Invalid character Workbench correction arguments.")?;
             return crate::production::begin_character_correction(&self.root, &self.id, request)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "model_workbench_submit_correction" {
+            let request: crate::production::SubmitCharacterWorkbench =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact character Workbench submission arguments.")?;
+            return crate::production::submit_character_workbench(&self.root, &self.id, request)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_color_view_stage" {
@@ -3914,6 +3932,8 @@ mod tests {
         assert!(names.contains(&"viewer_inspect"));
         assert!(names.contains(&"review_list_versions"));
         assert!(names.contains(&"review_get_manifest"));
+        assert!(names.contains(&"model_workbench_submit_correction"));
+        assert!(!names.contains(&"model_workbench_review"));
         assert!(!names.contains(&"artifact_list_versions"));
         assert!(!names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"guided_rig_handoff_verify"));

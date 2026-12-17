@@ -11,7 +11,8 @@ mod workbench;
 use workbench::Corrections;
 pub(crate) use workbench::{
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
-    begin_character_correction, character_workbench_context,
+    SubmitCharacterWorkbench, begin_character_correction, character_workbench_context,
+    submit_character_workbench,
 };
 #[cfg(test)]
 pub(crate) use workbench::TestEditorRequest;

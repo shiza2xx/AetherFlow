@@ -43,7 +43,8 @@ def run(binary, objects, original, accepted, temp):
         tool = next(t for t in tools if t["name"] == TOOL)
         assert not tool["annotations"]["readOnlyHint"]
         assert tool["inputSchema"]["properties"]["purpose"]["enum"] == ["textures"]
-        assert not any(t["name"] in ("model_workbench_submit_correction", "model_workbench_review") for t in tools)
+        assert any(t["name"] == "model_workbench_submit_correction" for t in tools)
+        assert not any(t["name"] == "model_workbench_review" for t in tools)
         for args, issue in [
             (scoped | {"projectId": bid}, "project does not match"),
             (scoped | {"id": "character-ZZZZZZ"}, "Character not found"),
