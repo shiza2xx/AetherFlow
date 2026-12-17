@@ -276,6 +276,150 @@ fn update(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct McpArchivePreview {
+    project_id: String,
+    id: String,
+    mode: McpMode,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum McpMode {
+    Archive,
+    Restore,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct McpArchiveCommit {
+    project_id: String,
+    id: String,
+    preview_sha256: String,
+}
+
+fn mcp_summary(job: &Job) -> serde_json::Value {
+    serde_json::json!({
+        "id":job.id,"name":job.name,"mode":job.mode,"stage":job.stage,
+        "retainedMasters":job.retained_masters,"plannerLinked":job.planner_linked,
+    })
+}
+
+pub(crate) fn list_mcp(
+    root: &Path,
+    project: &str,
+    expected_project: &str,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> R<serde_json::Value> {
+    if project != expected_project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let archived = list(root, project)?;
+    let rows = archived.rows.iter()
+        .filter(|r| r.job.name.to_lowercase().contains(query) || r.job.id.contains(query))
+        .skip(offset).take(limit.min(128)).map(|r| {
+            let mut job = mcp_summary(&r.job);
+            job["archived"] = true.into();
+            job["archiveGeneration"] = r.generation.into();
+            job
+        }).collect::<Vec<_>>();
+    Ok(serde_json::json!(rows))
+}
+
+fn mcp_snapshot(
+    root: &Path,
+    project: &str,
+    id: &str,
+    mode: McpMode,
+    expected_proof: Option<&str>,
+) -> R<serde_json::Value> {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    check_project(root, project)?;
+    if !super::valid_id(id) {
+        return Err("Select one exact Asset Studio draft ID.".into());
+    }
+    let proof = |summary: &serde_json::Value, revision, generation, timestamp| -> R<String> {
+        let bytes = serde_json::to_vec(&json!({
+            "domain":"aetherflow-asset-studio-archive-preview-v1","project":project,
+            "action":mode,"job":summary,"revision":revision,"generation":generation,
+            "archivedAt":timestamp,
+        })).map_err(|_| "Cannot encode the exact archive preview.")?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    };
+    let check = |current: &str| -> R<()> {
+        if expected_proof.is_some_and(|p| p != current) {
+            return Err("The asset job changed. Create a fresh matching preview before acting.".into());
+        }
+        Ok(())
+    };
+    let (summary, hash, new_generation, archived) = match mode {
+        McpMode::Archive => {
+            let book = Book::load(root)?;
+            let draft = book.drafts.iter().find(|r| r.id == id)
+                .ok_or("Select one active native Asset Studio job.")?;
+            let preview = prepare(root, project, draft)?;
+            let summary = mcp_summary(&preview.job);
+            let revision = catalog::revision(draft, project, b"job");
+            let hash = proof(&summary, revision, draft.lifecycle_generation, 0u64)?;
+            check(&hash)?;
+            if expected_proof.is_some() {
+                let after = confirm(&preview, || Ok(()))?;
+                let row = after.archived.rows.iter().find(|r| r.job.id == id)
+                    .ok_or("The exact archived job was not saved.")?;
+                (summary, hash, row.generation, true)
+            } else {
+                (summary, hash, draft.lifecycle_generation, false)
+            }
+        }
+        McpMode::Restore => {
+            let shown = list(root, project)?;
+            let row = shown.rows.iter().find(|r| r.job.id == id)
+                .ok_or("Select one archived native Asset Studio job.")?;
+            let summary = mcp_summary(&row.job);
+            let hash = proof(&summary, row.revision, row.generation, row.archived_at_unix_ms)?;
+            check(&hash)?;
+            if expected_proof.is_some() {
+                let after = restore(&shown, id, || Ok(()))?;
+                let saved = after.active.iter().find(|r| r.id == id)
+                    .ok_or("The exact restored job was not saved.")?;
+                (summary, hash, saved.lifecycle_generation, false)
+            } else {
+                (summary, hash, row.generation, true)
+            }
+        }
+    };
+    Ok(json!({
+        "projectId":project,"job":summary,"action":mode,"previewSha256":hash,
+        "applied":expected_proof.is_some(),"lifecycleGeneration":new_generation,"archived":archived,
+        "filesRetained":true,"historyRetained":true,"linkedRecordsRetained":true,
+        "opened":false,"stageAdvanced":false,
+    }))
+}
+
+pub(crate) fn preview_mcp(root: &Path, project: &str, req: McpArchivePreview) -> R<serde_json::Value> {
+    if project != req.project_id {
+        return Err("The requested project does not match this session.".into());
+    }
+    mcp_snapshot(root, project, &req.id, req.mode, None)
+}
+
+pub(crate) fn commit_mcp(
+    root: &Path, project: &str, restoring: bool, req: McpArchiveCommit,
+) -> R<serde_json::Value> {
+    if project != req.project_id {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !crate::characters::valid_digest(&req.preview_sha256) {
+        return Err("Supply the exact native archive preview SHA-256.".into());
+    }
+    mcp_snapshot(root, project, &req.id,
+        if restoring {McpMode::Restore} else {McpMode::Archive}, Some(&req.preview_sha256))
+}
+
 #[cfg(test)]
 #[path = "archive_tests.rs"]
 mod tests;

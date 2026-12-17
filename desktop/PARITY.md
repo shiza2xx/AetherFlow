@@ -3269,10 +3269,10 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Partial native equivalent: `asset_job_image_context` then `asset_job_image_stage` file one exact Manual Images color or depth return from a project inbox. Context checks selected draft, active catalog, exact role and the accepted paired Color for Depth. Pending review only. Other legacy stages, batches and provider returns remain separate. |
 | `asset_job_manual_image_prompts_save` | Manual Images text only: strict single Color Front by default; `mode:"batch"` for 1–8 supported required roles, partial results and one checked commit without overwriting current text. No terminal dispatch, generation, import or human review. |
-| `asset_job_list_deleted` | Not exposed over MCP; native **Archived jobs** view only. |
-| `asset_job_delete_preview` | Not exposed over MCP; native **Preview archive** only. |
-| `asset_job_delete` | Not exposed over MCP; native **Archive job** preserves files and history. |
-| `asset_job_restore` | Not exposed over MCP; native **Restore job** keeps the saved stage. |
+| `asset_job_list_deleted` | Scoped metadata list for reversible native archived Asset Studio drafts, with saved stage and linked-record summary. |
+| `asset_job_delete_preview` | Exact state proof for explicit reversible archive or restore of one native draft. No writes. |
+| `asset_job_delete` | Reversible native archive requiring matching action and exact current preview proof; never deletes files. |
+| `asset_job_restore` | Restore exact archived draft with matching restore proof, keeping files, links and saved stage. Does not open or advance. |
 | `plan_get_context` | Native endpoint (see scope below) |
 | `plan_start` | Partial: explicit Character or Asset Studio creation/resume for one selected task in a verified whole plan. No implicit creation, fan-out links, approval, or session launch. |
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |

@@ -610,6 +610,30 @@ fn catalog() -> Vec<Tool> {
             manual_prompt_save_schema(),
         ),
         tool(
+            "asset_job_list_deleted",
+            "List archived native Asset Studio drafts, with saved stage and archive generation. Files and linked records are retained.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}), &["projectId"]),
+        ),
+        tool(
+            "asset_job_delete_preview",
+            "Read a matching preview for reversible archive or restore of one exact Asset Studio draft. Does not change files, stage or selection.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"mode":{"enum":["archive","restore"]}}), &["projectId","id","mode"]),
+        ),
+        tool(
+            "asset_job_delete",
+            "Reversibly archive one exact native Asset Studio draft with its matching archive preview SHA-256. Never removes its files, history or linked records.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"previewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["projectId","id","previewSha256"]),
+        ),
+        tool(
+            "asset_job_restore",
+            "Restore the exact archived native Asset Studio draft at its saved stage using its matching restore preview SHA-256. Does not open the draft or advance.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"previewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["projectId","id","previewSha256"]),
+        ),
+        tool(
             "asset_job_image_context",
             "Read the current exact Manual Images return context for one native Asset Studio item and role. Does not stage an image or approve it. Depth requires the exact accepted paired Color.",
             true,
@@ -1927,6 +1951,24 @@ impl Scope {
                 required(args, "characterId")?,
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "expectedReceiptSha256")?,
+            );
+        }
+        if name == "asset_job_list_deleted" {
+            let (query, offset, limit) = page(args)?;
+            return crate::asset_studio_jobs::archive::list_mcp(
+                &self.root, &self.id, required(args, "projectId")?, &query, offset, limit,
+            );
+        }
+        if name == "asset_job_delete_preview" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact Asset Studio archive preview arguments.")?;
+            return crate::asset_studio_jobs::archive::preview_mcp(&self.root, &self.id, req);
+        }
+        if matches!(name, "asset_job_delete" | "asset_job_restore") {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid matching Asset Studio archive confirmation.")?;
+            return crate::asset_studio_jobs::archive::commit_mcp(
+                &self.root, &self.id, name == "asset_job_restore", req,
             );
         }
         if name == "asset_job_image_context" {
@@ -4314,6 +4356,8 @@ mod tests {
         assert!(names.contains(&"guided_rig_return_stage"));
         assert!(names.contains(&"asset_job_image_context"));
         assert!(names.contains(&"asset_job_image_stage"));
+        assert!(names.contains(&"asset_job_delete_preview"));
+        assert!(names.contains(&"asset_job_restore"));
         assert!(names.contains(&"gallery_import"));
         assert!(!names.contains(&"notebook_open"));
         assert!(!names.contains(&"blender_export"));
