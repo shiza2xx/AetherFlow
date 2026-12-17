@@ -463,6 +463,8 @@ impl Prepared {
     }
 
     pub(crate) fn publish_checked(self, admit: impl FnOnce() -> R<()>) -> R<(u32, u32)> {
+        let owner = &self.source.source.owner;
+        let _catalog = projects::lease(&owner.root, ".characters.lock")?;
         self.source.recheck()?;
         self.stage_proof
             .recheck(&self.source.source.owner.root)

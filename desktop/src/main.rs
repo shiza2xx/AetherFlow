@@ -235,6 +235,7 @@ struct Studio {
     catalog: characters::Catalog,
     catalog_reviews: characters::ReviewIndex,
     char_search: String,
+    character_archive: character_ui::CharacterArchive,
     char_search_focus: FocusHandle,
     ref_selected: usize,
     workflow_open: bool,
@@ -373,6 +374,7 @@ impl Studio {
             catalog,
             catalog_reviews,
             char_search: String::new(),
+            character_archive: Default::default(),
             char_search_focus: cx.focus_handle(),
             ref_selected: 0,
             workflow_open: false,
@@ -863,7 +865,20 @@ impl Studio {
         self.import_busy = true;
         self.status = Some("Writing GLB copy…".into());
         cx.notify();
+        let review = self.review_state.clone();
         let task = cx.background_executor().spawn(async move {
+            let char_lease = if let Some((base, id, catalog)) = &record {
+                let locked = review.lock(&root)?;
+                let saved = characters::Catalog::open(base)?;
+                if saved.get(id) != catalog.get(id)
+                    || !saved.get(id).is_some_and(|card| card.export_ready(&review))
+                {
+                    return Err("The Character or its approval changed. Reopen Current and try again.".into());
+                }
+                Some(locked)
+            } else {
+                None
+            };
             let latest = Review::open(&root)?;
             if latest.current.as_ref().map(|r| r.id()) != Some(current.id())
                 || ((record.is_some() || asset_record.is_some()) && latest.candidate.is_some())
@@ -902,6 +917,7 @@ impl Studio {
                 return Err("Saved GLB does not match Current.".into());
             }
             glb::export_copy(&bytes, &path)?;
+            drop(char_lease);
             let name = path
                 .file_name()
                 .unwrap_or_default()

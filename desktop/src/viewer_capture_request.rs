@@ -47,6 +47,8 @@ pub(crate) struct Binding {
     pub character_id: String,
     pub slot: String,
     pub revision_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) card_epoch: Option<u64>,
 }
 
 impl Binding {
@@ -56,6 +58,7 @@ impl Binding {
             character_id: source.owner.card.clone(),
             slot: source.slot.label().into(),
             revision_sha256: source.revision.id().into(),
+            card_epoch: None,
         }
     }
 
@@ -74,7 +77,7 @@ impl Binding {
         }
     }
 
-    fn live(&self, root: &Path) -> R<()> {
+    fn live_epoch(&self, root: &Path) -> R<u64> {
         if !self.valid() {
             return Err("Pass the exact Character Review slot and revision SHA-256.".into());
         }
@@ -88,6 +91,13 @@ impl Binding {
             .get(slot)
             .is_none_or(|r| r.id() != self.revision_sha256)
         {
+            return Err(CHANGED.into());
+        }
+        Ok(review.card_epoch())
+    }
+
+    fn live(&self, root: &Path) -> R<()> {
+        if self.live_epoch(root)? != self.card_epoch.unwrap_or(0) {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -208,8 +218,9 @@ impl Claim {
     }
 }
 
-pub(crate) fn arm(root: &Path, scope: Binding) -> R<Offer> {
-    scope.live(root)?;
+pub(crate) fn arm(root: &Path, mut scope: Binding) -> R<Offer> {
+    let epoch = scope.live_epoch(root)?;
+    scope.card_epoch = (epoch > 0).then_some(epoch);
     let mut box_guard = Mailbox::open(root, &scope.project_id, true)?.ok_or(CHANGED)?;
     // Validate any previous metadata before replacing it. An explicit new
     // native arm supersedes its old single-slot request; it never adopts it.
@@ -271,14 +282,20 @@ pub(crate) fn submit_or_status(
     let Some(mut row) = box_guard.load()? else {
         return Ok(json!({"status":"notFound"}));
     };
-    if row.offer.id != offer || row.offer.scope != binding {
+    let saved = &row.offer.scope;
+    if row.offer.id != offer
+        || saved.project_id != binding.project_id
+        || saved.character_id != binding.character_id
+        || saved.slot != binding.slot
+        || saved.revision_sha256 != binding.revision_sha256
+    {
         return Ok(json!({"status":"notFound"}));
     }
     if row.phase == Phase::Offered && submit {
         if !row.offer.still_fresh() {
             return Ok(json!({"status":"expired","requestId":request}));
         }
-        binding.live(root)?;
+        row.offer.scope.live(root)?;
         row.phase = Phase::Pending { request };
         box_guard.write(&row)?;
     }
@@ -415,6 +432,7 @@ pub(crate) fn publish(
     // Keep the claim lock through the original no-replace publisher. The
     // precommitted digests make that pair itself the only acknowledgement.
     prepared.publish_checked(|| {
+        scope.live(root)?;
         box_guard.recheck()?;
         if Instant::now() >= deadline || !claim.offer.still_fresh() {
             return Err(CHANGED.into());

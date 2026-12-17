@@ -1989,6 +1989,36 @@ no new bundle or index entry remained. Folder opening was checked at
 the toolkit request boundary, not in an OS file browser. Windows, Unity
 and live providers were not exercised.
 
+## Native reversible character archive
+
+In **Characters**, **Archive…** opens a confirmation for the selected card
+and its exact ID. **Archived characters** lists retained cards; explicitly
+choose **Restore…** and confirm. Restoring returns the card to the active
+roster without selecting it or opening its saved stage. The card keeps
+its sources, production stages, review versions, approvals, exports, and
+linked Planner or Gallery record IDs. A Planner link to an archived card
+shows which card to restore instead of creating or opening a substitute.
+
+The project MCP exposes `character_list_deleted`,
+`character_delete_preview` (mode `archive` or `restore`), `character_delete`
+and `character_restore`. The latter two require the preview SHA-256 for
+the same project, character, saved metadata and production/review indexes.
+These tools never delete or move payloads. Archive shares short leases with
+production and review writers. Restore retires old write proofs before making
+the card active; an interrupted restore can be retried while the card is
+still archived. Portable backups still verify and retain archived contents,
+not just the active roster. This is native project storage, not a conversion
+of the Electron's Deleted tab or SQLite records.
+
+On Linux the native 1040×650 flow verified explicit cancel, archive
+and restore of one of two identically named cards and a separate explicit
+reopen of its saved Review stage. Cold portable restore retained the exact
+source image and model version. Independent stock stdio clients verified
+the persisted Planner link across archive/restore, rejection of a prior
+preview and of replay from a second folder with the same project ID, and
+all 72 previous tool descriptors unchanged. Windows and live services
+were not exercised.
+
 ## Native character production, stages 1–16
 
 The sixteen legacy keys are retained in the native **Production route**.

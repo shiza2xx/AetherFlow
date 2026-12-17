@@ -983,9 +983,11 @@ impl Studio {
         let revision = b.revision();
         let card = task.character_id.as_deref();
         let linked = card.and_then(|id| self.catalog.get(id));
-        let description = match (linked, card) {
-            (Some(card), _) => format!("{} · {}", card.name, card.id),
-            (_, Some(id)) => format!("Linked card unavailable · {id}"),
+        let archived = card.and_then(|id| self.catalog.archived_entries().find(|c| c.id == id));
+        let description = match (linked, archived, card) {
+            (Some(card), _, _) => format!("{} · {}", card.name, card.id),
+            (_, Some(card), _) => format!("Archived · {} · {}", card.name, card.id),
+            (_, _, Some(id)) => format!("Linked card unavailable · {id}"),
             _ => "No character linked".into(),
         };
         let section = panel()
@@ -996,6 +998,9 @@ impl Studio {
         if self.project.is_none() {
             return section.child(small("Open a managed project to link production."));
         }
+        if archived.is_some() {
+            return section.child(small("Restore this card from Characters to resume production. The task is still linked."));
+        }
         if let Err(reason) = b.check_character_handoff(task) {
             return section.child(small(reason));
         }
@@ -1004,8 +1009,8 @@ impl Studio {
                 .flex()
                 .gap_1()
                 .flex_wrap()
-                .children(card.map(|card| {
-                    let card = card.to_owned();
+                .children(linked.map(|card| {
+                    let card = card.id.clone();
                     button(
                         "open-task-production",
                         "Open production",
@@ -1288,7 +1293,13 @@ impl Studio {
         } else {
             None
         };
-        let create = if t.character_id.is_none() && b.check_character_handoff(t).is_ok() {
+        let archived_creation = self.catalog.archived_entries().any(|c| {
+            c.planner_origin.as_ref().is_some_and(|origin| origin.task_id == task)
+        });
+        if t.character_id.is_none() && archived_creation {
+            actions = actions.child(small("A card was already created for this task and archived. Restore it instead of creating another."));
+        }
+        let create = if t.character_id.is_none() && !archived_creation && b.check_character_handoff(t).is_ok() {
             if let (Some(c), Some(image)) = (concept, image) {
                 let receipt = self
                     .catalog
@@ -2656,8 +2667,7 @@ impl Studio {
             ));
             let mut cards = self
                 .catalog
-                .entries
-                .iter()
+                .active_entries()
                 .filter(|c| {
                     c.name.to_lowercase().contains(&query) || c.id.to_lowercase().contains(&query)
                 })

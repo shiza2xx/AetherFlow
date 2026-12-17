@@ -386,6 +386,30 @@ fn catalog() -> Vec<Tool> {
             list(),
         ),
         tool(
+            "character_list_deleted",
+            "List archived native Character cards in this project. Saved files, stages and links are retained.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"query":{"type":"string","maxLength":500},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}}), &["projectId"]),
+        ),
+        tool(
+            "character_delete_preview",
+            "Preview reversible archive or restore for one exact native Character. This does not change any files, stage or selection.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"mode":{"type":"string","enum":["archive","restore"]}}), &["projectId","id","mode"]),
+        ),
+        tool(
+            "character_delete",
+            "Reversibly archive one exact native Character using a fresh matching preview SHA-256. Files and linked records are retained.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"previewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["projectId","id","previewSha256"]),
+        ),
+        tool(
+            "character_restore",
+            "Restore one exact archived native Character using a fresh matching restore preview SHA-256. Does not select, advance or open the card.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},"previewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}), &["projectId","id","previewSha256"]),
+        ),
+        tool(
             "guided_workflow_get",
             "Read saved stages and immutable input metadata for one native character.",
             true,
@@ -1347,6 +1371,50 @@ impl Scope {
     }
 
     fn call(&self, name: &str, args: &Map<String, J>) -> R<J> {
+        if matches!(name, "character_list_deleted" | "character_delete_preview" | "character_delete" | "character_restore") {
+            let (root, info) = projects::inspect_project(&self.root)?;
+            if root != self.root || info.id != self.id || required(args, "projectId")? != self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            if name == "character_list_deleted" {
+                if args.keys().any(|k| !matches!(k.as_str(), "projectId" | "query" | "offset" | "limit")) {
+                    return Err("Archived list takes only project and optional paging.".into());
+                }
+                let (q, o, l) = page(args)?;
+                let catalog = characters::Catalog::open(&root)?;
+                return Ok(json!(catalog.archived_entries()
+                    .filter(|card| card.name.to_lowercase().contains(&q) || card.id.contains(&q))
+                    .skip(o).take(l.min(200))
+                    .map(|card| json!({"id":card.id,"name":card.name,"stage":card.stage,"archived":true}))
+                    .collect::<Vec<_>>()));
+            }
+            if args.len() != 3 {
+                return Err("Supply only the exact project, character and preview fields.".into());
+            }
+            let id = required(args, "id")?;
+            let preview = name == "character_delete_preview";
+            let restoring = if preview {
+                match required(args, "mode")? {
+                    "archive" => false,
+                    "restore" => true,
+                    _ => return Err("Choose archive or restore.".into()),
+                }
+            } else {
+                name == "character_restore"
+            };
+            let shown = characters::Catalog::lifecycle_preview(&root, &self.id, id, restoring)?;
+            let proof = shown.proof()?;
+            if !preview && required(args, "previewSha256")? != proof {
+                return Err("The character or stage changed. Create a fresh preview and check it first.".into());
+            }
+            if !preview {
+                characters::Catalog::apply_lifecycle(&root, &self.id, &shown)?;
+            }
+            let card = shown.card();
+            return Ok(json!({"projectId":self.id,"id":card.id,"name":card.name,"stage":card.stage,
+                "mode":if restoring { "restore" } else { "archive" },"previewSha256":proof,"applied":!preview,
+                "filesRetained":true,"historyRetained":true,"linkedRecordsRetained":true}));
+        }
         if name == VIEWER_CAPTURE_REQUEST {
             use crate::viewer_capture_request::{self as request, Binding};
             if required(args, "projectId")? != self.id {
@@ -1367,6 +1435,7 @@ impl Scope {
                         character_id: character.into(),
                         slot: required(args, "slot")?.into(),
                         revision_sha256: required(args, "expectedRevisionSha256")?.into(),
+                        card_epoch: None,
                     },
                     request::parse_id(required(args, "offerId")?)?,
                     request::parse_id(required(args, "requestId")?)?,
@@ -2157,8 +2226,7 @@ impl Scope {
                 let (q, o, l) = page(args)?;
                 let characters = characters::Catalog::open(&self.root)?;
                 let visible = characters
-                    .entries
-                    .iter()
+                    .active_entries()
                     .filter(|c| c.name.to_lowercase().contains(&q))
                     .skip(o)
                     .take(l)
@@ -2185,7 +2253,7 @@ impl Scope {
                         .filter(|v| v.candidate.is_some())
                         .count();
                 Ok(
-                    json!({"counts":{"plan":board.plans.len(),"task":board.tasks.len(),"character":characters.entries.len(),
+                    json!({"counts":{"plan":board.plans.len(),"task":board.tasks.len(),"character":characters.active_entries().count(),
                     "asset":assets.entries.len(),"unityReport":reports.reports.len()},"pendingReviews":pending,"native":true}),
                 )
             }
@@ -3225,3 +3293,7 @@ mod tests {
 #[cfg(test)]
 #[path = "project_mcp_review_tests.rs"]
 mod review_tests;
+
+#[cfg(test)]
+#[path = "project_mcp_character_archive_tests.rs"]
+mod character_archive_tests;

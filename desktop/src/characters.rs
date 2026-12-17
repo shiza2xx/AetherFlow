@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod lifecycle;
 mod source_add;
 pub(crate) use source_add::{GallerySourceAdd, add_gallery_source};
 
@@ -100,8 +101,12 @@ pub struct Character {
     pub approved: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) planner_origin: Option<PlannerOrigin>,
+    #[serde(default, skip_serializing_if = "lifecycle::Lifecycle::initial")]
+    lifecycle: lifecycle::Lifecycle,
 }
 impl Character {
+    pub(crate) fn generation(&self) -> u64 { self.lifecycle.generation() }
+
     pub fn is_approved(&self, review: &crate::workspace::Review) -> bool {
         review.candidate.is_none()
             && review.current.as_ref().is_some_and(|r| {
@@ -159,13 +164,42 @@ pub(crate) fn check_link_target(root: &Path, id: &str) -> Result<Catalog, String
     let file = crate::projects::open_regular_member(root, Path::new(INDEX))?;
     let catalog = Catalog::from_stream(file)?;
     if catalog.get(id).is_none() {
-        return Err("Character no longer exists in this project.".into());
+        return Err(if catalog.entry(id).is_some() {
+            "Character is archived. Restore it before editing."
+        } else {
+            "Character no longer exists in this project."
+        }
+        .into());
     }
     let dir = Path::new("characters").join(id);
     if !crate::projects::checked(root, &dir)?.is_some_and(|m| m.is_dir()) {
         return Err("The linked character folder is missing.".into());
     }
     Ok(catalog)
+}
+
+/// Used with the producer's lease held. Lifecycle commits hold the same
+/// producer leases, so an active card cannot become archived mid-commit.
+pub(crate) fn require_active_managed_folder(dir: &Path) -> Result<(), String> {
+    let Some(parent) = dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|x| x == "characters"))
+    else {
+        return Ok(());
+    };
+    let Some(root) = parent.parent() else {
+        return Ok(());
+    };
+    if crate::projects::checked(root, Path::new(crate::projects::PROJECT))?.is_none() {
+        // Standalone/test workspaces have no native project lifecycle.
+        return Ok(());
+    }
+    let id = dir
+        .file_name()
+        .and_then(|id| id.to_str())
+        .ok_or("Invalid character folder.")?;
+    check_link_target(root, id)?;
+    Ok(())
 }
 
 impl Catalog {
@@ -197,6 +231,7 @@ impl Catalog {
             if !valid_id(&c.id)
                 || !ids.insert(&c.id)
                 || !valid_label(&c.name, 64)
+                || !c.lifecycle.valid()
                 || c.references.len() > 40
                 || !c.references.iter().all(Reference::valid)
                 || c.approved.as_ref().is_some_and(|id| !valid_digest(id))
@@ -213,15 +248,23 @@ impl Catalog {
         if m.catalog
             .active
             .as_ref()
-            .is_some_and(|id| !ids.contains(id))
+            .is_some_and(|id| m.catalog.get(id).is_none())
         {
-            return Err("Character catalog points to an unknown card.".into());
+            return Err("Character catalog points to a missing or archived card.".into());
         }
         Ok(m.catalog)
     }
     pub fn get(&self, id: &str) -> Option<&Character> {
-        self.entries.iter().find(|c| c.id == id)
+        self.entry(id).filter(|c| !c.lifecycle.archived())
     }
+    pub(crate) fn archived_entries(&self) -> impl Iterator<Item = &Character> {
+        self.entries.iter().filter(|c| c.lifecycle.archived())
+    }
+
+    pub(crate) fn active_entries(&self) -> impl Iterator<Item = &Character> {
+        self.entries.iter().filter(|c| !c.lifecycle.archived())
+    }
+
     pub fn selected(&self) -> Option<&Character> {
         self.active.as_deref().and_then(|id| self.get(id))
     }
@@ -308,6 +351,7 @@ impl Catalog {
             exported: None,
             approved: None,
             planner_origin: None,
+            lifecycle: Default::default(),
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -328,8 +372,8 @@ impl Catalog {
         let mut next = self.clone();
         next.entries
             .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("That character does not exist.")?
+            .find(|c| c.id == id && !c.lifecycle.archived())
+            .ok_or("That character does not exist or is archived.")?
             .stage = stage;
         next.replace(self, root)
     }
@@ -342,8 +386,8 @@ impl Catalog {
         let card = next
             .entries
             .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("That character does not exist.")?;
+            .find(|c| c.id == id && !c.lifecycle.archived())
+            .ok_or("That character does not exist or is archived.")?;
         card.approved = Some(revision.to_owned());
         next.replace(self, root)
     }
@@ -359,8 +403,8 @@ impl Catalog {
         let c = next
             .entries
             .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("That character does not exist.")?;
+            .find(|c| c.id == id && !c.lifecycle.archived())
+            .ok_or("That character does not exist or is archived.")?;
         c.exported = Some(Exported {
             revision: revision.to_owned(),
             filename: filename
@@ -461,6 +505,7 @@ impl Catalog {
             exported: None,
             approved: None,
             planner_origin: Some(origin),
+            lifecycle: Default::default(),
         });
         next.write(root)?;
         let _ = dir.keep();
@@ -482,8 +527,8 @@ impl Catalog {
         let card = next
             .entries
             .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("The linked character no longer exists.")?;
+            .find(|c| c.id == id && !c.lifecycle.archived())
+            .ok_or("The linked character is missing or archived.")?;
         let rel = Path::new("characters").join(id).join("references");
         let dir = root.join(&rel);
         let bytes = verified_gallery_bytes(root, source)?;
@@ -564,8 +609,8 @@ impl Catalog {
         let c = next
             .entries
             .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or("That character does not exist.")?;
+            .find(|c| c.id == id && !c.lifecycle.archived())
+            .ok_or("That character does not exist or is archived.")?;
         if c.references.len() >= 40 {
             return Err("Up to 40 references per character are supported.".into());
         }
@@ -722,8 +767,7 @@ pub fn save_preview(path: &Path, image: &image::RgbaImage) -> Result<(), String>
 /// Summaries are only metadata; the heavy GLB and decoded maps remain in the selected review window.
 pub type ReviewIndex = std::collections::HashMap<String, crate::workspace::Review>;
 pub fn summaries(c: &Catalog, root: &Path) -> ReviewIndex {
-    c.entries
-        .iter()
+    c.active_entries()
         .filter_map(|ch| {
             crate::workspace::Review::open(&ch.path(root))
                 .ok()

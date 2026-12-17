@@ -1,6 +1,6 @@
 use crate::{
     LINE, MUTED, Page, PathAction, Studio, Tab, WHITE, ansi, button,
-    characters::{self, Character, Stage},
+    characters::{self, Catalog, Character, Stage},
     glb, panel, raster, small, title,
     workspace::{Review, Slot},
 };
@@ -13,9 +13,21 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Default)]
+pub(crate) struct CharacterArchive {
+    showing: bool,
+    preview: Option<crate::characters::lifecycle::Transition>,
+    note: Option<String>,
+}
+
 impl Studio {
     pub fn open_characters(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Characters;
+        if let Err(error) = self.reload_character_roster() {
+            self.character_archive.note = Some(error);
+            cx.notify();
+            return;
+        }
         if let Some(ch) = self.catalog.selected().cloned()
             && !self.in_character_scope()
         {
@@ -93,6 +105,7 @@ impl Studio {
             }
         };
         self.catalog = next;
+        self.character_archive = Default::default();
         self.reset_card_review(next_path, state);
         self.sync_catalog_summaries();
         self.refresh_character_final();
@@ -353,9 +366,14 @@ impl Studio {
         let Some(target) = target.filter(|p| !p.is_file()) else {
             return;
         };
-        let task = cx
-            .background_executor()
-            .spawn(async move { save_model_snapshot(&model, &target) });
+        let scope = self.in_character_scope().then(|| self.review_state.clone());
+        let task = cx.background_executor().spawn(async move {
+            let _guard = match scope {
+                Some(review) => Some(review.lock(target.parent().ok_or("Missing Character folder.")?)?),
+                None => None,
+            };
+            save_model_snapshot(&model, &target)
+        });
         cx.spawn(async move |this, cx| {
             if task.await.is_ok() {
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -409,6 +427,137 @@ impl Studio {
             })
     }
 
+    pub(crate) fn reload_character_roster(&mut self) -> Result<(), String> {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return Ok(()); };
+        let latest = Catalog::open(&root)?;
+        if let Some(old) = self.catalog.selected()
+            && self.workspace.as_ref() == Some(&old.path(&root))
+            && latest.get(&old.id) != Some(old)
+        {
+            let exists = latest.get(&old.id);
+            if exists.is_none() || exists.map(Character::generation) != Some(old.generation()) {
+                let review = Review::open(&root)?;
+                self.reset_card_review(root.clone(), review);
+                self.production_ui = Default::default();
+            }
+        }
+        self.catalog_reviews = crate::characters::summaries(&latest, &root);
+        self.catalog = latest;
+        Ok(())
+    }
+
+    fn show_character_archive(&mut self, cx: &mut Context<Self>) {
+        let note = self.reload_character_roster().err();
+        self.character_archive = CharacterArchive {
+            showing: !self.character_archive.showing,
+            note,
+            ..Default::default()
+        };
+        cx.notify();
+    }
+
+    fn preview_character_archive(&mut self, id: &str, restore: bool, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let Some(project) = &self.project else { return; };
+        let result = Catalog::lifecycle_preview(&project.root, &project.info.id, id, restore);
+        match result {
+            Ok(preview) => {
+                self.character_archive.preview = Some(preview);
+                self.character_archive.note = None;
+            }
+            Err(error) => {
+                self.character_archive.preview = None;
+                self.character_archive.note = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_character_archive(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() {
+            return;
+        }
+        let (Some(project), Some(preview)) = (&self.project, self.character_archive.preview.take()) else {
+            return;
+        };
+        let was_open = self.workspace.as_ref() == Some(&preview.card().path(&project.root));
+        let root = project.root.clone();
+        let fallback = if was_open {
+            match Review::open(&root) {
+                Ok(review) => Some(review),
+                Err(error) => {
+                    self.character_archive.note = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        match Catalog::apply_lifecycle(&root, &project.info.id, &preview) {
+            Ok(saved) => {
+                if let Some(review) = fallback {
+                    self.reset_card_review(root.clone(), review);
+                    self.production_ui = Default::default();
+                }
+                self.catalog_reviews = crate::characters::summaries(&saved, &root);
+                self.catalog = saved;
+                self.refresh_character_final();
+                self.character_archive.note = Some(if preview.restoring() {
+                    "Character restored. Open its card when you're ready.".into()
+                } else {
+                    "Character archived. Files, stages and links were kept.".into()
+                });
+            }
+            Err(error) => self.character_archive.note = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn character_archive_panel(&self, cx: &mut Context<Self>) -> Div {
+        let mut content = div().flex().flex_col().gap_2().min_h_0().flex_1();
+        if let Some(preview) = &self.character_archive.preview {
+            let restoring = preview.restoring();
+            return content
+                .child(title(if restoring { "Restore character?" } else { "Archive character?" }))
+                .child(div().child(preview.card().name.clone()))
+                .child(small(preview.card().id.clone()))
+                .child(small(if restoring {
+                    "Returns this card to Characters without opening it."
+                } else {
+                    "Hides this card from active work. Its files, stages, history and links stay in the project."
+                }))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("character-archive-confirm", if restoring { "Restore" } else { "Archive character" }, false, cx, |s, cx| s.apply_character_archive(cx)))
+                    .child(button("character-archive-cancel", "Cancel", false, cx, |s, cx| {
+                        s.character_archive.preview = None;
+                        cx.notify();
+                    })));
+        }
+        if let Some(note) = &self.character_archive.note {
+            content = content.child(small(note.clone()));
+        }
+        if !self.character_archive.showing {
+            return content.child(self.character_details(cx));
+        }
+        let mut archived = div().id("archived-character-roster").flex().flex_col().gap_2()
+            .min_h_0().overflow_y_scroll();
+        for card in self.catalog.archived_entries() {
+            let id = card.id.clone();
+            archived = archived.child(div().flex().flex_wrap().gap_2().items_center()
+                .child(div().w_full().truncate().child(card.name.clone()))
+                .child(small(id.clone()))
+                .child(button(SharedString::from(format!("restore-character-{id}")), "Restore…", false, cx,
+                    move |s, cx| s.preview_character_archive(&id, true, cx))));
+        }
+        if self.catalog.archived_entries().next().is_none() {
+            archived = archived.child(small("No archived characters in this project."));
+        }
+        content.child(title("Archived characters")).child(archived)
+    }
+
     pub fn characters_page(&self, cx: &mut Context<Self>) -> Div {
         let header = panel()
             .relative()
@@ -419,19 +568,24 @@ impl Studio {
             .child(ansi::cathedral())
             .child(div().text_size(px(32.)).child("Characters"))
             .child(small("CHARACTER WORKSPACE"))
-            .child(div().flex().mt_2().child(button(
+            .child(div().flex().gap_2().mt_2().child(button(
                 "new-character",
                 "[+] New character",
                 false,
                 cx,
                 |s, cx| s.show_path(PathAction::NewCharacter, cx),
-            )));
+            )).children(self.project.as_ref().map(|_| button(
+                "archived-characters",
+                if self.character_archive.showing { "Back to active" } else { "Archived characters" },
+                false,
+                cx,
+                |s, cx| s.show_character_archive(cx),
+            ))));
         let search = self.char_search.clone();
         let needle = search.to_lowercase();
         let shown: Vec<_> = self
             .catalog
-            .entries
-            .iter()
+            .active_entries()
             .filter(|c| c.name.to_lowercase().contains(&needle))
             .collect();
         let count = if search.is_empty() {
@@ -441,7 +595,7 @@ impl Studio {
                 format!("{} characters", shown.len())
             }
         } else {
-            format!("{} / {}", shown.len(), self.catalog.entries.len())
+            format!("{} / {}", shown.len(), self.catalog.active_entries().count())
         };
         let finder = div()
             .flex()
@@ -572,7 +726,7 @@ impl Studio {
             }
         }
         if shown.is_empty() {
-            rows = rows.child(div().p_4().child(small(if self.catalog.entries.is_empty() {
+            rows = rows.child(div().p_4().child(small(if self.catalog.active_entries().next().is_none() {
                 "Create a character to add references and a model."
             } else {
                 "No characters match this search."
@@ -596,7 +750,7 @@ impl Studio {
             .bg(rgba(0x111111e6))
             .p_2()
             .gap_2()
-            .child(self.character_details(cx));
+            .child(self.character_archive_panel(cx));
         div()
             .flex()
             .flex_col()
@@ -689,6 +843,12 @@ impl Studio {
                         "DRAFT"
                     })),
             )
+            .children(self.project.as_ref().map(|_| {
+                let id = ch.id.clone();
+                button("archive-character", "Archive…", false, cx, move |s, cx| {
+                    s.preview_character_archive(&id, false, cx)
+                })
+            }))
             .child(
                 div()
                     .h(relative(0.47))

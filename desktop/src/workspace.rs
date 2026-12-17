@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
 };
@@ -28,6 +28,8 @@ pub struct Review {
     // no workflow approval or job provenance is implied by an archive entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     archived: Vec<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_epoch: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,23 +638,40 @@ impl Review {
         state.commit_from(root, self)
     }
 
-    pub(crate) fn lock(&self, root: &Path) -> Result<File, String> {
+    pub(crate) fn lease(root: &Path) -> Result<File, String> {
         fs::create_dir_all(root).map_err(|e| format!("Cannot create review workspace: {e}"))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(root.join(".review.lock"))
-            .map_err(|e| format!("Cannot open workspace lock: {e}"))?;
-        lock.try_lock()
-            .map_err(|e| format!("Review workspace is busy: {e}"))?;
+        crate::projects::lease(root, ".review.lock")
+    }
+
+    pub(crate) fn lock(&self, root: &Path) -> Result<File, String> {
+        let lock = Self::lease(root)?;
+        crate::characters::require_active_managed_folder(root)?;
         if Self::open(root)? != *self {
             return Err(
                 "Review workspace changed in another instance. Restart before saving.".into(),
             );
         }
         Ok(lock)
+    }
+
+    pub(crate) fn card_epoch(&self) -> u64 {
+        self.card_epoch.unwrap_or(0)
+    }
+
+    /// The caller holds the Review lease and the card is still archived.
+    pub(crate) fn rearm_archived_card(root: &Path, generation: u64) -> Result<(), String> {
+        if crate::projects::checked(root, Path::new(INDEX))?.is_some_and(|m| !m.is_file()) {
+            return Err("Archived Review index is unsafe.".into());
+        }
+        let mut review = Self::open(root)?;
+        if review.card_epoch() > generation {
+            return Err("Archived Review generation does not match the card.".into());
+        }
+        if review.card_epoch() != generation {
+            review.card_epoch = Some(generation);
+            review.write(root)?;
+        }
+        Ok(())
     }
 
     fn commit_from(self, root: &Path, previous: &Self) -> Result<Self, String> {

@@ -786,30 +786,25 @@ impl Route {
         files.extend(r.character_plan.backup_paths(dir)?);
         Ok(files.into_iter().collect())
     }
-    pub(crate) fn guard(&self, dir: &Path) -> R<File> {
-        // Character folders are already owned by the active project; the short
-        // lock also protects against a second integration/process.
+    pub(crate) fn lease(dir: &Path) -> R<File> {
         owned_dir(dir, false)?;
-        let p = dir.join(".production.lock");
-        if let Ok(m) = fs::symlink_metadata(&p)
-            && !m.file_type().is_file()
-        {
-            return Err("Unsafe production lock.".into());
-        }
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(p)
-            .map_err(err)?;
-        f.try_lock()
-            .map_err(|e| format!("Production is busy: {e}"))?;
+        crate::projects::lease(dir, ".production.lock")
+    }
+
+    pub(crate) fn guard(&self, dir: &Path) -> R<File> {
+        let f = Self::lease(dir)?;
+        crate::characters::require_active_managed_folder(dir)?;
         if Self::open(dir)? != *self {
             return Err("Production changed. Reload before saving.".into());
         }
         Ok(f)
     }
+    /// Called only with the production lease while the card is still archived.
+    /// Rotate optimistic write proofs without touching stages or artifacts.
+    pub(crate) fn retire_archived_card_ticket(dir: &Path) -> R<()> {
+        Self::open(dir)?.save(dir)
+    }
+
     fn save(&mut self, dir: &Path) -> R<()> {
         let revision = self
             .revision

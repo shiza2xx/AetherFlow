@@ -55,6 +55,7 @@ impl Studio {
         self.catalog = catalog;
         self.catalog_reviews = reviews;
         self.char_search.clear();
+        self.character_archive = Default::default();
         self.assets = assets;
         self.asset_reviews = asset_reviews;
         self.asset_search.clear();
