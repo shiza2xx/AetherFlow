@@ -173,6 +173,7 @@ pub(crate) use surface_capture::{
 };
 pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, save_uv_mask};
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
+pub(crate) use final_export::{PrepareFinalRequest, prepare_final_candidate};
 mod final_fbx;
 mod final_obj;
 mod local_blender_editor;

@@ -4,13 +4,102 @@ use super::{
     polish::{polish_request, setup_polish},
     *,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 mod registry;
 pub(crate) use registry::{INDEX as FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
 
 const SCRIPT: &str = "stage16_final.py";
 const MAX_REVISIONS: usize = 12;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PrepareFinalRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_master_sha256: String,
+}
+
+pub(crate) fn prepare_final_candidate(
+    root: &Path,
+    project: &str,
+    req: PrepareFinalRequest,
+) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let scope = super::rig::RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
+    let (refs, before) = scope.load()?;
+    if before.completed != 15 || before.final_candidate().is_some() {
+        return Err(
+            "Use Final export with approved weights and no current final candidate.".into(),
+        );
+    }
+    let weights = before
+        .weight_candidate()
+        .ok_or("Missing approved weights.")?;
+    if weights.model.sha256 != req.expected_master_sha256 {
+        return Err("Select the exact approved weight master SHA-256.".into());
+    }
+    let dir = root.join("characters").join(&req.id);
+    let next = before.prepare_final_checked(&dir, || scope.recheck(&refs, &before, &[]))?;
+    let candidate = next
+        .final_candidate()
+        .ok_or("The final candidate was not saved.")?;
+    Ok(json!({
+        "projectId":project,"id":req.id,"status":"pending-review","workflowRevision":next.revision,
+        "completed":next.completed,"candidateArtifactId":candidate.glb.sha256,
+        "masterSha256":candidate.master,"auditSha256":candidate.report.sha256,
+        "triangles":candidate.triangles,"bones":candidate.bones,
+        "checkedClips":candidate.checked_clips,"sampledFrames":candidate.sampled_frames,
+        "reviewApproved":false,"unityImportVerified":false
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_final_prepare_does_not_run_on_an_unapproved_route() {
+    let temp = tempfile::tempdir().unwrap();
+    let lib = crate::projects::Library::at(temp.path().join("projects"));
+    let project = lib.create("Final scope").unwrap();
+    let catalog = crate::characters::Catalog::default()
+        .create(&project.root, "Aster")
+        .unwrap();
+    let id = catalog.active.unwrap();
+    let request = |project_id| PrepareFinalRequest {
+        project_id,
+        id: id.clone(),
+        expected_revision: 0,
+        expected_master_sha256: "a".repeat(64),
+    };
+    assert!(
+        prepare_final_candidate(
+            &project.root,
+            &project.info.id,
+            request("project-foreignScope".into())
+        )
+        .unwrap_err()
+        .contains("does not match")
+    );
+    assert!(
+        prepare_final_candidate(
+            &project.root,
+            &project.info.id,
+            request(project.info.id.clone())
+        )
+        .unwrap_err()
+        .contains("approved weights")
+    );
+    assert!(
+        !project
+            .root
+            .join("characters")
+            .join(&id)
+            .join(INDEX)
+            .exists()
+    );
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +176,10 @@ impl Route {
     }
 
     pub fn prepare_final(&self, dir: &Path) -> R<Self> {
+        self.prepare_final_checked(dir, || Ok(()))
+    }
+
+    fn prepare_final_checked(&self, dir: &Path, recheck_scope: impl FnOnce() -> R<()>) -> R<Self> {
         if self.completed != 15 {
             return Err("Open Final export after approving weight cleanup.".into());
         }
@@ -215,6 +308,7 @@ impl Route {
             return Err("Native viewer cannot reopen the exact independently audited GLB.".into());
         }
         let _lock = self.guard(dir)?;
+        recheck_scope()?;
         check_artifact(dir, &w.model)?;
         check_artifact(dir, &w.report)?;
         let glb = store_output(dir, &work, &json!({"path":output,"hash":hash}), "glb")?;

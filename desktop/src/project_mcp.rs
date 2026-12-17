@@ -922,6 +922,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_export_prepare",
+            "Use local Blender to prepare the final native Character GLB candidate from the exact approved weight master. Get the arguments from guided_workflow_get finalExportPrepare. Final export stage only, with no existing final candidate. Does not approve, advance, write a user delivery folder, or run Unity.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedMasterSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[
+                    "projectId",
+                    "id",
+                    "expectedRevision",
+                    "expectedMasterSha256",
+                ],
+            ),
+        ),
+        tool(
             "guided_color_view_stage",
             "Store one verified image from production-image-inbox in an empty native color view slot. Read guided_workflow_get for the revision, source digest list, and slot. Does not replace, approve or advance.",
             false,
@@ -1857,6 +1873,13 @@ impl Scope {
                 .map_err(|_| "Invalid color view staging arguments.")?;
             return crate::production::stage_color_view(&self.root, &self.id, request);
         }
+        if name == "guided_export_prepare" {
+            let request: crate::production::PrepareFinalRequest =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact final Character export arguments.")?;
+            return crate::production::prepare_final_candidate(&self.root, &self.id, request)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_view_batch_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid view batch staging arguments.")?;
@@ -2281,6 +2304,17 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 15 && route.final_candidate().is_none()
+                        && let Some(weights) = route.weight_candidate()
+                        && route.check_source(&references).is_ok()
+                    {
+                        out["finalExportPrepare"] = json!({
+                            "tool":"guided_export_prepare",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedMasterSha256":weights.model.sha256},
+                            "byteVerification":"notCheckedUntilPreparation","reviewApproved":false
+                        });
+                    }
                     if route.completed == 13 && route.pending_character_correction().is_none()
                         && let Some(model) = route.accepted_character_correction().map(|c| &c.model)
                             .or_else(|| route.returned_rig().map(|r| &r.model))
@@ -3945,6 +3979,7 @@ mod tests {
         assert!(names.contains(&"guided_components_list"));
         assert!(names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_handoff_prepare"));
+        assert!(names.contains(&"guided_export_prepare"));
         assert!(names.contains(&"guided_material_audit"));
         assert!(names.contains(&"guided_candidates_list"));
         assert!(names.contains(&"guided_manual_image_prompts_context"));

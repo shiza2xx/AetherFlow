@@ -3295,7 +3295,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_head_fit_run` | Not yet |
 | `guided_validate` | Legacy independent runner not ported. Separate read-only `guided_rig_return_verify` verifies one saved returned-rig record and its managed files. |
 | `guided_correction_submit` | Not yet |
-| `guided_export_prepare` | Not yet |
+| `guided_export_prepare` | Native stage 16 candidate only: prepares and independently reopens one exact GLB from the approved weight master, with an audit report. Get exact arguments from `guided_workflow_get.finalExportPrepare`. Does not approve, issue a delivery, or run Unity. |
 | `guided_session_binding_get` | Not yet |
 | `guided_session_binding_repair` | Not yet |
 | `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig or Texture repair BLEND. No live conversion, legacy processing identity or general artifact job status. |
