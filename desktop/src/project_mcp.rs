@@ -791,6 +791,17 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_rig_handoff_prepare",
+            "Prepare or reverify a managed local package for manual rigging from the exact Character rig-source FBX. Read guided_workflow_get rigHandoffPrepare. Returns project-relative files and a local receipt only; no upload, arbitrary destination, rigging or stage advance.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedFbxSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","expectedFbxSha256"],
+            ),
+        ),
+        tool(
             "guided_rig_handoff_verify",
             "Verify the registered local Rig handoff receipt and FBX for one native character. Use guided_workflow_get for revision and receipt SHA-256. No provider, export folder or rig-quality checks; read only.",
             true,
@@ -1859,6 +1870,13 @@ impl Scope {
                 error.replace(root.as_ref(), "<project>")
             });
         }
+        if name == "guided_rig_handoff_prepare" {
+            let req: crate::production::PrepareRigHandoffMcp =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact local rig handoff arguments.")?;
+            return crate::production::prepare_local_rig_handoff(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_rig_handoff_verify" {
             if required(args, "projectId")? != self.id {
                 return Err("The requested project does not match this session.".into());
@@ -2424,6 +2442,16 @@ impl Scope {
                     "approved":route.completed==16,"unityImportVerified":false
                 })));
                 if name == "guided_workflow_get" {
+                    if route.completed == 11 && route.check_source(&references).is_ok()
+                        && let Some(source) = route.rig_source()
+                    {
+                        out["rigHandoffPrepare"] = json!({
+                            "tool":"guided_rig_handoff_prepare",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedFbxSha256":source.mesh.sha256},
+                            "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
                     if route.check_source(&references).is_ok()
                         && let Some(filing) = route.rig_return_filing_pins()
                     {
@@ -4168,6 +4196,7 @@ mod tests {
         assert!(!names.contains(&"artifact_list_versions"));
         assert!(!names.contains(&"artifact_get_manifest"));
         assert!(names.contains(&"guided_rig_handoff_verify"));
+        assert!(names.contains(&"guided_rig_handoff_prepare"));
         assert!(names.contains(&"guided_rig_return_verify"));
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));

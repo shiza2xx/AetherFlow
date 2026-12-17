@@ -226,6 +226,137 @@ pub(crate) fn verify_saved_handoff(
         "exportDirectoryChecked":false,"providerSubmissionVerified":false,"returnedRigVerified":false,
     }))
 }
+const LOCAL_RIG_HANDOFF_README: &str = "Upload only rig-source.fbx to Tripo Studio for manual rigging.
+Do not remesh or substitute the original source. Keep handoff.json locally with the exported rig.
+Creating this folder does not submit a job or verify a returned rig.
+";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PrepareRigHandoffMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_fbx_sha256: String,
+}
+
+fn verify_local_rig_handoff(
+    root: &Path,
+    directory: &Path,
+    files: [(&str, u64, &str); 3],
+) -> R<()> {
+    let relative = directory.strip_prefix(root).map_err(err)?;
+    if crate::projects::checked(root, relative)?.is_none()
+        || crate::projects::directory(directory)? != directory
+        || fs::read_dir(directory).map_err(err)?.count() != files.len()
+    {
+        return Err("The local rig packet is not the exact verified directory.".into());
+    }
+    for (name, bytes, sha) in files {
+        let f = crate::projects::open_regular_member(root, &relative.join(name))?;
+        if f.metadata().map_err(err)?.len() != bytes
+            || crate::projects::stream(f, io::sink(), bytes)?.1 != sha
+        {
+            return Err("The local rig packet contains a missing or changed file.".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_local_rig_handoff(
+    root: &Path,
+    session: &str,
+    req: PrepareRigHandoffMcp,
+) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let initial = RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (references, before) = initial.load()?;
+    let source = before.rig_source().filter(|_| before.completed == 11)
+        .ok_or("Use the active manual Rig handoff with a verified rig-source FBX.")?;
+    if source.mesh.sha256 != req.expected_fbx_sha256 {
+        return Err("Select the exact verified rig-source FBX SHA-256.".into());
+    }
+    let scope = super::staged_return::Scope::new(
+        root, session, &req.project_id, &req.id, req.expected_revision, &references,
+    )?;
+    let _locks = scope.lock_for_commit(&before)?;
+    let dir = &scope.folder;
+    before.verify_package_source(dir, source)?;
+    let source_index = before.rig.source.ok_or("Missing rig-source revision.")?;
+    let saved = before.rig.handoff.or_else(|| {
+        before.rig.handoffs.iter().rposition(|h| h.source == source_index)
+    });
+    let recipe = source.handoff_document();
+    let recipe_bytes = serde_json::to_vec_pretty(&recipe).map_err(err)?;
+    let receipt_sha = digest(&recipe_bytes);
+    if let Some(i) = saved {
+        let receipt = &before.rig.handoffs[i].receipt;
+        Route::verify_package_receipt(dir, receipt, source)?;
+        if receipt.sha256 != receipt_sha {
+            return Err("The exact saved rig receipt uses different bytes. Use the existing native handoff export.".into());
+        }
+    } else if before.rig.handoffs.len() >= MAX_RIG_REVISIONS {
+        return Err("Rig handoff history is full.".into());
+    }
+    let readme = LOCAL_RIG_HANDOFF_README.as_bytes();
+    let readme_sha = digest(readme);
+    let members = [
+        ("rig-source.fbx", source.mesh.bytes, source.mesh.sha256.as_str()),
+        ("handoff.json", recipe_bytes.len() as u64, receipt_sha.as_str()),
+        ("README.txt", readme.len() as u64, readme_sha.as_str()),
+    ];
+    let parent = dir.join("rig-handoffs");
+    let managed = parent.join(&receipt_sha);
+    let relative = managed.strip_prefix(root).map_err(err)?;
+    let exists = crate::projects::checked(root, relative)?.is_some();
+    if exists {
+        verify_local_rig_handoff(root, &managed, members)?;
+    } else {
+        owned_dir(&parent, true)?;
+        let tmp = tempfile::Builder::new().prefix(".rig-handoff-").tempdir_in(&parent).map_err(err)?;
+        copy_checked(&source.mesh.path(dir), &tmp.path().join("rig-source.fbx"), &source.mesh)?;
+        for (name, bytes) in [("handoff.json", recipe_bytes.as_slice()), ("README.txt", readme)] {
+            let mut f = OpenOptions::new().write(true).create_new(true).open(tmp.path().join(name)).map_err(err)?;
+            f.write_all(bytes).and_then(|_| f.sync_all()).map_err(err)?;
+        }
+        verify_local_rig_handoff(root, tmp.path(), members)?;
+        sync_dir(tmp.path());
+        if scope.load()? != before {
+            return Err("The rig-source scope changed while preparing the packet.".into());
+        }
+        before.verify_package_source(dir, source)?;
+        owned_dir(&parent, false)?;
+        super::publish_reference_folder(tmp.path(), &managed).map_err(err)?;
+        sync_dir(&parent);
+    }
+    verify_local_rig_handoff(root, &managed, members)?;
+    let mut next = before.clone();
+    if let Some(i) = saved {
+        if next.rig.handoff != Some(i) {
+            next.rig.handoff = Some(i);
+            next.save(dir)?;
+        }
+    } else {
+        let manifest = store_json(dir, "rig-studio-handoff.json", &recipe)?;
+        if manifest.sha256 != receipt_sha {
+            return Err("The managed receipt changed while registering the verified packet.".into());
+        }
+        next.rig.handoff = Some(next.rig.handoffs.len());
+        next.rig.handoffs.push(RigHandoff { source: source_index, receipt: manifest });
+        next.save(dir)?;
+    }
+    let path = relative.to_str().ok_or("Invalid project-relative rig handoff path.")?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    Ok(json!({
+        "projectId":session,"id":req.id,"workflowRevision":next.revision,"completed":next.completed,
+        "packageDirectory":path,"receiptSha256":receipt_sha,
+        "files":members.into_iter().map(|(name,bytes,sha)|json!({"name":name,"bytes":bytes,"sha256":sha})).collect::<Vec<_>>(),
+        "reused":exists,"submitted":false,"remoteRigVerified":false,"stageAdvanced":false,
+    }))
+}
+
 pub(crate) use returned::{
     AuditReceiveRigMcp, StageRigReturnMcp, audit_receive_rig_mcp, audit_rig_return, file_rig_return, restore_rig_return, stage_rig_return_mcp, verify_saved_return,
 };
