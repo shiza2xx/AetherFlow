@@ -186,12 +186,24 @@ pub(super) fn run_blender(
     log: &str,
     timeout: Duration,
 ) -> R<()> {
+    run_blender_observed(work, args, log, timeout, None)
+}
+
+// Observer receives neither an OS pid nor command control. It runs only after
+// this exact child is successfully spawned and can veto publication.
+pub(super) fn run_blender_observed(
+    work: &Path,
+    args: &[&std::ffi::OsStr],
+    log: &str,
+    timeout: Duration,
+    spawned: Option<&mut dyn FnMut() -> R<()>>,
+) -> R<()> {
     let exe = match std::env::var_os("AETHERFLOW_BLENDER") {
         Some(exe) if Path::new(&exe).is_absolute() => exe,
         Some(_) => return Err("AETHERFLOW_BLENDER must be the full path to Blender 5.3.".into()),
         None => "blender".into(),
     };
-    run_blender_executable(&exe, work, args, log, timeout)
+    run_blender_executable(&exe, work, args, log, timeout, spawned)
 }
 
 fn run_blender_executable(
@@ -200,6 +212,7 @@ fn run_blender_executable(
     args: &[&std::ffi::OsStr],
     log: &str,
     timeout: Duration,
+    spawned: Option<&mut dyn FnMut() -> R<()>>,
 ) -> R<()> {
     let log_file = File::create(work.join(log)).map_err(err)?;
     let mut command = Command::new(exe);
@@ -218,6 +231,11 @@ fn run_blender_executable(
         format!("Could not start Blender 5.3: {e}. Set AETHERFLOW_BLENDER to its executable.")
     })?;
     let start = Instant::now();
+    if let Some(spawned) = spawned && let Err(error) = spawned() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
     loop {
         if let Some(status) = child.try_wait().map_err(err)? {
             if status.success() {
@@ -251,6 +269,7 @@ pub(super) fn blender_version_at(exe: &Path, work: &Path) -> R<()> {
         &["--version".as_ref()],
         "version.log",
         Duration::from_secs(15),
+        None,
     )?;
     read_blender_version(work)
 }

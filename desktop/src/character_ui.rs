@@ -793,15 +793,25 @@ impl Studio {
                         return Err("Choose an existing export folder outside the project or backup.".into());
                     }
                     let dir=current.path(&pin.root);
-                    match format {
-                        crate::ui_context_live::FinalSeparateFormat::Fbx=>pin.route.export_final_fbx(&dir,&destination),
-                        crate::ui_context_live::FinalSeparateFormat::Obj=>pin.route.export_final_obj(&dir,&destination),
-                    }
+                    use crate::{production::blender_jobs::{Journal,Format},
+                        ui_context_live::FinalSeparateFormat as Requested};
+                    let mut job=Journal::native(&pin.root,&pin.project)?
+                        .plan(&pin.card,pin.generation,pin.route.revision,&pin.id,
+                            match format {Requested::Fbx=>Format::Fbx,Requested::Obj=>Format::Obj})?;
+                    let mut observe=||job.spawned();
+                    let result=match format {
+                        Requested::Fbx=>pin.route.export_final_fbx_observed(&dir,&destination,Some(&mut observe)),
+                        Requested::Obj=>pin.route.export_final_obj_observed(&dir,&destination,Some(&mut observe)),
+                    };
+                    let history_incomplete=job.finalize(&result).is_err();
+                    result.map(|saved|(saved,history_incomplete))
                 } else {
                     pin.route.issue_final_delivery(&pin.root,&pin.project,&pin.card,&path)
+                        .map(|saved|(saved,false))
                 }
             } else {
                 pin.route.recover_final_delivery(&pin.root, &pin.project, &pin.card, &pin.id, &path)
+                    .map(|saved|(saved,false))
             }
         });
         cx.spawn(async move |entity, cx| {
@@ -809,7 +819,8 @@ impl Studio {
             let _ = entity.update(cx, |s, cx| {
                 s.import_busy = false;
                 s.final_copies.note = Some(match result {
-                    Ok(path) => format!("Saved the exact delivery: {}", path.display()),
+                    Ok((path,true)) => format!("Saved the exact delivery: {}. The local Blender job history could not record the outcome.", path.display()),
+                    Ok((path,false)) => format!("Saved the exact delivery: {}", path.display()),
                     Err(error) => error,
                 });
                 cx.notify();

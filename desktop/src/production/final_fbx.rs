@@ -1,7 +1,7 @@
 //! Optional, read-only Stage 16 interchange package. The approved GLB stays canonical.
 use super::{
     groups::*,
-    polish::{polish_request, setup_polish},
+    polish::{polish_request, polish_request_observed, setup_polish},
     *,
 };
 use serde_json::{Value, json};
@@ -115,6 +115,13 @@ pub(super) fn pbr_sidecar_bytes(root: &Path, bytes: &[u8], source_sha256: &str) 
 
 impl Route {
     pub fn export_final_fbx(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        self.export_final_fbx_observed(dir, destination, None)
+    }
+
+    pub(crate) fn export_final_fbx_observed(
+        &self, dir: &Path, destination: &Path,
+        spawned: Option<&mut dyn FnMut() -> R<()>>,
+    ) -> R<PathBuf> {
         if self.completed != 16 {
             return Err("Approve Stage 16 before exporting FBX.".into());
         }
@@ -209,7 +216,7 @@ impl Route {
         let output = work.join("outputs/character.fbx");
         let mut req =
             json!({"input":source,"output":output,"inputHash":w.model.sha256,"motion":motion});
-        let generated = polish_request(&work, SCRIPT, "generate-final-fbx", &req)?;
+        let generated = polish_request_observed(&work, SCRIPT, "generate-final-fbx", &req, spawned)?;
         for k in ["outputHash", "sealedHash"] {
             if !valid_digest(text(&generated, k)?) {
                 return Err("Missing staged FBX digest.".into());

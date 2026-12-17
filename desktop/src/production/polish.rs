@@ -101,6 +101,13 @@ impl TextureCandidate {
     }
 }
 pub(super) fn polish_request(work: &Path, script: &str, mode: &str, v: &Value) -> R<Value> {
+    polish_request_observed(work, script, mode, v, None)
+}
+
+pub(super) fn polish_request_observed(
+    work: &Path, script: &str, mode: &str, v: &Value,
+    spawned: Option<&mut dyn FnMut() -> R<()>>,
+) -> R<Value> {
     let path = work.join(format!("{mode}.json"));
     let report = work.join(format!("{mode}-report.json"));
     let mut v = v.clone();
@@ -123,11 +130,12 @@ pub(super) fn polish_request(work: &Path, script: &str, mode: &str, v: &Value) -
     .map(std::ffi::OsStr::new)
     .to_vec();
     args.push(name);
-    let status = run_blender(
+    let status = run_blender_observed(
         work,
         &args,
         &format!("{mode}.log"),
         Duration::from_secs(300),
+        spawned,
     );
     let proof = match json_read(&report, 2 * 1024 * 1024) {
         Ok(v) => v,

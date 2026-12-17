@@ -1,11 +1,18 @@
 //! Optional static interchange. The approved rigged GLB remains unchanged.
-use super::{groups::*, polish::polish_request, *};
+use super::{groups::*, polish::{polish_request, polish_request_observed}, *};
 use serde_json::json;
 
 const SCRIPT: &str = "stage16_obj.py";
 
 impl Route {
     pub fn export_final_obj(&self, dir: &Path, destination: &Path) -> R<PathBuf> {
+        self.export_final_obj_observed(dir, destination, None)
+    }
+
+    pub(crate) fn export_final_obj_observed(
+        &self, dir: &Path, destination: &Path,
+        spawned: Option<&mut dyn FnMut() -> R<()>>,
+    ) -> R<PathBuf> {
         if self.completed != 16 {
             return Err("Approve Stage 16 before exporting OBJ.".into());
         }
@@ -31,7 +38,7 @@ impl Route {
         let staged = work.join("model");
         fs::create_dir(&staged).map_err(err)?;
         let mut req = json!({"input":input,"bundle":staged,"inputHash":c.glb.sha256});
-        let generated = polish_request(&work, SCRIPT, "generate-final-obj", &req)?;
+        let generated = polish_request_observed(&work, SCRIPT, "generate-final-obj", &req, spawned)?;
         let output_hash = text(&generated, "outputHash")?;
         if !valid_digest(output_hash) {
             return Err("Missing staged OBJ digest.".into());

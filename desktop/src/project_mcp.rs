@@ -508,6 +508,21 @@ fn catalog() -> Vec<Tool> {
                 &["projectId","commandId","deliveryIssueTarget","expectedRevision","finalGlbSha256","format"]),
         ),
         tool(
+            "blender_job_list",
+            "List local job receipts for actual, manually confirmed Character FBX/OBJ Blender exports. A saved spawn without an outcome does not prove the job is running. Never starts Blender, writes the project, or returns paths and raw logs.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string","maxLength":96},
+                "limit":{"type":"integer","minimum":1,"maximum":100},
+                "offset":{"type":"integer","minimum":0,"maximum":2048}}), &["projectId"]),
+        ),
+        tool(
+            "blender_job_events",
+            "Read recorded process-start and export outcome events for one exact local Character Blender job. Does not expose the process identity, output paths, logs, or current liveness.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"jobId":{"type":"string","format":"uuid"}}),
+                &["projectId","jobId"]),
+        ),
+        tool(
             "export_recreate",
             "Prepare recovery of one exact previously issued Character final bundle in the live native UI. Read its saved ID from guided_workflow_get with includeFinalDeliveries. Requires temporary navigation access and the fresh deliveryRecoveryTarget. The user chooses the folder and verifies/copies; the tool never copies, rebuilds, opens a folder picker or accepts a path.",
             false,
@@ -2536,6 +2551,19 @@ impl Scope {
             return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::prepare_mcp(
                 &self.root, &self.id, request,
             ).map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if matches!(name, "blender_job_list" | "blender_job_events") {
+            if required(args,"projectId")?!=self.id {
+                return Err("The requested project does not match this session.".into());
+            }
+            let journal=crate::production::blender_jobs::Journal::native(&self.root,&self.id)?;
+            if name=="blender_job_list" {
+                let (_,offset,limit)=page(args)?;
+                return journal.list(args.get("characterId").and_then(J::as_str),limit,offset);
+            }
+            let id=uuid::Uuid::parse_str(required(args,"jobId")?)
+                .map_err(|_|"Choose one exact Blender job ID.")?;
+            return journal.events(id);
         }
         if matches!(name,"operation_begin"|"operation_finish") {
             if required(args,"projectId")?!=self.id {
