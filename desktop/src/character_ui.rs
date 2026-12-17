@@ -342,8 +342,35 @@ impl Studio {
     }
 
     fn continue_character(&mut self, cx: &mut Context<Self>) {
-        if !self.in_character_scope() || self.import_busy || self.chat.busy() {
+        use crate::production_ui::CardContinue;
+        if !self.in_character_scope() || self.import_busy || self.chat.busy() || self.entry.is_some() {
             return;
+        }
+        if self.project.is_some() {
+            let observed = self.read_selected_card_continue().map(|(path,choice,_)|(path,choice));
+            if observed.is_none() || observed != self.production_ui.card_continue {
+                self.refresh_character_final();
+                self.status = Some("The saved Character route changed. Check the current step and try again.".into());
+                cx.notify();
+                return;
+            }
+            match observed.expect("verified saved scope").1 {
+                CardContinue::Standalone => (),
+                CardContinue::Unavailable => {
+                    self.status = Some("The saved Production route could not be verified. Open Production route to inspect it; no import was started.".into());
+                    cx.notify();
+                    return;
+                }
+                CardContinue::Production { revision, .. } => {
+                    let selected = self.catalog.active.clone().expect("verified selected Character");
+                    if let Err(error)=self.mount_checked_character_route(&selected,revision,None,cx) {
+                        self.refresh_character_final();
+                        self.status=Some(error);
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
         }
         if self.review_state.current.is_some() {
             self.open_card_review(cx);
@@ -1288,15 +1315,15 @@ impl Studio {
             models = models.child(small(format!("Candidate  {}", candidate.name)));
         }
         detail = detail.child(models);
-        let caption = if state.candidate.is_some() {
-            "Reviews pending candidate"
-        } else if state.current.is_some() {
-            "Opens Model Review"
-        } else if stage == Stage::References && ch.references.is_empty() {
-            "Add references"
-        } else {
-            "Import a model"
-        };
+        let resume = self.production_ui.card_continue.as_ref()
+            .filter(|(path,_)|path==&dir).map(|(_,choice)|choice);
+        let guided = resume.is_some_and(|choice|choice.uses_production());
+        let caption = resume.and_then(|choice|choice.action_detail()).unwrap_or_else(|| {
+            if state.candidate.is_some() { "Reviews pending candidate" }
+            else if state.current.is_some() { "Opens Model Review" }
+            else if stage==Stage::References && ch.references.is_empty() { "Add references" }
+            else { "Import a model" }.into()
+        });
         let footer = div()
             .flex()
             .flex_col()
@@ -1307,17 +1334,15 @@ impl Studio {
             .border_t_1()
             .border_color(rgb(LINE))
             .child(small(caption))
-            .child(button(
-                "continue-character",
-                if state.current.is_some() {
-                    "Continue work  →"
-                } else {
-                    "Continue setup  →"
-                },
-                true,
-                cx,
-                |s, cx| s.continue_character(cx),
-            ));
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button(
+                    "continue-character",
+                    if guided || state.current.is_some() {"Continue work  →"} else {"Continue setup  →"},
+                    true, cx, |s,cx|s.continue_character(cx),
+                ))
+                .children((guided && state.current.is_some()).then(||button(
+                    "standalone-character-review","Model Review",false,cx,|s,cx|s.open_card_review(cx),
+                ))));
         outer.child(detail).child(footer)
     }
 }

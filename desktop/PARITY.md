@@ -2843,21 +2843,25 @@ No FBX real-time playback/frame sampling, Windows run, OBJ MTL
 loading, legacy UV paint/masks, automated texture repair, or new
 MCP tools are claimed.
 
-## Remaining dependencies
+## What still gates retiring Electron
 
-1. **Production:** remaining character parity (source/angle/depth planning,
-   additional formats, safe ZIP and live integration acceptance), then asset
-   production, grouping and modular scene assembly.
-2. **Workbench and jobs:** Blender 5.3 operations on copies, validated
-   exports with rollback/candidate acceptance, real viewer animation and
-   capture, and reusable production skills. Do not advertise missing
-   commands in MCP to pad tool coverage.
-3. **Integration and delivery:** scoped persistent Codex sessions, actual
-   Unity/Blender workflow acceptance (local fixture tests are not Unity
-   engine tests), remaining Settings/localization, and Windows build and
-   clean install on a test environment, without using the user's machine
-   or accounts. Keep Electron until parity is verified; do not silently
-   migrate its database.
+Use end-to-end workflows, not the number of MCP tool names. A native helper
+is not parity unless a user can start or continue the workflow in the app,
+inspect the result, and recover it without recreating unrelated work.
+
+| Workflow | Existing native evidence | Still to verify or fill |
+| --- | --- | --- |
+| Character: source → approved package | Saved sixteen-stage route and stage-specific custody; approved GLB/BLEND package, independent Blender audits and recovery of an exact previous issue | Complete clean-run and interrupted-run acceptance on representative new models, formats, editable hierarchy, weight and animation behavior in Unity. Do not equate fixture structural audits with visual rig acceptance. |
+| Asset: import → review → delivery | Scoped manual intake, Current/Candidate, texture and local mesh correction paths, Geometry Modules, Shared Props, Composite, Foliage, saved masters, exact accepted scene exports | Repeat formerly supported special cases with real assets, including version/repair/playback and recovery across cold starts. Classify actual missing operations individually; partial MCP alternatives are not blanket parity. |
+| Planner and Unity Report | Saved plans/tasks and exact links, report drafts, staged evidence and controlled reports, explicit approval gates | A complete Unity-side edit → capture/report → planner follow-up in a clean test project. No assertion Unity ran from Rust based on a synthetic report fixture. |
+| Codex and agent-assisted work | Scoped project workflows and transport, standalone review and test-fixture production headers with an offline verification option | Production continuation that restores the exact thread/workspace and remains correct across restart. Demonstrate the implementation with a local fake provider without consuming the user's quota; distinguish lack of a live-account test when reporting. Never adopt a thread by name or search the user's private history. |
+| Windows desktop | Existing GPUI layout, native file/dialog workflows exercised on Linux | Build and test the actual Windows runtime on a clean test environment when available. No installer distribution requested for this phase. |
+| Existing project data | Native portable backup and restore of verified data | Automatic conversion of old Electron project stores is not required for the Rust functional port. Keep both stores intact. This exclusion does not waive proof that users can reopen, back up, restore, and continue native projects. |
+
+After functional parity is established, apply the agreed browser-like
+tab layout with no redundant sidebar, English and Russian interface
+text, visible step order and recovery actions. Do not start this redesign
+or advertise transfer completion based on Linux unit tests alone.
 
 ### Codex review history
 

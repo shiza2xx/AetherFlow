@@ -332,7 +332,9 @@ the selected card and stage are restored after restart.
 
 Each card has its own existing GLB review workspace and independent
 Current/Candidate/Previous slots. The compact, fixed **Continue work** button
-opens Model Review, with a pending candidate selected when present.
+resumes the exact saved Production route if present. Cards without a saved
+Production route retain standalone Model Review and its pending candidate.
+Where both workflows exist, **Model Review** is a separate action.
 Approve the initial current model in Model Review; accepting a candidate
 approves that specific version. Once references exist and the current model
 is approved with no candidate pending, **Export current GLB** is available

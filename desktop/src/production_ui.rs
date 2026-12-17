@@ -13,7 +13,7 @@ use gpui::{
     Context, Div, Entity, ExternalPaths, ObjectFit, PathPromptOptions, RenderImage, SharedString,
     Subscription, div, img, prelude::*, px, rgb,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path,PathBuf}, sync::Arc};
 mod character_workbench;
 mod character_reference_plan;
 mod color_correction;
@@ -44,6 +44,7 @@ pub struct ProductionUi {
     weights_view: bool,
     final_view: bool,
     pub card_final: Option<PathBuf>,
+    pub(crate) card_continue: Option<(PathBuf, CardContinue)>,
     confirm: bool,
     confirm_fit_repair: bool,
     group: usize,
@@ -168,6 +169,28 @@ impl ProductionUi {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CardContinue {
+    Standalone,
+    Production { revision: u64, step: usize },
+    Unavailable,
+}
+
+impl CardContinue {
+    pub(crate) fn uses_production(&self) -> bool {
+        !matches!(self, Self::Standalone)
+    }
+
+    pub(crate) fn action_detail(&self) -> Option<String> {
+        match *self {
+            Self::Standalone => None,
+            Self::Production { step, .. } => Some(production::STEPS.get(step).map_or(
+                "Production complete".into(), |row|format!("Resume: {}",row.1))),
+            Self::Unavailable => Some("Saved route needs attention".into()),
+        }
+    }
+}
+
 enum Job {
     Ingest(Slot, PathBuf),
     IngestDepth(ViewPromptScope, Slot, PathBuf),
@@ -257,6 +280,12 @@ impl Studio {
     pub(crate) fn mount_checked_production_step(
         &mut self, character: &str, expected_revision: u64, step: &str, cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.mount_checked_character_route(character,expected_revision,Some(step),cx)
+    }
+
+    pub(crate) fn mount_checked_character_route(
+        &mut self, character: &str, expected_revision: u64, step: Option<&str>, cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if self.page != Page::Characters || self.import_busy || self.chat.busy()
             || self.entry.is_some() || !self.in_character_scope()
         {
@@ -269,6 +298,8 @@ impl Studio {
         let shown = self.catalog.selected().filter(|c| c.id == character && c.generation() == card.generation())
             .ok_or("The visible Character changed. Reopen Characters.")?;
         let path = shown.path(root);
+        let source_pins = step.is_none().then(|| shown.references.iter()
+            .map(|r|r.digest().to_owned()).collect::<Vec<_>>());
         if self.workspace.as_ref() != Some(&path) || !self.can_leave_prompt_editor(cx) {
             return Err("The exact Character editor is not ready.".into());
         }
@@ -277,9 +308,14 @@ impl Studio {
         if route.revision != expected_revision {
             return Err("The Character production revision changed.".into());
         }
-        let index = production::STEPS.iter().position(|row| row.0 == step)
-            .filter(|&i| i <= route.completed)
-            .ok_or("That step is not an available current or earlier production step.")?;
+        let index = if let Some(step)=step {
+            production::STEPS.iter().position(|row| row.0 == step)
+                .filter(|&i| i <= route.completed)
+                .ok_or("That step is not an available current or earlier production step.")?
+        } else {
+            route.check_source(source_pins.as_deref().unwrap_or_default())?;
+            route.completed
+        };
         if let Some(surface) = self.production_ui.preview.take() {
             self.retired = Some(surface);
         }
@@ -927,13 +963,37 @@ impl Studio {
         .detach();
     }
 
+    /// Discover a resume point without creating or fixing any route file.
+    /// This result is re-read on click, never inferred from a Review GLB.
+    pub(crate) fn read_selected_card_continue(&self) -> Option<(PathBuf, CardContinue, Option<Route>)> {
+        let project = self.project.as_ref()?;
+        let shown = self.catalog.selected()?;
+        let folder = shown.path(&project.root);
+        let unavailable = || Some((folder.clone(),CardContinue::Unavailable,None));
+        let Ok((active, header)) = crate::projects::inspect_project(&project.root) else {return unavailable()};
+        if active!=project.root || header.id!=project.info.id {return unavailable();}
+        let Ok(catalog)=crate::characters::Catalog::open(&project.root) else {return unavailable()};
+        if catalog.selected()!=Some(shown) {return unavailable();}
+        let relative = Path::new("characters").join(&shown.id).join(production::INDEX);
+        match crate::projects::checked(&project.root,&relative) {
+            Ok(None) => Some((folder,CardContinue::Standalone,None)),
+            Ok(Some(m)) if m.is_file() => {
+                let Ok(route)=Route::read_owned_review_route(&project.root,&shown.id) else {return unavailable()};
+                let inputs=shown.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+                if route.check_source(&inputs).is_err() {return unavailable();}
+                Some((folder,CardContinue::Production{revision:route.revision,step:route.completed},Some(route)))
+            }
+            _=>unavailable(),
+        }
+    }
+
     pub fn refresh_character_final(&mut self) {
-        self.production_ui.card_final = self.production_scope().and_then(|(path, _, source)| {
-            let route = Route::open(&path).ok()?;
-            (route.completed == production::IMPLEMENTED
-                && route.final_candidate().is_some()
-                && route.check_source(&source).is_ok())
-            .then_some(path)
+        let saved = self.read_selected_card_continue();
+        self.production_ui.card_continue=saved.as_ref().map(|(folder,route,_)|(folder.clone(),route.clone()));
+        self.production_ui.card_final=saved.and_then(|(folder,_,route)|{
+            let route=route?;
+            (route.completed==production::IMPLEMENTED && route.final_candidate().is_some())
+                .then_some(folder)
         });
     }
 
