@@ -112,6 +112,17 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
+    pub(crate) fn live_context(&self) -> serde_json::Value {
+        if !self.open || self.new_job.is_some() || self.archive_panel.is_some() {
+            return serde_json::Value::Null;
+        }
+        self.selected.as_ref().map(|d| serde_json::json!({
+            "assetJobId":d.id,
+            "visibleStage":d.stage,
+        })).unwrap_or(serde_json::Value::Null)
+    }
+
+
     fn geometry_resume_id(&self) -> Option<String> {
         if !self.open || self.new_job.is_some() || self.picker.is_some() {
             return None;

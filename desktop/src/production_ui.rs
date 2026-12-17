@@ -113,6 +113,20 @@ impl ViewPromptDraft {
 }
 
 impl ProductionUi {
+    pub(crate) fn live_steps(&self, workspace: Option<&std::path::Path>) -> serde_json::Value {
+        if self.root.as_deref() != workspace || workspace.is_none() {
+            return serde_json::Value::Null;
+        }
+        let key = |i: usize| production::STEPS.get(i).map(|s|s.0);
+        serde_json::json!({
+            "visibleStepKey":key(self.chosen),
+            "loadedSavedStepKey":key(self.route.completed),
+            "loadedRevision":self.route.revision,
+            "completed":self.route.completed,
+        })
+    }
+
+
     pub(crate) fn clear_session_header(&mut self) {
         self.session_header = Default::default();
     }

@@ -418,6 +418,12 @@ fn catalog() -> Vec<Tool> {
             list(),
         ),
         tool(
+            "ui_get_context",
+            "Read live, paint-acknowledged context only for this project's explicitly connected native window. A normal project config does not grant live UI access. No navigation or writes.",
+            true,
+            schema(json!({"projectId":{"type":"string","maxLength":96}}), &["projectId"]),
+        ),
+        tool(
             "project_get_status",
             "Read totals and pending model reviews in this native project.",
             true,
@@ -3759,10 +3765,11 @@ pub fn command_config(root: &Path) -> R<String> {
 }
 pub fn serve(root: &Path) -> R<()> {
     let (root, info) = projects::inspect_project(root)?;
-    run(
+    run_with_ui(
         Scope { root, id: info.id },
         std::io::stdin().lock(),
         BufWriter::new(std::io::stdout().lock()),
+        crate::ui_context_live::capability_from_subprocess_env(),
     )
 }
 
@@ -3830,7 +3837,15 @@ fn extended_partition_request(request: &J) -> bool {
         && request["params"]["arguments"]["assignments"].is_array()
 }
 
-fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> {
+#[cfg(test)]
+fn run(scope: Scope, reader: impl BufRead, writer: impl Write) -> R<()> {
+    run_with_ui(scope, reader, writer, None)
+}
+
+fn run_with_ui(
+    scope: Scope, mut reader: impl BufRead, mut writer: impl Write,
+    ui: Option<crate::ui_context_live::Capability>,
+) -> R<()> {
     let tools = catalog();
     let mut initialized = false;
     let mut ready = false;
@@ -3947,7 +3962,15 @@ fn run(scope: Scope, mut reader: impl BufRead, mut writer: impl Write) -> R<()> 
                             }
                         } else {
                             let (payload, failed) =
-                                match checked.and_then(|a| scope.call(t.name, a)) {
+                                match checked.and_then(|a| {
+                                    if t.name != "ui_get_context" {
+                                        return scope.call(t.name, a);
+                                    }
+                                    if required(a, "projectId")? != scope.id {
+                                        return Err("The requested project does not match this session.".into());
+                                    }
+                                    crate::ui_context_live::request(ui, &scope.root, &scope.id)
+                                }) {
                                     Ok(data) => (json!({"ok":true,"data":data}), false),
                                     Err(message) => {
                                         (json!({"ok":false,"error":{"message":message}}), true)

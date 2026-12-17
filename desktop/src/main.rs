@@ -46,6 +46,7 @@ mod review_archive_ui;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
+mod ui_context_live;
 mod viewer_capture;
 mod viewer_capture_request;
 mod viewer_capture_ui;
@@ -227,6 +228,7 @@ struct Studio {
     project_listing: Option<projects::Listing>,
     project: Option<projects::Project>,
     project_note: Option<String>,
+    live_ui_context: ui_context_live::State,
     planner: plan_ui::PlannerUi,
     unity_ui: unity_ui::UnityUi,
     notebook: notebook_ui::NotebookUi,
@@ -367,6 +369,7 @@ impl Studio {
             project_listing: None,
             project: None,
             project_note: None,
+            live_ui_context: Default::default(),
             planner: Default::default(),
             unity_ui: Default::default(),
             notebook: Default::default(),
@@ -2508,6 +2511,7 @@ impl Render for Studio {
             Page::Assets => self.assets_page(window.viewport_size().width < px(1200.), cx),
             _ => self.section(cx),
         };
+        let live_ui = self.live_ui_paint();
         div()
             .id("studio-root")
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
@@ -2606,6 +2610,7 @@ impl Render for Studio {
                             )),
                     ),
             )
+            .children(live_ui)
     }
 }
 

@@ -2889,6 +2889,34 @@ and allocates a fresh test turn ID. Only a returned, exact fixture may become
 a Candidate; accepting it remains separate. Signed-in continuation is not
 enabled.
 
+### Live native UI context (read-only)
+
+A normal **Copy Project MCP config** still gives access only to the scoped
+project tools and does not connect to a window. On **Projects**, choose
+**Copy temporary live-UI config** only when you want a local agent to read
+this exact open window. Treat the temporary config as private; do not
+commit it to the project. Its window access expires after 30 minutes and
+ends when you close, disconnect, switch projects, or replace it with a
+new temporary config. No agent or provider starts when you copy it.
+
+The `ui_get_context` call takes the exact `projectId`. It waits for a new
+paint acknowledgement from the same authorized window. It reports the
+visible screen, exact selected owner where meaningful, and the visible
+production step separately from the last loaded saved workflow revision.
+It does not load a closed window, use a last-screen file, or guess from a
+saved Current model. A settled supported Character Review frame reports
+its exact revision SHA, slot, dimensions and camera angles; unverified or
+transitioning viewers leave that object unset. The context does not read
+PNG pixels, save/capture, navigate, adopt a candidate, move a stage,
+launch Codex, call Unity or grant an MCP client any additional project
+write authority. Use the existing explicit read-only viewer APIs for
+durable asset metadata.
+
+If no live connection or paint arrives, report that rather than claiming
+the user saw a given card. This is native read-only parity; legacy remote
+navigation and camera commands are still not advertised until separately
+ported and validated.
+
 ### Character Production chat: metadata, not live continuation
 
 The **Production chat** line in a saved character's **Production route**
@@ -3314,7 +3342,7 @@ copies never overwrite an existing folder. No provider is started.
 | `blender_assembly_transform` | Not yet |
 | `model_workbench_asset_preview_status` | Not yet |
 | `model_workbench_asset_preview_retry` | Not yet |
-| `ui_get_context` | Not yet |
+| `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Not yet |
 | `model_workbench_open` | Not yet |
 | `model_workbench_get_context` | Native read-only context for the active character rig in Texture repair. Verifies exact accepted source and pending candidate, without reading arbitrary paths. |

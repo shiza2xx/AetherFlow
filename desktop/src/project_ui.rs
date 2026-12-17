@@ -47,6 +47,7 @@ impl Studio {
         let reviews = crate::characters::summaries(&catalog, &root);
         let asset_reviews = assets.summaries(&root);
         let review = Review::open(&root)?;
+        self.live_ui_context.stop();
         self.clear_planner_asset_job();
         self.reset_card_review(root.clone(), review);
         self.reset_workbench_for_project();
@@ -348,6 +349,32 @@ impl Studio {
                                     cx.notify();
                                 }
                             })),
+                    )
+                    .child(
+                        div()
+                            .flex().flex_wrap().gap_2().items_center()
+                            .child(button(
+                                "project-ui-context-config", "Copy temporary live-UI config", false, cx,
+                                move |s,cx| {
+                                    if !enabled { return; }
+                                    s.project_note = Some(match s.temporary_ui_context_config(cx) {
+                                        Ok(cfg) => {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(cfg));
+                                            "Copied a private config for this window. Read-only, expires in 30 minutes or when you close or switch projects.".into()
+                                        }
+                                        Err(e) => e,
+                                    });
+                                    cx.notify();
+                                }
+                            ))
+                            .children(self.live_ui_context.enabled().then(|| button(
+                                "project-ui-context-disconnect", "Disconnect live UI", false, cx,
+                                |s,cx| {
+                                    s.live_ui_context.stop();
+                                    s.project_note=Some("Temporary live-UI access disconnected.".into());
+                                    cx.notify();
+                                }
+                            )))
                     ),
             );
         }
