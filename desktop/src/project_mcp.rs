@@ -479,6 +479,25 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","commandId","preset","cameraTarget"]),
         ),
         tool(
+            "export_recreate",
+            "Prepare recovery of one exact previously issued Character final bundle in the live native UI. Read its saved ID from guided_workflow_get with includeFinalDeliveries. Requires temporary navigation access and the fresh deliveryRecoveryTarget. The user chooses the folder and verifies/copies; the tool never copies, rebuilds, opens a folder picker or accepts a path.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},
+                "commandId":{"type":"string","format":"uuid"},
+                "deliveryId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "deliveryRecoveryTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","characterId","cardGeneration","proof"],
+                    "properties":{
+                        "projectId":{"type":"string","maxLength":96},
+                        "windowInstance":{"type":"string","format":"uuid"},
+                        "characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                        "cardGeneration":{"type":"integer","minimum":0},
+                        "proof":{"type":"string","format":"uuid"}
+                    }}
+            }), &["projectId","commandId","deliveryId","deliveryRecoveryTarget"]),
+        ),
+        tool(
             "viewer_select_part",
             "Select an exact visible mesh-node row in an already-open managed Character or Asset Model Review. Use sceneParts.target and the displayed nodeIndex from ui_get_context with explicit temporary navigation access. Does not hide or edit a mesh.",
             false,
@@ -629,9 +648,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_workflow_get",
-            "Read saved stages and immutable input metadata for one native character.",
+            "Read saved stages and immutable input metadata for one native character. Request includeFinalDeliveries for retained exact final-copy receipts, not destination paths.",
             true,
-            schema(json!({"id":{"type":"string"}}), &["id"]),
+            schema(json!({"id":{"type":"string"},"includeFinalDeliveries":{"type":"boolean"}}), &["id"]),
         ),
         tool(
             "guided_source_add",
@@ -2648,6 +2667,12 @@ impl Scope {
                         "needsReference":route.completed==0&&references.is_empty()
                     }))
                 });
+                if args.get("includeFinalDeliveries").map(|value| value.as_bool()
+                    .ok_or("includeFinalDeliveries must be a boolean.")).transpose()?.unwrap_or(false)
+                {
+                    let rows=crate::production::final_deliveries(&self.root,&self.id,&ch.id)?;
+                    out["finalDeliveries"]=json!(rows.iter().map(|row|row.recovery_metadata()).collect::<Vec<_>>());
+                }
                 if route.completed == 1 && route.check_source(&references).is_ok() {
                     out["viewBatchReturn"] = json!({
                         "expectedSourceSha256s":references,
@@ -4138,7 +4163,7 @@ fn run_with_ui(
                             let (payload, failed) =
                                 match checked.and_then(|a| {
                                     if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
-                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part") {
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -4159,6 +4184,12 @@ fn run_with_ui(
                                             json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name == "export_recreate" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::RecoverFinalDelivery>(
+                                            json!({"commandId":a["commandId"],"target":a["deliveryRecoveryTarget"],"deliveryId":a["deliveryId"]})
+                                        ).map_err(|_| "Pass the exact live character target and saved delivery receipt.".to_string())?;
+                                        return crate::ui_context_live::request_final_delivery(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "viewer_select_part" {
                                         let command = serde_json::from_value::<crate::ui_context_live::ScenePartCommand>(

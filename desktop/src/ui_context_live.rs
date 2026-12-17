@@ -10,6 +10,8 @@ mod navigation;
 mod module_panel;
 mod playback;
 mod scene_part;
+mod delivery;
+pub(crate) use delivery::{Recover as RecoverFinalDelivery, request as request_final_delivery};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
 pub(crate) use module_panel::OpenModule as ModulePanelCommand;
@@ -42,6 +44,8 @@ struct Live {
     playback_wait: Option<playback::Waiting>,
     scene_proof: Rc<RefCell<Option<scene_part::Proof>>>,
     scene_awaiting: Rc<RefCell<Option<scene_part::Awaiting>>>,
+    delivery_proof: Rc<RefCell<Option<delivery::Target>>>,
+    delivery_wait: Rc<RefCell<Option<delivery::Awaiting>>>,
 }
 
 struct AwaitingModule {
@@ -84,6 +88,33 @@ impl State {
     pub(crate) fn stop(&mut self) {
         self.0.take();
     }
+    pub(crate) fn retire_delivery(&self) {
+        if let Some(state)=&self.0 {
+            state.delivery_proof.borrow_mut().take();
+            state.delivery_wait.borrow_mut().take();
+        }
+    }
+
+    pub(crate) fn final_delivery_paint(&self,receipt:&crate::production::FinalDelivery,
+        card:&str,generation:u64) -> Option<AnyElement> {
+        let state=self.0.as_ref()?;
+        let pending=state.delivery_wait.clone();
+        let matches=|w:&delivery::Awaiting|w.cmd.delivery_id==receipt.id && w.revision==receipt.revision
+            && w.cmd.target.character_id==card && w.cmd.target.card_generation==generation;
+        if !pending.borrow().as_ref().is_some_and(matches) {return None;}
+        let id=receipt.id.clone();
+        Some(canvas(|_,_,_|(),move |bounds,(),window,_|{
+            if crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none()
+                || !pending.borrow().as_ref().is_some_and(|w| w.cmd.delivery_id==id)
+            {
+                return;
+            }
+            if let Some(w)=pending.borrow_mut().take() {
+                w.query.reply(Some(w.cmd.shown(w.revision)));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
+    }
+
     pub(crate) fn scene_observe(&self, owner:Option<&crate::model_parts::Owner>) {
         if let Some(state)=&self.0 {
             if state.scene_proof.borrow().as_ref().is_some_and(|p|Some(&p.owner)!=owner) {
@@ -217,8 +248,11 @@ impl Studio {
                     if state.scene_awaiting.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
                         state.scene_awaiting.borrow_mut().take();
                     }
+                    if state.delivery_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
+                        state.delivery_wait.borrow_mut().take();
+                    }
                     if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
-                        || state.scene_awaiting.borrow().is_some() { return; }
+                        || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some() { return; }
                     state.pending = Some(request);
                     cx.notify();
                 });
@@ -245,6 +279,8 @@ impl Studio {
             playback_wait: None,
             scene_proof: Default::default(),
             scene_awaiting: Default::default(),
+            delivery_proof: Default::default(),
+            delivery_wait: Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
         Ok(format!("{base}\nenv = {{ AETHERFLOW_UI_CONTEXT_PORT = \"{port}\", AETHERFLOW_UI_CONTEXT_PROOF = \"{proof}\" }}"))
@@ -377,7 +413,7 @@ impl Studio {
             Page::Assets => !self.asset_studio_ui.open && !self.asset_workflow_open
                 && !self.sets_ui.open && !self.layout_ui.open && !self.asset_job_open
                 && self.asset_job_operation.is_none() && self.asset_batch_queue.is_empty(),
-            Page::Characters => !self.character_archive.remote_navigation_blocked(),
+            Page::Characters => !self.character_archive.remote_navigation_blocked() && !self.final_copies.remote_navigation_blocked(),
             Page::Dashboard | Page::Projects | Page::Settings => true,
             _ => false,
         }
@@ -385,6 +421,9 @@ impl Studio {
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
         let current = Screen::from_page(self.page);
+        let recovery_owner = self.live_ui_context.0.as_ref()
+            .filter(|s|s.navigation_enabled && (s.delivery_proof.borrow().is_some() || s.pending.is_some()))
+            .and_then(|_|self.remote_final_copy_owner());
         let part_owner = self.live_ui_context.0.as_ref()
             .filter(|s| s.navigation_enabled && s.pending.is_some())
             .and_then(|_|self.selectable_scene());
@@ -393,6 +432,15 @@ impl Studio {
             .and_then(|_| self.remote_module_geometry());
         let can_leave = self.remote_can_leave_screen(cx);
         let Some(state) = self.live_ui_context.0.as_mut() else { return; };
+        if current!=Some(Screen::Characters) {
+            state.delivery_wait.borrow_mut().take();
+        }
+        if state.delivery_proof.borrow().as_ref().is_some_and(|t|
+            !recovery_owner.as_ref().is_some_and(|(project,card,generation)|
+                t.project_id==*project && t.character_id==*card && t.card_generation==*generation))
+        {
+            state.delivery_proof.borrow_mut().take();
+        }
         if state.observed_screen != current {
             state.observed_screen = current;
             state.nav.borrow_mut().take();
@@ -433,6 +481,19 @@ impl Studio {
             if !self.choose_remote_scene_node(&proof.owner,cmd.node_index,cx) {return;}
             let state=self.live_ui_context.0.as_mut().unwrap();
             *state.scene_awaiting.borrow_mut()=Some(scene_part::Awaiting { query,cmd,owner:proof.owner });
+            return;
+        }
+        if let Some(Navigation::Delivery(cmd))=next {
+            let proof=state.delivery_proof.borrow_mut().take();
+            if Instant::now()>=query.expires || !state.navigation_enabled
+                || cmd.target.window_instance!=state.instance || cmd.target.project_id!=state.project
+                || !cmd.valid(proof.as_ref())
+            {
+                return;
+            }
+            let Ok(revision)=self.prepare_remote_final_copy(&cmd.delivery_id,cx) else {return;};
+            let state=self.live_ui_context.0.as_mut().unwrap();
+            *state.delivery_wait.borrow_mut()=Some(delivery::Awaiting {query,cmd,revision});
             return;
         }
         let Some(Navigation::Screen(command)) = next else { return; };
@@ -482,6 +543,9 @@ impl Studio {
     }
 
     pub(crate) fn live_ui_paint(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let delivery_target=self.live_ui_context.0.as_ref()
+            .filter(|s|s.navigation_enabled && s.pending.is_some())
+            .and_then(|_|self.remote_final_copy_owner());
         let playback_scope = self.live_ui_context.0.as_ref()
             .filter(|s| s.playback_enabled && s.pending.is_some())
             .and_then(|_| self.exact_playback_scope());
@@ -549,6 +613,7 @@ impl Studio {
         let nav = state.nav.clone();
         let geometry = state.geometry.clone();
         let scene_proof=state.scene_proof.clone();
+        let delivery_proof=state.delivery_proof.clone();
         let playback_proof=state.playback_proof.clone();
         let playback_enabled=state.playback_enabled;
         let proof = state.proof.clone();
@@ -634,6 +699,7 @@ impl Studio {
                 }
                 if navigation_enabled {
                     scene_part::paint_context(&mut context,&scene_proof,scene_options,instance);
+                    delivery::paint_context(&mut context,&delivery_proof,delivery_target,instance);
                 }
                 if let Some((job_id, revision)) = geometry_target {
                     let issued = GeometryTarget { project_id, window_instance:instance,

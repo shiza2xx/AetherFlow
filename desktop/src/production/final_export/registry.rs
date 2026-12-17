@@ -20,6 +20,17 @@ impl FinalDelivery {
         &self.members[0]
     }
 
+    pub(crate) fn recovery_metadata(&self) -> serde_json::Value {
+        let [glb,blend,report]=&self.members;
+        serde_json::json!({
+            "id":self.id,"issuedRouteRevision":self.revision,
+            "files":[{"role":"game-glb","sha256":glb.sha256,"bytes":glb.bytes},
+                {"role":"editable-blend","sha256":blend.sha256,"bytes":blend.bytes},
+                {"role":"validation-report","sha256":report.sha256,"bytes":report.bytes}],
+            "retainedReceipt":true,"destinationKnown":false,"availability":"verify-on-copy"
+        })
+    }
+
     fn from_approved(card: &str, revision: u64, members: [Artifact; 3]) -> R<Self> {
         let id = digest(&serde_json::to_vec(&(1, card, revision, &members)).map_err(err)?);
         Ok(Self {

@@ -27,6 +27,12 @@ pub(crate) struct FinalCopies {
     note: Option<String>,
 }
 
+impl FinalCopies {
+    pub(crate) fn remote_navigation_blocked(&self) -> bool {
+        self.panel.is_some() || self.pending.is_some()
+    }
+}
+
 struct FinalCopyTarget {
     intent: uuid::Uuid,
     root: PathBuf,
@@ -586,6 +592,37 @@ impl Studio {
         content.child(title("Archived characters")).child(archived)
     }
 
+    pub(crate) fn remote_final_copy_owner(&self) -> Option<(String,String,u64)> {
+        if self.page!=Page::Characters || self.import_busy || self.chat.busy()
+            || self.entry.is_some() || self.drag.is_some() || !self.in_character_scope()
+            || self.character_archive.showing || self.character_archive.preview.is_some()
+            || self.final_copies.remote_navigation_blocked()
+        {
+            return None;
+        }
+        let project=self.project.as_ref()?;
+        let card=self.catalog.selected()?;
+        if self.catalog_root.as_ref()!=Some(&project.root) {return None;}
+        Some((project.info.id.clone(), card.id.clone(), card.generation()))
+    }
+
+    /// Open one retained receipt for the user to review. The agent never
+    /// chooses a folder, populates a file entry, or starts copying here.
+    pub(crate) fn prepare_remote_final_copy(&mut self, delivery_id:&str,cx:&mut Context<Self>) -> Result<u64,String> {
+        let (project,card,_)=self.remote_final_copy_owner().ok_or("Open the exact active Character first.")?;
+        let root=self.project.as_ref().ok_or("Project is closed.")?.root.clone();
+        let receipt=crate::production::final_deliveries(&root,&project,&card)?.into_iter()
+            .find(|row|row.id==delivery_id).ok_or("That saved delivery does not belong to this character.")?;
+        let revision=receipt.revision;
+        self.final_copies=FinalCopies {
+            panel:Some(Ok(vec![receipt])),
+            note:Some("Exact saved delivery selected. Choose Save copy and an existing folder to verify and copy these files.".into()),
+            ..Default::default()
+        };
+        cx.notify();
+        Ok(revision)
+    }
+
     fn browse_final_copies(&mut self, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() { return; }
         let (Some(project), Some(card)) = (&self.project, self.catalog.selected()) else { return; };
@@ -681,6 +718,7 @@ impl Studio {
             .child(button("close-saved-final-deliveries","Back to character",false,cx,|s,cx| {
                 if !s.import_busy {
                     s.final_copies = Default::default();
+                    s.live_ui_context.retire_delivery();
                     s.entry = None;
                     cx.notify();
                 }
@@ -694,8 +732,9 @@ impl Studio {
             Some(Ok(deliveries)) => {
                 for row in deliveries {
                     let id = row.id.clone();
-                    rows = rows.child(div().flex().flex_wrap().gap_2().items_center()
+                    rows = rows.child(div().relative().flex().flex_wrap().gap_2().items_center()
                         .child(small(format!("Revision {} · GLB {}", row.revision, &row.glb().sha256[..10])))
+                        .children(self.catalog.selected().and_then(|card| self.live_ui_context.final_delivery_paint(row,&card.id,card.generation())))
                         .child(button(SharedString::from(format!("save-final-copy-{id}")), "Save copy…", false, cx,
                             move |s,cx| s.choose_saved_final_copy(&id,cx))));
                 }
