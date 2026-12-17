@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(crate) mod checkpoints;
+pub(crate) mod manual_versions;
 pub(crate) const INDEX: &str = "review.json";
 pub(crate) const ARCHIVE_LIMIT: usize = 16;
 
@@ -46,6 +47,8 @@ pub struct Revision {
     pub texture_edit: Option<TextureEdit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry_edit: Option<GeometryEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) manual_version: Option<manual_versions::ManualVersion>,
 }
 
 /// A manual association, not a claim about the software that produced the GLB.
@@ -311,6 +314,9 @@ impl Review {
                         || r.prop_return.is_some()
                         || r.texture_edit.is_some()
                 })
+                || r.manual_version.as_ref().is_some_and(|p|
+                    !p.valid() || p.baseline_sha256==r.id
+                    || r.prop_return.is_some() || r.texture_edit.is_some() || r.geometry_edit.is_some())
             {
                 return Err("Invalid revision in the review index.".into());
             }
@@ -327,6 +333,10 @@ impl Review {
                 .is_some_and(|cur| cur.id() == origin.baseline_sha256)
         {
             return Err("Manual prop Candidate does not match the saved Current baseline.".into());
+        }
+        if m.review.candidate.as_ref().and_then(|r|r.manual_version.as_ref())
+            .is_some_and(|p|m.review.current.as_ref().is_none_or(|cur|cur.id()!=p.baseline_sha256)) {
+            return Err("The registered manual Candidate has a different saved Current parent.".into());
         }
         let mut pinned = HashSet::new();
         if m.review.checkpoints.len()>checkpoints::MAX_CHECKPOINTS || m.review.checkpoints.iter().any(|r|
@@ -362,6 +372,7 @@ impl Review {
             prop_return: None,
             texture_edit: None,
             geometry_edit: None,
+            manual_version: None,
         };
         let slot = if updated.current.is_none() {
             updated.current = Some(revision.clone());
@@ -403,6 +414,7 @@ impl Review {
             prop_return: Some(origin),
             texture_edit: None,
             geometry_edit: None,
+            manual_version: None,
         };
         let _lock = self.lock(root)?;
         if let Some(metadata) = crate::projects::checked(root, Path::new("objects"))?
@@ -459,6 +471,7 @@ impl Review {
             prop_return: None,
             texture_edit: Some(origin),
             geometry_edit: None,
+            manual_version: None,
         };
         self.stage_audited_candidate_locked(root, bytes, revision)
     }
@@ -498,6 +511,7 @@ impl Review {
                 prop_return: None,
                 texture_edit: None,
                 geometry_edit: Some(origin),
+                manual_version: None,
             },
         )
     }

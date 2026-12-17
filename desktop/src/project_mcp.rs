@@ -1493,6 +1493,15 @@ fn catalog() -> Vec<Tool> {
             mesh_zip_schema(true),
         ),
         tool(
+            "artifact_register_version",
+            "Register one exact self-contained local production-model-inbox GLB as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "parentArtifactId":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"relativePath":{"type":"string"}}),
+                &["projectId","id","parentArtifactId","expectedSha256","relativePath"]),
+        ),
+        tool(
             "checkpoint_create",
             "Keep a portable checkpoint of one exact saved Current or Previous GLB in this project. Verifies its bytes; neither changes the active model nor approves a result.",
             false,
@@ -2513,6 +2522,12 @@ impl Scope {
             } else {
                 crate::production::stage_mesh_zip(&self.root, &self.id, request)
             };
+        }
+        if name == "artifact_register_version" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB.")?;
+            return crate::workspace::manual_versions::stage(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if matches!(name,"checkpoint_create"|"checkpoint_list"|"checkpoint_restore") {
             use crate::workspace::checkpoints;

@@ -1171,6 +1171,16 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
     for r in review.archived() {
         add(plan, root, &r.path(folder), false, Some(r.id()))?;
     }
+    for origin in [Slot::Current, Slot::Candidate, Slot::Previous]
+        .into_iter().filter_map(|slot| review.get(slot)).chain(review.archived())
+        .filter_map(|r|r.manual_version.as_ref())
+    {
+        if root.join("assets").join(&origin.asset_id) != folder {
+            return Err("Manual model version is missing its exact saved asset card.".into());
+        }
+        let path=folder.join("objects").join(format!("{}.glb",origin.baseline_sha256));
+        add(plan,root,&path,false,Some(&origin.baseline_sha256))?;
+    }
     for pin in review.checkpoints() {
         if folder.file_name().and_then(|name|name.to_str())!=Some(&pin.owner_id) {
             return Err("A Review checkpoint is owned by another card.".into());

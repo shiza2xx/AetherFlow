@@ -78,10 +78,17 @@ pub(crate) fn review(root: &Path, card: &Path) -> Result<Review, String> {
         .strip_prefix(root)
         .map_err(|_| "Review card is outside the project.")?
         .join(crate::workspace::INDEX);
-    match projects::checked(root, &relative)? {
-        None => Ok(Review::default()),
-        Some(_) => Review::from_stream(projects::open_regular_member(root, &relative)?),
+    let saved = match projects::checked(root, &relative)? {
+        None => Review::default(),
+        Some(_) => Review::from_stream(projects::open_regular_member(root, &relative)?)?,
+    };
+    if [Slot::Current, Slot::Candidate, Slot::Previous].into_iter()
+        .filter_map(|slot|saved.get(slot)).chain(saved.archived())
+        .filter_map(|r|r.manual_version.as_ref()).any(|r|root.join("assets").join(&r.asset_id)!=card)
+    {
+        return Err("A saved manual version belongs to another asset card.".into());
     }
+    Ok(saved)
 }
 
 fn is_current_project(root: &Path, project_id: &str) -> bool {
@@ -117,7 +124,12 @@ fn card_binding(card: &Card) -> Value {
 }
 
 fn revision_metadata(slot: &str, rev: &Revision) -> Value {
-    json!({"slot":slot,"sha256":rev.id(),"name":rev.display_name()})
+    let mut data=json!({"slot":slot,"sha256":rev.id(),"name":rev.display_name()});
+    if let Some(version)=&rev.manual_version {
+        data["manualVersion"]=json!({"assetId":version.asset_id,"parentArtifactId":version.baseline_sha256,
+            "provenance":"project-inbox-glb","productionAuditRecorded":false});
+    }
+    data
 }
 
 pub(crate) fn list_versions(root: &Path, project_id: &str, id: &str) -> Result<Value, String> {

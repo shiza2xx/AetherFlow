@@ -139,7 +139,7 @@ pub(crate) fn restore(root:&Path,project:&str,card:&str,folder:&Path,id:&str,bas
     // Restore the object exactly, never attach a stale audit or auto-approve.
     let mut next=review.clone();
     next.candidate=Some(Revision {
-        name:row.name.clone(),id:row.source_sha256.clone(),prop_return:None,texture_edit:None,geometry_edit:None,
+        name:row.name.clone(),id:row.source_sha256.clone(),prop_return:None,texture_edit:None,geometry_edit:None,manual_version:None,
     });
     debug_assert_eq!(verified.bytes.len() as u64,row.bytes);
     next.write(folder)?;

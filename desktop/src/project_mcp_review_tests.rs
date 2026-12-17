@@ -2901,3 +2901,79 @@ fn scoped_storage_audit_reports_real_checksum_errors_without_reading_unknown_con
     assert_eq!(fs::read(&path).unwrap(),bytes);
     assert!(scope.root.join("unregistered-secret.txt").is_file());
 }
+
+#[test]
+fn manual_asset_version_import_preserves_exact_parent_and_only_stages_candidate() {
+    use crate::asset_studio_jobs::catalog::image_roles::readiness;
+    use crate::assets_catalog::{Catalog,Kind};
+    use std::borrow::Cow;
+    let t=tempfile::tempdir().unwrap();
+    let library=projects::Library::at(t.path().join("lib"));
+    let project=library.create("Asset version import").unwrap();
+    let original=readiness::textured_fixture(false);
+    let (catalog,before)=Catalog::open(&project.root).unwrap()
+        .add(&project.root,"Source.glb",Kind::Prop,&original).unwrap();
+    let card=catalog.selected().unwrap();
+    let folder=card.path(&project.root);
+    let parent=before.current.as_ref().unwrap().id().to_owned();
+    let mut mesh=gltf::binary::Glb::from_slice(&original).unwrap();
+    let mut doc:J=serde_json::from_slice(&mesh.json).unwrap();
+    doc["asset"]["generator"]=json!("Independent Manual GLB fixture");
+    let mut j=serde_json::to_vec(&doc).unwrap();
+    j.resize(j.len().next_multiple_of(4),b' ');
+    mesh.json=Cow::Owned(j);
+    let bytes=mesh.to_vec().unwrap();
+    let sha=format!("{:x}",Sha256::digest(&bytes));
+    let s=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let inbox=s.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let model=inbox.join("new.glb");
+    fs::write(&model,&bytes).unwrap();
+    let good=json!({"projectId":s.id,"id":card.id,"parentArtifactId":parent,
+        "relativePath":"production-model-inbox/new.glb","expectedSha256":sha});
+    let mut stale=good.clone();stale["parentArtifactId"]=json!("f".repeat(64));
+    call(&s,"artifact_register_version",stale,Some("Current changed"));
+    let mut other=good.clone();other["relativePath"]=json!("../new.glb");
+    call(&s,"artifact_register_version",other,Some("production-model-inbox"));
+    assert!(Review::open(&folder).unwrap().candidate.is_none());
+    let pending=call(&s,"artifact_register_version",good.clone(),None);
+    assert_eq!(pending["approved"],false);
+    assert_eq!(pending["productionAuditRecorded"],false);
+    assert_eq!(pending["idempotent"],false);
+    let after=Review::open(&folder).unwrap();
+    assert_eq!(after.current,before.current);
+    assert_eq!(after.previous,before.previous);
+    let candidate=after.candidate.as_ref().unwrap();
+    assert_eq!(fs::read(candidate.path(&folder)).unwrap(),bytes);
+    assert_eq!(candidate.manual_version.as_ref().unwrap().baseline_sha256,parent);
+    let result=call(&s,"review_get_manifest",json!({"projectId":s.id,"id":card.id,"slot":"candidate",
+        "expectedSha256":sha}),None);
+    assert_eq!(result["revision"]["manualVersion"]["parentArtifactId"],parent);
+    assert_eq!(call(&s,"artifact_register_version",good.clone(),None)["idempotent"],true);
+    let mut damaged=bytes.clone();
+    *damaged.last_mut().unwrap()^=1;
+    fs::write(&model,damaged).unwrap();
+    call(&s,"artifact_register_version",good,Some("SHA-256"));
+    assert_eq!(Review::open(&folder).unwrap(),after);
+    assert_eq!(fs::read(after.current.as_ref().unwrap().path(&folder)).unwrap(),original);
+
+    // Approve only explicitly, then compact old Review history. Each new
+    // native return becomes Current while keeping the retained parent of
+    // the manually imported revision (which now sits at the archive tail).
+    let mut live=after.accept(&folder).unwrap();
+    for i in 0..=crate::workspace::ARCHIVE_LIMIT {
+        doc["asset"]["generator"]=json!(format!("Compaction fixture {i}"));
+        let mut json=serde_json::to_vec(&doc).unwrap();
+        json.resize(json.len().next_multiple_of(4),b' ');
+        mesh.json=Cow::Owned(json);
+        live=live.stage(&folder,"Independent later.glb",&mesh.to_vec().unwrap()).unwrap().0
+            .accept(&folder).unwrap();
+    }
+    assert!(live.archived().iter().any(|r|r.id()==sha));
+    assert!(!live.archived().iter().any(|r|r.id()==parent));
+    let parent_dir=t.path().join("backups");
+    fs::create_dir(&parent_dir).unwrap();
+    let backup=project.backup(&parent_dir).unwrap();
+    let parent_path=Path::new("assets").join(&card.id).join("objects").join(format!("{parent}.glb"));
+    assert_eq!(fs::read(backup.join("files").join(parent_path)).unwrap(),original);
+}

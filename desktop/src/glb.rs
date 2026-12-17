@@ -172,7 +172,7 @@ pub(crate) fn load_comparison_stream(
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
-fn sized_verified_bytes(stream: File, size: u64, sha: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn sized_verified_bytes(stream: File, size: u64, sha: &str) -> Result<Vec<u8>, String> {
     let metadata = stream
         .metadata()
         .map_err(|_| "Cannot inspect staged GLB.")?;

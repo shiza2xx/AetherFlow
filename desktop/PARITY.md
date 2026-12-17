@@ -3296,7 +3296,7 @@ copies never overwrite an existing folder. No provider is started.
 | `task_update` | Native endpoint (see scope below) |
 | `task_link` | Native endpoint (see scope below) |
 | `task_update_progress` | Native endpoint (see scope below) |
-| `artifact_register_version` | Not yet |
+| `artifact_register_version` | Partial: one exact standalone GLB from the project model inbox into a saved Asset Candidate, with its verified Current parent preserved in portable backups. No unrelated path, acceptance, Character stage change or production audit. |
 | `artifact_list_versions` | Limited native equivalent `review_list_versions`; native Review slots and bounded accepted-version archive, not Electron artifact lineage, searches or pagination |
 | `artifact_get_manifest` | Limited native equivalent `review_get_manifest`; scoped verification of active/archived GLB bytes, not Electron artifact entities, links or dependencies |
 | `operation_begin` | Partial: exact native Character Texture Workbench only; creates or reuses the real protected source checkpoint and separate editable BLEND. No Blender, acceptance, or advance. |
