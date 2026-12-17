@@ -3278,7 +3278,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_components_list` | Native compact, read-only component list for an exact project/card/revision. Verifies saved segmented sources, inventory and active partition; text, group and head/body filters with pagination. Does not generate an inventory or include mesh arrays. |
 | `guided_character_create` | Not yet |
 | `gallery_import` | Native staged append to an active Gallery concept; no implicit concept or production card creation |
-| `guided_workflow_get` | Native endpoint: first fifteen guided stages |
+| `guided_workflow_get` | Native read-only status across all sixteen saved stages. The exact actions exposed at each stage are listed separately. |
 | `guided_next_actions_get` | Native endpoint: file slots and honest readiness |
 | `guided_candidates_list` | Native active manual mesh slot history (four head/body slots); exact project/card/source/revision and native candidate IDs. Manifest metadata only. |
 | `guided_candidate_restore` | Native manual mesh version restore with slot-bound ID and SHA-256; one new pending version, preserves original FBX/OBJ/glTF provenance and prior records; immediate exact replay only. |
@@ -3295,6 +3295,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
 | `guided_validate` | Partial: native independent local Receive rig audit for one exact saved mapping proof, stage 13. Produces or re-verifies exact structural audit and separate rest-pose GLB without approval or stage advance. Does not verify deformation visually or run Unity. Other legacy steps are not yet exposed here; read-only saved audit remains `guided_rig_return_verify`. |
 | `guided_correction_submit` | Not yet |
+| `guided_weight_prepare` | Native stage 15: explicitly keep compliant weights or cap a separate candidate to four influences from the exact approved texture master. Independent local structural audit and rest-pose GLB preview; no human approval or advance. |
 | `guided_export_prepare` | Native stage 16 candidate only: prepares and independently reopens one exact GLB from the approved weight master, with an audit report. Get exact arguments from `guided_workflow_get.finalExportPrepare`. Does not approve, issue a delivery, or run Unity. |
 | `guided_session_binding_get` | Not yet |
 | `guided_session_binding_repair` | Not yet |

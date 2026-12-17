@@ -1005,6 +1005,18 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_weight_prepare",
+            "Use local Blender to prepare the native Character Weight cleanup candidate from the exact already approved texture master. Get pins in guided_workflow_get weightPrepare and explicitly choose keep or cap. Keep verifies existing compliant weights; cap edits only the candidate to at most four influences. No approval, stage advance, visual deformation certification or Unity.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "expectedTextureMasterSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "choice":{"enum":["keep","cap"]}}),
+                &["projectId","id","expectedRevision","expectedTextureMasterSha256","choice"],
+            ),
+        ),
+        tool(
             "guided_export_prepare",
             "Use local Blender to prepare the final native Character GLB candidate from the exact approved weight master. Get the arguments from guided_workflow_get finalExportPrepare. Final export stage only, with no existing final candidate. Does not approve, advance, write a user delivery folder, or run Unity.",
             false,
@@ -1991,6 +2003,13 @@ impl Scope {
             return crate::production::prepare_head_fit(&self.root, &self.id, req)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
+        if name == "guided_weight_prepare" {
+            let req: crate::production::WeightPrepareMcp =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Invalid exact native weight preparation arguments.")?;
+            return crate::production::prepare_weight_candidate(&self.root, &self.id, req)
+                .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_export_prepare" {
             let request: crate::production::PrepareFinalRequest =
                 serde_json::from_value(J::Object(args.clone()))
@@ -2523,6 +2542,17 @@ impl Scope {
                                 "expectedRevision":route.revision,"expectedAssemblySha256":assembly.model.sha256},
                             "currentCandidateSha256":route.fitted().map(|f| &f.model.sha256),
                             "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
+                    if route.completed == 14 && route.weight_candidate().is_none()
+                        && route.check_source(&references).is_ok()
+                        && let Some(texture) = route.texture_candidate()
+                    {
+                        out["weightPrepare"] = json!({
+                            "tool":"guided_weight_prepare",
+                            "commonArguments":{"projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedTextureMasterSha256":texture.model.sha256},
+                            "choices":["keep","cap"],"byteVerification":"notCheckedUntilPreparation",
                         });
                     }
                     if route.completed == 15 && route.final_candidate().is_none()
@@ -4206,6 +4236,7 @@ mod tests {
         assert!(names.contains(&"guided_handoff_inspect"));
         assert!(names.contains(&"guided_handoff_prepare"));
         assert!(names.contains(&"guided_export_prepare"));
+        assert!(names.contains(&"guided_weight_prepare"));
         assert!(names.contains(&"guided_head_fit_run"));
         assert!(names.contains(&"guided_surface_run"));
         assert!(names.contains(&"guided_material_audit"));

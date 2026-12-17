@@ -62,6 +62,59 @@ fn count(value: &Value, key: &str, max: usize, error: &str) -> R<usize> {
         .ok_or_else(|| error.to_owned())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WeightPrepareMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    expected_texture_master_sha256: String,
+    choice: WeightChoice,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WeightChoice {
+    Keep,
+    Cap,
+}
+
+pub(crate) fn prepare_weight_candidate(
+    root: &Path,
+    session: &str,
+    req: WeightPrepareMcp,
+) -> R<Value> {
+    if req.project_id != session {
+        return Err("The requested project does not match this session.".into());
+    }
+    let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (source, before) = initial.load()?;
+    let texture = before.texture_candidate()
+        .filter(|_| before.completed == 14 && before.weight_candidate().is_none())
+        .ok_or("Use active Weight cleanup after approving textures and before preparing a candidate.")?;
+    if texture.model.sha256 != req.expected_texture_master_sha256 {
+        return Err("Select the exact approved texture master SHA-256.".into());
+    }
+    let cap = matches!(req.choice, WeightChoice::Cap);
+    let scope = super::staged_return::Scope::new(
+        root, session, &req.project_id, &req.id, req.expected_revision, &source,
+    )?;
+    if scope.load()? != before {
+        return Err("The approved texture master changed. Read the workflow again.".into());
+    }
+    let next = before.cleanup_weights_checked(&scope.folder, cap, || scope.lock_for_commit(&before))?;
+    let w = next.weight_candidate().ok_or("The weight candidate was not saved.")?;
+    Ok(json!({
+        "projectId":session,"id":req.id,"workflowRevision":next.revision,"completed":next.completed,
+        "choice":if cap {"cap"}else{"keep"},"status":"pending-review",
+        "textureMasterSha256":texture.model.sha256,"weightModelSha256":w.model.sha256,
+        "auditSha256":w.report.sha256,"previewSha256":w.preview.sha256,
+        "beforeMax":w.before_max,"afterMax":w.after_max,"changedVertices":w.changed_vertices,
+        "weightedVertices":w.vertices,"approved":false,"stageAdvanced":false,
+        "deformationQualityVerified":false,
+    }))
+}
+
 impl Route {
     pub fn weight_candidate(&self) -> Option<&WeightCandidate> {
         self.weights
@@ -102,6 +155,12 @@ impl Route {
     }
 
     pub fn cleanup_weights(&self, dir: &Path, cap: bool) -> R<Self> {
+        self.cleanup_weights_checked(dir, cap, || self.guard(dir))
+    }
+
+    fn cleanup_weights_checked<G>(
+        &self, dir: &Path, cap: bool, lock_for_commit: impl FnOnce() -> R<G>,
+    ) -> R<Self> {
         if self.completed != 14 {
             return Err("Open Weight cleanup after approving the texture decision.".into());
         }
@@ -220,7 +279,8 @@ impl Route {
             bytes: scene.bytes.len() as u64,
             triangles: Some(scene.triangles),
         };
-        let _lock = self.guard(dir)?;
+        let _lock = lock_for_commit()?;
+        self.verify_texture(dir)?;
         for a in [&texture.model, &texture.report, &rig.proof] {
             check_artifact(dir, a)?;
         }

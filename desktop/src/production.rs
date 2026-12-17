@@ -235,6 +235,7 @@ mod staged_return;
 mod view_return;
 pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
 mod weights;
+pub(crate) use weights::{WeightPrepareMcp, prepare_weight_candidate};
 pub use assembly::FitTransform;
 mod groups;
 pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
