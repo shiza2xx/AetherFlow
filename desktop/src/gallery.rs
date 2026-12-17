@@ -3,7 +3,7 @@ use crate::characters;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -90,6 +90,26 @@ pub struct Concept {
 #[serde(deny_unknown_fields)]
 pub struct Gallery {
     pub concepts: Vec<Concept>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    registered_source_imports: BTreeMap<String, RegisteredReceipt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisteredReceipt {
+    concept_id: String,
+    request_sha256: String,
+    image_sha256: String,
+    preview_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct RegisteredRequest {
+    pub project_id: String,
+    pub file_name: String,
+    pub expected_sha256: String,
+    pub idempotency_key: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -208,6 +228,15 @@ impl Gallery {
             {
                 return Err("Invalid reference concept in Gallery.".into());
             }
+        }
+        if manifest.gallery.registered_source_imports.len()>MAX_CONCEPTS ||
+            manifest.gallery.registered_source_imports.iter().any(|(key,receipt)| {
+                !characters::valid_digest(key) || !characters::valid_digest(&receipt.request_sha256)
+                    || !characters::valid_digest(&receipt.image_sha256)
+                    || !characters::valid_digest(&receipt.preview_sha256)
+                    || !ids.contains(&receipt.concept_id)
+            }) {
+            return Err("Invalid registered Gallery import receipts.".into());
         }
         if manifest
             .gallery
@@ -443,6 +472,69 @@ impl Gallery {
         self.import_images(root, Some(id), &paths, None, None, |path| {
             crate::projects::open_regular_member(root, path)
         })
+    }
+
+    /// Creates one new reference concept from an explicitly hashed inbox file.
+    /// Replay verifies both registered outputs; it never reassigns a receipt.
+    pub(crate) fn import_registered(
+        &self, root:&Path, request:RegisteredRequest,
+    )->Result<(Concept,bool),String>{
+        let name=&request.file_name;
+        let key=&request.idempotency_key;
+        if !visible(name,160) || name.contains(['/', '\\', ':']) || name.ends_with(['.',' '])
+            || !matches!(Path::new(name).components().next(),Some(std::path::Component::Normal(_)))
+            || !visible(key,160) || key.len()<8 || key.trim()!=key
+            || !characters::valid_digest(&request.expected_sha256) {
+            return Err("Supply one regular Gallery inbox file, its exact SHA-256 and an idempotency key.".into());
+        }
+        let token=format!("{:x}",Sha256::digest(key.as_bytes()));
+        let scope=serde_json::to_vec(&(name,&request.expected_sha256)).map_err(|e|e.to_string())?;
+        let request_sha256=format!("{:x}",Sha256::digest(scope));
+        if let Some(receipt)=self.registered_source_imports.get(&token) {
+            if receipt.request_sha256!=request_sha256 || receipt.image_sha256!=request.expected_sha256 {
+                return Err("The idempotency key belongs to a different exact reference import.".into());
+            }
+            let concept=self.get(&receipt.concept_id).ok_or("The original reference concept is missing.")?;
+            let proof=self.verify_concept_image(root,&concept.id,concept.revision,&receipt.image_sha256)?;
+            if proof.preview_sha256!=receipt.preview_sha256 || Self::open_owned(root)?!=*self {
+                return Err("The registered reference or its preview changed. Nothing was recreated.".into());
+            }
+            return Ok((concept.clone(),true));
+        }
+        let path=Path::new("gallery-inbox").join(name);
+        let file=crate::projects::open_regular_member(root,&path)?;
+        let len=file.metadata().map_err(|e|e.to_string())?.len();
+        if len==0 || len>MAX_IMAGE {return Err("Gallery accepts nonempty images up to 128 MiB.".into());}
+        let (image,bytes,preview)=read_image(&path,file,len)?;
+        if image.sha256!=request.expected_sha256 {
+            return Err("The staged Gallery source does not match the requested SHA-256.".into());
+        }
+        let preview_sha256=format!("{:x}",Sha256::digest(&preview));
+        let (root,_guard)=self.lock(root)?;
+        let mut next=self.clone();
+        let title=path.file_stem().and_then(|n|n.to_str()).filter(|s|visible(s,240))
+            .unwrap_or("New reference concept");
+        let id=next.append_concept(&root,title,"")?;
+        next.checked_mut(&id)?.images.push(image.clone());
+        next.registered_source_imports.insert(token,RegisteredReceipt{
+            concept_id:id.clone(),request_sha256,image_sha256:image.sha256.clone(),preview_sha256:preview_sha256.clone()
+        });
+        let media=media_directory(&root,true)?;
+        let mut staged=Vec::new();
+        staged.extend(stage_bytes(image.path(&root),&bytes,Some(&image.sha256))?);
+        staged.extend(stage_bytes(image.thumb(&root),&preview,Some(&preview_sha256))?);
+        let mut created=Vec::new();
+        let result=(|| {
+            for f in staged { if let Some(path)=f.publish()? {created.push(path);} }
+            sync_folder(&media);
+            next.write(&root)
+        })();
+        if result.is_err() {
+            for path in created { let _=fs::remove_file(path); }
+            sync_folder(&media);
+        }
+        result?;
+        Ok((next.get(&id).ok_or("The saved Gallery concept is missing.")?.clone(),false))
     }
 
     fn import_images(

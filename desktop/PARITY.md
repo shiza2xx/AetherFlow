@@ -3303,7 +3303,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_list` | Native endpoint (see scope below) |
 | `asset_get` | Native endpoint (see scope below) |
 | `asset_register` | Not yet |
-| `reference_import` | Not yet |
+| `reference_import` | Exact new Gallery concept from one project-inbox image: checksum and idempotency key pin original and preview. Current native `gallery_import` adds to existing concepts. No outside path, batch creation or implicit Character. |
 | `reference_list` | Native endpoint (see scope below) |
 | `reference_update` | Native endpoint (see scope below) |
 | `plan_create` | Native endpoint (see scope below) |

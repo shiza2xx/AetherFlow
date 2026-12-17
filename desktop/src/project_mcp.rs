@@ -1763,6 +1763,15 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "reference_import",
+            "Create one new Gallery concept from an exact hashed image manually staged in this project's gallery-inbox. Exact replay returns the original concept; use gallery_import to append to an existing concept.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"fileName":{"type":"string","maxLength":160},
+                "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "idempotencyKey":{"type":"string","minLength":8,"maxLength":160}}),
+                &["projectId","fileName","expectedSha256","idempotencyKey"]),
+        ),
+        tool(
             "reference_list",
             "List native Gallery concepts in this project.",
             true,
@@ -3342,6 +3351,15 @@ impl Scope {
                     json!({"concept":concept,"added":concept.images.len()-before,
                     "duplicates":files.len()-(concept.images.len()-before)}),
                 );
+            }
+            "reference_import" => {
+                let request:crate::gallery::RegisteredRequest=serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_|"Supply one exact staged file and idempotency key.")?;
+                if request.project_id!=self.id {return Err("The requested project does not match this session.".into());}
+                let (concept,replayed)=crate::gallery::Gallery::open_owned(&self.root)?
+                    .import_registered(&self.root,request)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"))?;
+                return Ok(json!({"concept":concept,"replayed":replayed,"created":!replayed}));
             }
             "reference_list" | "reference_update" => {
                 let gallery = crate::gallery::Gallery::open(&self.root)?;
@@ -4928,6 +4946,78 @@ mod tests {
             57
         );
     }
+    #[test]
+    fn registered_reference_import_over_stdio_never_redirects_replays_or_damaged_media() {
+        use sha2::{Digest,Sha256};
+        let tmp=tempfile::tempdir().unwrap();
+        let lib=projects::Library::at(tmp.path().join("app"));
+        let project=lib.create("Registered Gallery fixture").unwrap();
+        let dir=project.root.join("gallery-inbox");
+        std::fs::create_dir(&dir).unwrap();
+        let file=dir.join("castle.png");
+        image::RgbaImage::from_pixel(16,16,image::Rgba([91,37,128,255])).save(&file).unwrap();
+        let bytes=std::fs::read(&file).unwrap();
+        let sha=format!("{:x}",Sha256::digest(&bytes));
+        let import=|p:&projects::Project, args:J| {
+            let frames=[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"reference_import","arguments":args}}),
+            ];
+            let input=frames.iter().map(|x|x.to_string()+"\n").collect::<String>();
+            let mut output=Vec::new();
+            run(scope(p),input.as_bytes(),&mut output).unwrap();
+            let result=serde_json::from_str::<J>(std::str::from_utf8(&output).unwrap().lines().nth(1).unwrap()).unwrap();
+            serde_json::from_str::<J>(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let exact=json!({"projectId":project.info.id,"fileName":"castle.png","expectedSha256":sha,"idempotencyKey":"reference-castle-0001"});
+        let ref_index=project.root.join(crate::gallery::INDEX);
+        let mut other=exact.clone();
+        other["projectId"]=json!("project-decoy");
+        let mut bad_hash=exact.clone();
+        bad_hash["expectedSha256"]=json!("0".repeat(64));
+        let mut bad_path=exact.clone();
+        bad_path["fileName"]=json!("../castle.png");
+        for refused in [other,bad_hash,bad_path] {
+            assert_eq!(import(&project,refused)["ok"],false);
+            assert!(!ref_index.exists());
+        }
+        let fresh=import(&project,exact.clone());
+        assert_eq!(fresh["ok"],true,"{fresh}");
+        assert_eq!(fresh["data"]["created"],true);
+        assert_eq!(fresh["data"]["concept"]["name"],"castle");
+        let id=fresh["data"]["concept"]["id"].as_str().unwrap();
+        assert_eq!(fresh["data"]["concept"]["images"][0]["sha256"],sha);
+        assert_eq!(std::fs::read(&file).unwrap(),bytes);
+        let before=std::fs::read(&ref_index).unwrap();
+        let mut conflict=exact.clone();
+        conflict["fileName"]=json!("other.png");
+        assert_eq!(import(&project,conflict)["ok"],false);
+        std::fs::remove_file(&file).unwrap();
+        let replay=import(&project,exact.clone());
+        assert_eq!(replay["data"]["concept"]["id"],id);
+        assert_eq!(replay["data"]["replayed"],true);
+        assert_eq!(std::fs::read(&ref_index).unwrap(),before);
+        let reopened=crate::gallery::Gallery::open_owned(&project.root).unwrap();
+        let concept=reopened.get(id).unwrap();
+        assert_eq!(reopened.concepts.len(),1);
+        let backup=lib.backup(&project,None).unwrap();
+        let replica=lib.restore(&backup).unwrap();
+        let mut restored_request=exact.clone();
+        restored_request["projectId"]=json!(replica.info.id);
+        let restored=import(&replica,restored_request);
+        assert_eq!(restored["data"]["concept"]["id"],id);
+        assert_eq!(restored["data"]["replayed"],true);
+        let original=concept.images[0].path(&project.root);
+        let mut changed=bytes.clone();
+        changed[10]^=1;
+        std::fs::write(&original,&changed).unwrap();
+        assert_eq!(import(&project,exact)["ok"],false);
+        assert_eq!(std::fs::read(&original).unwrap(),changed);
+        assert_eq!(std::fs::read(&ref_index).unwrap(),before);
+    }
+
     #[test]
     fn stdio_advertises_exact_handlers_and_rejects_private_or_unported_calls() {
         let temp = tempfile::tempdir().unwrap();
