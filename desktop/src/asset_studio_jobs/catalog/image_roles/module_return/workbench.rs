@@ -1,5 +1,5 @@
 //! A Workbench copy is bound to the exact approved Module and live Geometry
-//! inputs. Its outside folder is never an Asset Studio project member.
+//! inputs. User-picked folders and app-owned editing operations have separate custody.
 use super::*;
 use crate::production::{
     ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination, ModuleWorkTarget,
@@ -340,6 +340,11 @@ pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<ser
         "source":{"role":"geometry","artifactId":scope.binding.source_sha256,
                   "acceptedCandidateId":scope.binding.parent,"bytes":scope.binding.source_bytes},
         "moduleName":scope.module_name,
+        "managedBegin":{"tool":"model_workbench_asset_begin","arguments":{
+            "projectId":project,"assetJobId":scope.binding.job,"assetItemId":scope.binding.item,
+            "expectedRevision":scope.binding.revision,"artifactId":scope.binding.source_sha256,
+            "expectedCandidateId":scope.binding.parent},
+            "additionalRequired":["target","note"]},
         "targets":scope.targets.iter().take(limit).collect::<Vec<_>>(),
         "targetCount":target_count,"targetsTruncated":target_count>limit,
         "previewStatus":{"tool":"model_workbench_asset_preview_status","arguments":{
@@ -350,6 +355,51 @@ pub(crate) fn context_mcp(root: &Path, project: &str, req: ReadContext) -> R<ser
         "startsBlender":false,
         "mutatesProject":false
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct BeginManagedRequest {
+    pub project_id: String,
+    pub asset_job_id: String,
+    pub asset_item_id: Uuid,
+    pub expected_revision: u64,
+    pub artifact_id: String,
+    pub expected_candidate_id: Uuid,
+    pub target: ModuleWorkTarget,
+    pub note: String,
+}
+
+pub(crate) fn begin_managed_mcp(
+    root: &Path,
+    project: &str,
+    req: BeginManagedRequest,
+) -> R<serde_json::Value> {
+    let note = module_work_note(&req.note)?;
+    let (draft, key) = resolve_context_key(root, project, ReadContext {
+        project_id: req.project_id,
+        asset_job_id: req.asset_job_id,
+        asset_item_id: req.asset_item_id,
+        expected_revision: req.expected_revision,
+        artifact_id: Some(req.artifact_id),
+        _mode: ContextMode::AssetModule,
+    })?;
+    let scope = inspect(root, project, &draft, &key)?;
+    if scope.binding.parent != req.expected_candidate_id || !scope.targets.contains(&req.target) {
+        return Err("Use the exact active accepted Module candidate and one verified mesh target.".into());
+    }
+    let dest = ModuleWorkDestination::managed(root, &scope.binding)?;
+    let copy = scope.create(&req.target, note, dest, || Ok(()))?;
+    let mut result = copy.managed_context(root)?;
+    result["projectId"] = serde_json::json!(project);
+    result["assetJobId"] = serde_json::json!(scope.binding.job);
+    result["assetItemId"] = serde_json::json!(scope.binding.item);
+    result["workflowRevision"] = serde_json::json!(scope.binding.revision);
+    result["status"] = serde_json::json!("editing");
+    result["openedEditor"] = serde_json::json!(false);
+    result["candidateStaged"] = serde_json::json!(false);
+    result["stageAdvanced"] = serde_json::json!(false);
+    Ok(result)
 }
 
 #[derive(Deserialize)]

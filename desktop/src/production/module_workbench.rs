@@ -1,4 +1,4 @@
-//! External position-only Module copy. All Blender input is a private snapshot;
+//! Position-only Module copy with separate user-picked and managed custody. All Blender input is a private snapshot;
 //! the caller still owns project admission, the Book writer and human review.
 use super::{
     MAX_MODEL, R,
@@ -189,8 +189,35 @@ fn member(folder: &Path, name: &str) -> R<fs::File> {
 }
 
 #[derive(Clone)]
+enum ModuleCustody {
+    External,
+    Managed { parent: PathBuf },
+}
+
+impl ModuleCustody {
+    fn directory(&self, root: &Path, path: &Path) -> R<PathBuf> {
+        match self {
+            Self::External => outside_folder(path, root),
+            Self::Managed { parent } => {
+                if path != parent && path.parent() != Some(parent.as_path()) {
+                    return Err(DEST_CHANGED.into());
+                }
+                let relative = path.strip_prefix(root).map_err(|_| DEST_CHANGED)?;
+                if !projects::checked(root, relative)?.is_some_and(|m| m.is_dir())
+                    || projects::directory(path)? != path
+                {
+                    return Err(DEST_CHANGED.into());
+                }
+                Ok(path.into())
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Seal {
     root: PathBuf,
+    custody: ModuleCustody,
     folder: PathBuf,
     dir: Metadata,
     files: Vec<(&'static str, Metadata)>,
@@ -198,7 +225,7 @@ struct Seal {
 
 impl Seal {
     fn recheck(&self) -> R<()> {
-        if outside_folder(&self.folder, &self.root)? != self.folder
+        if self.custody.directory(&self.root, &self.folder)? != self.folder
             || !same_object(
                 &self.dir,
                 &fs::symlink_metadata(&self.folder).map_err(|_| CHANGED)?,
@@ -286,13 +313,15 @@ fn inspect(
     binding: &ModuleWorkBinding,
     fresh: bool,
     scratch: Option<&Path>,
+    custody: &ModuleCustody,
 ) -> R<Checked> {
     if !path.is_absolute() {
         return Err("Choose the full path of a Module working-copy folder.".into());
     }
-    let folder = outside_folder(path, root)?;
+    let folder = custody.directory(root, path)?;
     let mut seal = Seal {
         root: root.into(),
+        custody: custody.clone(),
         dir: fs::symlink_metadata(&folder).map_err(|_| CHANGED)?,
         folder,
         files: Vec::new(),
@@ -372,12 +401,13 @@ fn write(path: &Path, data: &[u8]) -> R<()> {
 
 struct LocalDirectory {
     path: PathBuf,
+    custody: ModuleCustody,
     handle: fs::File,
 }
 
 impl LocalDirectory {
-    fn capture(root: &Path, path: &Path) -> R<Self> {
-        let path = outside_folder(path, root)?;
+    fn capture(root: &Path, path: &Path, custody: ModuleCustody) -> R<Self> {
+        let path = custody.directory(root, path)?;
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -393,13 +423,13 @@ impl LocalDirectory {
             options.custom_flags(0x0200_0000 | 0x0020_0000);
         }
         let handle = options.open(&path).map_err(|_| DEST_CHANGED)?;
-        let directory = Self { path, handle };
+        let directory = Self { path, custody, handle };
         directory.recheck(root)?;
         Ok(directory)
     }
 
     fn recheck(&self, root: &Path) -> R<()> {
-        if outside_folder(&self.path, root).ok().as_deref() != Some(&self.path) {
+        if self.custody.directory(root, &self.path).ok().as_deref() != Some(&self.path) {
             return Err(DEST_CHANGED.into());
         }
         let opened = self.handle.metadata().map_err(|_| DEST_CHANGED)?;
@@ -423,14 +453,44 @@ impl LocalDirectory {
 pub(crate) struct ModuleWorkDestination {
     root: PathBuf,
     folder: LocalDirectory,
+    operation: Option<Uuid>,
 }
 
 impl ModuleWorkDestination {
     pub(crate) fn choose(root: &Path, path: &Path) -> R<Self> {
         Ok(Self {
             root: root.into(),
-            folder: LocalDirectory::capture(root, path)?,
+            folder: LocalDirectory::capture(root, path, ModuleCustody::External)?,
+            operation: None,
         })
+    }
+
+    /// App-owned directory under one validated job and item. No caller path.
+    pub(crate) fn managed(root: &Path, binding: &ModuleWorkBinding) -> R<Self> {
+        let suffix = binding.job.strip_prefix("asset-studio-job-")
+            .filter(|_| crate::asset_studio_jobs::valid_id(&binding.job))
+            .ok_or("The saved Module job ID is invalid.")?;
+        if binding.workflow.strip_prefix("asset-studio-workflow-") != Some(suffix)
+            || binding.item.is_nil() || binding.parent.is_nil()
+        {
+            return Err("The saved Module scope is invalid.".into());
+        }
+        let mut parent = root.to_path_buf();
+        for name in ["asset-module-workbench", &binding.job, &binding.item.to_string()] {
+            parent.push(name);
+            if projects::checked(root, parent.strip_prefix(root).map_err(|_| DEST_CHANGED)?)?.is_none() {
+                match fs::create_dir(&parent) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(_) => return Err(DEST_CHANGED.into()),
+                }
+            }
+            if projects::directory(&parent)? != parent {
+                return Err(DEST_CHANGED.into());
+            }
+        }
+        let folder = LocalDirectory::capture(root, &parent, ModuleCustody::Managed { parent: parent.clone() })?;
+        Ok(Self { root: root.into(), folder, operation: Some(Uuid::new_v4()) })
     }
 
     pub(crate) fn recheck(&self, root: &Path) -> R<()> {
@@ -454,7 +514,7 @@ impl LocalStage {
             .prefix(".Module-Working-Copy-")
             .tempdir_in(&dest.folder.path)
             .map_err(|_| "Cannot stage the working copy in the chosen folder.")?;
-        if let Ok(directory) = LocalDirectory::capture(&dest.root, owned.path())
+        if let Ok(directory) = LocalDirectory::capture(&dest.root, owned.path(), dest.folder.custody.clone())
             && dest.recheck(&dest.root).is_ok()
         {
             return Ok(Self {
@@ -539,7 +599,7 @@ pub(crate) fn stage_module_working_copy(
     };
     let raw = serde_json::to_vec_pretty(&manifest).map_err(|_| CHANGED)?;
     write(&stage.checked()?.join(MANIFEST), &raw)?;
-    let checked = inspect(root, stage.checked()?, binding, true, None)?;
+    let checked = inspect(root, stage.checked()?, binding, true, None, &stage.directory.custody)?;
     if checked.manifest != manifest {
         return Err(CHANGED.into());
     }
@@ -560,19 +620,28 @@ impl StagedModuleCopy {
             .and_then(|s| s.to_str())
             .and_then(|s| s.strip_prefix('.'))
             .ok_or("Missing staged Module folder identity.")?;
-        let directory = dest.join(token);
+        let directory = match self.staged.dest.operation {
+            Some(id) => dest.join(id.to_string()),
+            None => dest.join(token),
+        };
         projects::sync_dir(temp);
         self.ready.recheck()?;
         admit()?;
         self.staged.checked()?;
-        publish_reference_folder(temp, &directory).map_err(
+        let result = if self.staged.dest.operation.is_some() {
+            let parent_stamp = self.staged.dest.folder.handle.metadata().map_err(|_| DEST_CHANGED)?;
+            super::manual_view_prompts::publish_reference_folder_checked(temp, &directory, &parent_stamp)
+        } else {
+            publish_reference_folder(temp, &directory)
+        };
+        result.map_err(
             |_| "Could not publish the Module working copy without replacing another folder.",
         )?;
         let _ = self.staged.owned.take().unwrap().keep();
         self.staged.dest.recheck(root)?;
         projects::sync_dir(dest);
         let mut fresh = self.ready;
-        fresh.folder = outside_folder(&directory, root)?;
+        fresh.folder = fresh.custody.directory(root, &directory)?;
         fresh.dir = fs::symlink_metadata(&fresh.folder).map_err(|_| CHANGED)?;
         // The atomic rename changes the directory's own timestamp. Its exact
         // member set and the previously checked objects must remain unchanged.
@@ -580,6 +649,8 @@ impl StagedModuleCopy {
         fresh.recheck()?;
         Ok(ModuleWorkingCopy {
             directory,
+            custody: self.staged.dest.folder.custody.clone(),
+            operation: self.staged.dest.operation,
             manifest: self.manifest,
             fresh: Some(fresh),
         })
@@ -588,11 +659,37 @@ impl StagedModuleCopy {
 
 pub(crate) struct ModuleWorkingCopy {
     pub directory: PathBuf,
+    custody: ModuleCustody,
+    operation: Option<Uuid>,
     manifest: Manifest,
     fresh: Option<Seal>,
 }
 
 impl ModuleWorkingCopy {
+    pub(crate) fn managed_context(&self, root: &Path) -> R<Value> {
+        let operation = self.operation.ok_or("This is not an app-owned Module operation.")?;
+        let seal = self.fresh.as_ref().ok_or(CHANGED)?;
+        seal.recheck()?;
+        let path = self.directory.strip_prefix(root).map_err(|_| CHANGED)?
+            .to_str().ok_or(CHANGED)?.replace(std::path::MAIN_SEPARATOR, "/");
+        let mut lease = seal.clone();
+        let manifest = lease.read(MANIFEST, MANIFEST_MAX, io::sink())?;
+        let expected = serde_json::to_vec_pretty(&self.manifest).map_err(|_| CHANGED)?;
+        if manifest != Pin::new(&expected) {
+            return Err(CHANGED.into());
+        }
+        Ok(serde_json::json!({
+            "operationId":operation,"manifestSha256":manifest.sha256,
+            "workingSha256":self.manifest.files[WORKING].sha256,
+            "packageDirectory":path,
+            "workingRelativePath":format!("{path}/{WORKING}"),
+            "baselineRelativePath":format!("{path}/{BASE}"),
+            "sourceSha256":self.manifest.binding.source_sha256,
+            "acceptedCandidateId":self.manifest.binding.parent,
+            "target":self.manifest.target,
+        }))
+    }
+
     pub(crate) fn target(&self) -> &ModuleWorkTarget {
         &self.manifest.target
     }
@@ -610,12 +707,14 @@ pub(crate) fn select_module_working_copy(
     targets: &[ModuleWorkTarget],
     folder: &Path,
 ) -> R<ModuleWorkingCopy> {
-    let captured = inspect(root, folder, binding, false, None)?;
+    let captured = inspect(root, folder, binding, false, None, &ModuleCustody::External)?;
     if !targets.contains(&captured.manifest.target) {
         return Err("The saved folder has no exact supported target on the current Module.".into());
     }
     Ok(ModuleWorkingCopy {
         directory: captured.seal.folder,
+        custody: ModuleCustody::External,
+        operation: None,
         manifest: captured.manifest,
         fresh: None,
     })
@@ -638,7 +737,7 @@ impl ModuleWorkingCopy {
             .fresh
             .as_ref()
             .ok_or("Only a new, unchanged Module working copy can be opened here.")?;
-        let captured = inspect(root, &self.directory, binding, true, None)?;
+        let captured = inspect(root, &self.directory, binding, true, None, &self.custody)?;
         if captured.manifest != self.manifest {
             return Err(CHANGED.into());
         }
@@ -767,7 +866,7 @@ pub(crate) fn audit_module_working_copy(
         .path()
         .canonicalize()
         .map_err(|_| "Cannot prepare a private Module audit folder.")?;
-    let checked = inspect(root, &copy.directory, binding, false, Some(&work))?;
+    let checked = inspect(root, &copy.directory, binding, false, Some(&work), &copy.custody)?;
     let manifest = &checked.manifest;
     if manifest != &copy.manifest || !targets.contains(&manifest.target) {
         return Err(CHANGED.into());

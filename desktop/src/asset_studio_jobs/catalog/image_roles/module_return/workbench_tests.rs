@@ -341,3 +341,91 @@ bpy.ops.wm.save_as_mainfile(filepath=path)
     assert_eq!(accepted.stage, Stage::Geometry);
     assert!(scope.select(&working.directory).is_err());
 }
+
+#[test]
+#[ignore = "requires stock Blender 5.3 to reopen the static Module baseline"]
+fn managed_module_begin_verifies_exact_candidate_and_keeps_geometry_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, _) = readiness::module_fixture(temp.path());
+    let input = PathBuf::from(std::env::var_os("AETHERFLOW_QA_MODULE_GLB").expect("real Blender Module fixture"));
+    let approved = accept_source(&project, &draft, &input);
+    let root = &project.root;
+    let pid = &project.info.id;
+    let selected = key(root, pid, &approved);
+    let scope = inspect(root, pid, &approved, &selected).unwrap();
+    let target = scope.targets.first().unwrap();
+    let before = fs::read(root.join(INDEX)).unwrap();
+    let base = json!({
+        "projectId":pid,"assetJobId":approved.id,"assetItemId":selected.item,
+        "expectedRevision":scope.binding.revision,"artifactId":selected.sha256,
+        "expectedCandidateId":selected.parent,"target":target,"note":"Adjust only the selected mesh positions"
+    });
+    let begin = |args:Value| -> R<Value> {
+        if let Some(bin) = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
+            use std::{process::{Command, Stdio},io::Write};
+            let mut child = Command::new(bin).arg("--project-mcp").arg(root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
+            let mut writer = child.stdin.take().unwrap();
+            for frame in [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"model_workbench_asset_begin","arguments":args}}),
+            ] { writeln!(writer,"{frame}").map_err(|e|e.to_string())?; }
+            drop(writer);
+            let out=child.wait_with_output().map_err(|e|e.to_string())?;
+            assert!(out.status.success());
+            let line=out.stdout.split(|c|*c==b'\n').rfind(|v|!v.is_empty()).unwrap();
+            let frame: Value=serde_json::from_slice(line).unwrap();
+            let body: Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            if body["ok"] == true { Ok(body["data"].clone()) }
+            else { Err(body["error"]["message"].as_str().unwrap().to_owned()) }
+        } else {
+            let args=serde_json::from_value(args).map_err(|e|e.to_string())?;
+            begin_managed_mcp(root,pid,args)
+        }
+    };
+    for (k,v) in [
+        ("expectedCandidateId",json!(Uuid::new_v4())),
+        ("expectedRevision",json!(0)),
+        ("target",json!({"name":target.name,"node":target.node+1})),
+        ("artifactId",json!("0".repeat(64))),
+        ("destination",json!(temp.path().join("no-write")))
+    ] {
+        let mut wrong=base.clone();wrong[k]=v;
+        assert!(begin(wrong).is_err(),"{k}");
+        assert!(!root.join("asset-module-workbench").exists());
+    }
+    #[cfg(unix)] {
+        let outside=temp.path().join("foreign");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside,root.join("asset-module-workbench")).unwrap();
+        assert!(begin(base.clone()).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(),0);
+        fs::remove_file(root.join("asset-module-workbench")).unwrap();
+    }
+    let result=begin(base).unwrap();
+    assert_eq!(result["target"],json!(target));
+    assert_eq!(result["status"],"editing");
+    assert_eq!(result["openedEditor"],false);
+    assert_eq!(result["candidateStaged"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let dir = root.join(result["packageDirectory"].as_str().unwrap());
+    let expected_parent=root.join("asset-module-workbench").join(&approved.id).join(selected.item.to_string());
+    assert_eq!(dir.parent(),Some(expected_parent.as_path()));
+    assert_eq!(dir.file_name().unwrap().to_str().unwrap(),result["operationId"].as_str().unwrap());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(),5);
+    let approved_bytes=fs::read(&input).unwrap();
+    assert_eq!(fs::read(dir.join("source.glb")).unwrap(),approved_bytes);
+    let working=fs::read(dir.join("working.blend")).unwrap();
+    assert_eq!(working,fs::read(dir.join("baseline.blend")).unwrap());
+    assert_eq!(format!("{:x}", Sha256::digest(&working)),result["workingSha256"]);
+    let manifest=fs::read(dir.join("manifest.json")).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&manifest)),result["manifestSha256"]);
+    let proof:Value=serde_json::from_slice(&fs::read(dir.join("verification.json")).unwrap()).unwrap();
+    assert_eq!(proof["blenderReopened"],true);
+    assert_eq!(proof["sourceHash"],selected.sha256);
+    assert!(scope.select(&dir).is_err(),"outside picker cannot acquire a managed package");
+    assert_eq!(fs::read(root.join(INDEX)).unwrap(),before);
+    let again=inspect(root,pid,&approved,&selected).unwrap();
+    assert_eq!(again.binding.parent,selected.parent);
+}

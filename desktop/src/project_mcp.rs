@@ -1447,6 +1447,19 @@ fn catalog() -> Vec<Tool> {
                 &["mode","action","projectId","id","expectedRevision","operationId"]),
         ),
         tool(
+            "model_workbench_asset_begin",
+            "Prepare a managed position-only Module editing operation from the exact approved Asset Studio Geometry candidate and mesh listed by model_workbench_get_context. Runs Blender only in background for the verified baseline, no arbitrary destination, editor launch, candidate submission or stage change.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string"},"assetJobId":{"type":"string"},"assetItemId":{"type":"string","format":"uuid"},
+                "expectedRevision":{"type":"integer","minimum":0},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedCandidateId":{"type":"string","format":"uuid"},
+                "target":{"type":"object","additionalProperties":false,"required":["node","name"],
+                    "properties":{"node":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1,"maxLength":255}}},
+                "note":{"type":"string","minLength":1,"maxLength":2000}
+            }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","target","note"]),
+        ),
+        tool(
             "model_workbench_begin_correction",
             "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve. Optionally pin an exact saved masked request; the resulting operation requires decoded protected-pixel and alpha checks before review.",
             false,
@@ -2811,6 +2824,13 @@ impl Scope {
                 crate::production::submit_character_workbench(&self.root,&self.id,request)
             };
             return result.map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
+        if name == "model_workbench_asset_begin" {
+            use crate::asset_studio_jobs::catalog::image_roles::module_return::workbench;
+            let request:workbench::BeginManagedRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact approved Module candidate, mesh and editing note.")?;
+            return workbench::begin_managed_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "model_workbench_begin_correction" {
             let request: crate::production::BeginCharacterCorrection =
