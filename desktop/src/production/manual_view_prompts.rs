@@ -863,6 +863,30 @@ pub(crate) struct ViewPromptScope {
     pub texture_group: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ColorTurnFile {
+    pub(super) member: PathBuf,
+    pub(super) target: String,
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ColorTurnContext {
+    scope: ViewPromptScope,
+    slot: Slot,
+    pub(super) description: Value,
+    pub(super) files: Vec<ColorTurnFile>,
+}
+impl ColorTurnContext {
+    pub(super) fn recheck(&self) -> R<()> {
+        if self.scope.color_turn_context(self.slot)? != *self {
+            return Err("The exact Color slot or its context changed. No result was applied.".into());
+        }
+        Ok(())
+    }
+}
+
 impl ViewPromptScope {
     pub(super) fn scope(&self) -> R<Scope<'_>> {
         Scope::new(
@@ -1046,6 +1070,47 @@ impl ViewPromptScope {
             },
             guards,
         ))
+    }
+
+    pub(super) fn color_turn_context(&self, slot: Slot) -> R<ColorTurnContext> {
+        let Slot::View(part, face, false)=slot else {
+            return Err("Choose one exact Color slot, not a Depth reference.".into());
+        };
+        if self.texture_group.is_some() {
+            return Err("A texture group is not an active Color view.".into());
+        }
+        let scope=self.scope()?;
+        let route=scope.load()?;
+        active_views(&route)?;
+        if !route.stage_slots(1).contains(&slot) || route.get(slot).is_some() {
+            return Err("Choose an empty Color slot. Existing images use separate review and correction.".into());
+        }
+        let inputs=load_inputs(&scope,&self.card,&route,&self.source)?;
+        let (recipe,lineage)=recipe(&self.project,&self.card,slot,&inputs)?;
+        let refs=local_attachments(inputs.originals.iter().chain(inputs.anchor_for(part,&slot.key())))?;
+        let mut files=Vec::new();
+        let mut rows=Vec::new();
+        for row in refs {
+            let r=row.reference;
+            let file=format!("artwork/{}",row.name);
+            let member=r.local_path.strip_prefix(scope.root).map_err(|_|"Invalid Color artwork scope.")?;
+            let mut item=serde_json::to_value(r).map_err(err)?;
+            item["file"]=json!(file);
+            rows.push(item);
+            files.push(ColorTurnFile {member:member.to_owned(),target:file,sha256:r.sha256.clone(),bytes:r.bytes});
+        }
+        let mode=inputs.hair_for(slot);
+        let description=json!({
+            "slotId":slot.key(),"part":part.key(),"view":face.key(),"purpose":"color",
+            "recipeSha256":recipe,"lineageHash":lineage,"state":"empty",
+            "savedPrompt":existing(&route,slot,&recipe),
+            "referencePlan":inputs.plan.as_ref().map(Guidance::quoted),
+            "headHairMode":mode,"headHairGuidance":mode.map(|value|value.guidance()),
+            "references":rows
+        });
+        if scope.load()?!=route {return Err("The production revision changed during Color context preparation.".into());}
+        inputs.check_plan(scope.root)?;
+        Ok(ColorTurnContext{scope:self.clone(),slot,description,files})
     }
 
     pub(crate) fn prepare_color_reference_files(

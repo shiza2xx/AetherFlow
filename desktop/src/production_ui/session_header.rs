@@ -21,7 +21,7 @@ pub(super) struct State {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum NoteKind { Plain, Source, DraftPlan }
+enum NoteKind { Plain, Source, DraftPlan, Color(Slot) }
 
 struct Job(Arc<AtomicBool>);
 
@@ -196,9 +196,15 @@ impl Studio {
 
     fn send_production_note(&mut self,kind:NoteKind,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
-        if self.import_busy || self.chat.busy()
-            || kind!=NoteKind::Plain && (self.production_ui.chosen!=0 || self.production_ui.route.completed!=0)
-        {return;}
+        let ui=&self.production_ui;
+        let allowed=match kind {
+            NoteKind::Plain=>true,
+            NoteKind::Source|NoteKind::DraftPlan=>ui.chosen==0 && ui.route.completed==0,
+            NoteKind::Color(slot)=>ui.chosen==1 && ui.route.completed==1
+                && matches!(slot,Slot::View(..,false)) && ui.route.get(slot).is_none()
+                && ui.view_prompt_draft.is_none() && ui.color_correction.is_none(),
+        };
+        if !allowed || self.import_busy || self.chat.busy() {return;}
         let plan_scope=if kind==NoteKind::DraftPlan {
             if !self.production_ui.route.character_plan_enabled() {return;}
             let Some(scope)=self.character_plan_scope() else{return};
@@ -210,7 +216,7 @@ impl Studio {
         if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
             return;
         }
-        let text=if kind==NoteKind::DraftPlan {
+        let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)) {
             if state.note_draft.is_some() {return;}
             String::new()
         } else {
@@ -238,6 +244,7 @@ impl Studio {
                             .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
                         NoteKind::DraftPlan => checked.draft_reference_plan(&worker,mark)
                             .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
+                        NoteKind::Color(slot) => checked.suggest_color_prompt(slot,&worker,mark).map(|text|(text,None,None)),
                         NoteKind::Plain => checked.send_note(&text,&worker,mark).map(|text|(text,None,None)),
                     };
                     result.map_err(|e|(attempted,e))
@@ -273,6 +280,10 @@ impl Studio {
                             Some(Ok(_)) => "The active Source editor changed. No draft was opened.".into(),
                             Some(Err(error)) => format!("Codex returned an invalid reference plan. Nothing was saved. {error}"),
                             None if ack==Some(true) => "Source context acknowledged for this request. No stage changed.".into(),
+                            None if matches!(kind,NoteKind::Color(_)) => {
+                                let NoteKind::Color(slot)=kind else{unreachable!()};
+                                format!("Codex suggestion for {}. No prompt or image was saved.",slot.key())
+                            }
                             None if offline => "Offline reply received. No asset or route changed.".into(),
                             None => "Codex replied in the saved conversation.".into(),
                         });
@@ -287,6 +298,17 @@ impl Studio {
                 cx.notify();
             });
         }).detach();
+    }
+
+    pub(super) fn color_codex_button(&self,slot:Slot,cx:&mut Context<Self>)->Option<impl IntoElement>{
+        let ui=&self.production_ui;
+        let state=&ui.session_header;
+        (ui.chosen==1 && ui.route.completed==1 && matches!(slot,Slot::View(..,false))
+            && ui.route.get(slot).is_none() && ui.view_prompt_draft.is_none()
+            && ui.color_correction.is_none() && state.job.is_none() && state.note_checked
+            && state.note_draft.is_none() && state.owner.as_ref()==self.session_owner().as_ref())
+            .then(||button(SharedString::from(format!("guided-codex-color-{}",slot.key())),
+            "Ask Codex for prompt",false,cx,move|s,cx|s.send_production_note(NoteKind::Color(slot),cx)))
     }
 
     fn production_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {

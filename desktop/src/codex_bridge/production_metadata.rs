@@ -314,7 +314,8 @@ impl Adapter {
         text:&str,artwork:&[PathBuf],cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
     )->Result<NoteCompletion,String> {
         checked_prompt(text)?;
-        if artwork.len()>40 {return Err("Too many verified Source images for one request.".into());}
+        // A Color request can include the 40 owned originals plus one checked anchor.
+        if artwork.len()>41 {return Err("Too many verified images for one production request.".into());}
         let mut input=vec![json!({"type":"text","text":text.trim(),"text_elements":[]})];
         for path in artwork {
             let member=path.strip_prefix(work).map_err(|_|"Artwork is outside the saved production work folder.")?;

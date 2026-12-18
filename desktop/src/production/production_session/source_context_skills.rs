@@ -65,3 +65,12 @@ pub(super) const SOURCE_SKILLS: &[(&str, &[(&str, &[u8])])] = &[
         ("scripts/workbench_audit.py", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/scripts/workbench_audit.py")),
     ]),
 ];
+
+pub(super) const COLOR_SKILL: (&str, &[(&str, &[u8])]) = ("aetherflow-character-parts", &[
+    ("PACKAGE.json", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/PACKAGE.json")),
+    ("SKILL.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/SKILL.md")),
+    ("references/image-contract.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/references/image-contract.md")),
+    ("references/texture-reference-images.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/references/texture-reference-images.md")),
+    ("scripts/validate_reference_manifest.mjs", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/scripts/validate_reference_manifest.mjs")),
+    ("scripts/validate_reference_manifest.py", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/scripts/validate_reference_manifest.py")),
+]);

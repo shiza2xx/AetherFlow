@@ -485,7 +485,7 @@ impl Checked {
     pub(crate) fn send_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<String> {
-        self.dispatch_note(text,None,&[],cancel,may_dispatch).map(|result|result.reply)
+        self.dispatch_note(text,None,&[],None,cancel,may_dispatch).map(|result|result.reply)
     }
 
     pub(crate) fn send_source_note(
@@ -514,7 +514,7 @@ impl Checked {
         let attempt=uuid::Uuid::new_v4();
         let envelope=context.note(text,attempt)?;
         let artwork=if draft_plan {context.artwork()} else {&[]};
-        let result=self.dispatch_note(&envelope,Some(&context),artwork,cancel,may_dispatch)?;
+        let result=self.dispatch_note(&envelope,Some(&context),artwork,None,cancel,may_dispatch)?;
         if let Some(body)=result.final_text.as_deref().and_then(|reply|context.acknowledgment_body(attempt,reply)) {
             if cancel.load(Ordering::Acquire) {return Err("Source context acknowledgment cancelled.".into());}
             let reference_plan=if draft_plan {
@@ -538,9 +538,23 @@ impl Checked {
             crate::codex_bridge::MAX_REPLY),acknowledged:false,reference_plan:None})
     }
 
+    pub(crate) fn suggest_color_prompt(
+        self, slot:Slot, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+    )->R<String>{
+        use super::manual_view_prompts::ViewPromptScope;
+        let owner=&self.proof.owner;
+        let scope=ViewPromptScope{root:owner.root.clone(),project:owner.project.clone(),
+            card:owner.card.clone(),revision:owner.revision,source:owner.sources.clone(),texture_group:None};
+        let color=scope.color_turn_context(slot)?;
+        let packet=source_context::prepare_color(&self,cancel,&color)?;
+        let note=packet.color_note(slot)?;
+        let result=self.dispatch_note(&note,Some(&packet),packet.artwork(),Some(&color),cancel,may_dispatch)?;
+        Ok(result.reply)
+    }
+
     fn dispatch_note(
         &self, text:&str, context:Option<&source_context::Snapshot>,artwork:&[PathBuf],
-        cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+        color:Option<&super::manual_view_prompts::ColorTurnContext>,cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<NoteCompletion> {
         self.recheck()?;
         if self.previous.is_none() {
@@ -551,6 +565,7 @@ impl Checked {
             text,artwork,cancel,||{
                 self.recheck()?;
                 if let Some(snapshot)=context {snapshot.recheck()?;}
+                if let Some(color)=color {color.recheck()?;}
                 if cancel.load(Ordering::Acquire) {
                     return Err("Production message cancelled.".into());
                 }
@@ -560,6 +575,7 @@ impl Checked {
         )?;
         self.recheck()?;
         if let Some(snapshot)=context {snapshot.recheck()?;}
+        if let Some(color)=color {color.recheck()?;}
         Ok(reply)
     }
 
@@ -1114,6 +1130,72 @@ mod tests {
         assert!(reopened.open_source_draft(&current,&key).is_err());
         let next=apply_scope(saved.revision).advance(&saved).unwrap();
         assert_eq!(next.completed,1,"only the manual Continue advances");
+    }
+
+    #[test]
+    #[ignore = "uses a separate strict no-network App Server for the native Color context"]
+    fn exact_color_note_carries_one_empty_slot_and_never_adopts_an_image_or_sibling() {
+        use crate::production::{Face,HeadHairMode,Part,manual_view_prompts::ViewPromptScope};
+        let (temp,store,a,_)=sample();
+        let executable=temp.path().join("color-context-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let began=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let trace=began.profile.join("fixture-methods.log");
+        let fault=began.profile.join("fixture-fault");
+        let work=began.work.clone();
+        let binding=began.slot.join(HEADER);
+        began.dispatch().unwrap();
+        let dir=a.root.join(a.relative());
+        let index=dir.join(INDEX);
+        let mut route=Route::default().advance(&dir,&a.sources).unwrap();
+        let front=Slot::View(Part::Head,Face::Front,false);
+        let other=Slot::View(Part::Body,Face::Front,false);
+        let target=Slot::View(Part::Head,Face::Left,false);
+        for (i,slot) in [front,other].into_iter().enumerate() {
+            let path=temp.path().join(format!("color-{i}.png"));
+            image::RgbaImage::from_pixel(8,8,image::Rgba([70+i as u8,4,36,255])).save(&path).unwrap();
+            route=route.ingest(&dir,slot,&path).unwrap();
+        }
+        let view=|revision|ViewPromptScope{root:a.root.clone(),project:a.project.clone(),card:a.card.clone(),
+            revision,source:a.sources.clone(),texture_group:None};
+        route=view(route.revision).save_head_hair_mode(&route,HeadHairMode::Simplified).unwrap();
+        let scope=view(route.revision);
+        let row=scope.edit_target(target).unwrap();
+        route=scope.save_edit(&row,"Original saved head color prompt with a clear left profile.").unwrap();
+        let owner=Owner{revision:route.revision,..a.clone()};
+        let check=||store.verify(&owner,&adapter,Intent::Check,&cancel).unwrap();
+        let count=||fs::read_to_string(&trace).unwrap().matches("turn/start").count();
+        let original=fs::read(&index).unwrap();
+        let original_binding=fs::read(&binding).unwrap();
+
+        for wrong in [front,other,Slot::View(Part::Head,Face::Left,true),Slot::Mesh(Part::Head,false)] {
+            assert!(check().suggest_color_prompt(wrong,&cancel,||panic!("wrong slot dispatched")).is_err());
+        }
+        assert_eq!(count(),0);
+        let reply=check().suggest_color_prompt(target,&cancel,||()).unwrap();
+        assert_eq!(reply,"Clean left-profile view of the head, matching the saved design and palette.");
+        assert_eq!(count(),1);
+        let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("color-context-")).unwrap();
+        let request=fs::read(context.join("request.json")).unwrap();
+        let manifest:serde_json::Value=serde_json::from_slice(&request).unwrap();
+        assert_eq!(manifest["target"]["references"][1]["sha256"],route.get(front).unwrap().sha256);
+        assert_ne!(manifest["target"]["references"][1]["sha256"],route.get(other).unwrap().sha256);
+        assert_eq!(manifest["target"]["slotId"],target.key());
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(fs::read(&binding).unwrap(),original_binding);
+        fs::write(&fault,"tamper-color-context-on-resume").unwrap();
+        assert!(check().suggest_color_prompt(target,&cancel,||panic!("a damaged Color pack dispatched")).is_err());
+        assert_eq!(count(),1);
+        assert_ne!(fs::read(context.join("request.json")).unwrap(),request);
+        fs::remove_file(fault).unwrap();
+        assert!(check().suggest_color_prompt(target,&cancel,||panic!("a pre-damaged Color pack dispatched")).is_err());
+        assert_eq!(count(),1);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(fs::read(&binding).unwrap(),original_binding);
     }
 
 }

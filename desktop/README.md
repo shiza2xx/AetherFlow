@@ -355,6 +355,15 @@ private storage. After a restart use **Find returned reference plans**
 and select the exact draft; it does not start Codex. Stale, foreign or
 damaged drafts do not replace the active plan or an open manual edit.
 
+On the active **Color and depth views** step, each empty Color slot can
+explicitly **Ask Codex for prompt**. The private request binds that exact
+head/body view, source artwork, any current plan and applicable Head
+hair mode, and the same-part current Color anchor used by the existing
+manual prompt path. A pending anchor is identified as pending, not
+accepted, and Depth is never substituted. The answer is a text
+suggestion; this action does not save a prompt, submit or accept an
+image, or advance the stage.
+
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
 prove that the pinned CLI can persist an empty thread or resume a real

@@ -2472,7 +2472,8 @@ impl Studio {
                 }
                 if active && phase == 1 && matches!(slot, Slot::View(.., false)) {
                     row = row.children(self.local_reference_toggle(slot, cx))
-                        .children(self.color_correction_button(slot, cx));
+                        .children(self.color_correction_button(slot, cx))
+                        .children(self.color_codex_button(slot, cx));
                 }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(

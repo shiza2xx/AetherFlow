@@ -2,7 +2,8 @@
 //! private working directory. Preparing it does not contact a model or approve
 //! a production result. No requester can supply a file path or a skill name.
 use super::*;
-use super::source_context_skills::SOURCE_SKILLS;
+use super::source_context_skills::{COLOR_SKILL,SOURCE_SKILLS};
+use super::super::manual_view_prompts::ColorTurnContext;
 use std::collections::{BTreeMap, BTreeSet};
 
 const VARIANT: &str = "character-source-v1";
@@ -47,6 +48,12 @@ impl Snapshot {
     pub(super) fn request_sha(&self)->&str {&self.request_sha}
     pub(super) fn skill_hashes(&self)->&BTreeMap<String,String> {&self.skill_hashes}
 
+
+    pub(super) fn color_note(&self,slot:Slot) -> R<String>{
+        let id=self.directory.file_name().and_then(|v|v.to_str()).ok_or(CANNOT)?;
+        Ok(format!("Suggest one plain image prompt for Color slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Attached images are ordered original artwork and the explicitly labeled current same-part conditioning anchor, if present. Any reference plan is quoted source data. Keep the existing head hair mode and view orientation. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow.",
+            slot.key(),self.request_sha))
+    }
 
     pub(super) fn note(&self, user: &str, attempt:uuid::Uuid) -> R<String> {
         let id=self.directory.file_name().and_then(|v|v.to_str()).ok_or(CANNOT)?;
@@ -162,20 +169,7 @@ fn plan<'a>(proof:&'a Proof,binding:&Header,draft_plan:bool) -> R<Plan<'a>> {
     } else {
         crate::production::character_reference_plan::current_guidance(root,&owner.card,&route)?
     };
-    let mut static_files=BTreeMap::new();
-    let mut skills=BTreeMap::new();
-    let mut skill_hashes=BTreeMap::new();
-    for &(id, files) in SOURCE_SKILLS {
-        let closure:BTreeMap<_,_>=files.iter().map(|&(name,bytes)|{
-            static_files.insert(format!("skills/{id}/{name}"),bytes);
-            (name,sha(bytes))
-        }).collect();
-        #[derive(Serialize)]
-        struct Core<'a> { id: &'a str, closure: &'a BTreeMap<&'a str,String> }
-        let digest=sha(&serde_json::to_vec(&Core{id,closure:&closure}).map_err(err)?);
-        skill_hashes.insert(id.to_owned(),digest.clone());
-        skills.insert(id,json!({"entry":format!("skills/{id}/SKILL.md"),"closureSha256":digest,"files":closure}));
-    }
+    let (static_files,skills,skill_hashes)=skill_set(false)?;
     let binding=binding_hash(binding)?;
     let json=serde_json::to_vec_pretty(&json!({
         "kind":VARIANT,"projectId":owner.project,"characterId":owner.card,
@@ -194,6 +188,50 @@ fn plan<'a>(proof:&'a Proof,binding:&Header,draft_plan:bool) -> R<Plan<'a>> {
     Ok(Plan{root,source,static_files,json,skill_hashes,guidance})
 }
 
+type SkillSet=(BTreeMap<String,&'static [u8]>,
+               BTreeMap<&'static str,serde_json::Value>,BTreeMap<String,String>);
+fn skill_set(color:bool)->R<SkillSet>{
+    use serde_json::json;
+    let mut static_files=BTreeMap::new();
+    let mut skills=BTreeMap::new();
+    let mut skill_hashes=BTreeMap::new();
+    for (id,files) in SOURCE_SKILLS.iter().copied().chain(color.then_some(COLOR_SKILL)) {
+        let closure:BTreeMap<_,_>=files.iter().map(|&(name,bytes)|{
+            static_files.insert(format!("skills/{id}/{name}"),bytes);
+            (name,sha(bytes))
+        }).collect();
+        #[derive(Serialize)]
+        struct Core<'a> { id: &'a str, closure: &'a BTreeMap<&'a str,String> }
+        let digest=sha(&serde_json::to_vec(&Core{id,closure:&closure}).map_err(err)?);
+        skill_hashes.insert(id.to_owned(),digest.clone());
+        skills.insert(id,json!({"entry":format!("skills/{id}/SKILL.md"),"closureSha256":digest,"files":closure}));
+    }
+    Ok((static_files,skills,skill_hashes))
+}
+
+pub(super) fn prepare_color(
+    checked:&Checked, cancel:&AtomicBool, color:&ColorTurnContext
+)->R<Snapshot>{
+    use serde_json::json;
+    checked.recheck()?;
+    if checked.previous.is_none() {return Err("Check the verified conversation before sending Color context.".into());}
+    color.recheck()?;
+    let owner=&checked.proof.owner;
+    let (static_files,skills,skill_hashes)=skill_set(true)?;
+    let source=color.files.iter().map(|f|OriginFile{
+        source:f.member.clone(),target:f.target.clone(),bytes:f.bytes,sha:f.sha256.clone()
+    }).collect();
+    let json=serde_json::to_vec_pretty(&json!({
+        "kind":"character-color-slot-v1","stage":"views","projectId":owner.project,
+        "characterId":owner.card,"workflowRevision":owner.revision,"sourceSha256s":owner.sources,
+        "sessionBindingSha256":binding_hash(&checked.exact)?,"target":color.description,"skills":skills,
+        "resultScope":"Text suggestion only; no provider dispatch, asset intake, prompt save, acceptance or stage advance."
+    })).map_err(err)?;
+    if json.len()>256*1024 {return Err("The Color context exceeds its local capture budget.".into());}
+    let plan=Plan{root:&owner.root,source,static_files,json,skill_hashes,guidance:None};
+    publish_plan(checked,cancel,plan,"color-context",||color.recheck())
+}
+
 fn output(root:&Path, name:&str)-> R<File> {
     let path=root.join(name);
     fs::create_dir_all(path.parent().ok_or(CANNOT)?).map_err(err)?;
@@ -209,22 +247,30 @@ pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<
     checked.recheck()?;
     if checked.previous.is_none() {return Err(WRONG_STAGE.into());}
     let plan=plan(&checked.proof,&checked.exact,draft_plan)?;
+    publish_plan(checked,cancel,plan,"source-context",||Ok(()))
+}
+
+fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
+                verify:impl Fn()->R<()>)->R<Snapshot>{
     let request_sha=sha(&plan.json);
-    let name=format!("source-context-{request_sha}");
+    let name=format!("{prefix}-{request_sha}");
     let directory=checked.work.join(&name);
     let recheck_origin=||{
         checked.recheck()?;
         if let Some(g)=&plan.guidance {g.recheck(plan.root)?;}
+        verify()?;
         if cancel.load(Ordering::Acquire) {return Err("Source context preparation cancelled.".to_owned());}
         Ok(())
     };
     if projects::checked(&checked.work,Path::new(&name))?.is_none() {
         let mut existing=0;
+        let retention=if prefix=="color-context"{32}else{8};
+        let starts=format!("{prefix}-");
         for entry in fs::read_dir(&checked.work).map_err(err)? {
-            if entry.map_err(err)?.file_name().to_string_lossy().starts_with("source-context-") {
+            if entry.map_err(err)?.file_name().to_string_lossy().starts_with(&starts) {
                 existing+=1;
-                if existing>=8 {
-                    return Err("This conversation has eight retained Source contexts. Use a matching saved context or send without attachments.".into());
+                if existing>=retention {
+                    return Err("The conversation's retained context limit was reached. Use a matching saved context or send without attachments.".into());
                 }
             }
         }
@@ -256,6 +302,7 @@ pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<
     recheck_origin()?;
     let out=read_snapshot(plan,directory,request_sha)?;
     recheck_origin_check(checked,cancel)?;
+    verify()?;
     Ok(out)
 }
 

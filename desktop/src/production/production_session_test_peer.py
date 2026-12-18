@@ -91,6 +91,10 @@ for raw in sys.stdin:
             print(json.dumps({"id": i, "error": {"code": -32600, "message": "provider mismatch",
                                                   "data": {"type": "modelProviderMismatch"}}}), flush=True)
             continue
+        if fault == "tamper-color-context-on-resume":
+            path, = Path(cwd).glob("color-context-*/request.json")
+            raw = path.read_bytes()
+            path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
         resumed = True
         if fault == "tamper-source-context-on-resume":
             path, = Path(cwd).glob("source-context-*/skills/aetherflow-reference-planning/SKILL.md")
@@ -125,6 +129,29 @@ for raw in sys.stdin:
             continue
         text = message["text"]
         folder = text.split(" at ",1)[1].split("/request.json",1)[0]
+        if folder.startswith("color-context-"):
+            root = Path(cwd) / folder
+            raw = (root / "request.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            data = json.loads(raw)
+            target = data["target"]
+            assert folder == "color-context-" + digest
+            assert "Request SHA-256: " + digest in text
+            assert data["stage"] == "views" and data["kind"] == "character-color-slot-v1"
+            assert target["slotId"] == "reference-head-left" and target["purpose"] == "color"
+            assert target["part"] == "head" and target["view"] == "left" and target["state"] == "empty"
+            assert target["headHairMode"] == "simplified"
+            assert "simplify only the hair geometry" in target["headHairGuidance"]
+            assert target["savedPrompt"] == "Original saved head color prompt with a clear left profile."
+            assert [r["slot_id"] if "slot_id" in r else r.get("slotId") for r in target["references"]] == [None,"reference-head-front"]
+            assert target["references"][1]["role"] == "pending-canonical-color-anchor"
+            assert len(data["skills"]) == 3 and "aetherflow-ai-depth-maps" not in data["skills"]
+            assert images == [{"type":"localImage","path":str(root / r["file"])} for r in target["references"]]
+            for r in target["references"]:
+                assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
+            final_event(turn,"Clean left-profile view of the head, matching the saved design and palette.")
+            complete(turn)
+            continue
         attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)
         assert folder.startswith("source-context-") and len(folder) == len("source-context-") + 64
         root = Path(cwd) / folder
