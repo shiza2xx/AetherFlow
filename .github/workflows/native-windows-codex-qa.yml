@@ -53,6 +53,12 @@ jobs:
           $env:RUST_MIN_STACK = '33554432'
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_ -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Windows offline update staging
+        shell: pwsh
+        run: |
+          $env:RUST_MIN_STACK = '33554432'
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' native_update_manifest::tests:: -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   linux-first-send-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
