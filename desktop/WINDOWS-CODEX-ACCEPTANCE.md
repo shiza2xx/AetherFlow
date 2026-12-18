@@ -2,6 +2,12 @@
 
 This is a migration checkpoint, not a claim that the Windows production chat is ready. AetherFlow uses the account already authenticated in the ordinary Codex CLI profile. It does not own login credentials, create a second profile, or change `config.toml`.
 
+## Codex-enabled Windows preview
+
+The opt-in `windows-codex-preview` Cargo feature was tested with native Codex CLI 0.173.0. [Windows / Linux QA](https://github.com/shiza2xx/AetherFlow/actions/runs/50389287273) passed three Windows checks with an empty ordinary `.codex` and the Linux offline first-send/recovery fixture. This did not authenticate an account or send a model request. Standard Windows builds still keep the production chat disabled.
+
+Start the preview with `aetherflow-desktop.exe --codex-bin "C:\path\to\codex.exe"`, pointing at the official Windows x64 0.173.0 executable (not a CMD launcher). The exact executable is verified before accessing the CLI. Keep the existing `%USERPROFILE%\.codex` untouched. First Send must be initiated by the user. If it is not confirmed, use **Verify without resending**, not a replacement chat.
+
 ## Observed with the pinned CLI in a disposable Windows home
 
 - [50364067791](https://github.com/shiza2xx/AetherFlow/actions/runs/50364067791): the native bridge launches the exact stock CLI and checks the ordinary `.codex` directory. No authentication or model request.

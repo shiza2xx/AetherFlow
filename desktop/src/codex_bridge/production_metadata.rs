@@ -4,11 +4,14 @@ use super::*;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[cfg(not(windows))]
 const STOCK_VERSION: &str = "0.172.0-alpha.2";
+#[cfg(windows)]
+const STOCK_VERSION: &str = "0.173.0";
 #[cfg(not(windows))]
 const STOCK_BINARY: &str = "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0";
 #[cfg(windows)]
-const STOCK_BINARY: &str = "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57";
+const STOCK_BINARY: &str = "ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7";
 const SCHEMA: &str = "032bc2b0976e845c9ed2f309b3e1ff6fe248d86f2657cecd237d4a5f96ed3950";
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
@@ -213,10 +216,11 @@ impl Adapter {
         false
     }
 
-    /// The stock protocol is currently pinned to one native Linux binary.
+    /// Windows support is available only in the opt-in preview build.
     /// This inexpensive UI hint never verifies an executable or a profile.
     pub(crate) fn supported_platform(&self) -> bool {
         self.is_fixture() || cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            || cfg!(all(windows, target_arch = "x86_64", feature = "windows-codex-preview"))
     }
 
     pub(crate) fn pin(&self) -> Result<Pin, String> {
@@ -696,6 +700,7 @@ mod windows_tests {
     fn exact_windows_cli_metadata_uses_ordinary_empty_home() {
         let executable = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
         let native = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
+        assert_eq!(native.supported_platform(), cfg!(feature = "windows-codex-preview"));
         let pin = native.pin().unwrap();
         let guard = lock_cli_launch(&executable, &pin).unwrap();
         assert!(fs::OpenOptions::new().write(true).open(&executable).is_err());
