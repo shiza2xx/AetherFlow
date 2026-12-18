@@ -24,6 +24,8 @@ pub(super) struct MapNotes {
     repair_issue: String,
     repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
     character_repair_request: Option<Arc<crate::production::prepared_character_request::PreparedCharacterRequest>>,
+    character_batch_selection: Option<(Arc<crate::production::character_brush_book::CharacterBrushBook>,Vec<usize>)>,
+    character_batch_excluded: std::collections::BTreeSet<usize>,
 }
 impl MapNotes {
     pub(super) fn take_brush_overlay(&mut self) -> Option<Arc<RenderImage>> {

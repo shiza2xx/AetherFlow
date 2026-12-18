@@ -198,7 +198,7 @@ fn build(
 }
 
 
-fn directory_identity(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+pub(super) fn directory_identity(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     if !before.is_dir() || !after.is_dir()
        || !crate::projects::ordinary(before) || !crate::projects::ordinary(after) {
         return false;

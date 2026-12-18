@@ -944,6 +944,29 @@ fn character_annotation_multi_map_request_is_exact_atomic_and_portable() {
     assert_eq!(hashes(&s.root),clean);
     assert_eq!(Route::open(&dir).unwrap().revision,original.revision);
     change(&maps[1],Mode::Paint,9,10);
+    let native=CharacterBrushBook::load(&s.root,&s.id,&cid,original.revision,aid,&maps[0]).unwrap();
+    let out_dir=tmp.path().join("chosen-folder");fs::create_dir(&out_dir).unwrap();
+    let before_native=hashes(&s.root);
+    assert!(native.save_batch(&[0,1],"Never publish inside the project.",&s.root).is_err());
+    let exported=native.save_batch(&[0,1],"Keep the original BLEND; touch both marked areas.",&out_dir).unwrap();
+    assert_eq!(exported.parent(),Some(out_dir.as_path()));
+    assert_eq!(hashes(&s.root),before_native);
+    assert_eq!(fs::read_dir(&exported).unwrap().count(),8);
+    let saved:serde_json::Value=serde_json::from_slice(&fs::read(exported.join("texture-repair-manifest.json")).unwrap()).unwrap();
+    assert_eq!(saved["format"],2);
+    assert_eq!(saved["targets"].as_array().unwrap().len(),2);
+    assert!(fs::read_to_string(exported.join("request.md")).unwrap().contains("Keep the original BLEND"));
+    for target in saved["targets"].as_array().unwrap(){
+        for key in ["original","marked","mask"]{
+            let rel=target[key]["file"].as_str().unwrap();
+            assert_eq!(Path::new(rel).components().count(),1);
+            let value=fs::read(exported.join(rel)).unwrap();
+            assert_eq!(format!("{:x}",sha2::Sha256::digest(&value)),target[key]["sha256"]);
+        }
+    }
+    change(&maps[0],Mode::Paint,4,5);
+    assert!(native.save_batch(&[0,1],"The selected marks changed.",&out_dir).is_err());
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(),1);
     let first=build(original.revision);
     let mut duplicate=first.clone(); duplicate["draftSha256s"][1]=duplicate["draftSha256s"][0].clone();
     let before=hashes(&s.root);

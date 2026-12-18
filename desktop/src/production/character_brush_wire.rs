@@ -110,6 +110,41 @@ pub(crate) fn read_drafts(root:&Path, project:&str,q:CharacterBrushQuery)->R<Val
 }
 
 
+impl CharacterBrushBook {
+    fn selected_source_drafts(&self)->impl Iterator<Item=&Draft>{
+        self.index.drafts.iter().filter(|d|d.key.character==self.key.character &&
+            d.key.model==self.key.model && !d.strokes.is_empty())
+    }
+
+    pub(crate) fn batch_labels(&self)->Vec<String>{
+        self.selected_source_drafts().map(|d|format!("{} · {:?} · {}",d.key.map.material,
+            d.key.map.channel,d.key.map.image)).collect()
+    }
+
+    pub(super) fn batch_request(&self,selected:&[usize],note:&str)->R<super::super::registered_masked_request::PrepareCharacterMasked>{
+        // The UI displays and authorizes this exact snapshot, not whatever maps
+        // happen to exist when the destination chooser closes.
+        self.with_index_guard(||Ok(()))?;
+        let scope=CharacterBrushQuery {
+            project_id:self.project.clone(),character_id:self.key.character.clone(),expected_revision:self.revision,
+            artifact_id:self.key.model.clone(),draft_sha256:None,stroke_offset:None,stroke_limit:None,offset:0,limit:1,
+        };
+        let source=self.selected_source_drafts().collect::<Vec<_>>();
+        if !(2..=8).contains(&selected.len()) || selected.windows(2).any(|w|w[0]>=w[1]) {
+            return Err("Select two to eight distinct saved map drafts.".into());
+        }
+        let draft_sha256s=selected.iter().map(|i|source.get(*i).ok_or("The selected map draft is missing.".into())
+            .and_then(|draft|receipt(&scope,draft))).collect::<R<Vec<_>>>()?;
+        Ok(super::super::registered_masked_request::PrepareCharacterMasked::batch(
+            scope.project_id,scope.character_id,scope.expected_revision,scope.artifact_id,draft_sha256s,note.into()))
+    }
+
+    pub(crate) fn save_batch(&self,selected:&[usize],note:&str,out:&Path)->R<PathBuf>{
+        let query=self.batch_request(selected,note)?;
+        super::super::registered_masked_request::save_character_masked_batch(&self.root,&self.project,query,out)
+    }
+}
+
 pub(crate) fn resolve_current_draft(root:&Path, project:&str, q:&CharacterBrushQuery)->R<CharacterBrushBook>{
     if q.project_id!=project {
         return Err("The request belongs to a different project.".into());

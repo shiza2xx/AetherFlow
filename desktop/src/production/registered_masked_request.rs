@@ -82,6 +82,13 @@ pub(crate) struct PrepareCharacterMasked {
     note:String,
 }
 
+impl PrepareCharacterMasked {
+    pub(super) fn batch(project_id:String,character_id:String,expected_revision:u64,artifact_id:String,
+        draft_sha256s:Vec<String>,note:String)->Self {
+        Self{project_id,character_id,expected_revision,artifact_id,draft_sha256:None,draft_sha256s:Some(draft_sha256s),note}
+    }
+}
+
 fn relative_summary(r:&MaskedRequest,folder:&Path,project:&str,character:&str,revision:u64,replayed:bool)->R<Value> {
     let mut result=json!({
         "scope":"localCharacterTextureRepair", "projectId":project,"characterId":character,
@@ -132,6 +139,24 @@ fn read_scratch_image(root:&Path,record:&Value,name:&str,second:Option<&str>,ord
 }
 
 pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacterMasked)->R<Value>{
+    prepare(root,project,q,None)
+}
+
+pub(super) fn save_character_masked_batch(root:&Path,project:&str,q:PrepareCharacterMasked,out:&Path)->R<PathBuf>{
+    let result=prepare(root,project,q,Some(out))?;
+    result["savedDirectory"].as_str().map(PathBuf::from).ok_or("The marked request has no verified output folder.".into())
+}
+
+fn prepare(root:&Path,project:&str,q:PrepareCharacterMasked,destination:Option<&Path>)->R<Value>{
+    let destination=destination.map(|parent|{
+        let canonical=projects::directory(parent)?;
+        if canonical.starts_with(root) || projects::reserved_storage(&canonical) {
+            return Err("Choose a folder outside projects and backups.".into());
+        }
+        let stamp=fs::symlink_metadata(&canonical).map_err(err)?;
+        Ok::<_,String>((canonical,stamp))
+    }).transpose()?;
+
     let tokens=match (q.draft_sha256.as_ref(),q.draft_sha256s.as_ref()) {
         (Some(one),None)=>std::slice::from_ref(one),
         (None,Some(many)) if (2..=MAX_MAPS).contains(&many.len())=>many.as_slice(),
@@ -180,7 +205,7 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
         else {json!({"format":2,"context":color,"targets":books.iter().map(|(_,b)|
             json!({"map":b.map_request(),"strokes":b.strokes()})).collect::<Vec<_>>()})};
     let intent_sha256=digest(&serde_json::to_vec(&intent).map_err(err)?);
-    if let Some(existing)=route.masked_requests.iter().find(|r|r.intent_sha256==intent_sha256) {
+    if destination.is_none() && let Some(existing)=route.masked_requests.iter().find(|r|r.intent_sha256==intent_sha256) {
         let _live=guard.lock_for_commit(&route)?;
         return book.with_index_guard(||{
             pins.recheck(root)?;
@@ -190,7 +215,7 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
             relative_summary(existing,&folder,project,&q.character_id,route.revision,true)
         });
     }
-    if route.masked_requests.len()>=MAX_PACKAGES {
+    if destination.is_none() && route.masked_requests.len()>=MAX_PACKAGES {
         return Err("This Character has reached its saved masked repair request limit.".into());
     }
     let mut map_records=Vec::with_capacity(books.len());
@@ -205,9 +230,12 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
         let (original,original_bytes)=read_scratch_image(staged.folder(),&staged.manifest["original"],"map-01-original.png",Some("map-01-original.jpg"),n,&mut bytes_budget)?;
         let (marked,marked_bytes)=read_scratch_image(staged.folder(),&staged.manifest["marked"],"map-01-marked.png",None,n,&mut bytes_budget)?;
         let (mask,mask_bytes)=read_scratch_image(staged.folder(),&staged.manifest["mask"],"map-01-mask.png",None,n,&mut bytes_budget)?;
+        let attach=|a:&Artifact| if destination.is_some(){
+            Ok(json!({"file":a.original,"sha256":a.sha256,"bytes":a.bytes,"name":a.original}))
+        }else{attachment_summary(a,&folder)};
         targets.push(json!({"map":map,"uvBinding":staged.manifest["uvBinding"],
-            "selectedPixels":staged.manifest["selectedPixels"],"original":attachment_summary(&original,&folder)?,
-            "marked":attachment_summary(&marked,&folder)?,"mask":attachment_summary(&mask,&folder)?}));
+            "selectedPixels":staged.manifest["selectedPixels"],"original":attach(&original)?,
+            "marked":attach(&marked)?,"mask":attach(&mask)?}));
         map_records.push(PackageMap{map_sha256:map.payload_sha256.clone(),original,marked,mask});
         map_payloads.extend([original_bytes,marked_bytes,mask_bytes]);
     }
@@ -223,9 +251,12 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
     let pretty=std::str::from_utf8(&manifest_bytes).map_err(err)?;
     let scope_line=if books.len()==1 {"Only the named map is selected."}
         else {"Only the named maps are selected. Use each map's own mask; do not reuse one map's mask for another."};
+    let location=if destination.is_some() {
+        "The marked textures and masks are in this folder. Source BLEND and Color paths are relative to the original project root."
+    } else {"All attachment and Color paths are relative to the managed project root."};
     let text=format!("# Character texture repair request
 
-{scope_line} White mask pixels select the repair; keep black-mask pixels and alpha unchanged. All attachment and Color paths are relative to the managed project root. Do not change the source BLEND. Submit an independently verified candidate for human review. This file does not start or authorize an agent.
+{scope_line} White mask pixels select the repair; keep black-mask pixels and alpha unchanged. {location} Do not change the source BLEND. Submit an independently verified candidate for human review. This file does not start or authorize an agent.
 
 ```json
 {pretty}
@@ -238,6 +269,10 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
         original:first.original,marked:first.marked,mask:first.mask,manifest,request,extra_maps:iter.collect()};
     if !record.valid(){
         return Err("The generated exact Character repair package exceeds its format or byte budget.".into());
+    }
+    if let Some((parent,stamp))=destination {
+        return publish_external(root,&parent,&stamp,&guard,&route,book,&pins,&record,
+            map_payloads.iter().map(Vec::as_slice).chain([manifest_bytes.as_slice(),text.as_bytes()]));
     }
     let mut next=route.clone();
     next.masked_requests.push(record);
@@ -263,5 +298,47 @@ pub(crate) fn prepare_character_masked(root:&Path,project:&str,q:PrepareCharacte
         next.save(&dir)?;
         let saved=next.masked_requests.last().ok_or("The saved repair package is missing.")?;
         relative_summary(saved,&folder,project,&q.character_id,next.revision,false)
+    })
+}
+
+
+fn publish_external<'a>(
+    root:&Path,parent:&Path,stamp:&fs::Metadata,
+    guard:&super::staged_return::Scope<'_>,route:&Route,
+    book:&super::character_brush_book::CharacterBrushBook,pins:&projects::DeliveryReads,
+    record:&MaskedRequest,payloads:impl Iterator<Item=&'a [u8]>,
+)->R<Value>{
+    if projects::directory(parent)?!=parent || projects::reserved_storage(parent)
+        || !super::character_texture_package::directory_identity(stamp,&fs::symlink_metadata(parent).map_err(err)?) {
+        return Err("The selected texture request folder changed.".into());
+    }
+    let scratch=tempfile::Builder::new().prefix(".Character-Texture-Request-").tempdir_in(parent).map_err(err)?;
+    let staged_stamp=fs::symlink_metadata(parent).map_err(err)?;
+    if !super::character_texture_package::directory_identity(stamp,&staged_stamp) {
+        return Err("The selected texture request folder changed while staging.".into());
+    }
+    for (a,data) in record.artifacts().zip(payloads) {
+        let name=Path::new(&a.original);
+        let path=scratch.path().join(name);
+        use std::io::Write as _;
+        fs::OpenOptions::new().create_new(true).write(true).open(&path)
+            .and_then(|mut f|{f.write_all(data)?;f.sync_all()}).map_err(err)?;
+        let (size,hash)=projects::stream(projects::open_regular_member(scratch.path(),name)?,io::sink(),a.bytes)?;
+        if size!=a.bytes || hash!=a.sha256 {return Err("A staged marked texture file changed.".into());}
+    }
+    let _lock=guard.lock_for_commit(route)?;
+    book.with_index_guard(||{
+        pins.recheck(root)?;
+        if projects::directory(parent)?!=parent || projects::reserved_storage(parent) {
+            return Err("The selected texture request folder changed before publication.".into());
+        }
+        let name=scratch.path().file_name().and_then(|n|n.to_str()).ok_or("Invalid texture request folder.")?;
+        let saved=parent.join(name.trim_start_matches('.'));
+        let path=saved.to_str().ok_or("The selected output folder is not valid UTF-8.")?;
+        super::manual_view_prompts::publish_reference_folder_checked(scratch.path(),&saved,&staged_stamp).map_err(err)?;
+        let _=scratch.keep();
+        if let Ok(dir)=fs::File::open(parent){let _=dir.sync_all();}
+        Ok(json!({"savedDirectory":path,"published":true,"startsAgent":false,"stageAdvanced":false,
+            "sourceChanged":false,"projectFilesWritten":false}))
     })
 }

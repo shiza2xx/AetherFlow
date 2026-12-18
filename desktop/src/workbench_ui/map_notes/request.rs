@@ -11,21 +11,49 @@ impl Studio {
         let n = &v.notes;
         if let Some(book)=&n.character_book {
             let req=&v.selection.request;
-            if !workbench_markup_export::character_mask_size_supported(req.width,req.height) {
+            if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some() {
                 return None;
             }
-            if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some()
-                || book.strokes().is_empty() || n.brush.overlay.is_none() {
-                return None;
-            }
-            let mut row=div().flex().flex_wrap().gap_1()
-                .child(button("prepare-character-texture-request","Prepare texture request",false,cx,
+            let labels=book.batch_labels();
+            let allow_picker=(2..=8).contains(&labels.len());
+            let count=(0..labels.len()).filter(|i|!n.character_batch_excluded.contains(i)).count();
+            let allow_batch=allow_picker && count>=2;
+            let allow_single=workbench_markup_export::character_mask_size_supported(req.width,req.height)
+                && !book.strokes().is_empty() && n.brush.overlay.is_some();
+            if !allow_picker && !allow_single {return None;}
+            let mut row=div().flex().flex_wrap().gap_1();
+            if allow_single {
+                row=row.child(button("prepare-character-texture-request","Prepare texture request",false,cx,
                     |s,cx|s.open_texture_issue(cx)));
+            }
+            if allow_batch {
+                let title=format!("Request for {count} marked maps");
+                row=row.child(button("prepare-character-texture-batch",title,false,cx,
+                    |s,cx|s.open_texture_issue_mode(true,cx)));
+            }
             if n.character_repair_request.is_some() {
                 row=row.child(button("copy-character-texture-request","Copy prompt",false,cx,
                     |s,cx|s.copy_character_texture_request(cx)));
             }
-            return Some(row);
+            let mut controls=div().child(row);
+            if allow_picker {
+                let mut maps=div().mt_1().flex().flex_wrap().gap_1();
+                maps=maps.child(div().text_xs().child("Saved maps:"));
+                for (i,label) in labels.into_iter().enumerate() {
+                    let included=!n.character_batch_excluded.contains(&i);
+                    let chars:Vec<_>=label.chars().collect();
+                    let text=if chars.len()<=56 {label} else {
+                        format!("{}…{}",chars[..32].iter().collect::<String>(),
+                            chars[chars.len()-22..].iter().collect::<String>())
+                    };
+                    let id=gpui::SharedString::from(format!("character-batch-map-{i}"));
+                    maps=maps.child(button(id,format!("{} {} · {text}",if included{"✓"}else{"+"},i+1),included,cx,
+                        move |s,cx|s.toggle_character_batch_map(i,cx)));
+                }
+                controls=controls.child(div().id("character-batch-map-list").max_h(px(66.))
+                    .overflow_y_scroll().child(maps));
+            }
+            return Some(controls);
         }
         let origin = &v.selection.managed.as_ref()?.0;
         let book = n.managed_book.as_ref()?;
@@ -59,7 +87,20 @@ impl Studio {
         Some(row)
     }
 
-    fn open_texture_issue(&mut self, cx: &mut Context<Self>) {
+    fn toggle_character_batch_map(&mut self,index:usize,cx:&mut Context<Self>) {
+        if self.entry.is_some(){return;}
+        let Some(v)=self.active_map_notes() else{return;};
+        let Some(book)=&v.notes.character_book else{return;};
+        if v.notes.writing || index>=book.batch_labels().len(){return;}
+        if !v.notes.character_batch_excluded.remove(&index){v.notes.character_batch_excluded.insert(index);}
+        cx.notify();
+    }
+
+    fn open_texture_issue(&mut self,cx:&mut Context<Self>){
+        self.open_texture_issue_mode(false,cx);
+    }
+
+    fn open_texture_issue_mode(&mut self,batch:bool,cx:&mut Context<Self>) {
         if self.entry.is_some() {
             return;
         }
@@ -67,12 +108,22 @@ impl Studio {
             return;
         };
         let n = &mut v.notes;
+        let mut chosen=None;
         let ready=match (&v.selection.managed,&n.managed_book,&n.character_book) {
+            (_,_,Some(book)) if batch && v.selection.character.is_some()=>{
+                let count=book.batch_labels().len();
+                let ids=(0..count).filter(|i|!n.character_batch_excluded.contains(i)).collect::<Vec<_>>();
+                let ready=(2..=8).contains(&count) && ids.len()>=2;
+                if ready {chosen=Some((book.clone(),ids));}
+                ready
+            }
+            _ if batch=>false,
             (Some((origin,_)),Some(book),_)=>book.marked_map_count(origin)>0,
             (_,_,Some(book)) if v.selection.character.is_some()=>!book.strokes().is_empty() && n.brush.overlay.is_some(),
             _=>false,
         };
         if n.writing || n.brush.path().is_some() || !ready {return;}
+        n.character_batch_selection=chosen;
         let prior = n.repair_issue.clone();
         self.show_path(PathAction::WorkbenchTextureIssue, cx);
         if let Some(entry) = &mut self.entry {
@@ -113,6 +164,36 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
+        if let Some((batch,selected))=v.notes.character_batch_selection.take() {
+            if v.selection.character.is_none() || v.notes.writing || v.notes.brush.path().is_some()
+                || !workbench_markup_export::valid_description(&v.notes.repair_issue) ||
+                v.notes.character_book.as_ref().is_none_or(|b|!Arc::ptr_eq(&batch,b)) {
+                self.status=Some("The saved map selection changed. Open the batch request again.".into());
+                cx.notify();
+                return;
+            }
+            let count=selected.len();
+            let note=v.notes.repair_issue.clone();
+            self.import_busy=true;
+            self.status=Some(format!("Checking {count} marked maps and approved Color references…"));
+            cx.notify();
+            let job=cx.background_executor().spawn(async move{batch.save_batch(&selected,&note,&destination)});
+            cx.spawn(async move|owner,cx|{
+                let result=job.await;
+                let _=owner.update(cx,|s,cx|{
+                    s.import_busy=false;
+                    s.status=Some(match result {
+                        Ok(path)=>{
+                            let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("the selected folder");
+                            format!("Saved request.md and {count} verified maps in {name}. Nothing sent.")
+                        }
+                        Err(why)=>format!("Texture batch request not saved: {why}"),
+                    });
+                    cx.notify();
+                });
+            }).detach();
+            return;
+        }
         if let (Some(origin),Some(book))=(v.selection.character.clone(),v.notes.character_book.clone()) {
             if v.notes.writing || v.notes.brush.path().is_some() || book.strokes().is_empty()
                 || !workbench_markup_export::valid_description(&v.notes.repair_issue) {
