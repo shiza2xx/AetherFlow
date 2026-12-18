@@ -855,7 +855,12 @@ fn run_turn(
         "threadId":thread_id,"cwd":cwd,"approvalPolicy":"never",
         "sandboxPolicy":{"type":"workspaceWrite","writableRoots":[cwd],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true},
         "input":[{"type":"text","text":text,"text_elements":[]}]
-    }),cancel,event)
+    }),cancel,event).map(|_| ())
+}
+
+struct CompletedTurn {
+    id: String,
+    final_text: Option<String>,
 }
 
 fn receive_typed_turn(
@@ -864,15 +869,18 @@ fn receive_typed_turn(
     request:Json,
     cancel:&AtomicBool,
     event:&mut impl FnMut(SessionEvent),
-)->Result<(),String> {
+)->Result<CompletedTurn,String> {
     verify_cancel(cancel)?;
     let response=server.request("turn/start",request,RPC_TIMEOUT,cancel)?;
     let turn_id = response["turn"]["id"]
         .as_str()
-        .ok_or("App Server did not return a turn ID.")?;
+        .filter(|id| !id.is_empty() && id.len() <= 160 && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c)))
+        .ok_or("App Server did not return a valid turn ID.")?;
     let deadline = Instant::now() + TURN_TIMEOUT;
     let mut streamed = 0;
     let mut item_id = String::new();
+    let mut final_text = None;
+    let mut final_count = 0u8;
     loop {
         let record = match server
             .buffered
@@ -932,19 +940,27 @@ fn receive_typed_turn(
             }
             "item/completed"
                 if p["turnId"] == turn_id
-                    && p["item"]["type"] == "agentMessage"
-                    && streamed == 0 =>
+                    && p["item"]["type"] == "agentMessage" =>
             {
-                let text = clean_text(p["item"]["text"].as_str().unwrap_or(""), MAX_REPLY);
-                if !text.is_empty() {
-                    streamed = text.len();
-                    event(SessionEvent::FinalText(text));
+                let raw=p["item"]["text"].as_str().unwrap_or("");
+                if p["item"]["phase"]=="final_answer" {
+                    final_count=final_count.saturating_add(1);
+                    final_text=(final_count==1 && raw.len()<=MAX_REPLY
+                        && p["item"]["id"].as_str().is_some_and(|id|!id.is_empty() && id.len()<=160))
+                        .then(|| raw.to_owned());
+                }
+                if streamed==0 {
+                    let text=clean_text(raw,MAX_REPLY);
+                    if !text.is_empty() {
+                        streamed=text.len();
+                        event(SessionEvent::FinalText(text));
+                    }
                 }
             }
             "turn/completed" if p["turn"]["id"] == turn_id => {
                 let status = p["turn"]["status"].as_str().unwrap_or("unknown");
                 if status == "completed" {
-                    return Ok(());
+                    return Ok(CompletedTurn{id:turn_id.into(),final_text});
                 }
                 let details = clean_text(p["turn"]["error"]["message"].as_str().unwrap_or(""), 450);
                 return Err(format!("Codex turn {status}. {details}").trim().to_owned());

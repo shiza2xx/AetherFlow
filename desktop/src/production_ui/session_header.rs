@@ -219,8 +219,9 @@ impl Studio {
                 .map_err(|e|(false,e))
                 .and_then(|checked|{
                     let mark=||attempted=true;
-                    let result=if source_context {checked.send_source_note(&text,&worker,mark)}
-                        else {checked.send_note(&text,&worker,mark)};
+                    let result=if source_context {checked.send_source_note(&text,&worker,mark)
+                        .map(|r|(r.text,Some(r.acknowledged)))}
+                        else {checked.send_note(&text,&worker,mark).map(|text|(text,None))};
                     result.map_err(|e|(attempted,e))
                 })
         });
@@ -235,12 +236,18 @@ impl Studio {
                 state.job=None;
                 state.label=Some("Saved · check again".into());
                 match outcome {
-                    Ok(reply)=>{
+                    Ok((reply,Some(false)))=>{
+                        state.note_reply=Some(reply);
+                        state.detail=Some("Reply received, but Source context was not acknowledged. Draft kept.".into());
+                    }
+                    Ok((reply,ack))=>{
                         state.note_checked=true;
                         state.label=Some("Saved · ready for another message".into());
                         state.note_reply=Some(reply);
                         state.note_draft=None;
-                        state.detail=Some(if offline {"Offline reply received. No asset or route changed."} else {"Codex replied in the saved conversation."}.into());
+                        state.detail=Some(if ack==Some(true) {"Source context acknowledged for this request. No stage changed."}
+                            else if offline {"Offline reply received. No asset or route changed."}
+                            else {"Codex replied in the saved conversation."}.into());
                     }
                     Err((false,error))=>{
                         state.detail=Some(format!("Not sent. {error}"));

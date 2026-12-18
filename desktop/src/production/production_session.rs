@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     characters,
-    codex_bridge::production_metadata::{Adapter, Idle, Pin, Thread},
+    codex_bridge::production_metadata::{Adapter, Idle, NoteCompletion, Pin, Thread},
     projects,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,6 +110,12 @@ pub(crate) struct Checked {
     idle: Idle,
     adapter: Adapter,
     _lease: File,
+}
+
+#[derive(Debug)]
+pub(crate) struct SourceReply {
+    pub(crate) text:String,
+    pub(crate) acknowledged:bool,
 }
 
 fn compare_path(path: &Path) -> R<()> {
@@ -476,24 +482,34 @@ impl Checked {
     pub(crate) fn send_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<String> {
-        self.dispatch_note(text,None,cancel,may_dispatch)
+        self.dispatch_note(text,None,cancel,may_dispatch).map(|result|result.reply)
     }
 
     pub(crate) fn send_source_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
-    )->R<String> {
-        if text.trim().is_empty() || text.len()>7500 {
-            return Err("Enter a Source context note of 1–7,500 bytes.".into());
+    )->R<SourceReply> {
+        if text.trim().is_empty() || text.len()>7400 {
+            return Err("Enter a Source context note of 1–7,400 bytes.".into());
         }
         let context=source_context::prepare(&self,cancel)?;
-        let text=context.note(text)?;
-        self.dispatch_note(&text,Some(&context),cancel,may_dispatch)
+        let attempt=uuid::Uuid::new_v4();
+        let envelope=context.note(text,attempt)?;
+        let result=self.dispatch_note(&envelope,Some(&context),cancel,may_dispatch)?;
+        if let Some(body)=result.final_text.as_deref().and_then(|reply|context.acknowledgment_body(attempt,reply)) {
+            if cancel.load(Ordering::Acquire) {return Err("Source context acknowledgment cancelled.".into());}
+            context.save_ack(&self,attempt,&result.turn_id,text)?;
+            return Ok(SourceReply{text:crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY),acknowledged:true});
+        }
+        let visible=result.final_text.as_deref().unwrap_or(&result.reply);
+        Ok(SourceReply{text:crate::codex_bridge::clean_text(
+            &visible.lines().filter(|line|!line.starts_with("AETHERFLOW_SOURCE_ACK ")).collect::<Vec<_>>().join("\n"),
+            crate::codex_bridge::MAX_REPLY),acknowledged:false})
     }
 
     fn dispatch_note(
-        self, text:&str, context:Option<&source_context::Snapshot>,
+        &self, text:&str, context:Option<&source_context::Snapshot>,
         cancel:&AtomicBool, may_dispatch:impl FnOnce(),
-    )->R<String> {
+    )->R<NoteCompletion> {
         self.recheck()?;
         if self.previous.is_none() {
             return Err("Check the exact saved production thread before sending.".into());
@@ -856,7 +872,9 @@ mod tests {
             .collect::<Vec<_>>();
         let mut sent=false;
         assert!(get_packs().is_empty());
-        assert_eq!(check().send_source_note("One Source context note.",&cancel,||sent=true).unwrap(),"Fixture answer.");
+        let answer=check().send_source_note("One Source context note.",&cancel,||sent=true).unwrap();
+        assert_eq!(answer.text,"Fixture answer.");
+        assert!(answer.acknowledged);
         assert!(sent);
         let folder=get_packs().pop().unwrap();
         assert_eq!(get_packs(),vec![folder.clone()]);
@@ -869,7 +887,7 @@ mod tests {
         assert_eq!(body["skills"].as_object().unwrap().len(),2);
         let skill=folder.join("skills/aetherflow-reference-planning/SKILL.md");
         let original=fs::read(&skill).unwrap();
-        assert_eq!(check().send_source_note("One Source context note.",&cancel,||()).unwrap(),"Fixture answer.");
+        assert!(check().send_source_note("One Source context note.",&cancel,||()).unwrap().acknowledged);
         assert_eq!(get_packs(),vec![folder.clone()]);
         assert_eq!(count("turn/start"),2);
 
@@ -895,6 +913,65 @@ mod tests {
         assert!(err.contains("current Source artwork"),"{err}");
         assert_eq!(get_packs(),vec![folder]);
         assert_eq!(count("turn/start"),2);
+    }
+
+    #[test]
+    #[ignore = "uses a separate strict no-network App Server for the native Source acknowledgment"]
+    fn source_ack_distinguishes_same_request_sends_and_failed_matching_turns() {
+        let (t,store,a,_)=sample();
+        let executable=t.path().join("source-ack-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let first=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let slot=first.slot.clone();
+        let fault=first.profile.join("fixture-fault");
+        let trace=first.profile.join("fixture-methods.log");
+        first.dispatch().unwrap();
+        let header=fs::read(slot.join(HEADER)).unwrap();
+        let catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
+        let receipts=||{
+            let mut rows:Vec<serde_json::Value>=fs::read_dir(&slot).unwrap().filter_map(|entry|{
+                let p=entry.unwrap().path();
+                p.file_name().unwrap().to_string_lossy().starts_with("source-ack-")
+                    .then(||serde_json::from_slice(&fs::read(p).unwrap()).unwrap())
+            }).collect();
+            rows.sort_by(|a,b|a["turnId"].as_str().cmp(&b["turnId"].as_str()));
+            rows
+        };
+        let send=|note|store.verify(&a,&adapter,Intent::Check,&cancel).unwrap()
+            .send_source_note(note,&cancel,||());
+        assert!(send("One Source context note A.").unwrap().acknowledged);
+        let initial=receipts();
+        assert_eq!(initial.len(),1);
+        for case in ["prior-source-turn","wrong-current-attempt","duplicate-current-final","failed-source-turn","interrupted-source-turn"] {
+            fs::write(&fault,case).unwrap();
+            let result=send("One Source context note B.");
+            if case.ends_with("source-turn") && case!="prior-source-turn" {
+                assert!(result.unwrap_err().contains(if case.starts_with("failed") {"failed"} else {"interrupted"}));
+            } else {
+                assert!(!result.unwrap().acknowledged,"{case} incorrectly registered a receipt");
+            }
+            assert_eq!(receipts(),initial,"{case} mutated a receipt");
+        }
+        fs::remove_file(&fault).unwrap();
+        let answer=send("One Source context note B.").unwrap();
+        assert!(answer.acknowledged);
+        assert_eq!(answer.text,"Fixture answer.");
+        let now=receipts();
+        assert_eq!(now.len(),2);
+        assert_eq!(now[0]["requestSha256"],now[1]["requestSha256"]);
+        assert_eq!(now[0]["threadId"],now[1]["threadId"]);
+        assert_eq!(now[0]["skillHashes"],now[1]["skillHashes"]);
+        assert_ne!(now[0]["attemptId"],now[1]["attemptId"]);
+        assert_ne!(now[0]["turnId"],now[1]["turnId"]);
+        assert_ne!(now[0]["noteSha256"],now[1]["noteSha256"]);
+        assert_eq!(fs::read_to_string(trace).unwrap().matches("turn/start").count(),7,
+                   "no failures or ambiguous replies automatically retry");
+        assert_eq!(fs::read(slot.join(HEADER)).unwrap(),header);
+        assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
+        assert!(!a.root.join(a.relative()).join(INDEX).exists());
     }
 
 }

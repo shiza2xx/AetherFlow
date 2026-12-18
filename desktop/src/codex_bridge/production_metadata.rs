@@ -89,6 +89,12 @@ impl Thread {
     }
 }
 
+pub(crate) struct NoteCompletion {
+    pub(crate) reply:String,
+    pub(crate) turn_id:String,
+    pub(crate) final_text:Option<String>,
+}
+
 impl Adapter {
     pub(crate) fn selected(backend: &Backend) -> Option<Self> {
         match backend {
@@ -306,7 +312,7 @@ impl Adapter {
     pub(crate) fn send_note(
         &self, pin:&Pin,work:&Path,profile:&Path,account:&str,thread:&Thread,
         text:&str,cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
-    )->Result<String,String> {
+    )->Result<NoteCompletion,String> {
         checked_prompt(text)?;
         verify_cancel(cancel)?;
         let mut child=self.connect(pin,work,profile,cancel,true)?;
@@ -323,7 +329,7 @@ impl Adapter {
         }
         before_dispatch()?;
         let mut reply=String::new();
-        receive_typed_turn(&mut child.server,&thread.id.to_string(),json!({
+        let completion=receive_typed_turn(&mut child.server,&thread.id.to_string(),json!({
             "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
             "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
@@ -339,7 +345,7 @@ impl Adapter {
         if reply.trim().is_empty() {
             return Err("Codex finished without a text reply.".into());
         }
-        Ok(reply)
+        Ok(NoteCompletion {reply,turn_id:completion.id,final_text:completion.final_text})
     }
 }
 

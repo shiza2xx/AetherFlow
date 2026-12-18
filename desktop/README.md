@@ -329,8 +329,17 @@ reference plan, and the two selected Source skill closures. The retained
 private request is addressed by the SHA-256 of its exact manifest. An
 unchanged request reuses the same folder; a missing, substituted or
 damaged member in an existing folder prevents sending rather than being
-silently repaired. It does not import outputs, acknowledge that an agent
-read the context, or move past Source. Other steps still send plain notes.
+silently repaired. Other steps still send plain notes.
+
+For an explicit Source send, AetherFlow accepts a context acknowledgment
+only in the authoritative final text of the exact completed Codex turn.
+The acknowledgment must match the one-time send ID, the request SHA-256,
+and both selected skill closure hashes. An older response cannot
+acknowledge a repeated send of the same request. The private receipt is
+separate from project state; a reply without a matching acknowledgment
+keeps the draft and is not retried automatically. This is a declared
+acknowledgment, not proof that the model inspected artwork or followed
+instructions. It does not import, approve or advance anything.
 
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not

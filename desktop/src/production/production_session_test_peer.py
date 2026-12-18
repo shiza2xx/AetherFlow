@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -105,32 +106,66 @@ for raw in sys.stdin:
         assert params["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
         message, = params["input"]
         assert message["type"] == "text" and message["text_elements"] == []
-        if message["text"] != "One explicit fixture note.":
-            text = message["text"]
-            assert text.endswith("\n\nOne Source context note.")
-            folder = text.split(" at ",1)[1].split("/request.json",1)[0]
-            assert folder.startswith("source-context-") and len(folder) == len("source-context-") + 64
-            root = Path(cwd) / folder
-            raw = (root / "request.json").read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            assert folder == "source-context-" + digest
-            assert "Request SHA-256: " + digest in text
-            manifest = json.loads(raw)
-            assert manifest["stage"] == "source"
-            for record in manifest["artwork"]:
-                assert hashlib.sha256((root / record["file"]).read_bytes()).hexdigest() == record["sha256"]
-            for skill, record in manifest["skills"].items():
-                assert (root / record["entry"]).is_file()
-                for path, digest in record["files"].items():
-                    assert hashlib.sha256((root / "skills" / skill / path).read_bytes()).hexdigest() == digest
-        turn = "fixture-note-turn"
+        turn = "fixture-note-" + str((profile / "fixture-methods.log").read_text().count("turn/start"))
         response(i, {"turn": {"id": turn}})
         def event(method, params):
             print(json.dumps({"jsonrpc":"2.0","method":method,"params":params}), flush=True)
+        def final_event(t, text):
+            event("item/completed", {"threadId": identity, "turnId": t,
+                  "item": {"id": "native-final", "type": "agentMessage", "phase": "final_answer", "text": text}})
+        def complete(t, status="completed"):
+            event("turn/completed", {"threadId": identity, "turn": {"id":t, "status":status}})
         event("item/agentMessage/delta", {"threadId":"other-thread","turnId":turn,
             "itemId":"foreign","delta":"Foreign text must be ignored."})
-        event("item/agentMessage/delta", {"threadId":identity,"turnId":turn,
-            "itemId":"native-note","delta":"Fixture answer."})
-        event("turn/completed", {"threadId":identity,"turn":{"id":turn,"status":"completed"}})
+        if message["text"] == "One explicit fixture note.":
+            event("item/agentMessage/delta", {"threadId":identity,"turnId":turn,
+                "itemId":"native-note","delta":"Fixture answer."})
+            complete(turn)
+            continue
+        text = message["text"]
+        assert re.search(r"\n\nOne Source context note(?: [AB])?\.$", text)
+        folder = text.split(" at ",1)[1].split("/request.json",1)[0]
+        attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)
+        assert folder.startswith("source-context-") and len(folder) == len("source-context-") + 64
+        root = Path(cwd) / folder
+        raw = (root / "request.json").read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        assert folder == "source-context-" + digest
+        assert "Request SHA-256: " + digest in text
+        manifest = json.loads(raw)
+        assert manifest["stage"] == "source"
+        for record in manifest["artwork"]:
+            assert hashlib.sha256((root / record["file"]).read_bytes()).hexdigest() == record["sha256"]
+        for skill, record in manifest["skills"].items():
+            assert (root / record["entry"]).is_file()
+            for path, digest in record["files"].items():
+                assert hashlib.sha256((root / "skills" / skill / path).read_bytes()).hexdigest() == digest
+        pipeline = manifest["skills"]["aetherflow-character-pipeline"]["closureSha256"]
+        planning = manifest["skills"]["aetherflow-reference-planning"]["closureSha256"]
+        acknowledgment = "Fixture answer.\nAETHERFLOW_SOURCE_ACK " + " ".join(
+            [attempt, folder.removeprefix("source-context-"), pipeline, planning])
+        previous_file = profile / "fixture-previous-source-response.json"
+        if fault in {"prior-source-turn","wrong-current-attempt"}:
+            previous = json.loads(previous_file.read_text())
+            assert previous["turn"] != turn and previous["attempt"] != attempt and previous["folder"] == folder
+            if fault == "prior-source-turn":
+                final_event(previous["turn"],previous["text"])
+                complete(previous["turn"])
+                final_event(turn,"Fixture B response without acknowledgment.")
+            else:
+                final_event(turn,previous["text"])
+            complete(turn)
+        else:
+            final_event(turn,acknowledgment)
+            if fault=="duplicate-current-final":
+                final_event(turn,acknowledgment)
+            if fault=="failed-source-turn":
+                complete(turn,"failed")
+            elif fault=="interrupted-source-turn":
+                complete(turn,"interrupted")
+            else:
+                complete(turn)
+                if fault!="duplicate-current-final":
+                    previous_file.write_text(json.dumps({"turn":turn,"attempt":attempt,"folder":folder,"text":acknowledgment}))
     else:
         raise RuntimeError("unsupported test method")
