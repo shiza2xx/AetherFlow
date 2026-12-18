@@ -10,11 +10,14 @@ const MAX_RETURN: u64 = 64 * 1024 * 1024;
 pub(crate) struct ManualVersion {
     pub(crate) asset_id: String,
     pub(crate) baseline_sha256: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) static_transform: Option<super::static_transform::Receipt>,
 }
 
 impl ManualVersion {
     pub(super) fn valid(&self) -> bool {
         assets_catalog::valid_id(&self.asset_id) && characters::valid_digest(&self.baseline_sha256)
+            && self.static_transform.as_ref().is_none_or(|receipt|receipt.valid())
     }
 }
 
@@ -49,7 +52,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let saved = viewer_inspect::review(root, &folder)?;
     let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
         .ok_or("Current changed; refresh the exact parent artifact.")?;
-    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into()};
+    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None};
     let replay = saved.candidate.as_ref().is_some_and(|c| c.id()==req.expected_sha256
         && c.manual_version.as_ref()==Some(&origin));
     if saved.candidate.is_some() && !replay {
