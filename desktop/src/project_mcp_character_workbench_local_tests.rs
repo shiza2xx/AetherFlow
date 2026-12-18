@@ -894,3 +894,106 @@ fn character_annotation_prepare_stores_exact_portable_package_once_and_replays_o
     call(&s,tool,fresh,Some("request is incomplete or changed"));
     assert_eq!(hashes(&s.root),bad);
 }
+
+#[test]
+#[ignore = "requires stock Blender and portable Character Stage14 fixture"]
+fn character_annotation_multi_map_request_is_exact_atomic_and_portable() {
+    use crate::{workbench::{MapRequest,MapStatus},workbench_brush::{Mode,Pixel,Stroke},projects::Library};
+    use crate::production::character_brush_book::CharacterBrushBook;
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("repair-project");
+    clone_fixture(&seed,&path);
+    let s=read_scope(&path);
+    let dir=s.root.join("characters").join(&cid);
+    let original=Route::open(&dir).unwrap();let aid=original.character_workbench_source_id().unwrap();
+    let source=dir.join("production-files").join(format!("{aid}.blend"));
+    let source_before=fs::read(&source).unwrap();
+    let proof=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,original.revision,aid).unwrap();
+    let mut maps=Vec::new();
+    for (i,m) in proof.inspection.materials.iter().enumerate(){
+        for (j,b) in m.bindings.iter().enumerate().filter(|(_,b)|b.status==MapStatus::Verified){
+            let req=MapRequest::from_inspection(&proof.inspection,i,j).unwrap();
+            assert_eq!(req.payload_sha256,b.payload_sha256.as_ref().unwrap().as_str());
+            if req.width>=16 && req.height>=16 {maps.push(req);}
+        }
+    }
+    assert!(maps.len()>=2,"the stock fixture must contain separate verified maps: {maps:?}");
+    let maps=&maps[..2];
+    let change=|map:&MapRequest,mode,x,y|{
+        CharacterBrushBook::load(&s.root,&s.id,&cid,original.revision,aid,map).unwrap()
+            .append(Stroke{mode,radius:1,points:vec![Pixel{x,y}]},(16,16)).unwrap()
+    };
+    change(&maps[0],Mode::Paint,4,5);
+    change(&maps[1],Mode::Paint,9,10);
+    change(&maps[1],Mode::Erase,9,10);
+    let build=|revision|{
+        let mut q=json!({"projectId":s.id,"characterId":cid,"artifactId":aid,"expectedRevision":revision});
+        let read=call(&s,"texture_annotation_list",q.clone(),None);
+        let drafts=read["data"]["drafts"].as_array().unwrap();
+        assert_eq!(drafts.len(),2);
+        q["draftSha256s"]=json!(drafts.iter().map(|d|d["draftSha256"].clone()).collect::<Vec<_>>());
+        q["note"]=json!("Repair both exact marked maps and nothing else.");
+        q
+    };
+    let tool="texture_annotation_prepare_repair";
+    let broken=build(original.revision);
+    let clean=hashes(&s.root);
+    let result=rpc(&s,"tools/call",json!({"name":tool,"arguments":broken}));
+    assert_eq!(result["isError"],true,"{result}");
+    assert_eq!(hashes(&s.root),clean);
+    assert_eq!(Route::open(&dir).unwrap().revision,original.revision);
+    change(&maps[1],Mode::Paint,9,10);
+    let first=build(original.revision);
+    let mut duplicate=first.clone(); duplicate["draftSha256s"][1]=duplicate["draftSha256s"][0].clone();
+    let before=hashes(&s.root);
+    assert_eq!(rpc(&s,"tools/call",json!({"name":tool,"arguments":duplicate}))["isError"],true);
+    assert_eq!(hashes(&s.root),before);
+    let out=call(&s,tool,first.clone(),None);
+    assert_eq!(out["replayed"],false);
+    assert_eq!(out["stageAdvanced"],false);
+    assert_eq!(out["sourceChanged"],false);
+    let reopened=Route::open(&dir).unwrap();
+    assert_eq!(reopened.completed,original.completed);
+    assert_eq!(reopened.revision,original.revision+1);
+    assert_eq!(fs::read(&source).unwrap(),source_before);
+    let list=out["maps"].as_array().unwrap();
+    assert_eq!(list.len(),2);
+    let manifest:serde_json::Value=serde_json::from_slice(&fs::read(s.root.join(out["manifest"]["file"].as_str().unwrap())).unwrap()).unwrap();
+    assert_eq!(manifest["format"],2);
+    assert_eq!(manifest["targets"].as_array().unwrap().len(),2);
+    let mut verified_files=Vec::new();
+    for (i,row) in list.iter().enumerate(){
+        let binding=&manifest["targets"][i];
+        let req=maps.iter().find(|req|binding["map"]["material"]==req.material
+            && binding["map"]["payloadSha256"]==req.payload_sha256
+            && binding["map"]["channel"]==json!(req.channel)).unwrap();
+        assert!(!binding["uvBinding"].as_array().unwrap().is_empty());
+        let position=if req==&maps[0] {(4,5,9,10)} else {(9,10,4,5)};
+        let mask=image::open(s.root.join(row["mask"]["file"].as_str().unwrap())).unwrap().to_luma8();
+        assert_eq!(mask.get_pixel(position.0,position.1)[0],255);
+        assert_eq!(mask.get_pixel(position.2,position.3)[0],0);
+        assert_eq!(row["mapSha256"],row["original"]["sha256"]);
+        for k in ["original","marked","mask"]{
+            assert!(row[k]["name"].as_str().unwrap().starts_with(&format!("map-{:02}-",i+1)));
+            verified_files.push(row[k].clone());
+        }
+    }
+    verified_files.extend([out["request"].clone(),out["manifest"].clone()]);
+    let mut reverse=build(reopened.revision);
+    reverse["draftSha256s"].as_array_mut().unwrap().reverse();
+    let written=hashes(&s.root);
+    let replay=call(&s,tool,reverse,None);
+    assert_eq!(replay["replayed"],true);
+    assert_eq!(replay["maps"],out["maps"]);
+    assert_eq!(replay["requestId"],out["requestId"]);
+    assert_eq!(hashes(&s.root),written);
+    let library=Library::at(tmp.path().join("library"));
+    let restored=library.restore(&library.backup(&projects::Project::open(&s.root).unwrap(),None).unwrap()).unwrap();
+    for row in verified_files {
+        let rel=row["file"].as_str().unwrap();
+        let bytes=fs::read(s.root.join(rel)).unwrap();
+        assert_eq!(bytes,fs::read(restored.root.join(rel)).unwrap());
+        assert_eq!(format!("{:x}",sha2::Sha256::digest(&bytes)),row["sha256"]);
+    }
+}

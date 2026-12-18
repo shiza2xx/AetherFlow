@@ -94,7 +94,7 @@ fn annotation_read_schema(get:bool)->J {
 
 fn annotation_prepare_schema()->J {
     let asset=["assetId","slot","expectedSha256","noteId","expectedNoteSha256"];
-    let character=["characterId","artifactId","expectedRevision","draftSha256","note"];
+    let character=["characterId","artifactId","expectedRevision","draftSha256","draftSha256s","note"];
     let excluded=|set:&[&str]|json!({"anyOf":set.iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>()});
     let mut shape=schema(json!({
        "projectId":{"type":"string"},"assetId":{"type":"string"},
@@ -103,10 +103,15 @@ fn annotation_prepare_schema()->J {
        "expectedNoteSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
        "characterId":{"type":"string","maxLength":96},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
        "expectedRevision":{"type":"integer","minimum":0},"draftSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+       "draftSha256s":{"type":"array","minItems":2,"maxItems":8,"uniqueItems":true,
+           "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
        "note":{"type":"string","minLength":1,"maxLength":4000}
     }),&["projectId"]);
     shape["oneOf"]=json!([{"required":asset,"not":excluded(&character)},
-        {"required":character,"not":excluded(&asset)}]);
+        {"required":["characterId","artifactId","expectedRevision","note","draftSha256"],
+         "not":excluded(&[asset.as_slice(),&["draftSha256s"]].concat())},
+        {"required":["characterId","artifactId","expectedRevision","note","draftSha256s"],
+         "not":excluded(&[asset.as_slice(),&["draftSha256"]].concat())}]);
     shape
 }
 
@@ -831,7 +836,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "texture_annotation_prepare_repair",
-            "Prepare a local repair request for an exact Assets pixel note, or for an exact saved Character brush draft and defect note. For Character, provide the approved BLEND, workflow revision and fresh draftSha256; stores verified original/marked/mask/request/manifest as portable project files after local Blender inspection. No repair, provider, approval or caller destination.",
+            "Prepare a local repair request for an exact Assets pixel note, or for an exact saved Character brush draft and defect note. For Character, provide the approved BLEND, workflow revision and one fresh draftSha256 or two to eight fresh draftSha256s; stores one portable request and separate original/marked/mask files per selected map. Local Blender verifies every map before registration. No repair, provider, approval or caller destination.",
             false,
             annotation_prepare_schema(),
         ),

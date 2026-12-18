@@ -154,6 +154,12 @@ impl CharacterBrushBook {
             && self.key==other.key && self.index==other.index
     }
 
+    pub(crate) fn shares_index_snapshot(&self, other:&Self)->bool {
+        self.root==other.root && self.project==other.project && self.revision==other.revision
+            && self.key.character==other.key.character && self.key.model==other.key.model
+            && self.index==other.index
+    }
+
     pub(crate) fn with_index_guard<T>(&self, publish: impl FnOnce()->R<T>)->R<T> {
         let _book_lock=projects::lease(&self.root,LOCK)?;
         if Index::load(&self.root)?!=self.index {
