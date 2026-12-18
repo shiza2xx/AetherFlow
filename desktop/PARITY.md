@@ -2866,7 +2866,7 @@ inspect the result, and recover it without recreating unrelated work.
 | Character: source → approved package | Saved sixteen-stage route and stage-specific custody; approved GLB/BLEND package, independent Blender audits and recovery of an exact previous issue | Complete clean-run and interrupted-run acceptance on representative new models, formats, editable hierarchy, weight and animation behavior in Unity. Do not equate fixture structural audits with visual rig acceptance. |
 | Asset: import → review → delivery | Scoped manual intake, Current/Candidate, texture and local mesh correction paths, Geometry Modules, Shared Props, Composite, Foliage, saved masters, exact accepted scene exports | Repeat formerly supported special cases with real assets, including version/repair/playback and recovery across cold starts. Classify actual missing operations individually; partial MCP alternatives are not blanket parity. |
 | Planner and Unity Report | Saved plans/tasks and exact links, report drafts, staged evidence and controlled reports, explicit approval gates | A complete Unity-side edit → capture/report → planner follow-up in a clean test project. No assertion Unity ran from Rust based on a synthetic report fixture. |
-| Codex and agent-assisted work | Scoped project workflows and transport, standalone review and test-fixture production headers with an offline verification option | Production continuation that restores the exact thread/workspace and remains correct across restart. Demonstrate the implementation with a local fake provider without consuming the user's quota; distinguish lack of a live-account test when reporting. Never adopt a thread by name or search the user's private history. |
+| Codex and agent-assisted work | Separate Review and Production chat, stock Linux adapter for the exact saved thread, offline continuation and exact Source/Color/Depth context fixtures | Verify an authenticated stock round trip. Port and verify remaining stage-specific actions and result handoffs. Never adopt a thread by name or search the user's private history. |
 | Windows desktop | Existing GPUI layout, native file/dialog workflows exercised on Linux | Build and test the actual Windows runtime on a clean test environment when available. No installer distribution requested for this phase. |
 | Existing project data | Native portable backup and restore of verified data | Automatic conversion of old Electron project stores is not required for the Rust functional port. Keep both stores intact. This exclusion does not waive proof that users can reopen, back up, restore, and continue native projects. |
 
@@ -3475,6 +3475,22 @@ label on reimport, so its display name alone is not a skinning test. Exact
 raw GLB node/skin binding, triangulation, per-corner and material checks
 still run independently. An importer-normal failure is distinguished from
 a failure of the raw GLB normal accessor; neither is accepted.
+
+### Verified chat: one Depth prompt
+
+On the current Views stage, after checking the saved Codex conversation, the
+empty Depth row can ask for a text prompt if the matching Color view exists.
+Only two ordered images travel with the request: the verified current Color
+for that same part and direction (pending human review), then the bundled
+Depth example for grayscale representation only. The prompt does not use a
+different Color direction, the original artwork, or a previous Depth
+candidate as a fallback. The reply does not save a prompt, submit an image,
+accept a pair, or advance the stage.
+
+The offline App Server fixture verifies the typed image paths, order and
+hashes, and rejects missing or damaged references and a same-byte replacement
+of the paired file during resume. This is not a real provider run or a
+generated Depth image.
 
 ## Remaining acceptance before the browser-tabs redesign
 

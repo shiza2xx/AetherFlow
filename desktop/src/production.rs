@@ -236,7 +236,7 @@ pub(crate) use manual_view_prompts::{
     CheckedCopyDirectory, ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
     LocalReferenceFiles, MAX_PROMPT, TextureCopyDestination, TextureCopyTarget, ViewPromptEdit,
     ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts, manual_view_prompt_context, publish_reference_folder,
-    publish_reference_folder_checked, save_manual_view_prompts,
+    publish_reference_folder_checked, save_manual_view_prompts, has_depth_prompt_parent,
 };
 mod mesh_obj;
 pub(crate) use mesh_obj::{ObjSourceCheck, ObjSourceSnapshot, valid_obj_originals};

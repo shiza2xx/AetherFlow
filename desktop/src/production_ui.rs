@@ -2475,6 +2475,9 @@ impl Studio {
                         .children(self.color_correction_button(slot, cx))
                         .children(self.color_codex_button(slot, cx));
                 }
+                if active && phase == 1 && depth {
+                    row = row.children(self.depth_codex_button(slot, cx));
+                }
                 if active && matches!(slot, Slot::Mesh(..)) {
                     stage_view = stage_view.child(
                         row.id(SharedString::from(format!(

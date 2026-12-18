@@ -95,6 +95,15 @@ for raw in sys.stdin:
             path, = Path(cwd).glob("color-context-*/request.json")
             raw = path.read_bytes()
             path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+        if fault == "tamper-depth-style-on-resume":
+            path, = Path(cwd).glob("depth-context-*/artwork/02-depth-style-example.png")
+            data = path.read_bytes()
+            path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        if fault == "replace-depth-parent-on-resume":
+            path = Path((profile / "fixture-depth-parent").read_text())
+            replacement = path.with_suffix(".fixture-replacement")
+            replacement.write_bytes(path.read_bytes())
+            replacement.replace(path)
         resumed = True
         if fault == "tamper-source-context-on-resume":
             path, = Path(cwd).glob("source-context-*/skills/aetherflow-reference-planning/SKILL.md")
@@ -150,6 +159,31 @@ for raw in sys.stdin:
             for r in target["references"]:
                 assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
             final_event(turn,"Clean left-profile view of the head, matching the saved design and palette.")
+            complete(turn)
+            continue
+        if folder.startswith("depth-context-"):
+            root = Path(cwd) / folder
+            raw_context = (root / "request.json").read_bytes()
+            digest = hashlib.sha256(raw_context).hexdigest()
+            data = json.loads(raw_context)
+            target = data["target"]
+            assert folder == "depth-context-" + digest
+            assert "Request SHA-256: " + digest in text
+            assert data["stage"] == "views" and data["kind"] == "character-depth-slot-v1"
+            assert target["slotId"] == "depth-head-left" and target["purpose"] == "depth"
+            assert target["part"] == "head" and target["view"] == "left" and target["state"] == "empty"
+            assert target["savedPrompt"] == "Manual prompt for the exact left Depth slot."
+            assert target["bundledStyleId"] == "aetherflow-ai-depth-maps/references/depth-style-example.png"
+            first, style = target["references"]
+            assert first["slotId"] == "reference-head-left" and first["role"] == "pending-current-color-view"
+            assert style["slotId"] is None and style["role"] == "depth-style-example"
+            assert style["sha256"] == "579b7d25ec8f05fa036417cfe32ddac928017673f0a8861fee7b7669ab302adb"
+            assert images == [{"type":"localImage","path":str(root / r["file"])} for r in (first, style)]
+            for r in (first, style):
+                assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
+            assert "pending, not approved" in text and "four-view example for smooth grayscale volume only" in text
+            assert "Return text only" in text and "do not generate or submit images" in text
+            final_event(turn, "One left-profile Depth prompt with smooth grayscale and a black background.")
             complete(turn)
             continue
         attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)

@@ -364,6 +364,14 @@ accepted, and Depth is never substituted. The answer is a text
 suggestion; this action does not save a prompt, submit or accept an
 image, or advance the stage.
 
+For an empty **Depth** slot, **Ask Codex for prompt** is available after
+the matching Color direction has been imported. The checked conversation
+receives that exact verified Color candidate first and the bundled
+grayscale example second. The example is not a character reference.
+An unverified or replaced parent blocks the send. This is a text-only
+suggestion; saving and reviewing prompts and importing images are
+separate actions.
+
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
 prove that the pinned CLI can persist an empty thread or resume a real

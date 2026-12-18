@@ -21,7 +21,7 @@ pub(super) struct State {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum NoteKind { Plain, Source, DraftPlan, Color(Slot) }
+enum NoteKind { Plain, Source, DraftPlan, Color(Slot), Depth(Slot) }
 
 struct Job(Arc<AtomicBool>);
 
@@ -203,6 +203,7 @@ impl Studio {
             NoteKind::Color(slot)=>ui.chosen==1 && ui.route.completed==1
                 && matches!(slot,Slot::View(..,false)) && ui.route.get(slot).is_none()
                 && ui.view_prompt_draft.is_none() && ui.color_correction.is_none(),
+            NoteKind::Depth(slot)=>self.depth_codex_available(slot),
         };
         if !allowed || self.import_busy || self.chat.busy() {return;}
         let plan_scope=if kind==NoteKind::DraftPlan {
@@ -216,7 +217,7 @@ impl Studio {
         if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
             return;
         }
-        let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)) {
+        let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)|NoteKind::Depth(_)) {
             if state.note_draft.is_some() {return;}
             String::new()
         } else {
@@ -245,6 +246,7 @@ impl Studio {
                         NoteKind::DraftPlan => checked.draft_reference_plan(&worker,mark)
                             .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
                         NoteKind::Color(slot) => checked.suggest_color_prompt(slot,&worker,mark).map(|text|(text,None,None)),
+                        NoteKind::Depth(slot) => checked.suggest_depth_prompt(slot,&worker,mark).map(|text|(text,None,None)),
                         NoteKind::Plain => checked.send_note(&text,&worker,mark).map(|text|(text,None,None)),
                     };
                     result.map_err(|e|(attempted,e))
@@ -280,8 +282,8 @@ impl Studio {
                             Some(Ok(_)) => "The active Source editor changed. No draft was opened.".into(),
                             Some(Err(error)) => format!("Codex returned an invalid reference plan. Nothing was saved. {error}"),
                             None if ack==Some(true) => "Source context acknowledged for this request. No stage changed.".into(),
-                            None if matches!(kind,NoteKind::Color(_)) => {
-                                let NoteKind::Color(slot)=kind else{unreachable!()};
+                            None if matches!(kind,NoteKind::Color(_)|NoteKind::Depth(_)) => {
+                                let (NoteKind::Color(slot)|NoteKind::Depth(slot))=kind else{unreachable!()};
                                 format!("Codex suggestion for {}. No prompt or image was saved.",slot.key())
                             }
                             None if offline => "Offline reply received. No asset or route changed.".into(),
@@ -309,6 +311,22 @@ impl Studio {
             && state.note_draft.is_none() && state.owner.as_ref()==self.session_owner().as_ref())
             .then(||button(SharedString::from(format!("guided-codex-color-{}",slot.key())),
             "Ask Codex for prompt",false,cx,move|s,cx|s.send_production_note(NoteKind::Color(slot),cx)))
+    }
+
+    fn depth_codex_available(&self, slot: Slot) -> bool {
+        let ui = &self.production_ui;
+        self.active_view_prompt_scope().is_some() && ui.chosen==1 && ui.route.completed==1
+            && ui.route.get(slot).is_none() && ui.view_prompt_draft.is_none()
+            && ui.color_correction.is_none()
+            && production::has_depth_prompt_parent(&ui.route,slot)
+    }
+
+    pub(super) fn depth_codex_button(&self, slot: Slot, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let state = &self.production_ui.session_header;
+        (self.depth_codex_available(slot) && state.job.is_none() && state.note_checked
+            && state.note_draft.is_none() && state.owner.as_ref()==self.session_owner().as_ref())
+            .then(||button(SharedString::from(format!("guided-codex-depth-{}",slot.key())),
+            "Ask Codex for prompt",false,cx,move|s,cx|s.send_production_note(NoteKind::Depth(slot),cx)))
     }
 
     fn production_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {

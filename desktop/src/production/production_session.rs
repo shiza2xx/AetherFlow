@@ -485,7 +485,7 @@ impl Checked {
     pub(crate) fn send_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<String> {
-        self.dispatch_note(text,None,&[],None,cancel,may_dispatch).map(|result|result.reply)
+        self.dispatch_note(text,None,&[],||Ok(()),cancel,may_dispatch).map(|result|result.reply)
     }
 
     pub(crate) fn send_source_note(
@@ -514,7 +514,7 @@ impl Checked {
         let attempt=uuid::Uuid::new_v4();
         let envelope=context.note(text,attempt)?;
         let artwork=if draft_plan {context.artwork()} else {&[]};
-        let result=self.dispatch_note(&envelope,Some(&context),artwork,None,cancel,may_dispatch)?;
+        let result=self.dispatch_note(&envelope,Some(&context),artwork,||Ok(()),cancel,may_dispatch)?;
         if let Some(body)=result.final_text.as_deref().and_then(|reply|context.acknowledgment_body(attempt,reply)) {
             if cancel.load(Ordering::Acquire) {return Err("Source context acknowledgment cancelled.".into());}
             let reference_plan=if draft_plan {
@@ -548,13 +548,28 @@ impl Checked {
         let color=scope.color_turn_context(slot)?;
         let packet=source_context::prepare_color(&self,cancel,&color)?;
         let note=packet.color_note(slot)?;
-        let result=self.dispatch_note(&note,Some(&packet),packet.artwork(),Some(&color),cancel,may_dispatch)?;
+        let result=self.dispatch_note(&note,Some(&packet),packet.artwork(),||color.recheck(),cancel,may_dispatch)?;
+        Ok(result.reply)
+    }
+
+    pub(crate) fn suggest_depth_prompt(
+        self, slot: Slot, cancel: &AtomicBool, may_dispatch: impl FnOnce(),
+    ) -> R<String> {
+        use super::manual_view_prompts::ViewPromptScope;
+        let owner = &self.proof.owner;
+        let scope = ViewPromptScope{root:owner.root.clone(),project:owner.project.clone(),
+            card:owner.card.clone(),revision:owner.revision,source:owner.sources.clone(),texture_group:None};
+        let depth = scope.depth_turn_context(slot)?;
+        let packet = source_context::prepare_depth(&self,cancel,&depth)?;
+        let note = packet.depth_note(slot)?;
+        let result = self.dispatch_note(&note,Some(&packet),packet.artwork(),
+            ||depth.recheck(),cancel,may_dispatch)?;
         Ok(result.reply)
     }
 
     fn dispatch_note(
         &self, text:&str, context:Option<&source_context::Snapshot>,artwork:&[PathBuf],
-        color:Option<&super::manual_view_prompts::ColorTurnContext>,cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+        verify_context:impl Fn()->R<()>,cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<NoteCompletion> {
         self.recheck()?;
         if self.previous.is_none() {
@@ -565,7 +580,7 @@ impl Checked {
             text,artwork,cancel,||{
                 self.recheck()?;
                 if let Some(snapshot)=context {snapshot.recheck()?;}
-                if let Some(color)=color {color.recheck()?;}
+                verify_context()?;
                 if cancel.load(Ordering::Acquire) {
                     return Err("Production message cancelled.".into());
                 }
@@ -575,7 +590,7 @@ impl Checked {
         )?;
         self.recheck()?;
         if let Some(snapshot)=context {snapshot.recheck()?;}
-        if let Some(color)=color {color.recheck()?;}
+        verify_context()?;
         Ok(reply)
     }
 
@@ -1193,6 +1208,89 @@ mod tests {
         assert_ne!(fs::read(context.join("request.json")).unwrap(),request);
         fs::remove_file(fault).unwrap();
         assert!(check().suggest_color_prompt(target,&cancel,||panic!("a pre-damaged Color pack dispatched")).is_err());
+        assert_eq!(count(),1);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(fs::read(&binding).unwrap(),original_binding);
+    }
+
+    #[test]
+    #[ignore = "uses a separate strict no-network App Server for the native Depth context"]
+    fn exact_depth_note_sends_verified_pending_same_view_and_style_only() {
+        use crate::production::{Face, Part, manual_view_prompts::ViewPromptScope};
+        let (temp,store,a,_)=sample();
+        let executable=temp.path().join("depth-context-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let began=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let trace=began.profile.join("fixture-methods.log");
+        let fault=began.profile.join("fixture-fault");
+        let parent_pin=began.profile.join("fixture-depth-parent");
+        let work=began.work.clone();
+        let binding=began.slot.join(HEADER);
+        began.dispatch().unwrap();
+        let dir=a.root.join(a.relative());
+        let index=dir.join(INDEX);
+        let target=Slot::View(Part::Head,Face::Left,true);
+        let paired=Slot::View(Part::Head,Face::Left,false);
+        let wrong=Slot::View(Part::Head,Face::Front,false);
+        let other=Slot::View(Part::Body,Face::Left,false);
+        let mut route=Route::default().advance(&dir,&a.sources).unwrap();
+        let add=|route:Route,slot:Slot, i:u8|{
+            let path=temp.path().join(format!("depth-color-{i}.png"));
+            image::RgbaImage::from_pixel(8,8,image::Rgba([70+i,4,36,255])).save(&path).unwrap();
+            route.ingest(&dir,slot,&path).unwrap()
+        };
+        route=add(add(route,wrong,0),other,1);
+        let missing=Owner{revision:route.revision,..a.clone()};
+        let check=|owner:&Owner|store.verify(owner,&adapter,Intent::Check,&cancel).unwrap();
+        let count=||fs::read_to_string(&trace).unwrap().matches("turn/start").count();
+        assert!(check(&missing).suggest_depth_prompt(target,&cancel,||panic!("matched a sibling")).is_err());
+        assert_eq!(count(),0);
+        route=add(route,paired,2);
+        let scope=ViewPromptScope{root:a.root.clone(),project:a.project.clone(),card:a.card.clone(),
+            revision:route.revision,source:a.sources.clone(),texture_group:None};
+        let row=scope.edit_target(target).unwrap();
+        route=scope.save_edit(&row,"Manual prompt for the exact left Depth slot.").unwrap();
+        let owner=Owner{revision:route.revision,..a.clone()};
+        for wrong in [paired,Slot::View(Part::Head,Face::Back,true),Slot::Mesh(Part::Head,false)] {
+            assert!(check(&owner).suggest_depth_prompt(wrong,&cancel,||panic!("wrong slot dispatched")).is_err());
+        }
+        let original=fs::read(&index).unwrap();
+        let original_binding=fs::read(&binding).unwrap();
+        let parent=route.get(paired).unwrap().path(&dir);
+        let parent_bytes=fs::read(&parent).unwrap();
+        let mut damaged=parent_bytes.clone();
+        *damaged.last_mut().unwrap()^=1;
+        fs::write(&parent,&damaged).unwrap();
+        assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("damaged parent dispatched")).is_err());
+        assert_eq!(count(),0);
+        fs::write(&parent,&parent_bytes).unwrap();
+        assert_eq!(check(&owner).suggest_depth_prompt(target,&cancel,||()).unwrap(),
+            "One left-profile Depth prompt with smooth grayscale and a black background.");
+        assert_eq!(count(),1);
+        let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("depth-context-")).unwrap();
+        let manifest:serde_json::Value=serde_json::from_slice(&fs::read(context.join("request.json")).unwrap()).unwrap();
+        let refs=manifest["target"]["references"].as_array().unwrap();
+        assert_eq!(refs.len(),2);
+        assert_eq!(refs[0]["sha256"],route.get(paired).unwrap().sha256);
+        assert_ne!(refs[0]["sha256"],route.get(wrong).unwrap().sha256);
+        assert_ne!(refs[0]["sha256"],route.get(other).unwrap().sha256);
+        assert_eq!(fs::read(context.join(refs[0]["file"].as_str().unwrap())).unwrap(),parent_bytes);
+
+        fs::write(&parent_pin,parent.to_str().unwrap()).unwrap();
+        fs::write(&fault,"replace-depth-parent-on-resume").unwrap();
+        assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("replaced parent dispatched")).is_err());
+        assert_eq!(fs::read(&parent).unwrap(),parent_bytes);
+        fs::write(&fault,"tamper-depth-style-on-resume").unwrap();
+        assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("damaged style dispatched")).is_err());
+        fs::remove_file(fault).unwrap();
+        assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("pre-damaged style dispatched")).is_err());
+        let style=context.join(refs[1]["file"].as_str().unwrap());
+        fs::remove_file(style).unwrap();
+        assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("missing style dispatched")).is_err());
         assert_eq!(count(),1);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);

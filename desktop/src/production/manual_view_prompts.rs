@@ -887,6 +887,30 @@ impl ColorTurnContext {
     }
 }
 
+pub(super) struct DepthTurnContext {
+    scope: ViewPromptScope,
+    slot: Slot,
+    pub(super) description: Value,
+    pub(super) parent: ColorTurnFile,
+    pub(super) style: &'static [u8],
+    reads: projects::DeliveryReads,
+}
+
+pub(crate) fn has_depth_prompt_parent(route: &Route, slot: Slot) -> bool {
+    paired_color(slot).is_ok_and(|color| route.get(color).is_some())
+}
+
+impl DepthTurnContext {
+    pub(super) fn recheck(&self) -> R<()> {
+        self.reads.recheck(&self.scope.root)?;
+        let current = self.scope.depth_turn_context(self.slot)?;
+        if self.description != current.description || self.parent != current.parent {
+            return Err("The exact Depth slot or paired Color changed. No result was applied.".into());
+        }
+        Ok(())
+    }
+}
+
 impl ViewPromptScope {
     pub(super) fn scope(&self) -> R<Scope<'_>> {
         Scope::new(
@@ -1070,6 +1094,49 @@ impl ViewPromptScope {
             },
             guards,
         ))
+    }
+
+    pub(super) fn depth_turn_context(&self, slot: Slot) -> R<DepthTurnContext> {
+        let Slot::View(part, face, true) = slot else {
+            return Err("Choose one exact Depth slot.".into());
+        };
+        if self.texture_group.is_some() {
+            return Err("A texture group is not an active Depth view.".into());
+        }
+        let scope = self.scope()?;
+        let ((description, parent), reads) = projects::capture_delivery_reads(scope.root, || {
+            let route = scope.load()?;
+            active_views(&route)?;
+            if !route.stage_slots(1).contains(&slot) || route.get(slot).is_some() {
+                return Err("Choose an empty Depth slot. Existing images use separate review.".into());
+            }
+            let pair = depth_pair(&scope, &route, slot)?
+                .ok_or("Import the matching Color view before asking for a Depth prompt.")?;
+            let style = depth_style(DEPTH_STYLE)?;
+            let (recipe, lineage) =
+                depth_recipe(&self.project, &self.card, slot, &self.source, &pair, &style)?;
+            let member = pair.local_path.strip_prefix(scope.root)
+                .map_err(|_| "Invalid paired Color scope.")?.to_owned();
+            let extension = member.extension().and_then(|e| e.to_str())
+                .ok_or("The matching Color view has no extension.")?;
+            let target = format!("artwork/01-matching-color.{extension}");
+            let mut first = serde_json::to_value(&pair).map_err(err)?;
+            first["file"] = json!(target);
+            let mut second = serde_json::to_value(&style).map_err(err)?;
+            second["file"] = json!("artwork/02-depth-style-example.png");
+            let description = json!({
+                "slotId":slot.key(),"part":part.key(),"view":face.key(),"purpose":"depth",
+                "recipeSha256":recipe,"lineageHash":lineage,"state":"empty",
+                "savedPrompt":existing(&route,slot,&recipe),"bundledStyleId":DEPTH_STYLE_ID,
+                "references":[first,second]
+            });
+            if scope.load()? != route {
+                return Err("The production revision changed during Depth context preparation.".into());
+            }
+            Ok((description, ColorTurnFile{member,target,sha256:pair.sha256,bytes:pair.bytes}))
+        })?;
+        reads.recheck(scope.root)?;
+        Ok(DepthTurnContext{scope:self.clone(),slot,description,parent,style:DEPTH_STYLE,reads})
     }
 
     pub(super) fn color_turn_context(&self, slot: Slot) -> R<ColorTurnContext> {
