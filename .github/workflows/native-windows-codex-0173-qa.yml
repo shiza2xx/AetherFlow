@@ -1,0 +1,37 @@
+name: Windows Codex 0.173 compatibility probe
+on:
+  push:
+    branches: ['dot/windows-codex-qa']
+    paths: ['.github/workflows/native-windows-codex-0173-qa.yml']
+permissions:
+  contents: read
+jobs:
+  signed-out-cli:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check official 0.173.0 handshake without an account
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'codex-0173.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'codex-0173'
+          curl.exe --fail --location --silent --show-error --max-time 120 --output $zip 'https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-pc-windows-msvc.exe.zip'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'ed468a3dd2e32167bfe9b15908bd7d1ca1644ea6ba75dea033cd0aafc535b664') { throw 'Wrong official archive digest.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $exe = @(Get-ChildItem -LiteralPath $dir -File -Recurse -Filter 'codex-x86_64-pc-windows-msvc.exe')
+          if ($exe.Count -ne 1) { throw 'Expected exactly one native Windows CLI.' }
+          $digest = (Get-FileHash -Algorithm SHA256 $exe[0].FullName).Hash.ToLowerInvariant()
+          "Windows official 0.173.0 executable SHA-256: $digest"
+          # The outer release asset is pinned before extraction; substitute
+          # this probe's expected inner checksum/version, never app trust rules.
+          $source = Get-Content -Raw -LiteralPath 'desktop/packaging/windows/probe_codex.py'
+          $probe = Join-Path $env:RUNNER_TEMP 'probe-0173.py'
+          $source.Replace('9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57',$digest).Replace('0.172.0-alpha.2','0.173.0').Replace('root / "profile"','root / ".codex"').Replace('str(profile) for k in ("HOME", "USERPROFILE", "CODEX_HOME")','str(root) for k in ("HOME", "USERPROFILE")') | Set-Content -LiteralPath $probe -Encoding utf8
+          $normalized = (Get-Content -Raw -LiteralPath $probe).Replace('env.update({k:', 'env["CODEX_HOME"] = str(profile)' + [Environment]::NewLine + '        env.update({k:')
+          Set-Content -LiteralPath $probe -Value $normalized -Encoding utf8
+          python -B $probe $exe[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
