@@ -3499,10 +3499,13 @@ Electron version usable until the following scenarios are proved; legacy
 project migration is not part of this cutover.
 
 - **Windows desktop.** Run the real native UI and check assets, keyboard input,
-  persistent projects and reopening a bound Character. Production-session
-  directory identity currently fails closed on non-Unix platforms; it needs
-  a verified Windows implementation before resume/binding can be accepted.
-  A successful Linux build does not certify Windows.
+  persistent projects and reopening a bound Character. The application
+  adapter launched the pinned Windows CLI and detected a signed-out ordinary
+  .codex account in a disposable home (Windows QA run 50364067791). The CLI
+  configuration stayed unchanged, aliases were refused, and no turn was
+  sent. Windows Production remains disabled until scope and actual
+  authenticated use are verified; the Windows installer launch and saved
+  project upgrade are separate tests.
 - **Unity round trip.** In an isolated Unity project, import a verified model,
   check available animation and materials, then verify that the actual
   captured report attaches to its Planner task and preserves its evidence.

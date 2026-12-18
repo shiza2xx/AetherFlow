@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const STOCK_VERSION: &str = "0.172.0-alpha.2";
+#[cfg(not(windows))]
 const STOCK_BINARY: &str = "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0";
+#[cfg(windows)]
+const STOCK_BINARY: &str = "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57";
 const SCHEMA: &str = "032bc2b0976e845c9ed2f309b3e1ff6fe248d86f2657cecd237d4a5f96ed3950";
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
@@ -54,7 +57,8 @@ fn digest(domain: &[u8], value: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, String> {
+fn executable_identity(path: &Path, file: &fs::File) -> Result<String, String> {
+    let metadata = file.metadata().map_err(|_| "Cannot verify the Codex executable.")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -74,10 +78,97 @@ fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, S
         }
         Ok(format!("{:x}", hash.finalize()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::{ffi::c_void, mem::{size_of, MaybeUninit}, os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, RawHandle}}};
+        #[repr(C)]
+        struct FileId { volume: u64, id: [u8; 16] }
+        #[repr(C)]
+        struct StandardInfo { allocation: i64, length: i64, links: u32, delete_pending: u8, directory: u8 }
+        #[link(name="kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(handle: RawHandle, class: i32, info: *mut c_void, len: u32) -> i32;
+        }
+        let err = "Cannot verify the exact Windows Codex executable.";
+        if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 { return Err(err.into()); }
+        let mut standard = MaybeUninit::<StandardInfo>::zeroed();
+        let mut identity = MaybeUninit::<FileId>::uninit();
+        let handle = file.as_raw_handle();
+        if unsafe { GetFileInformationByHandleEx(handle, 1, standard.as_mut_ptr().cast(), size_of::<StandardInfo>() as u32) } == 0
+            || unsafe { GetFileInformationByHandleEx(handle, 18, identity.as_mut_ptr().cast(), size_of::<FileId>() as u32) } == 0
+        { return Err(err.into()); }
+        let standard = unsafe { standard.assume_init() };
+        let identity = unsafe { identity.assume_init() };
+        if standard.links != 1 || standard.delete_pending != 0 || standard.directory != 0
+            || standard.length < 1 || standard.length as u64 != metadata.len()
+        { return Err(err.into()); }
+        let mut hash = Sha256::new();
+        hash.update(b"AetherFlow Windows production CLI identity v1\0");
+        for unit in path.as_os_str().encode_wide() { hash.update(unit.to_le_bytes()); }
+        hash.update(identity.volume.to_le_bytes());
+        hash.update(identity.id);
+        for value in [metadata.len(), metadata.creation_time(), metadata.last_write_time()] {
+            hash.update(value.to_le_bytes());
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, metadata);
         Err("Stable Codex executable identity is not supported on this platform yet.".into())
+    }
+}
+
+#[cfg(windows)]
+fn lock_cli_launch(path: &Path, pin: &Pin) -> Result<(Vec<fs::File>, fs::File), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let changed = "The selected Codex executable changed.";
+    let parent = path.parent().ok_or(changed)?;
+    let name = path.file_name().ok_or(changed)?;
+    let mut chain: Vec<_> = parent.ancestors()
+        .filter(|dir| dir.has_root() && dir.file_name().is_some()).collect();
+    chain.reverse();
+    let mut guards = Vec::new();
+    for dir in chain {
+        let guard = fs::OpenOptions::new()
+            .access_mode(0x80) // FILE_READ_ATTRIBUTES
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE; no directory rename
+            .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(dir).map_err(|_| changed)?;
+        let meta = guard.metadata().map_err(|_| changed)?;
+        if !projects::ordinary(&meta) || !meta.is_dir() {
+            return Err(changed.into());
+        }
+        guards.push(guard);
+    }
+    let canonical = projects::directory(parent).map_err(|_| changed)?;
+    if canonical.as_os_str() != parent.as_os_str() {
+        return Err(changed.into());
+    }
+    let file = projects::lock_windows_executable(parent, Path::new(name)).map_err(|_| changed)?;
+    if executable_identity(path, &file)? != pin.executable_identity {
+        return Err(changed.into());
+    }
+    Ok((guards, file))
+}
+
+/// Windows may report a DOS spelling for the same canonical verbatim drive
+/// path. Admit only those two spellings, not junctions, short names or suffixes.
+fn exact_cli_directory(report: &str, expected: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(expected_text) = expected.to_str() else { return false; };
+        let dos = expected_text.strip_prefix(r"\\?\").filter(|p| {
+            let b = p.as_bytes();
+            b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+        (report == expected_text || dos == Some(report))
+            && projects::directory(Path::new(report))
+                .is_ok_and(|dir| dir.as_os_str() == expected.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        std::ffi::OsStr::new(report) == expected.as_os_str()
     }
 }
 
@@ -152,12 +243,14 @@ impl Adapter {
         if !(1..=MAX_BINARY).contains(&before.len()) {
             return Err("The Codex executable exceeds the verification limit.".into());
         }
+        let first_identity = executable_identity(executable, &file)?;
         let (_, sha) = projects::stream(file, std::io::sink(), before.len())
             .map_err(|_| "The Codex executable changed during verification.")?;
-        let after = open()?
-            .metadata()
+        let reopened = open()?;
+        let after = reopened.metadata()
             .map_err(|_| "Cannot verify the Codex executable.")?;
-        if !crate::viewer_inspect::same_object(&before, &after) {
+        let exact_identity = executable_identity(executable, &reopened)?;
+        if first_identity != exact_identity || !crate::viewer_inspect::same_object(&before, &after) {
             return Err("The Codex executable changed during verification.".into());
         }
         if !self.is_fixture() && sha != STOCK_BINARY {
@@ -167,7 +260,7 @@ impl Adapter {
         }
         Ok(Pin {
             executable_sha256: sha,
-            executable_identity: executable_identity(executable, &after)?,
+            executable_identity: exact_identity,
             version: STOCK_VERSION.into(),
             schema: if self.is_fixture() {
                 format!("test-{SCHEMA}")
@@ -192,10 +285,9 @@ impl Adapter {
         {
             return Err("The selected Codex executable changed.".into());
         }
-        let meta = projects::open_regular_member(parent, Path::new(name))
-            .and_then(|f| f.metadata().map_err(|e| e.to_string()))
+        let file = projects::open_regular_member(parent, Path::new(name))
             .map_err(|_| "The selected Codex executable changed.")?;
-        if executable_identity(path, &meta)? != pin.executable_identity {
+        if executable_identity(path, &file)? != pin.executable_identity {
             return Err("The selected Codex executable changed.".into());
         }
         Ok(())
@@ -209,11 +301,19 @@ impl Adapter {
         cancel: &AtomicBool,
         send: bool,
     ) -> Result<Session, String> {
+        #[cfg(windows)]
+        let launch_guard = lock_cli_launch(&self.executable, pin)?;
         if &self.pin()? != pin || cancel.load(Ordering::Acquire) {
             return Err(
                 "The selected Codex executable changed or the metadata check was cancelled.".into(),
             );
         }
+        let home = if profile.file_name().is_some_and(|name| name == ".codex") {
+            profile.parent().ok_or("The ordinary Codex home has no user directory.")?
+        } else {
+            // Synthetic test peer, not reachable by the native store.
+            profile
+        };
         let mut command = Command::new(&self.executable);
         command
             .args([
@@ -227,8 +327,8 @@ impl Adapter {
             ])
             .current_dir(work)
             .env_clear()
-            .env("HOME", profile)
-            .env("USERPROFILE", profile)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("CODEX_HOME", profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -247,6 +347,8 @@ impl Adapter {
         // No env credential, arbitrary caller arguments, or legacy profile import.
         let mut server = Server::pipe(command, self.is_fixture())
             .map_err(|_| "Cannot open this exact Codex metadata transport.")?;
+        #[cfg(windows)]
+        drop(launch_guard);
         let info = server
             .start(cancel)
             .map_err(|_| "Codex did not complete the metadata handshake.")?;
@@ -255,12 +357,11 @@ impl Adapter {
             .filter(|ua| ua.len() <= 512)
             .and_then(|ua| ua.split_whitespace().next())
             .and_then(|ua| ua.split_once('/'));
-        if version.is_none_or(|(_, v)| v != pin.version.as_str())
-            || info["codexHome"]
-                .as_str()
-                .is_none_or(|path| std::ffi::OsStr::new(path) != profile.as_os_str())
-        {
-            return Err("Codex did not attest the pinned version and private profile.".into());
+        if version.is_none_or(|(_, v)| v != pin.version.as_str()) {
+            return Err("Codex did not attest the pinned CLI version.".into());
+        }
+        if info["codexHome"].as_str().is_none_or(|p| !exact_cli_directory(p, profile)) {
+            return Err("Codex did not attest the selected CLI home.".into());
         }
         Ok(Session { server })
     }
@@ -283,7 +384,7 @@ impl Adapter {
         let (thread, _) = parse_thread(&info["thread"], pin, work, None)?;
         verify_read_only_scope(&info, work)?;
         if child.account(cancel)? != account {
-            return Err("The private Codex account or workspace changed during thread creation.".into());
+            return Err("The Codex account or workspace changed during thread creation.".into());
         }
         child.server.finish_stdio(cancel)?;
         drop(child);
@@ -305,6 +406,63 @@ impl Adapter {
     ) -> Result<Idle, String> {
         let mut child = self.connect(pin, work, profile, cancel, false)?;
         child.verify_exact_idle(pin,work,account,thread,cancel)
+    }
+
+    /// Start and send in one process; an empty thread is not yet a binding.
+    /// The caller must commit a no-overwrite attempt receipt in its held
+    /// owner lease. The callback runs after verification but before the only
+    /// model dispatch; neither this method nor the caller should retry after
+    /// the receipt is written.
+    #[allow(dead_code)]
+    pub(crate) fn send_first_note(
+        &self, pin: &Pin, work: &Path, profile: &Path, text: &str,
+        cancel: &AtomicBool,
+        reserve_attempt: impl FnOnce(&str, &Thread) -> Result<(), String>,
+    ) -> Result<FirstNote, String> {
+        checked_prompt(text)?;
+        verify_cancel(cancel)?;
+        let mut child = self.connect(pin, work, profile, cancel, true)?;
+        let account = child.account(cancel)?;
+        let started = child.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, cancel,
+        ).map_err(|_| "Codex could not prepare a new production chat. Nothing was sent.")?;
+        verify_read_only_scope(&started, work)?;
+        let (thread, idle) = parse_thread(&started["thread"], pin, work, None)?;
+        if idle != Idle::Verified || child.account(cancel)? != account {
+            return Err("The production account or new thread changed. Nothing was sent.".into());
+        }
+        verify_cancel(cancel)?;
+        reserve_attempt(&account, &thread)?;
+
+        let mut reply = String::new();
+        let completion = receive_typed_turn(&mut child.server, &thread.id.to_string(), json!({
+            "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+            "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
+        }), cancel, &mut |event| match event {
+            SessionEvent::Delta(text) => reply.push_str(&text),
+            SessionEvent::FinalText(text) => reply = text,
+        });
+        let Ok(completion) = completion else {
+            return Ok(FirstNote::Unconfirmed { thread });
+        };
+        if child.account(cancel).ok().as_deref() != Some(account.as_str()) || reply.trim().is_empty() {
+            return Ok(FirstNote::Unconfirmed { thread });
+        }
+        let closed_cleanly = child.server.finish_stdio(cancel).is_ok();
+        drop(child);
+        let membership = if closed_cleanly {
+            self.check(pin, work, profile, &account, &thread, cancel).ok()
+        } else {
+            None
+        };
+        Ok(FirstNote::Completed {
+            thread,
+            reply: NoteCompletion { reply, turn_id: completion.id, final_text: completion.final_text },
+            membership,
+        })
     }
 
     /// Reopen only a previously attested thread. An unloaded thread is
@@ -357,6 +515,15 @@ impl Adapter {
         }
         Ok(NoteCompletion {reply,turn_id:completion.id,final_text:completion.final_text})
     }
+}
+
+/// No implicit retry: only an error outside this enum means no turn dispatch
+/// was attempted. Until the UI has a durable receipt and explicit Send, this
+/// private adapter path has no production caller.
+#[allow(dead_code)]
+pub(crate) enum FirstNote {
+    Unconfirmed { thread: Thread },
+    Completed { thread: Thread, reply: NoteCompletion, membership: Option<Idle> },
 }
 
 struct Session {
@@ -414,10 +581,10 @@ impl Session {
                 RPC_TIMEOUT,
                 cancel,
             )
-            .map_err(|_| "The private Codex profile could not attest its account.")?;
+            .map_err(|_| "The Codex CLI could not attest its account.")?;
         if value["account"]["type"] != "chatgpt" {
             return Err(
-                "Sign in to this private Codex profile first. No model request was sent.".into(),
+                "Sign in using your ordinary Codex CLI first. No model request was sent.".into(),
             );
         }
         let user = value["userId"]
@@ -442,13 +609,13 @@ impl Session {
             .ok_or("This Codex profile does not attest its workspace routing policy.")?;
         Ok(digest(b"AetherFlow production account and workspace v2\0",
                   &serde_json::to_string(&(user, workspace, origin, policy))
-                      .map_err(|_| "Cannot fingerprint the private Codex workspace.")?))
+                      .map_err(|_| "Cannot fingerprint the Codex workspace.")?))
     }
 }
 
 fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
     let sandbox = &value["sandbox"];
-    if value["cwd"].as_str().is_none_or(|p| std::ffi::OsStr::new(p)!=work.as_os_str())
+    if value["cwd"].as_str().is_none_or(|p| !exact_cli_directory(p, work))
         || value["approvalPolicy"] != "never"
         || value["modelProvider"] != "openai"
         || sandbox["type"] != "readOnly"
@@ -457,6 +624,19 @@ fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
         return Err("Codex did not attest the exact read-only production scope.".into());
     }
     Ok(())
+}
+
+// The exact native Windows CLI identifies App Server starts as vscode.
+// This is not an ownership proof: the caller still checks account, exact
+// thread/session ID, work folder and unarchived membership before dispatch.
+fn verified_thread_source(source: Option<&str>, pin: &Pin) -> bool {
+    if cfg!(windows) && pin.schema == SCHEMA && pin.executable_sha256 == STOCK_BINARY
+        && pin.version == STOCK_VERSION
+    {
+        source == Some("vscode")
+    } else {
+        source == Some("appServer")
+    }
 }
 
 fn parse_thread(
@@ -482,9 +662,9 @@ fn parse_thread(
         || exact.is_some_and(|saved| saved != &thread)
         || value["cwd"]
             .as_str()
-            .is_none_or(|cwd| std::ffi::OsStr::new(cwd) != work.as_os_str())
+            .is_none_or(|cwd| !exact_cli_directory(cwd, work))
         || value["ephemeral"] != false
-        || value["source"] != "appServer"
+        || !verified_thread_source(value["source"].as_str(), pin)
         || value["cliVersion"] != pin.version
         || value["modelProvider"] != "openai"
         || value["turns"]
@@ -504,4 +684,202 @@ fn parse_thread(
         _ => return Err("Codex could not attest the saved thread's state.".into()),
     };
     Ok((thread, idle))
+}
+
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the exact official Windows CLI and a disposable user directory"]
+    fn exact_windows_cli_metadata_uses_ordinary_empty_home() {
+        let executable = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
+        let pin = native.pin().unwrap();
+        let guard = lock_cli_launch(&executable, &pin).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&executable).is_err());
+        drop(guard);
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let profile = home.join(".codex");
+        fs::create_dir(&profile).unwrap();
+        let canonical = profile.to_str().unwrap();
+        assert!(exact_cli_directory(canonical, &profile));
+        let dos = canonical.strip_prefix(r"\\?\").unwrap();
+        assert!(exact_cli_directory(dos, &profile));
+        let wrong = home.join("wrong").join(".codex");
+        fs::create_dir_all(&wrong).unwrap();
+        assert!(!exact_cli_directory(wrong.to_str().unwrap(), &profile));
+        assert!(!exact_cli_directory(&format!("{dos}\\\\..\\\\.codex"), &profile));
+        let work = home.join("project");
+        fs::create_dir(&work).unwrap();
+        let cfg = profile.join("config.toml");
+        let original = b"# fixture; leave unchanged\n";
+        fs::write(&cfg, original).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut session = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let error = session.account(&cancel).unwrap_err();
+        assert!(error.contains("Sign in using your ordinary Codex CLI first"), "{error}");
+        session.server.finish_stdio(&cancel).unwrap();
+        assert_eq!(fs::read(cfg).unwrap(), original);
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+        assert!(!work.join(".codex").exists());
+    }
+
+    /// Transport QA only: start an empty ephemeral thread with no login and
+    /// no turn, in a disposable work folder. The product still gates thread
+    /// creation on a verified account and Windows remains disabled.
+    #[test]
+    #[ignore = "requires stock Windows CLI; no login or model turn"]
+    fn exact_windows_cli_attests_empty_read_only_thread() {
+        let exe = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(exe)).unwrap();
+        let pin = native.pin().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let work = home.join("character work");
+        let profile = home.join(".codex");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut session = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let response = session.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        verify_read_only_scope(&response, &work).unwrap();
+        let thread = &response["thread"];
+        assert_eq!(thread["ephemeral"], true);
+        assert!(thread["turns"].as_array().is_some_and(|turns| turns.is_empty()));
+        assert!(thread["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
+        session.server.finish_stdio(&cancel).unwrap();
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+    }
+
+    /// Probe durable exact-thread metadata on the real transport without
+    /// pretending a signed-out CLI can pass the product's account check.
+    #[test]
+    #[ignore = "requires stock Windows CLI; only metadata in a disposable home"]
+    fn exact_windows_cli_can_cold_open_the_same_empty_saved_thread() {
+        let exe = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(exe)).unwrap();
+        let pin = native.pin().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let work = home.join("character work");
+        let profile = home.join(".codex");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut first = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let metadata = first.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        verify_read_only_scope(&metadata, &work).unwrap();
+        let wire = &metadata["thread"];
+        let id = Uuid::parse_str(wire["id"].as_str().expect("thread id")).unwrap();
+        // Disposable CLI response only. Report which proof fields differ
+        // without dumping paths, identifiers, session content or config.
+        eprintln!(
+            "windows durable start: uuid_version={} session_id={} created_at_positive={} cwd={} ephemeral={} source={} cli_version={} provider={} no_turns={} status={}",
+            id.get_version_num(), wire["sessionId"].as_str().is_some_and(opaque),
+            wire["createdAt"].as_i64().is_some_and(|x| x > 0),
+            wire["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)),
+            wire["ephemeral"], wire["source"], wire["cliVersion"], wire["modelProvider"],
+            wire["turns"].as_array().is_some_and(|x| x.is_empty()), wire["status"]["type"],
+        );
+        let initial = parse_thread(wire, &pin, &work, None);
+        // Official metadata RPC; see if an explicitly named test session
+        // survives a clean restart before any model input. No adoption by name.
+        let named = first.server.request(
+            "thread/name/set",
+            json!({"threadId":id,"name":"AetherFlow disposable metadata QA"}),
+            RPC_TIMEOUT, &cancel,
+        );
+        let live_read = first.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        );
+        eprintln!("windows durable explicit name: set={} live_read={}",
+            named.is_ok(), live_read.is_ok());
+        first.server.finish_stdio(&cancel).unwrap();
+        drop(first);
+
+        let mut cold = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        for (state_only, account_only, scoped_cwd) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            // Diagnostics only: this disposable profile has no account. Never
+            // relax the production account or exact work-folder checks.
+            let mut query = json!({
+                "includedThreadIds":[id], "limit":1, "archived":false,
+                "currentAccountOnly":account_only, "useStateDbOnly":state_only
+            });
+            if scoped_cwd {
+                query["cwd"] = json!(work);
+            }
+            let listed = cold.server.request("thread/list", query, RPC_TIMEOUT, &cancel);
+            let rows = listed.as_ref().ok().and_then(|v| v["data"].as_array());
+            let exact = rows.is_some_and(|entries| {
+                entries.len() == 1 && entries[0]["id"] == wire["id"]
+                    && entries[0]["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work))
+            });
+            eprintln!(
+                "windows durable list: state_only={state_only} account_only={account_only} scoped_cwd={scoped_cwd} rows={:?} exact={exact}",
+                rows.map(Vec::len)
+            );
+        }
+        let received = cold.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        let resumed = cold.server.request(
+            "thread/resume",
+            json!({"threadId":id,"cwd":work,"excludeTurns":true,
+                   "sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        for found in [&received["thread"], &resumed["thread"]] {
+            for field in ["id", "sessionId", "createdAt", "source", "cliVersion", "modelProvider"] {
+                assert_eq!(found[field], wire[field], "Cold thread changed {field}");
+            }
+            assert!(found["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
+            assert_eq!(found["ephemeral"], false);
+            assert!(found["turns"].as_array().is_some_and(Vec::is_empty));
+        }
+        assert!(wire["sessionId"].as_str().is_some_and(opaque));
+        assert!(wire["createdAt"].as_i64().is_some_and(|x| x > 0));
+        assert_eq!(id.get_version_num(), 7);
+        assert!(matches!(wire["source"].as_str(), Some("vscode" | "appServer")));
+        assert!(named.is_ok() && live_read.is_ok());
+        verify_read_only_scope(&resumed, &work).unwrap();
+        let (thread, _) = initial.expect("Verified start using the certified Windows source");
+        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
+        assert_eq!(
+            parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1,
+            Idle::Verified
+        );
+        let mut wrong_source = resumed["thread"].clone();
+        wrong_source["source"] = json!("cli");
+        assert!(parse_thread(&wrong_source, &pin, &work, Some(&thread)).is_err());
+        let mut wrong_thread = thread.clone();
+        wrong_thread.created_at += 1;
+        assert!(parse_thread(&resumed["thread"], &pin, &work, Some(&wrong_thread)).is_err());
+        eprintln!("windows durable restart: exact_read=true exact_resume=true and both pass the production parser");
+        cold.server.finish_stdio(&cancel).unwrap();
+        assert!(native.send_first_note(
+            &pin, &work, &profile, "This disposable profile is signed out.",
+            &cancel, |_, _| panic!("A signed-out process must not reserve a send"),
+        ).err().is_some_and(|error| error.contains("Sign in using your ordinary Codex CLI")));
+        assert!(!profile.join("auth.json").exists());
+    }
 }

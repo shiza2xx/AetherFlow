@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Baseline,
+    [Parameter(Mandatory)][string]$BaselineVersion,
     [Parameter(Mandatory)][string]$Candidate,
     [Parameter(Mandatory)][string]$NativeExe,
     [Parameter(Mandatory)][string]$ExpectedVersion,
@@ -41,7 +42,7 @@ New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Set-Content -LiteralPath $sentinel -Value 'user-project-fixture' -NoNewline
 try {
     Invoke-Setup $Baseline (Join-Path $Scratch 'clean-install.log') $true
-    Assert-Installed '0.1.1'
+    Assert-Installed $BaselineVersion
     $baselineHash = (Get-FileHash -Algorithm SHA256 $exe).Hash
     if ($baselineHash -eq (Get-FileHash -Algorithm SHA256 $NativeExe).Hash) {
         throw 'Both installers contain the same native executable.'
