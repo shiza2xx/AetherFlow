@@ -116,6 +116,7 @@ pub(crate) struct Checked {
 pub(crate) struct SourceReply {
     pub(crate) text:String,
     pub(crate) acknowledged:bool,
+    pub(crate) reference_plan:Option<R<String>>,
 }
 
 fn compare_path(path: &Path) -> R<()> {
@@ -482,32 +483,51 @@ impl Checked {
     pub(crate) fn send_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<String> {
-        self.dispatch_note(text,None,cancel,may_dispatch).map(|result|result.reply)
+        self.dispatch_note(text,None,&[],cancel,may_dispatch).map(|result|result.reply)
     }
 
     pub(crate) fn send_source_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<SourceReply> {
+        self.send_source(text,cancel,false,may_dispatch)
+    }
+
+    pub(crate) fn draft_reference_plan(
+        self, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+    )->R<SourceReply> {
+        let prompt=format!(
+            "Draft a Character reference plan for the exact attached Source artwork and brief.              Return plain Markdown only (no code fence or preamble), using the title and nine headings below.              Distinguish visible evidence from hidden details labeled Assumption.              Do not write to the project, save or advance the stage.              Put the required Source acknowledgment on the last line after the Markdown.\n\n{}",
+            crate::production::character_reference_plan::template(),
+        );
+        self.send_source(&prompt,cancel,true,may_dispatch)
+    }
+
+    fn send_source(
+        self, text:&str, cancel:&AtomicBool,draft_plan:bool,may_dispatch:impl FnOnce(),
+    )->R<SourceReply> {
         if text.trim().is_empty() || text.len()>7400 {
             return Err("Enter a Source context note of 1–7,400 bytes.".into());
         }
-        let context=source_context::prepare(&self,cancel)?;
+        let context=source_context::prepare(&self,cancel,draft_plan)?;
         let attempt=uuid::Uuid::new_v4();
         let envelope=context.note(text,attempt)?;
-        let result=self.dispatch_note(&envelope,Some(&context),cancel,may_dispatch)?;
+        let artwork=if draft_plan {context.artwork()} else {&[]};
+        let result=self.dispatch_note(&envelope,Some(&context),artwork,cancel,may_dispatch)?;
         if let Some(body)=result.final_text.as_deref().and_then(|reply|context.acknowledgment_body(attempt,reply)) {
             if cancel.load(Ordering::Acquire) {return Err("Source context acknowledgment cancelled.".into());}
+            let reference_plan=draft_plan.then(||crate::production::character_reference_plan::validate_returned_plan(body));
             context.save_ack(&self,attempt,&result.turn_id,text)?;
-            return Ok(SourceReply{text:crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY),acknowledged:true});
+            return Ok(SourceReply{text:crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY),
+                acknowledged:true,reference_plan});
         }
         let visible=result.final_text.as_deref().unwrap_or(&result.reply);
         Ok(SourceReply{text:crate::codex_bridge::clean_text(
             &visible.lines().filter(|line|!line.starts_with("AETHERFLOW_SOURCE_ACK ")).collect::<Vec<_>>().join("\n"),
-            crate::codex_bridge::MAX_REPLY),acknowledged:false})
+            crate::codex_bridge::MAX_REPLY),acknowledged:false,reference_plan:None})
     }
 
     fn dispatch_note(
-        &self, text:&str, context:Option<&source_context::Snapshot>,
+        &self, text:&str, context:Option<&source_context::Snapshot>,artwork:&[PathBuf],
         cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<NoteCompletion> {
         self.recheck()?;
@@ -516,7 +536,7 @@ impl Checked {
         }
         let reply=self.adapter.send_note(
             &self.exact.adapter,&self.work,&self.profile,&self.exact.account,&self.exact.thread,
-            text,cancel,||{
+            text,artwork,cancel,||{
                 self.recheck()?;
                 if let Some(snapshot)=context {snapshot.recheck()?;}
                 if cancel.load(Ordering::Acquire) {
@@ -972,6 +992,69 @@ mod tests {
         assert_eq!(fs::read(slot.join(HEADER)).unwrap(),header);
         assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
         assert!(!a.root.join(a.relative()).join(INDEX).exists());
+    }
+
+    #[test]
+    #[ignore = "uses a separate strict no-network App Server for the native reference plan draft"]
+    fn source_reference_plan_reply_is_reviewable_but_never_saved_or_advanced_by_codex() {
+        use crate::production::character_reference_plan::SourceScope;
+        let (t,store,a,_)=sample();
+        let executable=t.path().join("reference-plan-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let started=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let fault=started.profile.join("fixture-fault");
+        let trace=started.profile.join("fixture-methods.log");
+        let work=started.work.clone();
+        let slot=started.slot.clone();
+        started.dispatch().unwrap();
+        let owned=characters::Catalog::open(&a.root).unwrap().get(&a.card).unwrap().clone();
+        let apply_scope=|revision|SourceScope::new(&a.root,&a.project,&owned,revision).unwrap();
+        let count=||fs::read_to_string(&trace).unwrap().matches("turn/start").count();
+        let disabled=store.verify(&a,&adapter,Intent::Check,&cancel).unwrap()
+            .draft_reference_plan(&cancel,||panic!("dispatched a disabled reference plan")).unwrap_err();
+        assert!(disabled.contains("Enable the reference plan"));
+        assert_eq!(count(),0);
+        let enabled=apply_scope(a.revision).set_enabled(true,||true).unwrap();
+        let active=Owner{revision:enabled.revision,..a.clone()};
+        let scope=apply_scope(active.revision);
+        let directory=a.root.join(a.relative());
+        let index=directory.join(INDEX);
+        let original=fs::read(&index).unwrap();
+        let approved_catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
+        let check=||store.verify(&active,&adapter,Intent::Check,&cancel).unwrap();
+        assert_eq!(enabled.character_plan_versions(),0);
+
+        fs::write(&fault,"invalid-reference-plan").unwrap();
+        let invalid=check().draft_reference_plan(&cancel,||()).unwrap();
+        assert!(invalid.acknowledged);
+        assert!(invalid.reference_plan.unwrap().is_err());
+        assert_eq!(fs::read(&index).unwrap(),original);
+        fs::remove_file(&fault).unwrap();
+        let valid=check().draft_reference_plan(&cancel,||()).unwrap();
+        assert!(valid.acknowledged);
+        let markdown=valid.reference_plan.unwrap().unwrap();
+        assert!(markdown.contains("## Validation landmarks"));
+        let (draft,old)=scope.review_returned(&markdown).unwrap();
+        assert_eq!(draft,markdown);
+        assert_ne!(draft,old);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),approved_catalog);
+        assert!(!directory.join("production-files").exists());
+        assert_eq!(count(),2);
+        let packs:Vec<_>=fs::read_dir(work).unwrap().map(|e|e.unwrap().path())
+            .filter(|p|p.file_name().unwrap().to_string_lossy().starts_with("source-context-")).collect();
+        assert_eq!(packs.len(),1,"same reference plan request should reuse sealed evidence");
+        assert!(fs::read_dir(slot).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("source-ack-")));
+
+        let saved=scope.save(&draft,||true).unwrap();
+        assert_eq!(saved.completed,0,"manual Save does not advance");
+        assert_eq!(saved.character_plan_versions(),1);
+        assert!(scope.review_returned(&markdown).is_err(),"past revision cannot reopen as current");
+        let next=apply_scope(saved.revision).advance(&saved).unwrap();
+        assert_eq!(next.completed,1,"only the manual Continue advances");
     }
 
 }

@@ -35,6 +35,15 @@ const HEADINGS: [&str; 9] = [
     "Validation landmarks",
 ];
 
+/// A returned analysis is only a candidate, using the same validation as manual Save.
+pub(super) fn validate_returned_plan(text:&str) -> R<String> {
+    let first=text.trim_start().lines().next().unwrap_or_default().trim();
+    if first!="# Character reference plan" {
+        return Err("Codex did not return a plain Character reference plan.".into());
+    }
+    validate(text)
+}
+
 pub(crate) fn template() -> String {
     let mut text = "# Character reference plan\n".to_owned();
     for (i, title) in HEADINGS.iter().enumerate() {
@@ -452,6 +461,19 @@ impl SourceScope {
         };
         self.unchanged(&route)?;
         Ok(text)
+    }
+
+    pub(crate) fn review_returned(&self, markdown:&str) -> R<(String,String)> {
+        let candidate=validate_returned_plan(markdown)?;
+        let (route,_)=self.active()?;
+        if !route.character_plan_enabled() {
+            return Err(PLAN_NEEDED.into());
+        }
+        let (_, reads)=self.verify_sources()?;
+        let original=self.edit()?;
+        self.unchanged(&route)?;
+        reads.recheck(&self.root).map_err(|_|ART_UNVERIFIED)?;
+        Ok((candidate,original))
     }
 
     pub(crate) fn save(&self, raw: &str, live: impl Fn() -> bool) -> R<Route> {

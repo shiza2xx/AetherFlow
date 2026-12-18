@@ -36,6 +36,7 @@ pub(super) enum Job {
     Art(usize),
     History(usize),
     Edit,
+    Returned(String),
     Enable(bool),
     Save(String),
 }
@@ -44,7 +45,7 @@ enum ResultRow {
     Status(PlanStatus),
     Art(usize, image::RgbaImage),
     History(usize, String),
-    Editor(String),
+    Editor{draft:String, original:String},
     Saved(Route, String),
 }
 
@@ -103,6 +104,11 @@ impl Studio {
         if self.import_busy || self.chat.busy() || ui.character_plan.action.is_some() {
             return;
         }
+        if matches!(&job,Job::Returned(_)) && ui.character_plan.draft.is_some() {
+            ui.character_plan.note=Some("Finish or cancel the open edit before reviewing the returned draft.".into());
+            cx.notify();
+            return;
+        }
         if matches!(&job, Job::Save(_))
             && ui
                 .character_plan
@@ -116,7 +122,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        if matches!(&job, Job::Art(_) | Job::History(_) | Job::Edit) {
+        if matches!(&job, Job::Art(_) | Job::History(_) | Job::Edit | Job::Returned(_)) {
             ui.close_character_plan_preview();
         }
         let state = &mut ui.character_plan;
@@ -136,7 +142,9 @@ impl Studio {
                 Job::Status => work.status().map(ResultRow::Status),
                 Job::Art(i) => work.artwork(i).map(|image| ResultRow::Art(i, image)),
                 Job::History(i) => work.history(i).map(|text| ResultRow::History(i, text)),
-                Job::Edit => work.edit().map(ResultRow::Editor),
+                Job::Edit => work.edit().map(|text|ResultRow::Editor{draft:text.clone(),original:text}),
+                Job::Returned(markdown) => work.review_returned(&markdown)
+                    .map(|(draft,original)|ResultRow::Editor{draft,original}),
                 Job::Enable(enabled) => work.set_enabled(enabled, live).map(|route| {
                     ResultRow::Saved(route, if enabled {
                         "Reference plan enabled. Inspect the artwork, then write and save a plan."
@@ -185,10 +193,10 @@ impl Studio {
                     Ok(ResultRow::History(i, text)) => {
                         state.preview = Some(Preview::Markdown(i, text))
                     }
-                    Ok(ResultRow::Editor(text)) => {
+                    Ok(ResultRow::Editor{draft,original}) => {
                         let editor = cx.new(|cx| {
                             let mut editor =
-                                Editor::plain_field(text.clone(), plan::EDIT_BYTES, true, cx);
+                                Editor::plain_field(draft, plan::EDIT_BYTES, true, cx);
                             editor.width = px(482.);
                             editor
                         });
@@ -197,7 +205,7 @@ impl Studio {
                             scope,
                             editor,
                             _subscription: subscription,
-                            original: text,
+                            original,
                         });
                     }
                     Ok(ResultRow::Saved(route, note)) => {
@@ -205,6 +213,7 @@ impl Studio {
                         state.note = Some(note);
                         state.draft = None;
                         state.status = None;
+                        s.refresh_session_header();
                         s.character_plan_job(Job::Status, cx);
                     }
                 }
@@ -227,7 +236,7 @@ impl Studio {
         let actions = state.action.is_none() && !self.import_busy && !self.chat.busy();
         let mut root = panel().id("character-reference-plan").p_2().gap_2().flex_shrink_0()
             .child(title("Reference plan"))
-            .child(small("Optional. Write local guidance from the source artwork; nothing is generated or sent."))
+            .child(small("Optional. Write local guidance or review an explicitly requested Codex draft. Save and Continue are separate."))
             .child(small(state.status.as_ref().map_or_else(|| {
                 if enabled && card.references.is_empty() { "Add source artwork before writing the reference plan.".into() }
                 else if enabled { "Checking the current reference plan…".into() }

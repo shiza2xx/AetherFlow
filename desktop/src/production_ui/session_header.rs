@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     codex_bridge::production_metadata::{Adapter, Idle},
-    production::production_session::{Intent, Owner, Saved, Store},
+    production::{character_reference_plan::SourceScope,production_session::{Intent, Owner, Saved, Store}},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,7 +17,11 @@ pub(super) struct State {
     note_checked: bool,
     note_draft: Option<Entity<Editor>>,
     note_reply: Option<String>,
+    returned_plan: Option<(SourceScope,String)>,
 }
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum NoteKind { Plain, Source, DraftPlan }
 
 struct Job(Arc<AtomicBool>);
 
@@ -190,21 +194,31 @@ impl Studio {
         cx.notify();
     }
 
-    fn send_production_note(&mut self,source_context:bool,cx:&mut Context<Self>) {
+    fn send_production_note(&mut self,kind:NoteKind,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
         if self.import_busy || self.chat.busy()
-            || source_context && (self.production_ui.chosen!=0 || self.production_ui.route.completed!=0)
+            || kind!=NoteKind::Plain && (self.production_ui.chosen!=0 || self.production_ui.route.completed!=0)
         {return;}
+        let plan_scope=if kind==NoteKind::DraftPlan {
+            if !self.production_ui.route.character_plan_enabled() {return;}
+            let Some(scope)=self.character_plan_scope() else{return};
+            Some(scope)
+        } else {None};
         let (Some(store),Some(adapter))=self.session_options() else{return};
         let offline=adapter.is_fixture();
         let state=&mut self.production_ui.session_header;
         if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
             return;
         }
-        let Some(editor)=state.note_draft.as_ref() else{return};
-        let editor=editor.read(cx);
-        if editor.is_composing() || editor.text.trim().is_empty() {return;}
-        let text=editor.text.to_string();
+        let text=if kind==NoteKind::DraftPlan {
+            if state.note_draft.is_some() {return;}
+            String::new()
+        } else {
+            let Some(editor)=state.note_draft.as_ref() else{return};
+            let editor=editor.read(cx);
+            if editor.is_composing() || editor.text.trim().is_empty() {return;}
+            editor.text.to_string()
+        };
         let live=Arc::new(AtomicBool::new(false));
         let worker=live.clone();
         state.job=Some(Job(live.clone()));
@@ -219,9 +233,13 @@ impl Studio {
                 .map_err(|e|(false,e))
                 .and_then(|checked|{
                     let mark=||attempted=true;
-                    let result=if source_context {checked.send_source_note(&text,&worker,mark)
-                        .map(|r|(r.text,Some(r.acknowledged)))}
-                        else {checked.send_note(&text,&worker,mark).map(|text|(text,None))};
+                    let result=match kind {
+                        NoteKind::Source => checked.send_source_note(&text,&worker,mark)
+                            .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
+                        NoteKind::DraftPlan => checked.draft_reference_plan(&worker,mark)
+                            .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
+                        NoteKind::Plain => checked.send_note(&text,&worker,mark).map(|text|(text,None,None)),
+                    };
                     result.map_err(|e|(attempted,e))
                 })
         });
@@ -229,6 +247,7 @@ impl Studio {
             let outcome=task.await;
             let _=entity.update(cx,|s,cx|{
                 let matches=s.session_owner().as_ref()==Some(&owner);
+                let current_plan=s.character_plan_scope();
                 let state=&mut s.production_ui.session_header;
                 if !matches || !state.job.as_ref().is_some_and(|q|Arc::ptr_eq(&q.0,&live)) {
                     return;
@@ -236,18 +255,27 @@ impl Studio {
                 state.job=None;
                 state.label=Some("Saved · check again".into());
                 match outcome {
-                    Ok((reply,Some(false)))=>{
+                    Ok((reply,Some(false),_))=>{
                         state.note_reply=Some(reply);
                         state.detail=Some("Reply received, but Source context was not acknowledged. Draft kept.".into());
                     }
-                    Ok((reply,ack))=>{
+                    Ok((reply,ack,returned))=>{
                         state.note_checked=true;
                         state.label=Some("Saved · ready for another message".into());
                         state.note_reply=Some(reply);
                         state.note_draft=None;
-                        state.detail=Some(if ack==Some(true) {"Source context acknowledged for this request. No stage changed."}
-                            else if offline {"Offline reply received. No asset or route changed."}
-                            else {"Codex replied in the saved conversation."}.into());
+                        state.detail=Some(match returned {
+                            Some(Ok(plan)) if plan_scope.is_some() && current_plan==plan_scope => {
+                                state.returned_plan=plan_scope.zip(Some(plan));
+                                state.note_reply=None;
+                                "Reference plan draft ready for review. Nothing was saved or advanced.".into()
+                            }
+                            Some(Ok(_)) => "The active Source editor changed. No draft was opened.".into(),
+                            Some(Err(error)) => format!("Codex returned an invalid reference plan. Nothing was saved. {error}"),
+                            None if ack==Some(true) => "Source context acknowledged for this request. No stage changed.".into(),
+                            None if offline => "Offline reply received. No asset or route changed.".into(),
+                            None => "Codex replied in the saved conversation.".into(),
+                        });
                     }
                     Err((false,error))=>{
                         state.detail=Some(format!("Not sent. {error}"));
@@ -278,15 +306,35 @@ impl Studio {
                 .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
                 .child(draft.clone()))
                 .children(can_send.then(||button("guided-fixture-note-send",if offline {"Send test note"} else {"Send to saved Codex chat"},true,cx,
-                    |s,cx|s.send_production_note(false,cx))))
+                    |s,cx|s.send_production_note(NoteKind::Plain,cx))))
                 .children((can_send && self.production_ui.chosen==0 && self.production_ui.route.completed==0)
                     .then(||button("guided-production-note-with-source","Send with Source context",false,cx,
-                        |s,cx|s.send_production_note(true,cx))));
+                        |s,cx|s.send_production_note(NoteKind::Source,cx))));
         } else if state.note_checked && state.job.is_none() {
             row=row.child(button("guided-fixture-note-open",if offline {"Write test note"} else {"Continue saved Codex chat"},false,cx,
                 |s,cx|s.open_production_note(cx)));
         }
+        if state.note_draft.is_none() && state.job.is_none() && state.note_checked
+            && self.production_ui.chosen==0 && self.production_ui.route.completed==0
+            && self.production_ui.route.character_plan_enabled()
+            && self.catalog.selected().is_some_and(|c|!c.references.is_empty())
+        {
+            row=row.child(button("guided-production-draft-reference-plan","Draft reference plan with Codex",false,cx,
+                |s,cx|s.send_production_note(NoteKind::DraftPlan,cx)));
+        }
+        if state.job.is_none() && state.returned_plan.as_ref().is_some_and(|(scope,_)|
+            self.character_plan_scope().as_ref()==Some(scope))
+        {
+            row=row.child(button("guided-production-review-reference-plan","Review returned plan",false,cx,
+                |s,cx|s.review_returned_session_plan(cx)));
+        }
         Some(row)
+    }
+
+    fn review_returned_session_plan(&mut self,cx:&mut Context<Self>) {
+        let Some((scope,plan))=self.production_ui.session_header.returned_plan.clone() else{return;};
+        if self.character_plan_scope().as_ref()!=Some(&scope) {return;}
+        self.character_plan_job(super::character_reference_plan::Job::Returned(plan),cx);
     }
 
     pub(super) fn production_session_header(&self, cx: &mut Context<Self>) -> Option<Div> {

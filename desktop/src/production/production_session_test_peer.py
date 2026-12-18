@@ -104,7 +104,7 @@ for raw in sys.stdin:
         assert params["threadId"] == identity
         assert params["cwd"] == cwd and params["approvalPolicy"] == "never"
         assert params["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
-        message, = params["input"]
+        message, *images = params["input"]
         assert message["type"] == "text" and message["text_elements"] == []
         turn = "fixture-note-" + str((profile / "fixture-methods.log").read_text().count("turn/start"))
         response(i, {"turn": {"id": turn}})
@@ -118,12 +118,12 @@ for raw in sys.stdin:
         event("item/agentMessage/delta", {"threadId":"other-thread","turnId":turn,
             "itemId":"foreign","delta":"Foreign text must be ignored."})
         if message["text"] == "One explicit fixture note.":
+            assert not images
             event("item/agentMessage/delta", {"threadId":identity,"turnId":turn,
                 "itemId":"native-note","delta":"Fixture answer."})
             complete(turn)
             continue
         text = message["text"]
-        assert re.search(r"\n\nOne Source context note(?: [AB])?\.$", text)
         folder = text.split(" at ",1)[1].split("/request.json",1)[0]
         attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)
         assert folder.startswith("source-context-") and len(folder) == len("source-context-") + 64
@@ -134,6 +134,15 @@ for raw in sys.stdin:
         assert "Request SHA-256: " + digest in text
         manifest = json.loads(raw)
         assert manifest["stage"] == "source"
+        is_plan = manifest["purpose"] == "reference-plan-draft"
+        if is_plan:
+            assert "\n\nDraft a Character reference plan for the exact attached Source artwork and brief." in text
+            assert manifest["referencePlan"] is None
+            assert images == [{"type":"localImage","path":str(root / row["file"])} for row in manifest["artwork"]]
+        else:
+            assert not images
+            assert manifest["purpose"] == "source-note"
+            assert re.search(r"\n\nOne Source context note(?: [AB])?\.$", text)
         for record in manifest["artwork"]:
             assert hashlib.sha256((root / record["file"]).read_bytes()).hexdigest() == record["sha256"]
         for skill, record in manifest["skills"].items():
@@ -142,7 +151,30 @@ for raw in sys.stdin:
                 assert hashlib.sha256((root / "skills" / skill / path).read_bytes()).hexdigest() == digest
         pipeline = manifest["skills"]["aetherflow-character-pipeline"]["closureSha256"]
         planning = manifest["skills"]["aetherflow-reference-planning"]["closureSha256"]
-        acknowledgment = "Fixture answer.\nAETHERFLOW_SOURCE_ACK " + " ".join(
+        body = "Fixture answer."
+        if is_plan:
+            body = """# Character reference plan
+## User goals
+- Keep the working character design aligned with the supplied reference.
+## Visible evidence
+- The original has a single indigo swatch; do not treat unseen features as evidence.
+## Assumptions for hidden parts
+- Assumption: rear garments continue the same simple fabric pattern.
+## Identity and proportions
+- Maintain the existing character silhouette and avoid inventing a costume piece.
+## Painterly style
+- Use clean color blocks with subtle shaped shadow rather than rendered gloss.
+## Hair at rest
+- Verify the original outline before deciding the separation of the hair locks.
+## Clothing, attachments and asymmetry from the character's own left and right
+- Inspect exactly the customer's image before assigning any side-specific details.
+## Shared front, side and back assumptions
+- Infer obscured panel backs consistently without changing the visible colors.
+## Validation landmarks
+- Verify the same width and placement of visible panels at matching camera crop."""
+            if fault == "invalid-reference-plan":
+                body = "# Character reference plan\n\nIncomplete and not eligible for review."
+        acknowledgment = body + "\nAETHERFLOW_SOURCE_ACK " + " ".join(
             [attempt, folder.removeprefix("source-context-"), pipeline, planning])
         previous_file = profile / "fixture-previous-source-response.json"
         if fault in {"prior-source-turn","wrong-current-attempt"}:

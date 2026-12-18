@@ -341,6 +341,17 @@ keeps the draft and is not retried automatically. This is a declared
 acknowledgment, not proof that the model inspected artwork or followed
 instructions. It does not import, approve or advance anything.
 
+With **Use a reference plan** enabled in Source, **Draft reference plan
+with Codex** explicitly requests a new analysis of the verified artwork.
+It attaches the verified PNG, JPEG or WebP originals in their saved order,
+and does not require a previously saved plan. A plain Markdown draft is
+offered only after its exact turn acknowledges the request and its nine
+sections pass the native plan validator. **Review returned plan** opens
+it as an unsaved edit without replacing an open manual draft. The
+existing **Save new version** and separate **Continue** are still the
+only actions that save and advance. Returned draft text is held in the
+current UI session until reviewed; close/restart does not restore it.
+
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
 prove that the pinned CLI can persist an empty thread or resume a real

@@ -37,11 +37,14 @@ pub(super) struct Snapshot {
     reads: projects::DeliveryReads,
     request_sha: String,
     skill_hashes:BTreeMap<String,String>,
+    artwork:Vec<PathBuf>,
     project: PathBuf,
     guidance: Option<crate::production::character_reference_plan::Guidance>,
 }
 
 impl Snapshot {
+    pub(super) fn artwork(&self)->&[PathBuf] {&self.artwork}
+
     pub(super) fn note(&self, user: &str, attempt:uuid::Uuid) -> R<String> {
         let id=self.directory.file_name().and_then(|v|v.to_str()).ok_or(CANNOT)?;
         Ok(format!(
@@ -117,7 +120,7 @@ fn members(root: &Path,expected: &BTreeMap<String,(u64,String)>) -> R<BTreeSet<S
     Ok(files)
 }
 
-fn plan(checked:&Checked) -> R<Plan<'_>> {
+fn plan(checked:&Checked, draft_plan:bool) -> R<Plan<'_>> {
     use serde_json::json;
     let owner=&checked.proof.owner;
     let root=&owner.root;
@@ -141,10 +144,21 @@ fn plan(checked:&Checked) -> R<Plan<'_>> {
         let bytes=fp.metadata().map_err(err)?.len();
         if !(1..=MAX_SOURCE_PART).contains(&bytes) {return Err(CHANGED.into());}
         let filename=file.file_name().and_then(|x|x.to_str()).ok_or(CHANGED)?;
+        if draft_plan && !matches!(file.extension().and_then(|x|x.to_str()),Some("png"|"jpg"|"webp")) {
+            return Err("Drafting a reference plan requires PNG, JPEG or WebP originals.".into());
+        }
         source.push(OriginFile{source:source_member,target:format!("artwork/{:02}-{filename}",i+1),
             bytes,sha:image.digest().into()});
     }
-    let guidance=crate::production::character_reference_plan::current_guidance(root,&owner.card,&route)?;
+    let guidance=if draft_plan {
+        if !route.character_plan_enabled() {
+            return Err("Enable the reference plan on Source before requesting a draft.".into());
+        }
+        // This is a new artwork analysis, not a continuation using an old plan.
+        None
+    } else {
+        crate::production::character_reference_plan::current_guidance(root,&owner.card,&route)?
+    };
     let mut static_files=BTreeMap::new();
     let mut skills=BTreeMap::new();
     let mut skill_hashes=BTreeMap::new();
@@ -163,6 +177,7 @@ fn plan(checked:&Checked) -> R<Plan<'_>> {
     let json=serde_json::to_vec_pretty(&json!({
         "kind":VARIANT,"projectId":owner.project,"characterId":owner.card,
         "workflowRevision":owner.revision,"stage":"source","sessionBindingSha256":binding,
+        "purpose":if draft_plan {"reference-plan-draft"} else {"source-note"},
         "expectedArtworkSha256s":owner.sources,
         "characterBrief":{"role":"quoted-user-brief","name":card.name,"description":card.description},
         "artwork":source.iter().map(|row|json!({"file":row.target,"bytes":row.bytes,"sha256":row.sha})).collect::<Vec<_>>(),
@@ -187,9 +202,9 @@ fn put(root:&Path,name:&str,bytes:&[u8])->R<()> {
     fp.write_all(bytes).and_then(|()|fp.sync_all()).map_err(err)
 }
 
-pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool) -> R<Snapshot> {
+pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<Snapshot> {
     checked.recheck()?;
-    let plan=plan(checked)?;
+    let plan=plan(checked,draft_plan)?;
     let request_sha=sha(&plan.json);
     let name=format!("source-context-{request_sha}");
     let directory=checked.work.join(&name);
@@ -249,8 +264,9 @@ pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool) -> R<Snapshot> {
         Ok(())
     })?;
     recheck_origin()?;
+    let artwork=plan.source.iter().map(|row|directory.join(&row.target)).collect();
     let out=Snapshot {directory,directory_seal,hashes,reads,request_sha,skill_hashes:plan.skill_hashes,
-        project:plan.root.to_owned(),guidance:plan.guidance};
+        artwork,project:plan.root.to_owned(),guidance:plan.guidance};
     out.recheck()?;
     Ok(out)
 }

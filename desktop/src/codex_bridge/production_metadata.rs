@@ -311,9 +311,18 @@ impl Adapter {
     /// eligible for resume, but only the exact live idle response allows a turn.
     pub(crate) fn send_note(
         &self, pin:&Pin,work:&Path,profile:&Path,account:&str,thread:&Thread,
-        text:&str,cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
+        text:&str,artwork:&[PathBuf],cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
     )->Result<NoteCompletion,String> {
         checked_prompt(text)?;
+        if artwork.len()>40 {return Err("Too many verified Source images for one request.".into());}
+        let mut input=vec![json!({"type":"text","text":text.trim(),"text_elements":[]})];
+        for path in artwork {
+            let member=path.strip_prefix(work).map_err(|_|"Artwork is outside the saved production work folder.")?;
+            let shown=path.to_str().ok_or("Codex requires a Unicode Source artwork path.")?;
+            projects::open_regular_member(work,member)
+                .map_err(|_|"A verified Source image is missing or unsafe.")?;
+            input.push(json!({"type":"localImage","path":shown}));
+        }
         verify_cancel(cancel)?;
         let mut child=self.connect(pin,work,profile,cancel,true)?;
         child.verify_exact_idle(pin,work,account,thread,cancel)?;
@@ -332,7 +341,7 @@ impl Adapter {
         let completion=receive_typed_turn(&mut child.server,&thread.id.to_string(),json!({
             "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
-            "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
+            "input":input
         }),cancel,&mut |e| match e {
             SessionEvent::Delta(t)=>reply.push_str(&t),
             SessionEvent::FinalText(t)=>reply=t,
