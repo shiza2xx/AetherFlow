@@ -103,14 +103,14 @@ fn export_with_hook(
 
 /// Stock import/independent reopen evidence, without assuming any particular
 /// catalog, draft, or current slot owns the approved input.
-pub(super) struct StaticBaseline {
+pub(crate) struct StaticBaseline {
     pub raw: Vec<u8>,
     pub output_hash: String,
     pub scene_hash: String,
     pub proof: Value,
 }
 
-pub(super) fn verified_baseline(
+pub(crate) fn verified_baseline(
     data: &[u8],
     source_sha: &str,
     isolated: bool,

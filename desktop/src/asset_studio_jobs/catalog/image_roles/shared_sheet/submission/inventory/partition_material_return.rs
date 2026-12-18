@@ -687,6 +687,202 @@ pub(in crate::asset_studio_jobs) fn assembly_materials(
     }).collect())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct MaterialEditContextRequest {
+    project_id: String,
+    asset_job_id: String,
+    asset_item_id: Uuid,
+    expected_revision: u64,
+    artifact_id: Uuid,
+    expected_candidate_id: Uuid,
+    expected_source_hash: String,
+}
+
+struct MaterialEditingPins {
+    draft: Draft,
+    row: MaterialReturn,
+    source: SourceRecord,
+}
+
+fn resolve_material_edit(root: &Path, project: &str, req: &MaterialEditContextRequest) -> R<MaterialEditingPins> {
+    if req.project_id != project || req.asset_item_id.is_nil() || req.artifact_id.is_nil()
+        || req.expected_candidate_id.is_nil() || !valid_digest(&req.expected_source_hash)
+    {
+        return Err("Use this exact project, shared prop and accepted material source.".into());
+    }
+    let item = req.asset_item_id;
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = geometry(&book, project, &req.asset_job_id, req.expected_revision)?;
+    let mut sources = assembly_materials(root, project, &book, draft, &[item])?;
+    let source = sources.remove(&item).ok_or("The exact accepted shared prop is missing.")??;
+    if source.artifact != req.artifact_id || source.candidate != req.expected_candidate_id
+        || source.sha256 != req.expected_source_hash
+    {
+        return Err("The requested source is not the exact active accepted material for this shared prop.".into());
+    }
+    let row = draft.shared_material_returns.0.iter().find(|r| r.id == source.candidate
+        && r.item_id == item && r.active && r.status == ReturnStatus::Accepted && r.lineage_sha256 == source.lineage)
+        .ok_or(CHANGED)?;
+    let original = book.shared_material_sources.0.iter().find(|s| row.matches_source(s)
+        && s.job_id == draft.id && s.original() == source.relative
+        && s.original.bytes == source.bytes).ok_or(CHANGED)?;
+    request::check_expected_read(root, project, draft)?;
+    Ok(MaterialEditingPins {draft:draft.clone(), row:row.clone(), source:original.clone()})
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MaterialTarget {
+    index: usize,
+    name: String,
+    objects: Vec<String>,
+}
+
+fn edit_targets(root: &Path, original: &SourceRecord) -> R<Vec<MaterialTarget>> {
+    use std::{collections::{BTreeMap, BTreeSet}, io::Read};
+    let mut source = projects::open_regular_member(root, &original.original())?;
+    let mut header = [0; 20];
+    source.read_exact(&mut header).map_err(|_| "Material GLB header changed.")?;
+    let length = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
+    if &header[..8] != b"glTF\x02\0\0\0" || &header[16..20] != b"JSON" || length == 0
+        || length > 2 * 1024 * 1024 || 20 + length as u64 > original.original.bytes
+    {
+        return Err("The material Workbench requires a bounded core GLB manifest.".into());
+    }
+    let mut bytes = vec![0; length];
+    source.read_exact(&mut bytes).map_err(|_| "Material GLB manifest changed.")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid material GLB manifest.")?;
+    let nodes = value["nodes"].as_array().ok_or("Material GLB has no object list.")?;
+    let meshes = value["meshes"].as_array().ok_or("Material GLB has no mesh list.")?;
+    let materials = value["materials"].as_array().ok_or("Material GLB has no material list.")?;
+    if nodes.len() > 2048 || materials.len() > 128 { return Err("Material Workbench target inventory exceeds its limits.".into()); }
+    let exact_name = |s:&str| !s.is_empty() && s.len()<=255 && s.trim()==s && !s.chars().any(char::is_control);
+    let mut all_names = BTreeMap::<&str,usize>::new();
+    for n in nodes.iter().filter_map(|n| n["name"].as_str()) { *all_names.entry(n).or_default()+=1; }
+    let mut names = BTreeMap::<&str,usize>::new();
+    for n in materials.iter().filter_map(|n| n["name"].as_str()) { *names.entry(n).or_default()+=1; }
+    let mut out = vec![];
+    for (index, material) in materials.iter().enumerate() {
+        let Some(name) = material["name"].as_str().filter(|n| exact_name(n) && names.get(n)==Some(&1)) else {continue;};
+        let mut objects = BTreeSet::new();
+        let mut valid = true;
+        for n in nodes {
+            let Some(mesh) = n["mesh"].as_u64().and_then(|i|meshes.get(i as usize)) else {continue;};
+            if !mesh["primitives"].as_array().is_some_and(|primitives|primitives.iter().any(|p|p["material"].as_u64()==Some(index as u64))) {
+                continue;
+            }
+            if let Some(object) = n["name"].as_str().filter(|n|exact_name(n) && all_names.get(n)==Some(&1)) {
+                objects.insert(object.to_owned());
+            } else {
+                valid=false;
+                break;
+            }
+        }
+        if valid && !objects.is_empty() && objects.len()<=128 {
+            out.push(MaterialTarget {index,name:name.into(),objects:objects.into_iter().collect()});
+        }
+    }
+    Ok(out)
+}
+
+fn material_context_value(project: &str, pins: &MaterialEditingPins, rev: u64) -> Value {
+    let MaterialEditingPins {draft,row,source}=pins;
+    json!({
+        "projectId":project,"assetJobId":draft.id,"assetItemId":row.item_id,"workflowRevision":rev,
+        "role":"material","source":{"kind":"original-glb","artifactId":source.id,"sha256":source.original.sha256,
+            "bytes":source.original.bytes,"acceptedCandidateId":row.id,"lineageSha256":source.lineage_sha256},
+        "geometryBaseline":{"candidateId":row.baseline_candidate_id,"sha256":row.baseline_sha256},
+        "receiptSha256":row.receipt.sha256,"previewSha256":row.preview.sha256,
+        "summary":row.summary,"status":"verified-active-material","startsBlender":false,"mutatesProject":false
+    })
+}
+
+/// Resolve the approved original and its exact project evidence. The reduced
+/// viewer proxy is checked, never substituted as the editable input.
+pub(crate) fn material_edit_context_mcp(root: &Path, project: &str, req: MaterialEditContextRequest) -> R<Value> {
+    let (result, proof) = projects::capture_project_reads(root, || {
+        let pins = resolve_material_edit(root, project, &req)?;
+        let mut value=material_context_value(project,&pins,req.expected_revision);
+        match edit_targets(root,&pins.source) {
+            Ok(targets) if !targets.is_empty() => {
+                value["editTargets"]=json!(targets);
+                value["managedBegin"]=json!({"tool":"model_workbench_asset_material_begin",
+                    "arguments":{"source":{"projectId":project,"assetJobId":req.asset_job_id,"assetItemId":req.asset_item_id,
+                    "expectedRevision":req.expected_revision,"artifactId":req.artifact_id,"expectedCandidateId":req.expected_candidate_id,
+                    "expectedSourceHash":req.expected_source_hash}},"additionalRequired":["target","note"]});
+            }
+            Ok(_) => value["blockedReason"]=json!("No supported uniquely named material slots on named meshes."),
+            Err(message) => value["blockedReason"]=json!(message),
+        }
+        Ok(value)
+    })?;
+    proof.recheck(root)?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct MaterialEditBeginRequest {
+    source: MaterialEditContextRequest,
+    target: MaterialTarget,
+    note: String,
+}
+
+pub(crate) fn begin_material_edit_mcp(root: &Path, project: &str, req: MaterialEditBeginRequest) -> R<Value> {
+    let note=crate::production::module_work_note(&req.note)?;
+    let ((pins,input), reads)=projects::capture_project_reads(root,||{
+        let pins=resolve_material_edit(root,project,&req.source)?;
+        if !edit_targets(root,&pins.source)?.contains(&req.target) {
+            return Err("Choose one exact current material and its bound named meshes.".into());
+        }
+        let mut input=Vec::new();
+        pins.source.original.read(root,&pins.source.original(),&mut input)?;
+        Ok((pins,input))
+    })?;
+    reads.recheck(root)?;
+    let baseline=crate::production::verify_managed_material_baseline(&input,&pins.source.original.sha256,true)?;
+    if !baseline.proof["objectNames"].as_array().is_some_and(|names|
+        req.target.objects.iter().all(|object|names.iter().any(|v|v==object)))
+    {
+        return Err("The exact material target's object names did not survive Blender reopen.".into());
+    }
+    let id=Uuid::new_v4();
+    let proof=serde_json::to_vec_pretty(&baseline.proof).map_err(|_|"Cannot build baseline proof.")?;
+    let pins_json=json!({
+        "sourceSha256":pins.source.original.sha256,"geometryBaselineSha256":pins.row.baseline_sha256,
+        "materialCandidateId":pins.row.id,"materialArtifactId":pins.source.id,
+        "materialReceiptSha256":pins.row.receipt.sha256,"lineageSha256":pins.source.lineage_sha256,
+    });
+    let manifest=serde_json::to_vec_pretty(&json!({
+        "format":"aetherflow-material-working-copy-v1","id":id,"projectId":project,
+        "jobId":pins.draft.id,"workflowId":pins.draft.workflow_id,"workflowRevision":req.source.expected_revision,
+        "itemId":pins.row.item_id,"target":req.target,"note":note,"binding":pins_json,
+        "files":{"source.glb":FilePin::from_bytes(&input),"baseline.blend":FilePin::from_bytes(&baseline.raw),
+            "working.blend":FilePin::from_bytes(&baseline.raw),"verification.json":FilePin::from_bytes(&proof)},
+    })).map_err(|_|"Cannot build exact material operation manifest.")?;
+    let package=folder("asset-material-workbench",&pins.draft.id,pins.row.item_id,id);
+    let _writer=request::lock_expected(root,project,&pins.draft)?;
+    reads.recheck(root)?;
+    let files=[
+        ("source.glb",input.as_slice()),("baseline.blend",baseline.raw.as_slice()),
+        ("working.blend",baseline.raw.as_slice()),("verification.json",proof.as_slice()),("manifest.json",manifest.as_slice())
+    ];
+    publish(root,&package,&files,|staging|{
+        reads.recheck(root)?;
+        for (name,bytes) in files {FilePin::from_bytes(bytes).read(root,&staging.join(name),std::io::sink())?;}
+        Ok(())
+    },||Ok(()))?;
+    let directory=package.to_str().ok_or("Invalid material package path.")?.replace(std::path::MAIN_SEPARATOR,"/");
+    Ok(json!({"projectId":project,"assetJobId":pins.draft.id,"assetItemId":pins.row.item_id,
+        "workflowRevision":req.source.expected_revision,"status":"editing","role":"material","operationId":id,
+        "packageDirectory":directory,"workingRelativePath":format!("{directory}/working.blend"),
+        "workingSha256":baseline.output_hash,"manifestSha256":FilePin::from_bytes(&manifest).sha256,
+        "binding":pins_json,"openedEditor":false,"candidateStaged":false,"stageAdvanced":false,
+    }))
+}
+
 pub(crate) fn submit_prop_material(
     root: &Path,
     project: &str,

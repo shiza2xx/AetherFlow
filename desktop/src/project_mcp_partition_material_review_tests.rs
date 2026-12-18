@@ -188,6 +188,59 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
     assert_eq!(decision_a["status"], "accepted");
     assert_eq!(decision_a["active"], true);
     assert_eq!(decision_a["review"]["reviewedBy"], "human");
+    let edit_tool = "model_workbench_asset_material_context";
+    let args = json!({
+        "projectId":scope.id,"assetJobId":job,"assetItemId":zinc,
+        "expectedRevision":now["workflow"]["revision"],"artifactId":src_a,
+        "expectedCandidateId":m_a,"expectedSourceHash":decision_a["sourceSha256"],
+    });
+    let clone_before = hashes(&scope.root);
+    let observed = call(&scope, edit_tool, args.clone(), None);
+    assert_eq!(observed["status"],"verified-active-material");
+    assert_eq!(observed["source"]["kind"],"original-glb");
+    assert_eq!(observed["source"]["sha256"],decision_a["sourceSha256"]);
+    assert_eq!(observed["source"]["acceptedCandidateId"],m_a);
+    assert_eq!(observed["geometryBaseline"]["sha256"],decision_a["baselineSha256"]);
+    assert_eq!(observed["startsBlender"],false);
+    assert_eq!(observed["mutatesProject"],false);
+    assert!(!observed.to_string().contains(scope.root.to_str().unwrap()));
+    for (field, wrong) in [
+        ("expectedCandidateId",m_other.clone()),
+        ("expectedSourceHash",json!("0".repeat(64))),
+        ("expectedRevision",json!(0)),
+        ("assetItemId",ash.clone()),
+    ] {
+        let mut bad = args.clone(); bad[field] = wrong;
+        let reply = rpc(&scope, "tools/call",json!({"name":edit_tool,"arguments":bad}));
+        assert_eq!(reply["isError"],true,"{field}: {reply}");
+    }
+    assert_eq!(hashes(&scope.root),clone_before);
+    let begin_tool = observed["managedBegin"]["tool"].as_str().unwrap();
+    assert_eq!(begin_tool,"model_workbench_asset_material_begin");
+    let mut begin = observed["managedBegin"]["arguments"].clone();
+    begin["target"] = observed["editTargets"][0].clone();
+    begin["note"] = json!("Check one packed shared-prop texture, not geometry");
+    let mut wrong = begin.clone();
+    wrong["target"]["index"] = json!(99);
+    call(&scope, begin_tool, wrong, Some("exact current material"));
+    assert!(!scope.root.join("asset-material-workbench").exists());
+    let begun = call(&scope,begin_tool,begin,None);
+    assert_eq!(begun["status"],"editing");
+    assert_eq!(begun["candidateStaged"],false);
+    assert_eq!(begun["openedEditor"],false);
+    assert_eq!(begun["binding"]["materialCandidateId"],m_a);
+    assert_eq!(begun["binding"]["sourceSha256"],decision_a["sourceSha256"]);
+    let managed = scope.root.join(begun["packageDirectory"].as_str().unwrap());
+    assert_eq!(fs::read(managed.join("source.glb")).unwrap(),glb);
+    let baseline = fs::read(managed.join("baseline.blend")).unwrap();
+    assert_eq!(baseline,fs::read(managed.join("working.blend")).unwrap());
+    assert_eq!(format!("{:x}",Sha256::digest(&baseline)),begun["workingSha256"]);
+    assert_eq!(format!("{:x}",Sha256::digest(fs::read(managed.join("manifest.json")).unwrap())),begun["manifestSha256"]);
+    let reopen: J = serde_json::from_slice(&fs::read(managed.join("verification.json")).unwrap()).unwrap();
+    assert_eq!(reopen["blenderReopened"],true);
+    assert_eq!(job_get(&scope,job),now);
+
+
     assert_eq!(record(&scope, job, &m_other), unchanged_other);
     let read_only = first_key(&scope, job, &zinc, false);
     assert_eq!(read_only.status, ReturnStatus::Accepted);

@@ -157,7 +157,7 @@ pub(crate) use asset_copy_audit::{
     audit_asset_copy_texture,
 };
 pub(crate) use asset_fbx::export_asset_fbx;
-pub(crate) use asset_working_copy::export_asset_working_copy;
+pub(crate) use asset_working_copy::{export_asset_working_copy, verified_baseline as verify_managed_material_baseline};
 mod assembly;
 pub(crate) use assembly::HeadFitMcpRequest;
 pub(crate) use assembly::{

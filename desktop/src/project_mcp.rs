@@ -1447,6 +1447,35 @@ fn catalog() -> Vec<Tool> {
                 &["mode","action","projectId","id","expectedRevision","operationId"]),
         ),
         tool(
+            "model_workbench_asset_material_begin",
+            "Prepare a managed Asset Studio material working BLEND from the exact active approved shared-prop GLB and a named material on the checked meshes. Read model_workbench_asset_material_context. Starts only a local background Blender baseline check; no arbitrary path, editor launch or candidate approval.",
+            false,
+            schema(json!({
+                "source":{"type":"object","additionalProperties":false,"required":["projectId","assetJobId","assetItemId",
+                    "expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                    "properties":{"projectId":{"type":"string"},"assetJobId":{"type":"string"},
+                        "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+                        "artifactId":{"type":"string","format":"uuid"},"expectedCandidateId":{"type":"string","format":"uuid"},
+                        "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
+                "target":{"type":"object","additionalProperties":false,"required":["index","name","objects"],
+                    "properties":{"index":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1,"maxLength":255},
+                        "objects":{"type":"array","minItems":1,"maxItems":128,"uniqueItems":true,
+                            "items":{"type":"string","minLength":1,"maxLength":255}}}},
+                "note":{"type":"string","minLength":1,"maxLength":2000}
+            }), &["source","target","note"]),
+        ),
+        tool(
+            "model_workbench_asset_material_context",
+            "Read the exact active accepted shared-prop material source in Asset Studio Geometry. Verifies the registered original GLB, current custody and accepted review evidence; never returns the reduced proxy as an editing source or starts Blender.",
+            true,
+            schema(json!({
+                "projectId":{"type":"string"},"assetJobId":{"type":"string"},"assetItemId":{"type":"string","format":"uuid"},
+                "expectedRevision":{"type":"integer","minimum":0},"artifactId":{"type":"string","format":"uuid"},
+                "expectedCandidateId":{"type":"string","format":"uuid"},
+                "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+            }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"]),
+        ),
+        tool(
             "model_workbench_asset_begin",
             "Prepare a managed position-only Module editing operation from the exact approved Asset Studio Geometry candidate and mesh listed by model_workbench_get_context. Runs Blender only in background for the verified baseline, no arbitrary destination, editor launch, candidate submission or stage change.",
             false,
@@ -2855,6 +2884,20 @@ impl Scope {
                 crate::production::submit_character_workbench(&self.root,&self.id,request)
             };
             return result.map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
+        if name == "model_workbench_asset_material_begin" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet;
+            let request:shared_sheet::MaterialEditBeginRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact accepted material source, named target and editing note.")?;
+            return shared_sheet::begin_material_edit_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "model_workbench_asset_material_context" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet;
+            let request:shared_sheet::MaterialEditContextRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact accepted shared-prop material pins.")?;
+            return shared_sheet::material_edit_context_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "model_workbench_asset_begin" {
             use crate::asset_studio_jobs::catalog::image_roles::module_return::workbench;

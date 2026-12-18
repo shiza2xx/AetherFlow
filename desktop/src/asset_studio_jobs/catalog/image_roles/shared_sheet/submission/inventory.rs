@@ -21,7 +21,7 @@ pub(crate) use partition::{
 };
 pub(crate) use partition::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 pub(crate) use partition::{
-    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialRegisterRequest, MaterialReviewKey,
+    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditContextRequest, MaterialEditBeginRequest, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest, MaterialReviewKey,
     MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE, PartitionOperations,
     PartitionRequest, PartitionReviewKey, PartitionReviewRow, SharedGeometryReturns,
     SharedMaterialReturns, SharedMaterialSources, TEXTURE_HANDOFF_STORE, TextureHandoffRecords,
