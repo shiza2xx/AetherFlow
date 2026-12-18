@@ -1,5 +1,5 @@
 //! Opt-in local transport for fresh context and separately authorized camera presets.
-use super::{camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand, scene_part::SelectPart, delivery::{Recover,Issue},export_cancel::Command as ExportCancel};
+use super::{editor_open::Command as EditorOpen,camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand, scene_part::SelectPart, delivery::{Recover,Issue},export_cancel::Command as ExportCancel};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -70,6 +70,10 @@ impl Capability {
         self.call(project,scope_tag,None,Some(Navigation::ExportCancel(command)),None)
     }
 
+    pub fn offer_editor_open(self,project:&str,scope_tag:[u8;32],command:EditorOpen)->R<serde_json::Value>{
+        self.call(project,scope_tag,None,Some(Navigation::EditorOpen(command)),None)
+    }
+
     pub fn recover_delivery(self,project:&str,scope_tag:[u8;32],command:Recover) -> R<serde_json::Value> {
         self.call(project,scope_tag,None,Some(Navigation::Delivery(command)),None)
     }
@@ -115,6 +119,7 @@ pub(super) enum Navigation {
     Delivery(Recover),
     DeliveryIssue(Issue),
     ExportCancel(ExportCancel),
+    EditorOpen(EditorOpen),
 }
 
 #[derive(Serialize, Deserialize)]

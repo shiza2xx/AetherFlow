@@ -1455,6 +1455,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "model_workbench_open_blender",
+            "Ask the exact live Character Texture repair window to show a confirmation for its verified managed editing copy. Use editorOpenTarget from ui_get_context, the saved operationId and its exact working BLEND SHA-256. This request does not start Blender, accept an arbitrary path, or edit/approve a model.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string"},"commandId":{"type":"string","format":"uuid"},
+                "operationId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "editorOpenTarget":{"type":"object","additionalProperties":false,
+                  "required":["projectId","windowInstance","characterId","cardGeneration","revision","sourceSha256","proof"],
+                  "properties":{"projectId":{"type":"string","maxLength":96},"windowInstance":{"type":"string","format":"uuid"},
+                  "characterId":{"type":"string","maxLength":96},"cardGeneration":{"type":"integer","minimum":0},
+                  "revision":{"type":"integer","minimum":0},"sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                  "proof":{"type":"string","format":"uuid"}}}
+            }),&["projectId","commandId","operationId","workingSha256","editorOpenTarget"]),
+        ),
+        tool(
             "model_workbench_submit_correction",
             "Audit the saved working.blend of one exact Character texture Workbench operation from model_workbench_begin_correction. Supply the original operationId and revision. Local Blender may stage one Pending candidate only; it cannot approve, advance, edit the original, or accept a path.",
             false,
@@ -4875,7 +4891,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open"
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_open_blender"
                                         | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel") {
                                         return scope.call(t.name, a);
                                     }
@@ -4897,6 +4913,14 @@ fn run_with_ui(
                                             json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name=="model_workbench_open_blender" {
+                                        let command=serde_json::from_value::<crate::ui_context_live::EditorOpenCommand>(json!({
+                                            "commandId":a["commandId"],"operationId":a["operationId"],
+                                            "workingSha256":a["workingSha256"],"editorOpenTarget":a["editorOpenTarget"]
+                                        })).map_err(|_|"Pass the exact live editor target, operation and working SHA-256.")?;
+                                        return crate::ui_context_live::request_editor_open(ui,&scope.root,&scope.id,command)
+                                            .map_err(|e|e.replace(scope.root.to_string_lossy().as_ref(),"<project>"));
                                     }
                                     if t.name=="blender_job_cancel" {
                                         let command=serde_json::from_value::<crate::ui_context_live::ExportCancelCommand>(
@@ -5351,6 +5375,39 @@ mod tests {
             57
         );
     }
+    #[test]
+    fn managed_blender_open_wire_refuses_headless_foreign_and_arbitrary_paths() {
+        let root=tempfile::tempdir().unwrap();
+        let project=projects::Library::at(root.path().join("projects")).create("Headless editor refusal").unwrap();
+        let target=json!({"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
+            "characterId":"character-Test01","cardGeneration":2,"revision":8,"sourceSha256":"a".repeat(64),"proof":uuid::Uuid::new_v4()});
+        let args=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),"editorOpenTarget":target,
+            "operationId":"b".repeat(64),"workingSha256":"c".repeat(64)});
+        let mut forged=args.clone();forged["path"]=json!("/never/open.blend");
+        let mut other=args.clone();other["projectId"]=json!("another-project");
+        let before=std::fs::read_dir(&project.root).unwrap().map(|e|e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        let mut frames=vec![
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ];
+        for (i,arguments) in [args,forged,other].into_iter().enumerate(){
+            frames.push(json!({"jsonrpc":"2.0","id":2+i,"method":"tools/call",
+                "params":{"name":"model_workbench_open_blender","arguments":arguments}}));
+        }
+        let input=frames.iter().map(|v|v.to_string()+"\n").collect::<String>();
+        let mut output=Vec::new();
+        run(scope(&project),input.as_bytes(),&mut output).unwrap();
+        let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
+            .map(|s|serde_json::from_str::<J>(s).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replies.len(),3);
+        for (reply,reason) in replies.iter().zip(["exact project window","Unknown argument: path","project does not match"]){
+            assert_eq!(reply["result"]["isError"],true,"{reply}");
+            assert!(reply.to_string().contains(reason),"{reply}");
+            assert!(!reply.to_string().contains("awaiting-user-confirmation"));
+        }
+        assert_eq!(before,std::fs::read_dir(&project.root).unwrap().map(|e|e.unwrap().file_name()).collect());
+    }
+
     #[test]
     fn blender_cancel_wire_rejects_headless_and_arbitrary_process_arguments() {
         let root=tempfile::tempdir().unwrap();

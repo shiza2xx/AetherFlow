@@ -1123,3 +1123,43 @@ fn masked_character_return_checks_reopened_packed_pixels_before_manual_review() 
     assert_eq!(refused["isError"],true);
     assert_eq!(hashes(&s.root),before);
 }
+
+#[test]
+#[ignore = "requires stock Blender 5.3.1 and portable Character Stage14 fixture"]
+fn exact_managed_blender_editor_handoff_keeps_source_and_refuses_replaced_copy() {
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp=tempfile::tempdir().unwrap();
+    let profile=tmp.path().join("managed-editor");
+    clone_fixture(&seed,&profile);
+    let s=read_scope(&profile);
+    let dir=s.root.join("characters").join(&cid);
+    let route=Route::open(&dir).unwrap();
+    let aid=route.character_workbench_source_id().unwrap();
+    let prepared=call(&s,"model_workbench_begin_correction",json!({"projectId":s.id,"id":cid,"expectedRevision":route.revision,
+        "artifactId":aid,"expectedSourceHash":aid,"purpose":"textures","note":"Exact managed editor fixture.","targetObjects":["Atelier_head"]}),None);
+    let key=crate::production::ManagedEditorKey{project_id:s.id.clone(),character_id:cid.clone(),revision:route.revision,
+        source:aid.into(),operation:prepared["operationId"].as_str().unwrap().into()};
+    let work=s.root.join(prepared["workingCopy"]["relativePath"].as_str().unwrap());
+    let approved=dir.join("production-files").join(format!("{aid}.blend"));
+    let baseline=fs::read(&approved).unwrap();
+    assert_eq!(crate::production::managed_working_sha(&s.root,&key).unwrap(),aid);
+    let check=crate::production::ManagedEditor::check(&s.root,&key,aid).unwrap();
+    let cmd=check.test_handoff().unwrap();
+    assert_eq!(cmd.directory,work.parent().unwrap());
+    assert_eq!(cmd.args.iter().last().unwrap(),work.as_os_str());
+    assert_eq!(cmd.args.iter().map(|v|v.to_string_lossy()).collect::<Vec<_>>()[..3],
+        ["--disable-autoexec","--threads","1"]);
+    assert_eq!(cmd.executable,PathBuf::from(std::env::var_os("AETHERFLOW_BLENDER").unwrap()));
+    let checked=crate::production::ManagedEditor::check(&s.root,&key,aid).unwrap();
+    let mut different=baseline.clone();different[20]^=1;
+    fs::write(&work,&different).unwrap();
+    assert!(checked.test_handoff().is_err());
+    assert!(crate::production::ManagedEditor::check(&s.root,&key,aid).is_err());
+    let actual=crate::production::managed_working_sha(&s.root,&key).unwrap();
+    assert_ne!(actual,aid);
+    assert_eq!(fs::read(&approved).unwrap(),baseline);
+    assert_eq!(Route::open(&dir).unwrap().revision,route.revision);
+    let wrong=crate::production::ManagedEditorKey{operation:"c".repeat(64),..key};
+    assert!(crate::production::managed_working_sha(&s.root,&wrong).is_err());
+}

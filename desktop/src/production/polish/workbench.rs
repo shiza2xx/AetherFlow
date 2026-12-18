@@ -3,6 +3,7 @@ use super::*;
 mod begin;
 mod local;
 pub(crate) use begin::{
+    ManagedEditor, ManagedEditorKey, managed_working_sha,
     BeginCharacterCorrection, SubmitCharacterWorkbench, begin_character_correction,
     submit_character_workbench,
 };

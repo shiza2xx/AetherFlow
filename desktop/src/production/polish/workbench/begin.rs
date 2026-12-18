@@ -441,6 +441,80 @@ fn copy_working(root: &Path, relative: &Path, sink: impl Write) -> R<String> {
 }
 
 /// An exact replay is allowed only while this operation's candidate is pending.
+/// Exact project-owned managed editor request; no absolute path input.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) struct ManagedEditorKey {
+    pub(crate) project_id:String,
+    pub(crate) character_id:String,
+    pub(crate) revision:u64,
+    pub(crate) source:String,
+    pub(crate) operation:String,
+}
+
+fn managed_editor_inputs(root:&Path,key:&ManagedEditorKey)->R<(PathBuf,String,crate::projects::DeliveryReads)>{
+    if !valid_digest(&key.operation)||!valid_digest(&key.source) {
+        return Err("Choose one exact saved Character Workbench operation.".into());
+    }
+    let scope=RigMcpScope::new(root,&key.project_id,&key.character_id,key.revision)?;
+    let (refs,route)=scope.load()?;
+    let card=Path::new("characters").join(&key.character_id);
+    let relative=card.join(OPERATIONS).join(&key.operation);
+    let dir=root.join(&card);
+    let model=route.texture_base().ok_or("Missing current Workbench source.")?.0;
+    if model.sha256!=key.source || route.pending_character_correction().is_some(){
+        return Err("The operation no longer owns the current Texture repair model.".into());
+    }
+    let (value,reads)=crate::projects::capture_project_reads(root,||{
+        let pin=route.workbench_binding(&dir)?;
+        let operation=read_operation(root,&relative)?;
+        if operation.operation_id!=key.operation || operation.recipe.binding!=pin
+            || operation.recipe.format!=1 || operation.recipe.purpose!="textures"
+            || !valid_note(&operation.recipe.note) || targets(&operation.recipe.targets)?!=operation.recipe.targets
+            || digest(&serde_json::to_vec(&operation.recipe).map_err(err)?)!=key.operation
+            || route.texture_base().map(|(_,p)|p.sha256.as_str())!=Some(operation.recipe.preview.as_str())
+        {
+            return Err("The saved Workbench editing operation does not match this project, source and revision.".into());
+        }
+        let _=verify_operation(root,&relative,&operation,model)?;
+        character_workbench_context(root,&key.project_id,&key.character_id,key.revision,&key.source)?;
+        let working=copy_working(root,&relative,io::sink())?;
+        scope.recheck(&refs,&route,&[])?;
+        Ok(working)
+    })?;
+    reads.recheck(root)?;
+    let folder=root.join(relative);
+    if crate::projects::directory(&folder)?!=folder {
+        return Err("The exact managed editing folder changed.".into());
+    }
+    Ok((folder,value,reads))
+}
+
+pub(crate) fn managed_working_sha(root:&Path,key:&ManagedEditorKey)->R<String>{
+    managed_editor_inputs(root,key).map(|(_,sha,_)|sha)
+}
+
+pub(crate) struct ManagedEditor {
+    root:PathBuf,
+    inputs:crate::projects::DeliveryReads,
+    editor:crate::production::local_blender_editor::Editor,
+}
+impl ManagedEditor {
+    pub(crate) fn check(root:&Path,key:&ManagedEditorKey,expected:&str)->R<Self>{
+        let (folder,actual,inputs)=managed_editor_inputs(root,key)?;
+        if actual!=expected {return Err("The working copy changed since this opening was requested.".into());}
+        let editor=crate::production::local_blender_editor::Editor::prepare(&folder)?;
+        inputs.recheck(root)?;
+        Ok(Self{root:root.into(),inputs,editor})
+    }
+    pub(crate) fn launch(self)->R<EditorOpen>{
+        self.editor.launch(||self.inputs.recheck(&self.root))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_handoff(self)->R<crate::production::TestEditorRequest>{
+        self.editor.test_handoff(||self.inputs.recheck(&self.root))
+    }
+}
+
 fn submit_managed(
     root: &Path,
     project: &str,

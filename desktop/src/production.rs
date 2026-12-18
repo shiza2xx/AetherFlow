@@ -205,6 +205,7 @@ pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchB
 #[cfg(test)]
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{
+    ManagedEditor, ManagedEditorKey, managed_working_sha,
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
     MaterialEvidenceRequest, PreviewRetryRequest, PreviewStatusRequest, SubmitCharacterWorkbench,
     begin_character_correction, character_workbench_context, read_material_evidence,

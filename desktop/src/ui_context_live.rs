@@ -12,6 +12,8 @@ mod playback;
 mod scene_part;
 mod delivery;
 mod export_cancel;
+mod editor_open;
+pub(crate) use editor_open::{Owner as EditorOpenOwner,Command as EditorOpenCommand,request as request_editor_open};
 pub(crate) use export_cancel::{Owner as ExportCancelOwner,Command as ExportCancelCommand,request as request_export_cancel};
 pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDelivery, SeparateFormat as FinalSeparateFormat,
     request as request_final_delivery, request_issue as request_final_issue};
@@ -52,6 +54,8 @@ struct Live {
     delivery_issue_wait: Rc<RefCell<Option<delivery::AwaitingIssue>>>,
     export_cancel_proof: Rc<RefCell<Option<export_cancel::Target>>>,
     export_cancel_wait: Rc<RefCell<Option<export_cancel::Awaiting>>>,
+    editor_open_proof: Rc<RefCell<Option<editor_open::Target>>>,
+    editor_open_wait: Rc<RefCell<Option<editor_open::Awaiting>>>,
 }
 
 struct AwaitingModule {
@@ -102,6 +106,22 @@ impl State {
             state.export_cancel_proof.borrow_mut().take();
             state.export_cancel_wait.borrow_mut().take();
         }
+    }
+
+    pub(crate) fn editor_open_enabled(&self)->bool{
+        self.0.as_ref().is_some_and(|s|s.navigation_enabled && s.endpoint.current_capability().is_some())
+    }
+    pub(crate) fn editor_open_paint(&self,cmd:&EditorOpenCommand)->Option<AnyElement>{
+        let pending=self.0.as_ref()?.editor_open_wait.clone();
+        if !pending.borrow().as_ref().is_some_and(|w|&w.command==cmd){return None;}
+        let cmd=cmd.clone();
+        Some(canvas(|_,_,_|(),move|bounds,(),window,_|{
+            if crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none(){return;}
+            if !pending.borrow().as_ref().is_some_and(|w|w.command==cmd){return;}
+            if let Some(w)=pending.borrow_mut().take() && Instant::now()<w.query.expires {
+                w.query.reply(Some(cmd.displayed()));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
     }
 
     pub(crate) fn export_cancel_paint(&self,owner:&ExportCancelOwner,
@@ -301,6 +321,10 @@ impl Studio {
                     if state.export_cancel_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
                         state.export_cancel_wait.borrow_mut().take();
                     }
+                    if state.editor_open_wait.borrow().as_ref().is_some_and(|w|Instant::now()>=w.query.expires) {
+                        state.editor_open_wait.borrow_mut().take();
+                    }
+                    if state.editor_open_wait.borrow().is_some() {return;}
                     if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
                         || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some()
                         || state.delivery_issue_wait.borrow().is_some() || state.export_cancel_wait.borrow().is_some() { return; }
@@ -334,6 +358,8 @@ impl Studio {
             delivery_wait: Default::default(),
             delivery_issue_wait: Default::default(),
             export_cancel_proof:Default::default(),
+            editor_open_proof:Default::default(),
+            editor_open_wait:Default::default(),
             export_cancel_wait:Default::default(),
         });
         // The temporary session never writes a proof to project/book or logs.
@@ -475,6 +501,7 @@ impl Studio {
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
         let current = Screen::from_page(self.page);
+        let editor_owner=self.live_managed_editor_owner();
         let cancel_owner=self.live_ui_context.0.as_ref()
             .filter(|s|s.navigation_enabled && (s.export_cancel_proof.borrow().is_some() || s.pending.is_some()))
             .and_then(|_|self.live_export_cancel_owner());
@@ -513,6 +540,12 @@ impl Studio {
             !geometry.as_ref().is_some_and(|(job,rev)| g.job_id == *job && g.revision == *rev)
         }) {
             state.geometry.borrow_mut().take();
+        }
+        if state.editor_open_proof.borrow().as_ref().is_some_and(|t|
+            !editor_owner.as_ref().is_some_and(|o|t.matches_owner(o)))
+        {
+            state.editor_open_proof.borrow_mut().take();
+            state.editor_open_wait.borrow_mut().take();
         }
         if !state.pending.as_ref().is_some_and(|q| q.navigation.is_some()) { return; }
         let mut query = state.pending.take().unwrap();
@@ -575,6 +608,17 @@ impl Studio {
             *state.delivery_issue_wait.borrow_mut()=Some(delivery::AwaitingIssue {query,cmd});
             return;
         }
+        if let Some(Navigation::EditorOpen(command))=next {
+            let proof=state.editor_open_proof.borrow_mut().take();
+            let target=&command.editor_open_target;
+            let Some(o)=editor_owner else{return;};
+            if Instant::now()>=query.expires || !state.navigation_enabled || target.window_instance!=state.instance
+                || target.project_id!=state.project || !command.allowed(proof.as_ref()) || !target.matches_owner(&o)
+                || !self.show_remote_managed_editor(&o,&command,cx) {return;}
+            let state=self.live_ui_context.0.as_mut().unwrap();
+            *state.editor_open_wait.borrow_mut()=Some(editor_open::Awaiting{query,command});
+            return;
+        }
         if let Some(Navigation::ExportCancel(command))=next{
             let proof=state.export_cancel_proof.borrow_mut().take();
             let target=&command.export_cancel_target;
@@ -635,6 +679,7 @@ impl Studio {
     }
 
     pub(crate) fn live_ui_paint(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor_owner=self.live_managed_editor_owner();
         let delivery_target=self.live_ui_context.0.as_ref()
             .filter(|s|s.navigation_enabled && s.pending.is_some())
             .and_then(|_|self.remote_final_copy_owner());
@@ -709,6 +754,7 @@ impl Studio {
         let scene_proof=state.scene_proof.clone();
         let delivery_proof=state.delivery_proof.clone();
         let export_cancel_proof=state.export_cancel_proof.clone();
+        let editor_open_proof=state.editor_open_proof.clone();
         let playback_proof=state.playback_proof.clone();
         let playback_enabled=state.playback_enabled;
         let proof = state.proof.clone();
@@ -796,6 +842,7 @@ impl Studio {
                     scene_part::paint_context(&mut context,&scene_proof,scene_options,instance);
                     delivery::paint_context(&mut context,&delivery_proof,delivery_target,instance);
                     export_cancel::paint_context(&mut context,&export_cancel_proof,cancel_target,instance);
+                    editor_open::paint_context(&mut context,&editor_open_proof,editor_owner,instance);
                 }
                 if let Some((job_id, revision)) = geometry_target {
                     let issued = GeometryTarget { project_id, window_instance:instance,

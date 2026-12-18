@@ -10,6 +10,7 @@ pub(crate) use preview_status::{PreviewRetryRequest, PreviewStatusRequest, read_
 mod workbench;
 use workbench::Corrections;
 pub(crate) use workbench::{
+    ManagedEditor, ManagedEditorKey, managed_working_sha,
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
     SubmitCharacterWorkbench, begin_character_correction, character_workbench_context,
     submit_character_workbench,

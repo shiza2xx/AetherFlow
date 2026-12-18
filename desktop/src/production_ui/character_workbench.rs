@@ -12,6 +12,7 @@ const CHANGED: &str =
 pub(super) struct State {
     copy: Option<CharacterWorkingCopy>,
     opening: Option<Arc<()>>,
+    managed_offer: Option<(crate::ui_context_live::EditorOpenCommand,std::time::Instant)>,
     shown: Option<Shown>,
     #[cfg(test)]
     capture: Option<Arc<std::sync::Mutex<Vec<production::TestEditorRequest>>>>,
@@ -51,16 +52,86 @@ enum Done {
 impl ProductionUi {
     pub(crate) fn cancel_character_editor_open(&mut self) {
         self.character_workbench.opening = None;
+        self.character_workbench.managed_offer=None;
     }
 
     pub(crate) fn clear_character_workbench(&mut self) {
         self.character_workbench.copy = None;
         self.character_workbench.opening = None;
+        self.character_workbench.managed_offer=None;
         self.character_workbench.shown = None;
     }
 }
 
 impl Studio {
+    pub(crate) fn live_managed_editor_owner(&self)->Option<crate::ui_context_live::EditorOpenOwner>{
+        if self.import_busy || self.chat.busy() || self.entry.is_some()
+            || self.production_ui.character_workbench.opening.is_some()
+            || self.production_ui.route.pending_character_correction().is_some(){
+            return None;
+        }
+        let scope=self.character_workbench_scope()?;
+        let card=self.catalog.selected()?;
+        Some(crate::ui_context_live::EditorOpenOwner{project_id:scope.project_id,character_id:scope.card,
+            card_generation:card.generation(),revision:scope.revision,
+            source_sha256:self.production_ui.route.character_workbench_source_id()?.into()})
+    }
+
+    pub(crate) fn show_remote_managed_editor(&mut self,owner:&crate::ui_context_live::EditorOpenOwner,
+        cmd:&crate::ui_context_live::EditorOpenCommand,cx:&mut Context<Self>)->bool{
+        if self.live_managed_editor_owner().as_ref()!=Some(owner) {return false;}
+        let slot=&mut self.production_ui.character_workbench.managed_offer;
+        let now=std::time::Instant::now();
+        if slot.as_ref().is_some_and(|(_,until)|now<*until){return false;}
+        *slot=Some((cmd.clone(),now+std::time::Duration::from_secs(45)));
+        cx.notify();
+        true
+    }
+
+    fn confirm_managed_editor(&mut self,cx:&mut Context<Self>){
+        let Some((cmd,until))=self.production_ui.character_workbench.managed_offer.take() else{return;};
+        let owner=self.live_managed_editor_owner();
+        if std::time::Instant::now()>=until || !self.live_ui_context.editor_open_enabled()
+            || owner.as_ref().is_none_or(|o|!cmd.editor_open_target.matches_owner(o)){
+            self.production_ui.note=Some("The managed editor request expired or the selected model changed.".into());
+            cx.notify();
+            return;
+        }
+        let Some(scope)=self.character_workbench_scope() else{return;};
+        let root=scope.project.clone();
+        let key=cmd.key();
+        let hash=cmd.working_sha256;
+        let ticket=Arc::new(());
+        self.production_ui.character_workbench.opening=Some(ticket.clone());
+        self.production_ui.note=Some("Checking the managed copy and Blender 5.3…".into());
+        cx.notify();
+        let task=cx.background_executor().spawn(async move{production::ManagedEditor::check(&root,&key,&hash)});
+        cx.spawn(async move|entity,cx|{
+            let result=task.await;
+            let _=entity.update(cx,|s,cx|{
+                if !s.production_ui.character_workbench.opening.as_ref().is_some_and(|t|Arc::ptr_eq(t,&ticket)){return;}
+                s.production_ui.character_workbench.opening=None;
+                if std::time::Instant::now()<until && s.live_ui_context.editor_open_enabled()
+                    && s.live_managed_editor_owner()==owner && s.character_workbench_scope().as_ref()==Some(&scope) {
+                    let opened=result.and_then(|checked|{
+                        #[cfg(test)]
+                        if let Some(capture)=&s.production_ui.character_workbench.capture {
+                            capture.lock().map_err(|_|"Cannot capture the checked editor request.")?.push(checked.test_handoff()?);
+                            return Ok(EditorOpen::Started);
+                        }
+                        checked.launch()
+                    });
+                    s.production_ui.note=Some(match opened{
+                        Ok(EditorOpen::Started)=>"Blender started for the confirmed managed working.blend.".into(),
+                        Ok(EditorOpen::AlreadyRunning)=>"Blender is already running for this managed working copy.".into(),
+                        Err(why)=>why,
+                    });
+                }else{s.production_ui.note=Some("The managed editor request expired or the selected model changed.".into());}
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn character_workbench_scope(&self) -> Option<Scope> {
         let ui = &self.production_ui;
         if self.page != Page::Production || ui.chosen != STAGE || ui.route.completed != STAGE {
@@ -530,6 +601,18 @@ impl Studio {
             .child(small(
                 "Character Workbench · packed Base Color and Normal maps",
             ))
+            .children(ui.character_workbench.managed_offer.as_ref().filter(|(cmd,until)|
+                std::time::Instant::now()<*until && self.live_ui_context.editor_open_enabled()
+                    && self.live_managed_editor_owner().as_ref().is_some_and(|o|cmd.editor_open_target.matches_owner(o))
+            ).map(|(cmd,_)|panel().p_2().gap_2()
+                .child(small(format!("Open verified working.blend · operation {} · SHA-256 {}",
+                    &cmd.operation_id[..12],&cmd.working_sha256[..12])))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("confirm-managed-editor","Open managed copy in Blender",true,cx,|s,cx|s.confirm_managed_editor(cx)))
+                    .child(button("decline-managed-editor","Decline",false,cx,|s,cx|{
+                        s.production_ui.character_workbench.managed_offer=None;cx.notify();
+                    })))
+                .children(self.live_ui_context.editor_open_paint(cmd))))
             .child(actions)
             .children(hint.map(small))
     }
