@@ -320,15 +320,20 @@ fn main() -> io::Result<()> {
     assert_eq!(first, capture(&renamed, true)?);
     create_private(&private)?;
     assert_ne!(first, capture(&private, true)?);
+    // PathBuf::push normalizes parents on verbatim Windows paths.
+    // Append raw code units so the negative control really contains an alias.
+    let mut raw_alias = root.as_os_str().to_owned();
+    raw_alias.push(r"\normal directory\..\private directory");
+    let alias = PathBuf::from(raw_alias);
     assert!(
-        capture(
-            &root
-                .join("normal directory")
-                .join("..")
-                .join("private directory"),
-            true
-        )
-        .is_err()
+        alias
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    );
+    assert_ne!(alias.as_os_str(), private.as_os_str());
+    assert!(
+        capture(&alias, true).is_err(),
+        "Parent traversal was accepted."
     );
     println!(
         "Windows protected owner ACL, exact final path, and same-name replacement checks passed."
