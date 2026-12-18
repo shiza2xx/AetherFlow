@@ -79,6 +79,11 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             first_explicit_fixture_note_uses_one_process_and_one_durable_attempt -- --ignored --nocapture
+      - name: Verify signed native update manifests with a test-only signing key
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            native_update_manifest::tests:: -- --nocapture
       - name: Verify the synthetic Unity report and next-task handoff
         run: |
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \

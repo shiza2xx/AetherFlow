@@ -47,6 +47,8 @@ mod review_archive_ui;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
+#[cfg(test)]
+mod native_update_manifest;
 mod ui_context_live;
 mod viewer_capture;
 mod viewer_capture_request;
