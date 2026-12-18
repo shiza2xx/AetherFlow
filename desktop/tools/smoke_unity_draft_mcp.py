@@ -135,7 +135,39 @@ def run(binary, parent, ffmpeg):
         assert a.call("unity_report_list") == [saved]
         assert a.call("task_list")[0]["id"] == task["id"]
         assert b.call("unity_report_list") == []
-    print("PASS: two scoped connections, atomic PNG/MP4 attach, draft persistence, foreign task and stale/refused evidence checks.")
+    # Synthetic evidence only: check the app-side report -> Planner handoff.
+    # This never claims a Unity Editor render or an approved gameplay result.
+    unity = alpha / "unity-editor-fixture"
+    unity.mkdir()
+    with Client(binary, alpha) as a, Client(binary, beta) as b:
+        successor = a.call("task_create", {"name": "Verify gameplay after courtyard lighting",
+                                           "data": {"dependencies": [task["id"]]}})
+        query = {"kind": "task", "id": successor["id"]}
+        assert [x["id"] for x in a.call("plan_get_context", query)["blockers"]] == [task["id"]]
+        published = a.call("unity_report_publish", {
+            "name": "Published courtyard evidence fixture",
+            "summary": "Synthetic fixture. No Unity Editor run.",
+            "unityProjectPath": str(unity), "projectId": a_id, "category": "Scene",
+            "checks": ["Preserve before/after attachment bytes"], "taskIds": [task["id"]],
+            "evidence": recipes, "idempotencyKey": "courtyard-publish-qa",
+        })["report"]
+        assert not published["draft"] and published["taskIds"] == [task["id"]]
+        for role, name in recipes.items():
+            assert published["evidence"][role]["sha256"] == sha(inbox / name)
+        # Attaching a report is not equivalent to approving the task.
+        blocked = a.call("plan_get_context", query)
+        assert [x["id"] for x in blocked["blockers"]] == [task["id"]]
+        assert blocked["target"]["revision"] == successor["revision"]
+        a.call("task_update", {"id": task["id"], "expectedRevision": successor["revision"],
+                               "status": "Done"})
+        assert a.call("plan_get_context", query)["blockers"] == []
+        assert not b.call("plan_get_context", query)["found"]
+        assert b.call("unity_report_list") == []
+    with Client(binary, alpha) as a:
+        assert a.call("plan_get_context", query)["blockers"] == []
+        by_id = {r["id"]: r for r in a.call("unity_report_list")}
+        assert by_id[saved["id"]] == saved and by_id[published["id"]] == published
+    print("PASS: exact report evidence, explicit Planner approval and next task reopen. Synthetic only, no Unity Editor.")
 
 
 if __name__ == "__main__":
