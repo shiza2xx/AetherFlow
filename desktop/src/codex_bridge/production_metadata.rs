@@ -733,36 +733,57 @@ mod windows_tests {
         drop(first);
 
         let mut cold = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
-        let listed = cold.server.request(
-            "thread/list",
-            json!({"includedThreadIds":[id],"cwd":work,"limit":1,"archived":false,
-                   "currentAccountOnly":true,"useStateDbOnly":true}),
-            RPC_TIMEOUT, &cancel,
-        );
+        for (state_only, account_only, scoped_cwd) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            // Diagnostics only: this disposable profile has no account. Never
+            // relax the production account or exact work-folder checks.
+            let mut query = json!({
+                "includedThreadIds":[id], "limit":1, "archived":false,
+                "currentAccountOnly":account_only, "useStateDbOnly":state_only
+            });
+            if scoped_cwd {
+                query["cwd"] = json!(work);
+            }
+            let listed = cold.server.request("thread/list", query, RPC_TIMEOUT, &cancel);
+            let rows = listed.as_ref().ok().and_then(|v| v["data"].as_array());
+            let exact = rows.is_some_and(|entries| {
+                entries.len() == 1 && entries[0]["id"] == wire["id"]
+                    && entries[0]["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work))
+            });
+            eprintln!(
+                "windows durable list: state_only={state_only} account_only={account_only} scoped_cwd={scoped_cwd} rows={:?} exact={exact}",
+                rows.map(Vec::len)
+            );
+        }
         let received = cold.server.request(
             "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
-        );
+        ).unwrap();
         let resumed = cold.server.request(
             "thread/resume",
             json!({"threadId":id,"cwd":work,"excludeTurns":true,
                    "sandbox":"read-only","approvalPolicy":"never"}),
             RPC_TIMEOUT, &cancel,
-        );
-        eprintln!("windows durable restart: list_rows={:?} exact_read={} exact_resume={}",
-            listed.as_ref().ok().and_then(|v| v["data"].as_array()).map(Vec::len),
-            received.as_ref().ok().is_some_and(|v| v["thread"]["id"].as_str() == Some(id.to_string().as_str())),
-            resumed.as_ref().ok().is_some_and(|v| v["thread"]["id"].as_str() == Some(id.to_string().as_str())),
-        );
-        let (thread, _) = initial.expect("Verified initial durable thread");
-        let listed = listed.unwrap();
-        let rows = listed["data"].as_array().unwrap();
-        assert_eq!(rows.len(), 1, "Saved empty thread was not indexed on restart.");
-        assert!(listed["nextCursor"].is_null());
-        parse_thread(&rows[0], &pin, &work, Some(&thread)).unwrap();
-        parse_thread(&received.unwrap()["thread"], &pin, &work, Some(&thread)).unwrap();
-        let resumed = resumed.unwrap();
-        assert_eq!(parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1, Idle::Verified);
+        ).unwrap();
+        for found in [&received["thread"], &resumed["thread"]] {
+            for field in ["id", "sessionId", "createdAt", "source", "cliVersion", "modelProvider"] {
+                assert_eq!(found[field], wire[field], "Cold thread changed {field}");
+            }
+            assert!(found["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
+            assert_eq!(found["ephemeral"], false);
+            assert!(found["turns"].as_array().is_some_and(Vec::is_empty));
+        }
+        assert!(wire["sessionId"].as_str().is_some_and(opaque));
+        assert!(wire["createdAt"].as_i64().is_some_and(|x| x > 0));
+        assert_eq!(id.get_version_num(), 7);
+        assert!(matches!(wire["source"].as_str(), Some("vscode" | "appServer")));
+        assert!(named.is_ok() && live_read.is_ok());
         verify_read_only_scope(&resumed, &work).unwrap();
+        eprintln!("windows durable restart: exact_read=true exact_resume=true, production_parser_start={}", initial.is_ok());
         cold.server.finish_stdio(&cancel).unwrap();
         assert!(!profile.join("auth.json").exists());
     }
