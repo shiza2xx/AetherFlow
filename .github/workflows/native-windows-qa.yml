@@ -1,0 +1,54 @@
+name: Native Windows preview QA
+
+on:
+  push:
+    branches: ['dot/windows-installer-qa']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aetherflow-native-windows-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile native desktop
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=1'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and verify per-user installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Hosted image is missing its documented Inno Setup 6 installation.' }
+          $spec = (Resolve-Path 'desktop/packaging/windows/AetherFlowNative.iss').Path
+          $exe = (Resolve-Path 'desktop/target/debug/aetherflow-desktop.exe').Path
+          $stage = Join-Path $env:RUNNER_TEMP 'native-installer-qa'
+          $out = Join-Path $env:RUNNER_TEMP 'native-installer-artifact'
+          New-Item -Type Directory -Force $stage,$out | Out-Null
+          $version = "0.1.${{ github.run_number }}"
+          & $iscc "/DPayload=$exe" '/DProductVersion=0.0.1' "/DPackageDir=$stage" $spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DPayload=$exe" "/DProductVersion=$version" "/DPackageDir=$out" $spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $out "AetherFlow-Native-$version-Windows-x64-Setup.exe"
+          & desktop/packaging/windows/smoke-installer.ps1 -Baseline (Join-Path $stage 'AetherFlow-Native-0.0.1-Windows-x64-Setup.exe') -Candidate $setup -NativeExe $exe -ExpectedVersion $version -Scratch $stage
+          $sha = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+          "$sha  $(Split-Path -Leaf $setup)" | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS.txt')
+          "Source: $env:GITHUB_SHA; preview unsigned; no Codex sign-in or model calls exercised." | Set-Content (Join-Path $out 'BUILD.txt')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aetherflow-native-windows-tested-preview
+          path: ${{ runner.temp }}/native-installer-artifact
+          if-no-files-found: error
+          retention-days: 3
