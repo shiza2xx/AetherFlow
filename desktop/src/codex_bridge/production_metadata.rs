@@ -704,31 +704,51 @@ mod windows_tests {
             RPC_TIMEOUT, &cancel,
         ).unwrap();
         verify_read_only_scope(&metadata, &work).unwrap();
-        let (thread, _) = parse_thread(&metadata["thread"], &pin, &work, None).unwrap();
+        let wire = &metadata["thread"];
+        let id = Uuid::parse_str(wire["id"].as_str().expect("thread id")).unwrap();
+        // Disposable CLI response only. Report which proof fields differ
+        // without dumping paths, identifiers, session content or config.
+        eprintln!(
+            "windows durable start: uuid_version={} session_id={} created_at_positive={} cwd={} ephemeral={} source={} cli_version={} provider={} no_turns={} status={}",
+            id.get_version_num(), wire["sessionId"].as_str().is_some_and(opaque),
+            wire["createdAt"].as_i64().is_some_and(|x| x > 0),
+            wire["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)),
+            wire["ephemeral"], wire["source"], wire["cliVersion"], wire["modelProvider"],
+            wire["turns"].as_array().is_some_and(|x| x.is_empty()), wire["status"]["type"],
+        );
+        let initial = parse_thread(wire, &pin, &work, None);
         first.server.finish_stdio(&cancel).unwrap();
         drop(first);
 
         let mut cold = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
         let listed = cold.server.request(
             "thread/list",
-            json!({"includedThreadIds":[thread.id],"cwd":work,"limit":1,"archived":false,
+            json!({"includedThreadIds":[id],"cwd":work,"limit":1,"archived":false,
                    "currentAccountOnly":true,"useStateDbOnly":true}),
             RPC_TIMEOUT, &cancel,
-        ).unwrap();
+        );
+        let received = cold.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        );
+        let resumed = cold.server.request(
+            "thread/resume",
+            json!({"threadId":id,"cwd":work,"excludeTurns":true,
+                   "sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        );
+        eprintln!("windows durable restart: list_rows={:?} exact_read={} exact_resume={}",
+            listed.as_ref().ok().and_then(|v| v["data"].as_array()).map(Vec::len),
+            received.as_ref().ok().is_some_and(|v| v["thread"]["id"].as_str() == Some(id.to_string().as_str())),
+            resumed.as_ref().ok().is_some_and(|v| v["thread"]["id"].as_str() == Some(id.to_string().as_str())),
+        );
+        let (thread, _) = initial.expect("Verified initial durable thread");
+        let listed = listed.unwrap();
         let rows = listed["data"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "Saved empty thread was not indexed on restart.");
         assert!(listed["nextCursor"].is_null());
         parse_thread(&rows[0], &pin, &work, Some(&thread)).unwrap();
-        let received = cold.server.request(
-            "thread/read", json!({"threadId":thread.id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
-        ).unwrap();
-        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
-        let resumed = cold.server.request(
-            "thread/resume",
-            json!({"threadId":thread.id,"cwd":work,"excludeTurns":true,
-                   "sandbox":"read-only","approvalPolicy":"never"}),
-            RPC_TIMEOUT, &cancel,
-        ).unwrap();
+        parse_thread(&received.unwrap()["thread"], &pin, &work, Some(&thread)).unwrap();
+        let resumed = resumed.unwrap();
         assert_eq!(parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1, Idle::Verified);
         verify_read_only_scope(&resumed, &work).unwrap();
         cold.server.finish_stdio(&cancel).unwrap();
