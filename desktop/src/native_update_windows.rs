@@ -214,6 +214,22 @@ fn launch_verified(update: &Verified, stage: &Path, app_dir: &Path) -> Result<st
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "makes a read-only HTTPS request to the official AetherFlow Native GitHub feed"]
+    fn windows_update_feed_can_be_checked_without_downloading_or_launching_an_installer() {
+        let cancel=AtomicBool::new(false);
+        let start=manifest::exact_release_url(manifest::FEED).unwrap();
+        match get(&start,Duration::from_secs(45),&cancel).unwrap() {
+            None => eprintln!("Native GitHub feed is reachable, but no native manifest is published."),
+            Some(body) => {
+                let mut bytes=Vec::new();
+                body.take(8193).read_to_end(&mut bytes).unwrap();
+                manifest::verify_manifest(&bytes,&Version::parse("0.1.5").unwrap(),&key().unwrap()).unwrap();
+                eprintln!("Native GitHub feed returned a signed manifest. No installer downloaded.");
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires a harmless fixture executable built in Windows CI"]
     fn windows_verified_installer_handoff_never_launches_changed_bytes() {
         let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_NATIVE_INSTALLER_FIXTURE").unwrap());

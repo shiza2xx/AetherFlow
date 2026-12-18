@@ -69,6 +69,12 @@ jobs:
           $env:AETHERFLOW_NATIVE_INSTALLER_FIXTURE = $fixture
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' windows_verified_installer_handoff_never_launches_changed_bytes -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check the real native GitHub feed without fetching an installer
+        shell: pwsh
+        run: |
+          $env:RUST_MIN_STACK = '33554432'
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' windows_update_feed_can_be_checked_without_downloading_or_launching_an_installer -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   linux-first-send-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
