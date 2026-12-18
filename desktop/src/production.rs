@@ -197,6 +197,7 @@ mod character_workbench_brief;
 mod character_workbench_inspection;
 pub(crate) mod character_texture_package;
 pub(crate) mod character_brush_book;
+pub(crate) mod prepared_character_request;
 pub(crate) use character_workbench_inspection::{CharacterInspection, inspect_character_workbench};
 pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchBrief,prepare_character_workbench_request,save_character_inspection_request};
 #[cfg(test)]

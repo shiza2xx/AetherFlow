@@ -143,6 +143,11 @@ impl CharacterBrushBook {
     }
 
     /// Caller already holds the Character route locks in the standard order.
+    pub(crate) fn same_snapshot(&self, other:&Self)->bool {
+        self.root==other.root && self.project==other.project && self.revision==other.revision
+            && self.key==other.key && self.index==other.index
+    }
+
     pub(crate) fn with_index_guard<T>(&self, publish: impl FnOnce()->R<T>)->R<T> {
         let _book_lock=projects::lease(&self.root,LOCK)?;
         if Index::load(&self.root)?!=self.index {

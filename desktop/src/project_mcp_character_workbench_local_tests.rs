@@ -737,6 +737,20 @@ fn prepared_character_matte_request_pins_color_and_mask_and_never_sends() {
     assert!(text.contains("White mask pixels") && text.contains("Nothing was authorized or sent"));
     assert!(!text.contains(s.root.to_str().unwrap()));
     assert_eq!(format!("{:x}",sha2::Sha256::digest(&bytes)),package.manifest["repairRequest"]["sha256"]);
+    let copy=crate::production::prepared_character_request::PreparedCharacterRequest::register(
+        &s.root,&s.id,&cid,route.revision,source,"Clean just the marked paint near the border.",
+        package.folder(),&package.manifest,&saved
+    ).unwrap();
+    assert_eq!(copy.verified_text(&saved).unwrap().as_bytes(),bytes);
+    let leaf=package.folder().join("map-01-mask.png");
+    let exact_mask=fs::read(&leaf).unwrap();
+    let sealed_copy=copy.verify_for_copy(&saved).unwrap();
+    let mut wrong=exact_mask.clone();wrong[30]^=1;
+    fs::write(&leaf,wrong).unwrap();
+    assert!(sealed_copy.at_clipboard().is_err());
+    assert!(copy.verified_text(&saved).is_err());
+    fs::write(&leaf,exact_mask).unwrap();
+    assert_eq!(copy.verified_text(&saved).unwrap().as_bytes(),bytes);
     let json_text=text.split_once("```json\n").unwrap().1.split_once("\n```").unwrap().0;
     let record:serde_json::Value=serde_json::from_str(json_text).unwrap();
     let ctx=&record["referenceContext"];
@@ -751,6 +765,7 @@ fn prepared_character_matte_request_pins_color_and_mask_and_never_sends() {
     let mut data=fs::read(&path).unwrap();data[32]^=1;fs::write(&path,data).unwrap();
     let captured=hashes(&s.root);
     assert!(run("The old Color reference must not be rebound.").is_err());
+    assert!(copy.verified_text(&saved).is_err());
     assert_eq!(fs::read_dir(&dest).unwrap().count(),1);
     assert_eq!(hashes(&s.root),captured);
 }

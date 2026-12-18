@@ -444,6 +444,7 @@ impl Studio {
                     match result {
                         Ok((draft,overlay))=>{
                             v.notes.character_book=Some(draft);
+                            v.notes.character_repair_request=None;
                             if let Some(old)=std::mem::replace(&mut v.notes.brush.overlay,overlay) {
                                 ui.retired_map_images.push(old);
                             }

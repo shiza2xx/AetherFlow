@@ -23,6 +23,7 @@ pub(super) struct MapNotes {
     texture_copy_audit: Option<Arc<crate::production::AssetCopyTextureAudit>>,
     repair_issue: String,
     repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
+    character_repair_request: Option<Arc<crate::production::prepared_character_request::PreparedCharacterRequest>>,
 }
 impl MapNotes {
     pub(super) fn take_brush_overlay(&mut self) -> Option<Arc<RenderImage>> {
