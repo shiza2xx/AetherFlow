@@ -15,7 +15,7 @@ mod prop_review;
 mod texture_handoff;
 pub(crate) use material_return::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 pub(crate) use material_return::{
-    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest, MaterialReviewKey,
+    MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest, MaterialReviewKey,
     MaterialReviewRow, MaterialSubmitRequest, SharedMaterialReturns, SharedMaterialSources,
     material_review_rows, preview_prop_material, register_prop_material, review_prop_material,
     submit_prop_material,

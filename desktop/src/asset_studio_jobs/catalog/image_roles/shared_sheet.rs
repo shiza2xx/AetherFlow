@@ -15,7 +15,7 @@ pub(crate) use submission::{
 };
 pub(crate) use submission::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest,
+    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest,
     MaterialReviewKey, MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE,
     PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow, PendingReturns,
     ReturnStatus, ReviewKey, ReviewRow, SharedGeometryReturns, SharedMaterialReturns,

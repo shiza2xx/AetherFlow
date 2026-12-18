@@ -183,6 +183,7 @@ pub(crate) mod blender_job_control;
 mod final_fbx;
 mod final_obj;
 mod local_blender_editor;
+pub(crate) use local_blender_editor::Editor as LocalWorkingEditor;
 mod module_workbench;
 pub(crate) use module_workbench::{
     MODULE_NOTE_BYTES, ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination,

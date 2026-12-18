@@ -19,7 +19,7 @@ pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDe
     request as request_final_delivery, request_issue as request_final_issue};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
-pub(crate) use module_panel::{OpenModule as ModulePanelCommand,ManagedSelection as ModuleManagedSelection};
+pub(crate) use module_panel::{OpenModule as ModulePanelCommand,ManagedSelection as ModuleManagedSelection,OpenMaterialEditor as MaterialEditorCommand};
 use module_panel::GeometryTarget;
 use transport::Navigation;
 use navigation::{AssetReceipt, NavWitness, OpenScreen, ProductionReceipt, Screen};
@@ -44,6 +44,7 @@ struct Live {
     nav_acknowledgement: Option<(transport::NativeQuery, OpenScreen)>,
     geometry: Rc<RefCell<Option<GeometryTarget>>>,
     module_awaiting: Rc<RefCell<Option<AwaitingModule>>>,
+    material_editor_awaiting: Rc<RefCell<Option<AwaitingMaterialEditor>>>,
     playback_enabled: bool,
     playback_proof: Rc<RefCell<Option<playback::Proof>>>,
     playback_wait: Option<playback::Waiting>,
@@ -56,6 +57,12 @@ struct Live {
     export_cancel_wait: Rc<RefCell<Option<export_cancel::Awaiting>>>,
     editor_open_proof: Rc<RefCell<Option<editor_open::Target>>>,
     editor_open_wait: Rc<RefCell<Option<editor_open::Awaiting>>>,
+}
+
+struct AwaitingMaterialEditor {
+    query: transport::NativeQuery,
+    command: MaterialEditorCommand,
+    panel: Arc<()>,
 }
 
 struct AwaitingModule {
@@ -236,6 +243,25 @@ impl State {
         }).absolute().top_0().left_0().w(px(1.)).h(px(16.)).into_any_element())
     }
 
+    pub(crate) fn material_editor_paint(&self,panel:&Arc<()>,operation:uuid::Uuid) -> Option<AnyElement> {
+        let awaiting=self.0.as_ref()?.material_editor_awaiting.clone();
+        if !awaiting.borrow().as_ref().is_some_and(|r|Arc::ptr_eq(&r.panel,panel) && r.command.material.operation_id==operation) {
+            return None;
+        }
+        let panel=panel.clone();
+        Some(canvas(|_,_,_| (),move |bounds,(),window,_|{
+            if crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none()
+                || !awaiting.borrow().as_ref().is_some_and(|r|Arc::ptr_eq(&r.panel,&panel)
+                    && r.command.material.operation_id==operation && Instant::now()<r.query.expires)
+            {
+                return;
+            }
+            if let Some(action)=awaiting.borrow_mut().take(){
+                action.query.reply(Some(action.command.receipt()));
+            }
+        }).absolute().top_0().left_0().w(px(1.)).h(px(16.)).into_any_element())
+    }
+
     pub(crate) fn changed_view(&self) {
         self.1.set(self.1.get().wrapping_add(1));
         if let Some(state) = &self.0 {
@@ -303,6 +329,9 @@ impl Studio {
                         || Instant::now() >= request.expires || state.pending.is_some() || state.awaiting.is_some() || state.nav_acknowledgement.is_some() {
                         return;
                     }
+                    if state.material_editor_awaiting.borrow().as_ref().is_some_and(|a| Instant::now() >= a.query.expires) {
+                        state.material_editor_awaiting.borrow_mut().take();
+                    }
                     if state.module_awaiting.borrow().as_ref().is_some_and(|a| Instant::now() >= a.query.expires) {
                         state.module_awaiting.borrow_mut().take();
                     }
@@ -325,7 +354,7 @@ impl Studio {
                         state.editor_open_wait.borrow_mut().take();
                     }
                     if state.editor_open_wait.borrow().is_some() {return;}
-                    if state.module_awaiting.borrow().is_some() || state.playback_wait.is_some()
+                    if state.module_awaiting.borrow().is_some() || state.material_editor_awaiting.borrow().is_some() || state.playback_wait.is_some()
                         || state.scene_awaiting.borrow().is_some() || state.delivery_wait.borrow().is_some()
                         || state.delivery_issue_wait.borrow().is_some() || state.export_cancel_wait.borrow().is_some() { return; }
                     state.pending = Some(request);
@@ -349,6 +378,7 @@ impl Studio {
             nav_acknowledgement: None,
             geometry: Default::default(),
             module_awaiting: Default::default(),
+            material_editor_awaiting: Default::default(),
             playback_enabled,
             playback_proof: Default::default(),
             playback_wait: None,
@@ -500,6 +530,7 @@ impl Studio {
     }
 
     pub(crate) fn service_live_navigation(&mut self, cx: &mut Context<Self>) {
+        self.clear_stale_material_editor();
         let current = Screen::from_page(self.page);
         let editor_owner=self.live_managed_editor_owner();
         let cancel_owner=self.live_ui_context.0.as_ref()
@@ -550,6 +581,19 @@ impl Studio {
         if !state.pending.as_ref().is_some_and(|q| q.navigation.is_some()) { return; }
         let mut query = state.pending.take().unwrap();
         let next = query.navigation.take();
+        if let Some(Navigation::MaterialEditor(command))=next {
+            let from=state.geometry.borrow_mut().take();
+            if Instant::now()>=query.expires || !state.navigation_enabled
+                || !command.allowed(from.as_ref()) || command.geometry.project_id!=state.project
+                || command.geometry.window_instance!=state.instance
+                || !geometry.as_ref().is_some_and(|(job,revision)| command.geometry.job_id==*job && command.geometry.revision==*revision)
+                || !self.project.as_ref().is_some_and(|p|p.info.id==state.project && self.catalog_root.as_ref()==Some(&p.root))
+            {return;}
+            let Some(panel)=self.open_remote_material_editor(command.material.clone(),cx) else {return;};
+            let Some(state)=self.live_ui_context.0.as_mut() else {return;};
+            *state.material_editor_awaiting.borrow_mut()=Some(AwaitingMaterialEditor{query,command,panel});
+            return;
+        }
         if let Some(Navigation::Module(command)) = next {
             let from = state.geometry.borrow_mut().take();
             if Instant::now() >= query.expires || !state.navigation_enabled
@@ -942,4 +986,18 @@ pub(crate) fn request_module_panel(cap: Option<Capability>, root: &std::path::Pa
         .map_err(str::to_owned)?;
     if value != command.receipt() { return Err(transport::NOT_LIVE.into()); }
     Ok(value)
+}
+
+
+pub(crate) fn request_material_editor(
+    cap:Option<Capability>,root:&std::path::Path,project:&str,command:MaterialEditorCommand,
+)->Result<Value,String>{
+    if command.geometry.project_id!=project || !command.allowed(Some(&command.geometry)){
+        return Err("Pass the exact live Geometry target and saved material operation.".into());
+    }
+    let result=cap.ok_or(transport::NOT_LIVE)
+        .and_then(|cap|cap.open_material_editor(project,scope_tag(root,project),command.clone()))
+        .map_err(str::to_owned)?;
+    if result!=command.receipt() {return Err(transport::NOT_LIVE.into());}
+    Ok(result)
 }

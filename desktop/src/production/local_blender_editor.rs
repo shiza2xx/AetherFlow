@@ -128,7 +128,7 @@ pub(super) fn private_settings(scratch: &Path) -> R<()> {
         .map_err(|_| "Cannot create private Blender editor settings.".into())
 }
 
-pub(super) struct Editor {
+pub(crate) struct Editor {
     folder: PathBuf,
     exe: Executable,
     private: tempfile::TempDir,
@@ -141,7 +141,7 @@ pub(crate) enum EditorOpen {
 }
 
 impl Editor {
-    pub(super) fn prepare(folder: &Path) -> R<Self> {
+    pub(crate) fn prepare(folder: &Path) -> R<Self> {
         let exe = Executable::resolve(folder)?;
         let private = tempfile::Builder::new()
             .prefix("aetherflow-editor-")
@@ -164,7 +164,7 @@ impl Editor {
         cmd
     }
 
-    pub(super) fn launch(self, check: impl Fn() -> R<()>) -> R<EditorOpen> {
+    pub(crate) fn launch(self, check: impl Fn() -> R<()>) -> R<EditorOpen> {
         check()?;
         self.exe.recheck()?;
         let Some(owned) = EditorLease::take(&self.folder)? else {
@@ -192,7 +192,7 @@ impl Editor {
     }
 
     #[cfg(test)]
-    pub(super) fn test_handoff(self, check: impl FnOnce() -> R<()>) -> R<TestEditorRequest> {
+    pub(crate) fn test_handoff(self, check: impl FnOnce() -> R<()>) -> R<TestEditorRequest> {
         check()?;
         self.exe.recheck()?;
         let cmd = self.command();

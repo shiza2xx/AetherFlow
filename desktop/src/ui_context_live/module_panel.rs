@@ -65,6 +65,32 @@ impl OpenModule {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct OpenMaterialEditor {
+    pub(super) command_id: Uuid,
+    pub(super) geometry: GeometryTarget,
+    pub(super) material: crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialEditorRequest,
+}
+
+impl OpenMaterialEditor {
+    pub(super) fn allowed(&self, witness: Option<&GeometryTarget>) -> bool {
+        witness == Some(&self.geometry) && !self.command_id.is_nil() && !self.geometry.proof.is_nil()
+            && self.material.well_formed()
+            && self.material.source.project_id == self.geometry.project_id
+            && self.material.source.asset_job_id == self.geometry.job_id
+            && self.material.source.expected_revision == self.geometry.revision
+    }
+
+    pub(super) fn receipt(&self) -> serde_json::Value {
+        serde_json::json!({"projectId":self.geometry.project_id,"commandId":self.command_id,
+            "assetJobId":self.geometry.job_id,"assetItemId":self.material.source.asset_item_id,
+            "workflowRevision":self.geometry.revision,"operationId":self.material.operation_id,
+            "workingSha256":self.material.working_sha256,"panel":"material-workbench",
+            "panelStatus":"presented","confirmationRequired":true,"editorStarted":false})
+    }
+}
+
 #[test]
 fn module_panel_permission_is_exact_and_does_not_report_rendering() {
     let source = GeometryTarget {

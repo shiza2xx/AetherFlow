@@ -1461,6 +1461,29 @@ fn catalog() -> Vec<Tool> {
             }), &["source","operationId","manifestSha256","workingSha256","channel"]),
         ),
         tool(
+            "model_workbench_asset_material_open_blender",
+            "Show native confirmation for the exact managed shared-prop material working copy in live Asset Studio Geometry. The user must click Open in Blender; the request itself never starts the editor.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string","maxLength":96},"commandId":{"type":"string","format":"uuid"},
+                "moduleGeometryTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","proof","jobId","revision"],
+                    "properties":{"projectId":{"type":"string","maxLength":96},"windowInstance":{"type":"string","format":"uuid"},
+                        "proof":{"type":"string","format":"uuid"},"jobId":{"type":"string","maxLength":160},
+                        "revision":{"type":"integer","minimum":0}}},
+                "material":{"type":"object","additionalProperties":false,
+                    "required":["source","operationId","manifestSha256","workingSha256"],
+                    "properties":{"operationId":{"type":"string","format":"uuid"},"manifestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "source":{"type":"object","additionalProperties":false,"required":["projectId","assetJobId",
+                            "assetItemId","expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                            "properties":{"projectId":{"type":"string","maxLength":96},"assetJobId":{"type":"string","maxLength":160},
+                                "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+                                "artifactId":{"type":"string","format":"uuid"},"expectedCandidateId":{"type":"string","format":"uuid"},
+                                "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}}}
+            }), &["projectId","commandId","moduleGeometryTarget","material"]),
+        ),
+        tool(
             "model_workbench_asset_material_audit",
             "Audit one Base Color or Normal change in a managed Asset Studio material working BLEND. Requires the active accepted source and exact operation, manifest and saved working BLEND hashes. Runs Blender on private snapshots and verifies a protected GLB patch in memory; it does not stage a candidate or change approval.",
             false,
@@ -5083,7 +5106,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_open_blender"
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_asset_material_open_blender" | "model_workbench_open_blender"
                                         | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel") {
                                         return scope.call(t.name, a);
                                     }
@@ -5143,6 +5166,13 @@ fn run_with_ui(
                                             json!({"commandId":a["commandId"],"scene":a["sceneTarget"],"nodeIndex":a["nodeIndex"]})
                                         ).map_err(|_| "Pass a fresh scene target for the exact live model and node index.".to_string())?;
                                         return crate::ui_context_live::request_scene_part(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name == "model_workbench_asset_material_open_blender" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::MaterialEditorCommand>(json!({
+                                            "commandId":a["commandId"],"geometry":a["moduleGeometryTarget"],
+                                            "material":a["material"],
+                                        })).map_err(|_|"Pass the live Geometry target and exact saved material operation.")?;
+                                        return crate::ui_context_live::request_material_editor(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "model_workbench_asset_open_blender" {
                                         let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(json!({

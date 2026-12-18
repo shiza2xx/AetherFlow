@@ -1,5 +1,5 @@
 //! Opt-in local transport for fresh context and separately authorized camera presets.
-use super::{editor_open::Command as EditorOpen,camera::Command, module_panel::OpenModule, navigation::OpenScreen, playback::Command as PlaybackCommand, scene_part::SelectPart, delivery::{Recover,Issue},export_cancel::Command as ExportCancel};
+use super::{editor_open::Command as EditorOpen,camera::Command, module_panel::{OpenMaterialEditor,OpenModule}, navigation::OpenScreen, playback::Command as PlaybackCommand, scene_part::SelectPart, delivery::{Recover,Issue},export_cancel::Command as ExportCancel};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -63,6 +63,11 @@ impl Capability {
         self.call(project, scope_tag, None, Some(Navigation::Module(action)), None)
     }
 
+    pub fn open_material_editor(self, project:&str, scope_tag:[u8;32], action:OpenMaterialEditor)
+        -> R<serde_json::Value> {
+        self.call(project,scope_tag,None,Some(Navigation::MaterialEditor(action)),None)
+    }
+
     pub fn issue_delivery(self,project:&str,scope_tag:[u8;32],command:Issue) -> R<serde_json::Value> {
         self.call(project,scope_tag,None,Some(Navigation::DeliveryIssue(command)),None)
     }
@@ -116,6 +121,7 @@ impl Capability {
 pub(super) enum Navigation {
     Screen(OpenScreen),
     Module(OpenModule),
+    MaterialEditor(OpenMaterialEditor),
     Part(SelectPart),
     Delivery(Recover),
     DeliveryIssue(Issue),
@@ -141,7 +147,8 @@ struct WireRequest {
 
 impl WireRequest {
     fn limit(&self) -> usize {
-        if self.schema == 4 && matches!(&self.navigation, Some(Navigation::Module(cmd)) if cmd.managed.is_some()) {
+        if self.schema == 4 && (matches!(&self.navigation, Some(Navigation::Module(cmd)) if cmd.managed.is_some())
+            || matches!(&self.navigation, Some(Navigation::MaterialEditor(_)))) {
             MANAGED_MODULE_REQUEST_MAX
         } else {
             REQUEST_MAX

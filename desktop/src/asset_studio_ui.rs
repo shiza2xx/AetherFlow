@@ -14,6 +14,7 @@ mod image_queue;
 mod image_readiness;
 mod image_request;
 mod material_intake;
+mod material_editor;
 mod module_return;
 mod module_workbench;
 mod planner_link;
@@ -90,6 +91,7 @@ pub(crate) struct Ui {
     foliage_rows: Vec<asset_studio_jobs::catalog::image_roles::foliage::View>,
     foliage_atlas: Option<foliage::AtlasUi>,
     material_action: Option<material_intake::MaterialAction>,
+    material_editor: Option<material_editor::Panel>,
     handoff_action: Option<texture_handoff::HandoffAction>,
     texture_handoff: Option<
         Result<
@@ -1017,6 +1019,8 @@ impl Studio {
             detail = detail.child(self.studio_reference_preview(text, *current, cx));
         } else if let Some(form) = &self.asset_studio_ui.brief {
             detail = detail.child(self.studio_brief_form(form, cx));
+        } else if let Some(editor) = &self.asset_studio_ui.material_editor {
+            detail = detail.child(self.studio_material_editor(editor, cx));
         } else if let Some(workbench) = &self.asset_studio_ui.module_workbench {
             detail = detail.child(self.studio_module_workbench(workbench, cx));
         } else if let Some(draft) = &self.asset_studio_ui.selected

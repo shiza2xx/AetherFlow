@@ -184,7 +184,7 @@ impl Studio {
             || ui.image_prompt_batch.is_some() || ui.image_review_queue.is_some()
             || ui.image_prompt_editor.is_some() || ui.image_candidate_card.is_some()
             || ui.depth_review.is_some() || ui.module_preview.is_some() || ui.foliage_atlas.is_some()
-            || ui.module_workbench.is_some() || ui.shared_model_action.is_some()
+            || ui.module_workbench.is_some() || ui.material_editor.is_some() || ui.shared_model_action.is_some()
             || ui.material_action.is_some() || ui.handoff_action.is_some()
         {
             return None;

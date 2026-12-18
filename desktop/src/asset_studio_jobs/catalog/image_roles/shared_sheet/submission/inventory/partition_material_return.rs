@@ -732,16 +732,16 @@ pub(in crate::asset_studio_jobs) fn assembly_materials(
     }).collect())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct MaterialEditContextRequest {
-    project_id: String,
-    asset_job_id: String,
-    asset_item_id: Uuid,
-    expected_revision: u64,
-    artifact_id: Uuid,
-    expected_candidate_id: Uuid,
-    expected_source_hash: String,
+    pub(crate) project_id: String,
+    pub(crate) asset_job_id: String,
+    pub(crate) asset_item_id: Uuid,
+    pub(crate) expected_revision: u64,
+    pub(crate) artifact_id: Uuid,
+    pub(crate) expected_candidate_id: Uuid,
+    pub(crate) expected_source_hash: String,
 }
 
 struct MaterialEditingPins {
@@ -928,6 +928,12 @@ pub(crate) fn begin_material_edit_mcp(root: &Path, project: &str, req: MaterialE
         "workflowRevision":req.source.expected_revision,"status":"editing","role":"material","operationId":id,
         "packageDirectory":directory,"workingRelativePath":format!("{directory}/working.blend"),
         "workingSha256":baseline.output_hash,"manifestSha256":FilePin::from_bytes(&manifest).sha256,
+        "editorOpen":{"tool":"model_workbench_asset_material_open_blender","arguments":{"projectId":project,
+            "material":{"source":{"projectId":project,"assetJobId":pins.draft.id,"assetItemId":pins.row.item_id,
+                "expectedRevision":req.source.expected_revision,"artifactId":pins.source.id,"expectedCandidateId":pins.row.id,
+                "expectedSourceHash":pins.source.original.sha256},
+                "operationId":id,"manifestSha256":FilePin::from_bytes(&manifest).sha256,"workingSha256":baseline.output_hash}},
+            "additionalRequired":["commandId","moduleGeometryTarget"],"requiresNativeClick":true},
         "audit":{"tool":"model_workbench_asset_material_audit","arguments":{"source":{"projectId":project,"assetJobId":pins.draft.id,
             "assetItemId":pins.row.item_id,"expectedRevision":req.source.expected_revision,"artifactId":pins.source.id,
             "expectedCandidateId":pins.row.id,"expectedSourceHash":pins.source.original.sha256},
@@ -988,6 +994,34 @@ struct VerifiedTextureEdit {
     response: Value,
 }
 
+fn read_material_operation(
+    root:&Path,project:&str,pins:&MaterialEditingPins,package:&Path,
+    operation_id:Uuid,manifest_sha256:&str,expected_revision:u64,
+)->R<MaterialOpManifest>{
+    material_package_members(root,package)?;
+    let mut manifest=Vec::new();
+    let manifest_file=projects::open_regular_member(root,&package.join("manifest.json"))?;
+    let size=manifest_file.metadata().map_err(|_|"Cannot inspect the managed material manifest.")?.len();
+    if size==0 || size>16*1024 {return Err("Managed material operation manifest is over its size limit.".into());}
+    let (_,sha)=projects::stream(manifest_file,&mut manifest,size)?;
+    if sha!=manifest_sha256 {return Err("The exact managed material operation manifest changed.".into());}
+    let manifest:MaterialOpManifest=serde_json::from_slice(&manifest).map_err(|_|"Invalid managed material operation manifest.")?;
+    if manifest.format!="aetherflow-material-working-copy-v1" || manifest.id!=operation_id
+        || manifest.project_id!=project || manifest.job_id!=pins.draft.id || manifest.workflow_id!=pins.draft.workflow_id
+        || manifest.workflow_revision!=expected_revision || manifest.item_id!=pins.row.item_id
+        || manifest.binding!=editing_binding(&pins)
+        || crate::production::module_work_note(&manifest.note)!=Ok(manifest.note.as_str())
+        || manifest.files.len()!=4 || !["source.glb","baseline.blend","working.blend","verification.json"]
+            .iter().all(|name|manifest.files.contains_key(*name))
+        || manifest.files["source.glb"]!=pins.source.original
+        || manifest.files["baseline.blend"]!=manifest.files["working.blend"]
+        || !edit_targets(root,&pins.source)?.contains(&manifest.target)
+    {
+        return Err("The managed working copy does not belong to the exact accepted material.".into());
+    }
+    Ok(manifest)
+}
+
 fn audit_material_edit(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<VerifiedTextureEdit>{
     use crate::production::{audit_packed_texture_files,replace_verified_glb_texture,PackedTextureScope};
     use crate::workbench::managed_maps_for_glb;
@@ -1000,25 +1034,8 @@ fn audit_material_edit(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<
         let pins=resolve_material_edit(root,project,&req.source)?;
         let package=folder("asset-material-workbench",&pins.draft.id,pins.row.item_id,req.operation_id);
         material_package_members(root,&package)?;
-        let mut manifest=Vec::new();
-        let (manifest_file,size)=projects::checked_file(root,&package.join("manifest.json"))?;
-        if size==0 || size>16*1024 {return Err("Managed material operation manifest is over its size limit.".into());}
-        let (_,sha)=projects::stream(manifest_file,&mut manifest,size)?;
-        if sha!=req.manifest_sha256 {return Err("The exact managed material operation manifest changed.".into());}
-        let manifest:MaterialOpManifest=serde_json::from_slice(&manifest).map_err(|_|"Invalid managed material operation manifest.")?;
-        if manifest.format!="aetherflow-material-working-copy-v1" || manifest.id!=req.operation_id
-            || manifest.project_id!=project || manifest.job_id!=pins.draft.id || manifest.workflow_id!=pins.draft.workflow_id
-            || manifest.workflow_revision!=req.source.expected_revision || manifest.item_id!=pins.row.item_id
-            || manifest.binding!=editing_binding(&pins)
-            || crate::production::module_work_note(&manifest.note)!=Ok(manifest.note.as_str())
-            || manifest.files.len()!=4 || !["source.glb","baseline.blend","working.blend","verification.json"]
-                .iter().all(|name|manifest.files.contains_key(*name))
-            || manifest.files["source.glb"]!=pins.source.original
-            || manifest.files["baseline.blend"]!=manifest.files["working.blend"]
-            || !edit_targets(root,&pins.source)?.contains(&manifest.target)
-        {
-            return Err("The managed working copy does not belong to the exact accepted material.".into());
-        }
+        let manifest=read_material_operation(root,project,&pins,&package,
+            req.operation_id,&req.manifest_sha256,req.source.expected_revision)?;
         let baseline=&manifest.files["baseline.blend"];
         let working=projects::open_regular_member(root,&package.join("working.blend"))?;
         let size=working.metadata().map_err(|_|"Cannot inspect working.blend.")?.len();
@@ -1081,6 +1098,107 @@ fn audit_material_edit(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<
         edited_map_sha256:change.edited_sha,changed_decoded_rgb_pixels:change.changed_pixels,
     };
     Ok(VerifiedTextureEdit {pins,reads,package,correction,bytes:patched,response})
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct MaterialEditorRequest {
+    pub source: MaterialEditContextRequest,
+    pub operation_id: Uuid,
+    pub manifest_sha256: String,
+    pub working_sha256: String,
+}
+
+impl MaterialEditorRequest {
+    pub(crate) fn well_formed(&self) -> bool {
+        !self.operation_id.is_nil() && !self.source.asset_item_id.is_nil()
+            && !self.source.expected_candidate_id.is_nil() && !self.source.artifact_id.is_nil()
+            && valid_digest(&self.source.expected_source_hash)
+            && valid_digest(&self.manifest_sha256) && valid_digest(&self.working_sha256)
+    }
+}
+
+pub(crate) struct MaterialEditorOffer {
+    root: PathBuf,
+    project: String,
+    draft: Draft,
+    package: PathBuf,
+    working_sha256: String,
+    proof: projects::DeliveryReads,
+    pub operation_id: Uuid,
+    pub material: String,
+    pub objects: Vec<String>,
+}
+
+pub(crate) struct ConfirmedMaterialEditor {
+    offer: MaterialEditorOffer,
+    editor: crate::production::LocalWorkingEditor,
+}
+
+pub(crate) fn verify_material_editor_offer(
+    root:&Path,project:&str,req:MaterialEditorRequest,
+)->R<MaterialEditorOffer>{
+    if !req.well_formed() {return Err("Use the exact material operation and working BLEND hashes.".into());}
+    let ((pins,manifest,package),proof)=projects::capture_project_reads(root,||{
+        let pins=resolve_material_edit(root,project,&req.source)?;
+        let package=folder("asset-material-workbench",&pins.draft.id,pins.row.item_id,req.operation_id);
+        let manifest=read_material_operation(root,project,&pins,&package,
+            req.operation_id,&req.manifest_sha256,req.source.expected_revision)?;
+        manifest.files["source.glb"].read(root,&package.join("source.glb"),std::io::sink())?;
+        manifest.files["baseline.blend"].read(root,&package.join("baseline.blend"),std::io::sink())?;
+        if !manifest.files["verification.json"].valid(MAX_RECEIPT) {
+            return Err("The package verification proof is outside the allowed size.".into());
+        }
+        manifest.files["verification.json"].read(root,&package.join("verification.json"),std::io::sink())?;
+        verify_editor_working(root,&package,&req.working_sha256)?;
+        Ok((pins,manifest,package))
+    })?;
+    proof.recheck(root)?;
+    Ok(MaterialEditorOffer {
+        root:root.into(),project:project.into(),draft:pins.draft,package,working_sha256:req.working_sha256,
+        proof,operation_id:req.operation_id,
+        material:manifest.target.name,objects:manifest.target.objects,
+    })
+}
+
+/// Record the opened project member's identity as well as its bytes. The
+/// unchecked convenience reader does not participate in DeliveryReads.
+fn verify_editor_working(root:&Path,package:&Path,expected:&str)->R<()>{
+    let member=package.join("working.blend");
+    let file=projects::open_regular_member(root,&member)?;
+    let size=file.metadata().map_err(|_|"Cannot inspect the material working BLEND.")?.len();
+    if !(16..=glb::MAX_FILE).contains(&size) || projects::stream(file,std::io::sink(),size)?.1!=expected {
+        return Err("The material working BLEND changed. Reopen its confirmation.".into());
+    }
+    Ok(())
+}
+
+impl MaterialEditorOffer {
+    fn recheck(&self)->R<()>{
+        const STALE: &str = "The verified material copy or its inputs changed. Close and reopen Material Workbench.";
+        self.proof.recheck(&self.root).map_err(|_|STALE)?;
+        request::check_expected_read(&self.root,&self.project,&self.draft).map_err(|_|STALE)?;
+        material_package_members(&self.root,&self.package).map_err(|_|STALE.into())
+    }
+    pub(crate) fn prepare_on_click(self)->R<ConfirmedMaterialEditor>{
+        self.recheck()?;
+        verify_editor_working(&self.root,&self.package,&self.working_sha256)?;
+        let editor=crate::production::LocalWorkingEditor::prepare(&self.root.join(&self.package))?;
+        self.recheck()?;
+        Ok(ConfirmedMaterialEditor{offer:self,editor})
+    }
+}
+
+impl ConfirmedMaterialEditor {
+    pub(crate) fn launch(self)->R<crate::production::EditorOpen>{
+        let Self{offer,editor}=self;
+        editor.launch(||offer.recheck())
+    }
+    #[cfg(test)]
+    pub(crate) fn capture(self)->R<crate::production::TestEditorRequest>{
+        let Self{offer,editor}=self;
+        editor.test_handoff(||offer.recheck())
+    }
 }
 
 pub(crate) fn audit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<Value>{
