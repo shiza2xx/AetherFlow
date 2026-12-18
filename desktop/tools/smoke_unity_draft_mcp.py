@@ -99,7 +99,7 @@ def run(binary, parent, ffmpeg):
         assert snapshot(alpha) == old_a and snapshot(beta) == old_b
         opened = a.call("unity_report_create", request | {"projectId": a_id})
         r = opened["report"]
-        assert r["draft"] and r["revision"] == 1 and not r["evidence"] and len(r["taskIds"]) == 1
+        assert r["draft"] and r["revision"] == 1 and not r["evidence"] and r["taskIds"] == [task["id"]]
         assert a.call("unity_report_create", request)["replayed"]
         a.call("unity_report_create", request | {"name": "Conflict"}, fail="different content")
         attach = dict(id=r["id"], projectId=a_id, expectedRevision=1, evidence=recipes)
@@ -123,6 +123,7 @@ def run(binary, parent, ffmpeg):
         receipt = a.call("unity_report_attach", attach)
         saved = receipt["report"]
         assert saved["draft"] and saved["revision"] == 2 and len(receipt["artifacts"]) == 4
+        assert saved["taskIds"] == [task["id"]]
         for role, file in recipes.items():
             media = saved["evidence"][role]
             stored = alpha / "unity-report-media" / (media["sha256"] + "." + media["extension"])
@@ -154,6 +155,8 @@ def run(binary, parent, ffmpeg):
         assert not published["draft"] and published["taskIds"] == [task["id"]]
         for role, name in recipes.items():
             assert published["evidence"][role]["sha256"] == sha(inbox / name)
+        assert a.call("plan_get_context", {"kind": "task", "id": published["taskIds"][0]})["found"]
+        assert not b.call("plan_get_context", {"kind": "task", "id": published["taskIds"][0]})["found"]
         # Attaching a report is not equivalent to approving the task.
         blocked = a.call("plan_get_context", query)
         assert [x["id"] for x in blocked["blockers"]] == [task["id"]]
