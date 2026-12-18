@@ -42,3 +42,11 @@ jobs:
         run: |
           cargo +1.100.1 check --manifest-path desktop/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Start exact stock CLI through the application bridge
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'codex-stock') -File -Recurse -Filter 'codex-x86_64-pc-windows-msvc.exe')
+          if ($exe.Count -ne 1) { throw 'Expected exactly one native Windows CLI.' }
+          $env:AETHERFLOW_STOCK_CODEX = $exe[0].FullName
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked exact_windows_cli_metadata_uses_ordinary_empty_home -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

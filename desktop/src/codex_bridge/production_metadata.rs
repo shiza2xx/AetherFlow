@@ -119,6 +119,39 @@ fn executable_identity(path: &Path, file: &fs::File) -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
+fn lock_cli_launch(path: &Path, pin: &Pin) -> Result<(Vec<fs::File>, fs::File), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let changed = "The selected Codex executable changed.";
+    let parent = path.parent().ok_or(changed)?;
+    let name = path.file_name().ok_or(changed)?;
+    let mut chain: Vec<_> = parent.ancestors()
+        .filter(|dir| dir.has_root() && dir.file_name().is_some()).collect();
+    chain.reverse();
+    let mut guards = Vec::new();
+    for dir in chain {
+        let guard = fs::OpenOptions::new()
+            .access_mode(0x80) // FILE_READ_ATTRIBUTES
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE; no directory rename
+            .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(dir).map_err(|_| changed)?;
+        let meta = guard.metadata().map_err(|_| changed)?;
+        if !projects::ordinary(&meta) || !meta.is_dir() {
+            return Err(changed.into());
+        }
+        guards.push(guard);
+    }
+    let canonical = projects::directory(parent).map_err(|_| changed)?;
+    if canonical.as_os_str() != parent.as_os_str() {
+        return Err(changed.into());
+    }
+    let file = projects::lock_windows_executable(parent, Path::new(name)).map_err(|_| changed)?;
+    if executable_identity(path, &file)? != pin.executable_identity {
+        return Err(changed.into());
+    }
+    Ok((guards, file))
+}
+
 impl Thread {
     pub(crate) fn valid(&self) -> bool {
         self.id.get_version_num() == 7
@@ -248,6 +281,8 @@ impl Adapter {
         cancel: &AtomicBool,
         send: bool,
     ) -> Result<Session, String> {
+        #[cfg(windows)]
+        let launch_guard = lock_cli_launch(&self.executable, pin)?;
         if &self.pin()? != pin || cancel.load(Ordering::Acquire) {
             return Err(
                 "The selected Codex executable changed or the metadata check was cancelled.".into(),
@@ -292,6 +327,8 @@ impl Adapter {
         // No env credential, arbitrary caller arguments, or legacy profile import.
         let mut server = Server::pipe(command, self.is_fixture())
             .map_err(|_| "Cannot open this exact Codex metadata transport.")?;
+        #[cfg(windows)]
+        drop(launch_guard);
         let info = server
             .start(cancel)
             .map_err(|_| "Codex did not complete the metadata handshake.")?;
@@ -549,4 +586,40 @@ fn parse_thread(
         _ => return Err("Codex could not attest the saved thread's state.".into()),
     };
     Ok((thread, idle))
+}
+
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the exact official Windows CLI and a disposable user directory"]
+    fn exact_windows_cli_metadata_uses_ordinary_empty_home() {
+        let executable = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
+        let pin = native.pin().unwrap();
+        let guard = lock_cli_launch(&executable, &pin).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&executable).is_err());
+        drop(guard);
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let profile = home.join(".codex");
+        fs::create_dir(&profile).unwrap();
+        let work = home.join("project");
+        fs::create_dir(&work).unwrap();
+        let cfg = profile.join("config.toml");
+        let original = b"# fixture; leave unchanged\n";
+        fs::write(&cfg, original).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut session = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let error = session.account(&cancel).unwrap_err();
+        assert!(error.contains("Sign in using your ordinary Codex CLI first"), "{error}");
+        session.server.finish_stdio(&cancel).unwrap();
+        assert_eq!(fs::read(cfg).unwrap(), original);
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+        assert!(!work.join(".codex").exists());
+    }
 }

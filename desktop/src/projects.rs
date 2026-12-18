@@ -329,6 +329,20 @@ fn open_member(root: &Path, path: &Path) -> Result<File> {
 
 #[cfg(windows)]
 fn open_member(root: &Path, path: &Path) -> Result<File> {
+    open_windows_member(root, path, 7)
+}
+
+/// Keep a read-sharing-only file handle over executable validation and launch.
+#[cfg(windows)]
+pub(crate) fn lock_windows_executable(root: &Path, path: &Path) -> Result<File> {
+    if !rel(path) || path.components().count() != 1 {
+        return Err("Invalid executable filename.".into());
+    }
+    open_windows_member(root, path, 1)
+}
+
+#[cfg(windows)]
+fn open_windows_member(root: &Path, path: &Path, share: u32) -> Result<File> {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     if !checked(root, path)?.is_some_and(|m| m.is_file()) {
         return Err("Project member is unavailable or unsafe.".into());
@@ -337,6 +351,7 @@ fn open_member(root: &Path, path: &Path) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(0x0020_0000)
+        .share_mode(share)
         .open(&requested)
         .map_err(err)?; // FILE_FLAG_OPEN_REPARSE_POINT
     #[link(name = "kernel32")]
