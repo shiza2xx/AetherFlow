@@ -197,6 +197,18 @@ fn crop_pixels(image: DynamicImage, pt: crate::workbench_map_notes::ImagePoint) 
     })
 }
 
+pub(crate) fn with_original_packed_pixels<T>(
+    path: &Path,
+    request: &MapRequest,
+    checked: impl FnOnce(&[u8], ImageFormat, RgbaImage) -> R<T>,
+) -> R<T> {
+    load_map(path, request, |bytes| {
+        let decoded = decode_original(bytes, request)?.into_rgba8();
+        let format = image::guess_format(bytes).map_err(err)?;
+        checked(bytes, format, decoded)
+    }).map(|(value, _)| value)
+}
+
 pub fn preview_map(path: &Path, request: &MapRequest) -> R<MapPreview> {
     load_map(path, request, |bytes| decode(bytes, request)).map(|(image, _)| image)
 }

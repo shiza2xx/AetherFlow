@@ -42,7 +42,7 @@ pub struct PreparedRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Attachment {
+pub(crate) struct Attachment {
     path: String,
     bytes: u64,
     sha256: String,
@@ -138,6 +138,113 @@ fn tint(src: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+// Scratch-only encoder shared by whichever scoped workflow proves its original
+// image bytes. This does not grant model or project access by itself.
+fn render_packed_map(
+    stage: &Path,
+    ordinal: usize,
+    expected_original: &str,
+    bytes: &[u8],
+    format: ImageFormat,
+    source: &RgbaImage,
+    mask: Vec<u8>,
+    output_budget: &mut u64,
+) -> R<(Attachment, Attachment, Attachment)> {
+    let size = source.dimensions();
+    let (w, h) = size;
+    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
+        || !(1..=MAX_MAP_PIXELS).contains(&(u64::from(w)*u64::from(h)))
+        || mask.len() as u64 != u64::from(w)*u64::from(h)
+        || mask.iter().any(|&value| !matches!(value,0|255))
+        || digest(bytes) != expected_original
+    {
+        return Err("Packed texture and binary matte do not match the verified map.".into());
+    }
+    let ext = if format == ImageFormat::Png {
+        "png"
+    } else {
+        "jpg"
+    };
+    let original_name = format!("map-{ordinal:02}-original.{ext}");
+    let marked_name = format!("map-{ordinal:02}-marked.png");
+    let mask_name = format!("map-{ordinal:02}-mask.png");
+    write_output(stage, &original_name, |f| f.write_all(bytes).map_err(err))?;
+    let (original, original_bytes) = readback(stage, &original_name, output_budget)?;
+    if original_bytes != bytes || original.sha256 != expected_original {
+        return Err("Exported original does not match the pinned embedded image.".into());
+    }
+    drop(original_bytes);
+
+    let marked = RgbaImage::from_fn(w, h, |x, y| {
+        let src = source.get_pixel(x, y).0;
+        image::Rgba(if mask[(y * w + x) as usize] == 255 {
+            tint(src)
+        } else {
+            src
+        })
+    });
+    let encode = |name: &str, raw: &[u8], format| {
+        write_output(stage, name, |f| {
+            image::codecs::png::PngEncoder::new(f)
+                .write_image(raw, w, h, format)
+                .map_err(err)
+        })
+    };
+    encode(&marked_name, marked.as_raw(), ExtendedColorType::Rgba8)?;
+    drop(marked);
+    encode(&mask_name, &mask, ExtendedColorType::L8)?;
+
+    let (mask_file, mask_bytes) = readback(stage, &mask_name, output_budget)?;
+    let loaded = read_png(&mask_bytes, size)?;
+    if loaded.as_luma8().is_none_or(|out| out.as_raw() != &mask) {
+        return Err("PNG read-back did not reproduce the full-size binary mask.".into());
+    }
+    drop((loaded, mask_bytes));
+    let (marked_file, marked_bytes) = readback(stage, &marked_name, output_budget)?;
+    let loaded = read_png(&marked_bytes, size)?.into_rgba8();
+    for ((saved, original), m) in loaded.pixels().zip(source.pixels()).zip(mask) {
+        let expected = if m == 255 {
+            tint(original.0)
+        } else {
+            original.0
+        };
+        if saved.0 != expected {
+            return Err(
+                "Marked PNG changed pixels outside the matte or failed tint verification."
+                    .into(),
+            );
+        }
+    }
+    Ok((original, marked_file, mask_file))
+}
+
+pub(crate) struct ExactTextureMatte {
+    pub(crate) selected: usize,
+    pub(crate) original: Attachment,
+    pub(crate) marked: Attachment,
+    pub(crate) mask: Attachment,
+}
+
+pub(crate) fn render_character_matte(
+    stage: &Path,
+    source: &Path,
+    req: &crate::workbench::MapRequest,
+    strokes: &[Stroke],
+) -> R<ExactTextureMatte> {
+    let mut raster_budget = 128_000_000;
+    let mut output_budget = MAX_OUTPUT;
+    let mut mask=workbench_brush::original_mask((req.width, req.height), strokes, &mut raster_budget)?;
+    let selected=mask.iter().filter(|&&v|v==1).count();
+    if selected==0 {
+        return Err("Nothing is marked in the verified map. No mask packet was prepared.".into());
+    }
+    mask.iter_mut().for_each(|v|*v*=255);
+    crate::workbench::with_original_packed_pixels(source, req, |bytes, format, source| {
+        let (original, marked, mask)=render_packed_map(stage,1,&req.payload_sha256,bytes,format,&source,mask,&mut output_budget)?;
+        Ok(ExactTextureMatte {selected, original, marked, mask})
+    })
+}
+
 fn render<'a>(
     stage: &Path,
     ordinal: usize,
@@ -157,61 +264,9 @@ fn render<'a>(
     mask.iter_mut().for_each(|p| *p *= 255);
     let (w, h) = size;
     map.with_export_pixels(open, |bytes, format, source| {
-        let ext = if format == ImageFormat::Png {
-            "png"
-        } else {
-            "jpg"
-        };
-        let original_name = format!("map-{ordinal:02}-original.{ext}");
-        let marked_name = format!("map-{ordinal:02}-marked.png");
-        let mask_name = format!("map-{ordinal:02}-mask.png");
-        write_output(stage, &original_name, |f| f.write_all(bytes).map_err(err))?;
-        let (original, original_bytes) = readback(stage, &original_name, output_budget)?;
-        if original_bytes != bytes || original.sha256 != req.payload_sha256 {
-            return Err("Exported original does not match the pinned embedded image.".into());
-        }
-        drop(original_bytes);
-
-        let marked = RgbaImage::from_fn(w, h, |x, y| {
-            let src = source.get_pixel(x, y).0;
-            image::Rgba(if mask[(y * w + x) as usize] == 255 {
-                tint(src)
-            } else {
-                src
-            })
-        });
-        let encode = |name: &str, raw: &[u8], format| {
-            write_output(stage, name, |f| {
-                image::codecs::png::PngEncoder::new(f)
-                    .write_image(raw, w, h, format)
-                    .map_err(err)
-            })
-        };
-        encode(&marked_name, marked.as_raw(), ExtendedColorType::Rgba8)?;
-        drop(marked);
-        encode(&mask_name, &mask, ExtendedColorType::L8)?;
-
-        let (mask_file, mask_bytes) = readback(stage, &mask_name, output_budget)?;
-        let loaded = read_png(&mask_bytes, size)?;
-        if loaded.as_luma8().is_none_or(|out| out.as_raw() != &mask) {
-            return Err("PNG read-back did not reproduce the full-size binary mask.".into());
-        }
-        drop((loaded, mask_bytes));
-        let (marked_file, marked_bytes) = readback(stage, &marked_name, output_budget)?;
-        let loaded = read_png(&marked_bytes, size)?.into_rgba8();
-        for ((saved, original), m) in loaded.pixels().zip(source.pixels()).zip(mask) {
-            let expected = if m == 255 {
-                tint(original.0)
-            } else {
-                original.0
-            };
-            if saved.0 != expected {
-                return Err(
-                    "Marked PNG changed pixels outside the matte or failed tint verification."
-                        .into(),
-                );
-            }
-        }
+        let (original, marked_file, mask_file) = render_packed_map(
+            stage, ordinal, &req.payload_sha256, bytes, format, &source, mask, output_budget,
+        )?;
         Ok(Some(Target {
             material_index: map.material_index,
             material: &req.material,

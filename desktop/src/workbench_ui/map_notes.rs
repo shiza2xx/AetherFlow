@@ -19,6 +19,7 @@ pub(super) struct MapNotes {
     writing: bool,
     crop: Option<crop::CropView>,
     brush: brush::Brush,
+    character_strokes: Vec<crate::workbench_brush::Stroke>,
     texture_copy_audit: Option<Arc<crate::production::AssetCopyTextureAudit>>,
     repair_issue: String,
     repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
@@ -29,6 +30,9 @@ impl MapNotes {
     }
 
     pub(super) fn load(&mut self, selection: &MapSelection, managed: Option<brush::Load>) {
+        if selection.character.is_some() {
+            self.brush.radius=(selection.request.width.max(selection.request.height)/96).clamp(1,16) as u16;
+        }
         if let Some(result) = managed {
             match result {
                 Ok((book, overlay)) => {
@@ -121,7 +125,7 @@ impl Studio {
         if !Arc::ptr_eq(selected, &view.selection) || n.writing {
             return;
         }
-        if n.brush.mode.is_some() && selected.managed.is_some() {
+        if n.brush.mode.is_some() && (selected.managed.is_some() || selected.character.is_some()) {
             n.brush.cancel();
             if let Some(p) = n
                 .fitted
@@ -485,7 +489,11 @@ impl Studio {
                 "Click a point on the image. Blank margins are ignored.",
             ));
         } else if n.brush.mode.is_some() {
-            controls = controls.child(small("Drag on the image. Each stroke is saved on release."));
+            controls = controls.child(small(if v.selection.character.is_some() {
+                "Drag on the image. Export before closing this map."
+            } else {
+                "Drag on the image. Each stroke is saved on release."
+            }));
         } else if v.selection.managed.is_some() {
             controls = controls.child(small("Click the image to inspect original pixels."));
         }

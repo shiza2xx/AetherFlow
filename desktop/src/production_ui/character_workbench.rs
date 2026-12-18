@@ -396,7 +396,10 @@ impl Studio {
                     match result {
                         Ok(opened) => {
                             let label = s.catalog.selected().map(|c|c.name.clone()).unwrap_or_else(||"Character".into());
-                            s.show_character_workbench_inspection(opened, scope.project, scope.card, label, cx);
+                            s.show_character_workbench_inspection(opened,crate::workbench_ui::CharacterMapOrigin {
+                                root:scope.project, project:scope.project_id, card:scope.card,
+                                revision:scope.revision, artifact,
+                            },label,cx);
                         }
                         Err(why) => s.production_ui.note = Some(why),
                     }

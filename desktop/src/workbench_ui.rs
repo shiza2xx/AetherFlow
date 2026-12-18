@@ -37,12 +37,22 @@ struct Motion {
     local_clip_index: Option<usize>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CharacterMapOrigin {
+    pub root: PathBuf,
+    pub project: String,
+    pub card: String,
+    pub revision: u64,
+    pub artifact: String,
+}
+
 struct MapSelection {
     request: workbench::MapRequest,
     source: PathBuf,
     target: Target,
     project: Option<PathBuf>,
     managed: Option<(Arc<crate::workbench_asset::Opened>, workbench::ManagedMap)>,
+    character: Option<CharacterMapOrigin>,
 }
 
 struct MapPixels {
@@ -60,7 +70,7 @@ struct MapView {
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
-    character_origin: Option<(PathBuf, String)>,
+    character_origin: Option<CharacterMapOrigin>,
     asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
     copy_origin: Option<Arc<crate::workbench_asset::Opened>>,
     geometry_audit: Option<(Arc<crate::workbench_asset::Opened>, String)>,
@@ -420,6 +430,10 @@ impl Studio {
             return;
         };
         let source = source.clone();
+        let character=ui.character_origin.clone().filter(|o|
+            o.artifact==proof.source_sha256
+            && proof.materials.get(material).and_then(|m|m.bindings.get(binding))
+                .is_some_and(|m|m.status==workbench::MapStatus::Verified));
         self.close_workbench_map();
         self.workbench_ui.map_view = Some(MapView {
             selection: Arc::new(MapSelection {
@@ -428,6 +442,7 @@ impl Studio {
                 target,
                 project: self.catalog_root.clone(),
                 managed: None,
+                character,
             }),
             result: None,
             notes: Default::default(),
@@ -456,6 +471,7 @@ impl Studio {
             target,
             project: None, // This scope must never load or save standalone notes.
             managed: Some((origin.clone(), map.clone())),
+            character: None,
         };
         self.close_workbench_map();
         self.workbench_ui.map_view = Some(MapView {
@@ -476,6 +492,7 @@ impl Studio {
                 && self.catalog_root.as_ref() == Some(&origin.request.root)
         } else {
             ui.source.as_ref() == Some(&selection.source) && self.catalog_root == selection.project
+                && selection.character.as_ref().is_none_or(|p|ui.character_origin.as_ref()==Some(p))
         }
     }
 
@@ -774,8 +791,7 @@ impl Studio {
     pub(crate) fn show_character_workbench_inspection(
         &mut self,
         checked: crate::production::CharacterInspection,
-        project: PathBuf,
-        card: String,
+        origin: CharacterMapOrigin,
         label: String,
         cx: &mut Context<Self>,
     ) {
@@ -798,15 +814,15 @@ impl Studio {
         self.workbench_ui.inspection = Some(checked.inspection);
         self.workbench_ui.details = Details::Materials;
         self.workbench_ui.name = label;
-        self.workbench_ui.character_origin = Some((project, card));
+        self.workbench_ui.character_origin = Some(origin);
         self.reload_workbench_marks(cx);
     }
 
     fn return_character_workbench(&mut self, cx: &mut Context<Self>) {
-        let Some((root,id)) = &self.workbench_ui.character_origin else { return; };
+        let Some(origin) = &self.workbench_ui.character_origin else { return; };
         if self.page != Page::Workbench || self.import_busy || self.chat.busy() { return; }
-        if self.project.as_ref().is_some_and(|p| &p.root == root)
-            && self.catalog.selected().is_some_and(|c| &c.id == id)
+        if self.project.as_ref().is_some_and(|p| p.root==origin.root && p.info.id==origin.project)
+            && self.catalog.selected().is_some_and(|c| c.id==origin.card)
         {
             self.close_workbench_map();
             self.workbench_ui.character_origin = None;

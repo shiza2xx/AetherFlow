@@ -123,8 +123,9 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
+        let is_character = v.selection.character.is_some();
         let n = &mut v.notes;
-        if n.writing || n.managed_book.is_none() {
+        if n.writing || (n.managed_book.is_none() && !is_character) {
             return;
         }
         n.brush.mode = (n.brush.mode != Some(mode)).then_some(mode);
@@ -151,9 +152,13 @@ impl Studio {
 
     pub(super) fn brush_controls(&self, v: &MapView, cx: &mut Context<Self>) -> Option<Div> {
         let n = &v.notes;
-        let book = n.managed_book.as_ref()?;
-        let (origin, map) = v.selection.managed.as_ref()?;
-        let count = book.strokes(origin, map).len();
+        let count = if v.selection.character.is_some() {
+            n.character_strokes.len()
+        } else {
+            let book = n.managed_book.as_ref()?;
+            let (origin, map) = v.selection.managed.as_ref()?;
+            book.strokes(origin, map).len()
+        };
         let mut row = div().flex().flex_wrap().gap_1().items_center();
         if !n.writing && self.entry.is_none() {
             for (id, label, mode) in [
@@ -187,7 +192,9 @@ impl Studio {
                     ));
             }
         }
-        Some(row.child(small(format!("Area strokes: {count}"))))
+        Some(row.child(small(if v.selection.character.is_some() {
+            format!("Area strokes in this view: {count}")
+        } else { format!("Area strokes: {count}") })))
     }
 
     pub(super) fn markup_export_controls(
@@ -196,6 +203,14 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let n = &v.notes;
+        if v.selection.character.is_some() {
+            return (!n.character_strokes.is_empty() && n.brush.overlay.is_some()
+                && !n.writing && !self.import_busy && !self.chat.busy()
+                && self.entry.is_none()).then(|| div().flex().child(button(
+                    "character-export-map-markup", "Export marked map", false,cx,
+                    |s,cx|s.open_character_markup_destination(cx)
+                )));
+        }
         let (origin, map) = v.selection.managed.as_ref()?;
         let book = n.managed_book.as_ref()?;
         if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some() {
@@ -223,6 +238,60 @@ impl Studio {
             ));
         }
         (selected || count > 1).then_some(row)
+    }
+
+    fn open_character_markup_destination(&mut self,cx:&mut Context<Self>) {
+        let Some(v)=self.active_map_notes() else {return;};
+        if v.notes.writing || v.notes.character_strokes.is_empty() || v.notes.brush.path.is_some() {
+            return;
+        }
+        let selected=v.selection.clone();
+        let captured=v.notes.character_strokes.clone();
+        if selected.character.is_none() {return;}
+        let picker=cx.prompt_for_paths(gpui::PathPromptOptions {
+            files:false,directories:true,multiple:false,prompt:Some("Choose the marked-map export folder".into()),
+        });
+        cx.spawn(async move |owner,cx| {
+            if let Ok(Ok(Some(mut paths)))=picker.await && paths.len()==1 {
+                let dest=paths.remove(0);
+                let _=owner.update(cx,|s,cx|s.export_character_markup(selected,captured,dest,cx));
+            }
+        }).detach();
+    }
+
+    fn export_character_markup(
+        &mut self, selected:Arc<MapSelection>, captured:Vec<Stroke>,
+        dest:std::path::PathBuf,cx:&mut Context<Self>,
+    ) {
+        let Some(v)=self.active_map_notes() else {return;};
+        if !Arc::ptr_eq(&v.selection,&selected) || v.notes.writing
+            || captured.is_empty() || v.notes.character_strokes!=captured
+        {return;}
+        let Some(origin)=selected.character.clone() else {return;};
+        let req=selected.request.clone();
+        self.import_busy=true;
+        self.status=Some("Rendering a mask at the original image size…".into());
+        cx.notify();
+        let task=cx.background_executor().spawn(async move {
+            crate::production::character_texture_package::save_character_texture_map(
+                &origin.root,&origin.project,&origin.card,origin.revision,&origin.artifact,
+                &req.material,req.channel,&req.payload_sha256,&captured,&dest,
+            ).map(|p|p.folder().to_path_buf())
+        });
+        cx.spawn(async move|owner,cx| {
+            let result=task.await;
+            let _=owner.update(cx,|s,cx| {
+                s.import_busy=false;
+                s.status=Some(match result {
+                    Ok(path)=>{
+                        let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("the marked-map folder");
+                        format!("Saved {name} in the chosen folder. Nothing sent.")
+                    },
+                    Err(why)=>format!("Character texture markup not saved: {why}"),
+                });
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn open_markup_destination(&mut self, all: bool, cx: &mut Context<Self>) {
@@ -334,6 +403,40 @@ impl Studio {
         let Some(stroke) = v.notes.brush.path.take() else {
             return;
         };
+        if v.selection.character.is_some() {
+            let Some(Ok(pixels))=v.result.as_ref() else { return; };
+            let mut draft=v.notes.character_strokes.clone();
+            draft.push(stroke);
+            let shown=pixels.dimensions;
+            v.notes.writing=true;
+            v.notes.issue=None;
+            let selection=selected.clone();
+            let task=cx.background_executor().spawn(async move {
+                let overlay=workbench_brush::overlay(size,shown,&draft)?;
+                Ok::<_, String>((draft,overlay.map(image)))
+            });
+            cx.spawn(async move|owner,cx| {
+                let result=task.await;
+                let _=owner.update(cx,|s,cx| {
+                    if !s.map_source_matches(&selection) {return;}
+                    let ui=&mut s.workbench_ui;
+                    let Some(v)=ui.map_view.as_mut().filter(|v|Arc::ptr_eq(&v.selection,&selection)) else {return;};
+                    v.notes.writing=false;
+                    match result {
+                        Ok((draft,overlay))=>{
+                            v.notes.character_strokes=draft;
+                            if let Some(old)=std::mem::replace(&mut v.notes.brush.overlay,overlay) {
+                                ui.retired_map_images.push(old);
+                            }
+                        }
+                        Err(e)=>v.notes.issue=Some(e),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            cx.notify();
+            return;
+        }
         let (Some(book), Some(Ok(pixels))) = (v.notes.managed_book.clone(), v.result.as_ref())
         else {
             return;

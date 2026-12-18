@@ -10,7 +10,7 @@ mod map_preview;
 pub use map_preview::{
     CropBounds, MapCrop, MapPreview, MapRequest, crop_map, preview_map, verify_map_source,
 };
-pub(crate) use map_preview::{ManagedMap, managed_maps};
+pub(crate) use map_preview::{ManagedMap, managed_maps, with_original_packed_pixels};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions},

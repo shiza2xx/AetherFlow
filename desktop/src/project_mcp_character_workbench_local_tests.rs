@@ -586,3 +586,68 @@ fn exact_character_inspection_uses_the_active_blend_and_leaves_every_project_fil
     assert!(inspect(route.revision,id).is_err());
     assert_eq!(hashes(&s.root),tampered);
 }
+
+#[test]
+#[ignore = "requires stock Blender and saved Stage14 Character texture fixture"]
+fn character_brush_scratch_packet_keeps_exact_original_and_paints_only_the_mask() {
+    use crate::workbench::{MapRole, MapStatus};
+    use crate::workbench_brush::{Mode, Pixel, Stroke};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let temp=tempfile::tempdir().unwrap();
+    let fixture=temp.path().join("owned");
+    clone_fixture(&seed,&fixture);
+    let s=read_scope(&fixture);
+    let folder=s.root.join("characters").join(&cid);
+    let route=Route::open(&folder).unwrap();
+    let artifact=route.character_workbench_source_id().unwrap();
+    let scope=crate::production::inspect_character_workbench(
+        &s.root,&s.id,&cid,route.revision,artifact
+    ).unwrap();
+    let row=scope.inspection.materials.iter().find(|m|m.name=="OfflineTexture_head").unwrap();
+    let raw=row.bindings.iter().find(|b|b.channel==MapRole::BaseColor).unwrap();
+    assert_eq!(raw.status,MapStatus::Verified);
+    let map=raw.payload_sha256.as_deref().unwrap();
+    let points=[Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:8,y:8}]}];
+    let before=hashes(&s.root);
+    let prepare=|revision,digest:&str,pts:&[Stroke]|crate::production::character_texture_package::prepare_character_texture_map(
+        &s.root,&s.id,&cid,revision,artifact,"OfflineTexture_head",MapRole::BaseColor,digest,pts
+    );
+    assert!(prepare(route.revision+1,map,&points).is_err());
+    assert!(prepare(route.revision,&"a".repeat(64),&points).is_err());
+    assert_eq!(hashes(&s.root),before);
+    let p=prepare(route.revision,map,&points).unwrap();
+    assert_eq!(p.manifest["selectedPixels"],5);
+    assert_eq!(p.manifest["source"]["artifactId"],artifact);
+    assert_eq!(p.manifest["stageAdvanced"],false);
+    assert_eq!(p.manifest["startsAgent"],false);
+    let read=|kind:&str|fs::read(p.folder().join(p.manifest[kind]["path"].as_str().unwrap())).unwrap();
+    let original=read("original");
+    assert_eq!(format!("{:x}",sha2::Sha256::digest(&original)),map);
+    let matte=image::load_from_memory(&read("mask")).unwrap().into_luma8();
+    let annotated=image::load_from_memory(&read("marked")).unwrap().into_rgba8();
+    let orig=image::load_from_memory(&original).unwrap().into_rgba8();
+    assert_eq!((16,16),matte.dimensions());
+    assert_eq!(matte.get_pixel(8,8).0,[255]);
+    assert_eq!(matte.get_pixel(0,0).0,[0]);
+    for ((alpha, before), after) in matte.pixels().zip(orig.pixels()).zip(annotated.pixels()) {
+        assert_eq!(before.0[3],after.0[3]);
+        if alpha.0[0]==0 { assert_eq!(before,after); }
+    }
+    let export=|dest:&Path|crate::production::character_texture_package::save_character_texture_map(
+        &s.root,&s.id,&cid,route.revision,artifact,"OfflineTexture_head",MapRole::BaseColor,map,&points,dest
+    );
+    assert!(export(&s.root).is_err());
+    let output=temp.path().join("delivered");
+    fs::create_dir(&output).unwrap();
+    let saved=export(&output).unwrap();
+    assert_eq!(saved.folder().parent(),Some(output.as_path()));
+    assert_eq!(saved.manifest,p.manifest);
+    for kind in ["original","marked","mask"] {
+        let path=p.manifest[kind]["path"].as_str().unwrap();
+        assert_eq!(fs::read(saved.folder().join(path)).unwrap(),read(kind));
+    }
+    let durable=saved.folder().to_path_buf();drop(saved);
+    assert!(durable.join("texture-repair-manifest.json").is_file());
+    assert_eq!(hashes(&s.root),before);
+}
