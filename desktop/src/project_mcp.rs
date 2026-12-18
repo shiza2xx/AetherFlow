@@ -1284,6 +1284,18 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_handoff_archive_prepare",
+            "Create or reverify the exact accepted Character handoff ZIP package from guided_handoff_inspect. No input path, Blender, upload or workflow change.",
+            false,
+            schema(
+                json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "mode":{"enum":["depth-archives"]},
+                    "expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","id","expectedRevision","mode","expectedReceiptSha256"],
+            ),
+        ),
+        tool(
             "guided_components_list",
             "Read the saved native component inventory and current texture groups. Use guided_workflow_get for the exact project, character and revision. Filter by text, group or head/body and page compact metadata. Does not run Blender or change the workflow.",
             true,
@@ -2660,6 +2672,15 @@ impl Scope {
                     |_| "Supply an exact texture handoff group, partition and workflow revision.",
                 )?;
             return crate::production::prepare_handoff(&self.root, &self.id, request);
+        }
+        if name == "guided_handoff_archive_prepare" {
+            let mode=required(args,"mode")?;
+            let mut body=args.clone();body.remove("mode");
+            let request=serde_json::from_value(J::Object(body)).map_err(|_|"Use the exact current archive handoff receipt.")?;
+            return match mode{
+                "depth-archives"=>crate::production::early_handoff_directory::prepare_depth_archives(&self.root,&self.id,request),
+                _=>Err("Choose an exact supported archive handoff mode.".into()),
+            }.map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "guided_asset_preview_status" {
             let request: crate::production::PreviewStatusRequest =
@@ -4834,7 +4855,7 @@ fn run_with_ui(
                         json!({"tools":tools.iter().map(|t| {
                             let mut annotations = json!({"readOnlyHint":t.read_only,
                                 "destructiveHint":false,"openWorldHint":false});
-                            if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST | "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "texture_annotation_get" | "guided_asset_preview_status" | "guided_material_audit" | "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
+                            if matches!(t.name, VIEWER_CAPTURE_READ | VIEWER_CAPTURE_REQUEST | "asset_job_return_map" | "asset_job_shared_sheets" | "asset_job_components_list" | "asset_job_photos_read" | "texture_annotation_list" | "texture_annotation_get" | "guided_asset_preview_status" | "guided_material_audit" |  "guided_handoff_inspect" | "guided_handoff_prepare" | "guided_handoff_archive_prepare" | "guided_components_list" | "guided_candidates_list" | "guided_candidate_restore" | "guided_manual_image_prompts_context" | "guided_manual_image_prompts_save" | "model_workbench_begin_correction") {
                                 annotations["idempotentHint"] = true.into();
                             }
                             json!({"name":t.name,"description":t.description,"inputSchema":t.schema,

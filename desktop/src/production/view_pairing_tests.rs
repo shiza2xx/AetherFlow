@@ -526,3 +526,80 @@ fn active_native_early_directory_exports_keep_route_and_never_overwrite_package(
     assert_eq!(segments.completed,5);
     execute(&segments,2);
 }
+
+#[test]
+fn early_depth_archives_keep_directional_inputs_separate_and_refuse_overwrite() {
+    use async_zip::base::read::mem::ZipFileReader;
+    use futures_lite::{future::block_on,io::AsyncReadExt};
+    let f=fixture_with_source(true);
+    let ready=all_pairs(&f);
+    let current=live_scope(&f,&ready).advance_scoped_views(&ready).unwrap();
+    let route=live_scope(&f,&current).advance_scoped_views(&current).unwrap();
+    assert_eq!(route.completed,3);
+    let inspect=|r:&Route|inspect_handoff(&f.root,&f.scope.project,serde_json::from_value(json!({
+        "projectId":f.scope.project,"id":f.scope.card,"expectedRevision":r.revision})).unwrap()).unwrap();
+    let input=inspect(&route);
+    assert_eq!(input["depthArchivePrepare"]["tool"],"guided_handoff_archive_prepare");
+    let make=|mut args:Value|->R<Value>{
+        if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY"){
+            use std::process::{Command,Stdio};
+            let mut child=Command::new(bin).arg("--project-mcp").arg(&f.root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
+            let mut stdin=child.stdin.take().ok_or("Native stdio input is unavailable.")?;
+            for frame in [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guided_handoff_archive_prepare","arguments":args}}),
+            ]{writeln!(stdin,"{frame}").map_err(err)?;}
+            drop(stdin);
+            let out=child.wait_with_output().map_err(err)?;
+            if !out.status.success(){return Err("Native project stdio did not exit cleanly.".into());}
+            let frame:Value=serde_json::from_slice(out.stdout.split(|b|*b==b'\n').rfind(|l|!l.is_empty()).unwrap()).map_err(err)?;
+            let result:Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).map_err(err)?;
+            return if result["ok"]==true {Ok(result["data"].clone())}
+                else {Err(result["error"]["message"].as_str().unwrap().into())};
+        }
+        args.as_object_mut().unwrap().remove("mode");
+        let req=serde_json::from_value(args).map_err(err)?;
+        super::early_handoff_directory::prepare_depth_archives(&f.root,&f.scope.project,req)
+    };
+    let args=input["depthArchivePrepare"]["arguments"].clone();
+    let index=fs::read(f.folder.join(INDEX)).unwrap();
+    let mut stale=args.clone();stale["expectedRevision"]=json!(route.revision-1);
+    assert!(make(stale).is_err());
+    let mut wrong=args.clone();wrong["expectedReceiptSha256"]=json!("a".repeat(64));
+    assert!(make(wrong).is_err());
+    assert!(!f.folder.join("depth-archives").exists());
+    let pair=make(args.clone()).unwrap();
+    assert_eq!(pair["stageAdvanced"],false);
+    assert_eq!(pair["startsBlender"],false);
+    assert_eq!(pair["uploaded"],false);
+    assert_eq!(pair["status"],"materialized-exact");
+    let path=f.root.join(pair["packageDirectory"].as_str().unwrap());
+    assert_eq!(fs::read_dir(&path).unwrap().count(),3);
+    let archive_rows=pair["archives"].as_array().unwrap();
+    assert_eq!(archive_rows.len(),2);
+    for (part,zip) in [(Part::Head,"head-depth.zip"),(Part::Body,"body-depth.zip")] {
+        let bytes=fs::read(path.join(zip)).unwrap();
+        let record=archive_rows.iter().find(|x|x["name"]==zip).unwrap();
+        assert_eq!(digest(&bytes),record["sha256"]);
+        let reader=block_on(ZipFileReader::new(bytes)).unwrap();
+        assert_eq!(reader.file().entries().len(),4);
+        for (i,face) in [Face::Front,Face::Back,Face::Left,Face::Right].into_iter().enumerate() {
+            let expected=route.get(Slot::View(part,face,true)).unwrap();
+            assert_eq!(reader.file().entries()[i].filename().as_bytes(),format!("{}.png",face.key()).as_bytes());
+            let content=block_on(async {
+                let mut item=reader.reader_with_entry(i).await.unwrap();let mut bytes=Vec::new();
+                item.read_to_end(&mut bytes).await.unwrap();bytes
+            });
+            assert_eq!(content,fs::read(expected.path(&f.folder)).unwrap());
+        }
+    }
+    assert_eq!(make(args.clone()).unwrap()["status"],"already-intact");
+    assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),index);
+    let zip=path.join("head-depth.zip");
+    let mut changed=fs::read(&zip).unwrap();changed[12]^=1;fs::write(&zip,&changed).unwrap();
+    assert!(make(args).unwrap_err().contains("no files were overwritten"));
+    assert_eq!(fs::read(zip).unwrap(),changed);
+    assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),index);
+}

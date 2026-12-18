@@ -251,6 +251,11 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
         if blockers.is_empty(){
             let args=crate::production::early_handoff_directory::prepare_arguments(project,&req.id,&route,&references)?;
             result["directoryExport"]=json!({"tool":"guided_handoff_export_directory","arguments":args});
+            if route.completed==3 {
+                let mut zip=args;
+                zip["mode"]=json!("depth-archives");
+                result["depthArchivePrepare"]=json!({"tool":"guided_handoff_archive_prepare","arguments":zip});
+            }
         }
         return Ok(result);
     }
