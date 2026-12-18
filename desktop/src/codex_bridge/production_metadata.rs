@@ -549,7 +549,7 @@ impl Session {
 
 fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
     let sandbox = &value["sandbox"];
-    if value["cwd"].as_str().is_none_or(|p| std::ffi::OsStr::new(p)!=work.as_os_str())
+    if value["cwd"].as_str().is_none_or(|p| !exact_cli_directory(p, work))
         || value["approvalPolicy"] != "never"
         || value["modelProvider"] != "openai"
         || sandbox["type"] != "readOnly"
@@ -583,7 +583,7 @@ fn parse_thread(
         || exact.is_some_and(|saved| saved != &thread)
         || value["cwd"]
             .as_str()
-            .is_none_or(|cwd| std::ffi::OsStr::new(cwd) != work.as_os_str())
+            .is_none_or(|cwd| !exact_cli_directory(cwd, work))
         || value["ephemeral"] != false
         || value["source"] != "appServer"
         || value["cliVersion"] != pin.version
@@ -648,5 +648,37 @@ mod windows_tests {
         assert!(!profile.join("auth.json").exists());
         assert!(!profile.join("sessions").exists());
         assert!(!work.join(".codex").exists());
+    }
+
+    /// Transport QA only: start an empty ephemeral thread with no login and
+    /// no turn, in a disposable work folder. The product still gates thread
+    /// creation on a verified account and Windows remains disabled.
+    #[test]
+    #[ignore = "requires stock Windows CLI; no login or model turn"]
+    fn exact_windows_cli_attests_empty_read_only_thread() {
+        let exe = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(exe)).unwrap();
+        let pin = native.pin().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let work = home.join("character work");
+        let profile = home.join(".codex");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut session = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let response = session.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        verify_read_only_scope(&response, &work).unwrap();
+        let thread = &response["thread"];
+        assert_eq!(thread["ephemeral"], true);
+        assert!(thread["turns"].as_array().is_some_and(|turns| turns.is_empty()));
+        assert!(thread["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
+        session.server.finish_stdio(&cancel).unwrap();
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
     }
 }

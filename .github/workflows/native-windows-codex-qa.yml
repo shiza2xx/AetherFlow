@@ -51,5 +51,5 @@ jobs:
           # The optimized monolithic test crate overflowed the rustc worker
           # stack; keep this QA binary unoptimized as in the Linux test run.
           $env:RUST_MIN_STACK = '33554432'
-          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_metadata_uses_ordinary_empty_home -- --ignored --nocapture
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_ -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
