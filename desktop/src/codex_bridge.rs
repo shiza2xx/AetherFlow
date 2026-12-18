@@ -83,7 +83,7 @@ pub enum SessionEvent {
 
 struct Server {
     process: Child,
-    input: BufWriter<ChildStdin>,
+    input: Option<BufWriter<ChildStdin>>,
     rx: mpsc::Receiver<Result<Json, String>>,
     serial: u32,
     buffered: VecDeque<Json>,
@@ -165,7 +165,7 @@ impl Server {
         });
         Ok(Self {
             process,
-            input,
+            input: Some(input),
             rx,
             serial: 0,
             buffered: VecDeque::new(),
@@ -173,12 +173,35 @@ impl Server {
     }
 
     fn send(&mut self, value: Json) -> Result<(), String> {
-        serde_json::to_writer(&mut self.input, &value)
+        let input = self.input.as_mut().ok_or("App Server stdin is closed.")?;
+        serde_json::to_writer(&mut *input, &value)
             .map_err(|e| format!("Cannot send App Server message: {e}"))?;
-        self.input
-            .write_all(b"\n")
-            .and_then(|_| self.input.flush())
+        input.write_all(b"\n")
+            .and_then(|_| input.flush())
             .map_err(|e| format!("Cannot send App Server message: {e}"))
+    }
+
+    /// Let the owned stdio process finish writing local state before the next
+    /// process tries to read it. Drop still kills a child that fails to exit.
+    fn finish_stdio(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        drop(self.input.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            verify_cancel(cancel)?;
+            match self.process.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(_)) | Err(_) => return Err("Codex did not close its private session cleanly.".into()),
+                Ok(None) if Instant::now() >= deadline =>
+                    return Err("Codex did not finish saving its private session in time.".into()),
+                Ok(None) => (),
+            }
+            // Drain the capped channel while waiting so the reader cannot
+            // block process exit on a late notification.
+            match self.rx.recv_timeout(Duration::from_millis(25)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(25)),
+                _ => (),
+            }
+        }
     }
 
     fn receive(&mut self, end: Instant, cancel: &AtomicBool) -> Result<Json, String> {

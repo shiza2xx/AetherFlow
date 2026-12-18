@@ -18,6 +18,12 @@ durable = profile / "fixture-durable.json"
 fault_path = profile / "fixture-fault"
 fault = fault_path.read_text().strip() if fault_path.exists() else ""
 identity = "018f1234-0123-7abc-8def-000000000025"
+resumed = False
+
+
+def conversation(thread):
+    return {"thread": thread, "cwd": cwd, "approvalPolicy": "never",
+            "modelProvider": "openai", "sandbox": {"type": "readOnly", "networkAccess": False}}
 
 
 def response(i, result):
@@ -38,8 +44,13 @@ for raw in sys.stdin:
     elif method == "account/read":
         assert params == {"refreshToken": False}
         user = "test-other-owner" if fault == "other-account" else "test-private-owner"
+        changed = fault == "other-workspace" or (resumed and fault == "workspace-on-resume")
+        routing = {"chatgptAccountId": "other-space" if changed else "test-space",
+                   "backendOrigin": "https://chatgpt.com/backend-api/",
+                   "accountRoutingOverride": "NO_CONSTRAINT"}
         response(i, {"account": {"type": "chatgpt", "email": "never-save@example.invalid"},
-                     "userId": None if fault == "missing-account-id" else user})
+                     "userId": None if fault == "missing-account-id" else user,
+                     "workspaceRouting": None if fault == "missing-workspace" else routing})
     elif method == "thread/start":
         assert params == {"cwd": cwd, "ephemeral": False, "sandbox": "read-only", "approvalPolicy": "never"}
         assert not durable.exists()
@@ -48,7 +59,7 @@ for raw in sys.stdin:
                   "status": {"type": "idle"}, "cliVersion": "0.172.0-alpha.2", "modelProvider": "openai"}
         if fault != "vanishes":
             durable.write_text(json.dumps(thread))
-        response(i, {"thread": thread, "cwd": cwd})
+        response(i, conversation(thread))
     elif method == "thread/list":
         assert params == {"archived": False, "currentAccountOnly": True, "cwd": cwd,
                           "includedThreadIds": [identity], "limit": 1, "useStateDbOnly": True}
@@ -59,7 +70,7 @@ for raw in sys.stdin:
         thread = json.loads(durable.read_text())
         if fault == "active":
             thread["status"] = {"type": "active", "activeFlags": []}
-        elif fault == "not-loaded":
+        elif fault in {"not-loaded", "cold-resume"}:
             thread["status"] = {"type": "notLoaded"}
         elif fault == "alias":
             thread["cwd"] = cwd + "/."
@@ -70,7 +81,19 @@ for raw in sys.stdin:
         thread = json.loads(durable.read_text())
         if fault == "foreign-on-resume":
             thread["cwd"] += "/different"
-        response(i, {"thread": thread})
+        elif fault == "sibling-on-resume":
+            thread["id"] = "018f1234-0123-7abc-8def-000000000026"
+        elif fault == "not-loaded":
+            thread["status"] = {"type": "notLoaded"}
+        elif fault == "wrong-provider":
+            print(json.dumps({"id": i, "error": {"code": -32600, "message": "provider mismatch",
+                                                  "data": {"type": "modelProviderMismatch"}}}), flush=True)
+            continue
+        resumed = True
+        result = conversation(thread)
+        if fault == "wide-sandbox":
+            result["sandbox"] = {"type": "workspaceWrite", "networkAccess": True}
+        response(i, result)
     elif method == "turn/start":
         assert params["threadId"] == identity
         assert params["cwd"] == cwd and params["approvalPolicy"] == "never"

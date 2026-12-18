@@ -1,5 +1,5 @@
-//! Purpose-limited Character session metadata. No turn, login, workspace
-//! import, transcript hydration, or arbitrary RPC method is exposed here.
+//! Character-scoped App Server integration. No implicit turns, login,
+//! profile import, transcript hydration, or arbitrary RPC methods.
 use super::*;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -109,20 +109,17 @@ impl Adapter {
         }
     }
 
-    /// Only a test-specific process has proved no-turn empty allocation
-    /// across cold restart. Signed-out stock schema/transport doesn't prove it.
-    pub(crate) fn can_create(&self) -> bool {
+    pub(crate) fn is_fixture(&self) -> bool {
         #[cfg(test)]
-        if self.fixture {
-            return true;
-        }
+        { return self.fixture; }
+        #[cfg(not(test))]
         false
     }
 
-    pub(crate) fn can_check(&self) -> bool {
-        // Stock's isolated transport proved only signed-out metadata. An
-        // account userId and indexed account filter do not prove a workspace.
-        self.can_create()
+    /// The stock protocol is currently pinned to one native Linux binary.
+    /// This inexpensive UI hint never verifies an executable or a profile.
+    pub(crate) fn supported_platform(&self) -> bool {
+        self.is_fixture() || cfg!(all(target_os = "linux", target_arch = "x86_64"))
     }
 
     pub(crate) fn pin(&self) -> Result<Pin, String> {
@@ -157,7 +154,7 @@ impl Adapter {
         if !crate::viewer_inspect::same_object(&before, &after) {
             return Err("The Codex executable changed during verification.".into());
         }
-        if !self.can_create() && sha != STOCK_BINARY {
+        if !self.is_fixture() && sha != STOCK_BINARY {
             return Err(
                 "This selected Codex build has no verified production session protocol.".into(),
             );
@@ -166,7 +163,7 @@ impl Adapter {
             executable_sha256: sha,
             executable_identity: executable_identity(executable, &after)?,
             version: STOCK_VERSION.into(),
-            schema: if self.can_create() {
+            schema: if self.is_fixture() {
                 format!("test-{SCHEMA}")
             } else {
                 SCHEMA.into()
@@ -204,6 +201,7 @@ impl Adapter {
         work: &Path,
         profile: &Path,
         cancel: &AtomicBool,
+        send: bool,
     ) -> Result<Session, String> {
         if &self.pin()? != pin || cancel.load(Ordering::Acquire) {
             return Err(
@@ -226,20 +224,22 @@ impl Adapter {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CODEX_HOME", profile)
-            .env("HTTP_PROXY", "http://127.0.0.1:9")
-            .env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .env("ALL_PROXY", "http://127.0.0.1:9")
-            .env("NO_PROXY", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if !send || self.is_fixture() {
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+                command.env(key, "http://127.0.0.1:9");
+            }
+            command.env("NO_PROXY", "");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
         // No env credential, arbitrary caller arguments, or legacy profile import.
-        let mut server = Server::pipe(command, self.can_create())
+        let mut server = Server::pipe(command, self.is_fixture())
             .map_err(|_| "Cannot open this exact Codex metadata transport.")?;
         let info = server
             .start(cancel)
@@ -266,13 +266,7 @@ impl Adapter {
         profile: &Path,
         cancel: &AtomicBool,
     ) -> Result<(String, Thread, Idle), String> {
-        if !self.can_create() {
-            return Err(
-                "This Codex profile has not proved an empty production session survives restart."
-                    .into(),
-            );
-        }
-        let mut child = self.connect(pin, work, profile, cancel)?;
+        let mut child = self.connect(pin, work, profile, cancel, false)?;
         let account = child.account(cancel)?;
         let info = child.server.request(
             "thread/start",
@@ -281,12 +275,11 @@ impl Adapter {
             cancel,
         ).map_err(|_| "Codex did not create an empty production thread.")?;
         let (thread, _) = parse_thread(&info["thread"], pin, work, None)?;
-        if info["cwd"]
-            .as_str()
-            .is_none_or(|cwd| std::ffi::OsStr::new(cwd) != work.as_os_str())
-        {
-            return Err("Codex returned a different production directory.".into());
+        verify_read_only_scope(&info, work)?;
+        if child.account(cancel)? != account {
+            return Err("The private Codex account or workspace changed during thread creation.".into());
         }
+        child.server.finish_stdio(cancel)?;
         drop(child);
         // A distinct process must prove exact durable metadata before the
         // application saves an app-owned header. We never send a first turn.
@@ -304,35 +297,26 @@ impl Adapter {
         thread: &Thread,
         cancel: &AtomicBool,
     ) -> Result<Idle, String> {
-        if !self.can_check() {
-            return Err(
-                "This Codex build cannot yet attest the bound production profile and workspace."
-                    .into(),
-            );
-        }
-        let mut child = self.connect(pin, work, profile, cancel)?;
+        let mut child = self.connect(pin, work, profile, cancel, false)?;
         child.verify_exact_idle(pin,work,account,thread,cancel)
     }
 
-    /// Offline-only contract for the next production-chat gate. Uses the
-    /// same pinned process for exact read, resume, and one explicit read-only
-    /// note. The normal adapter is still incapable of launching this path.
-    #[cfg(test)]
-    pub(crate) fn send_fixture_note(
+    /// Reopen only a previously attested thread. An unloaded thread is
+    /// eligible for resume, but only the exact live idle response allows a turn.
+    pub(crate) fn send_note(
         &self, pin:&Pin,work:&Path,profile:&Path,account:&str,thread:&Thread,
         text:&str,cancel:&AtomicBool,before_dispatch:impl FnOnce()->Result<(),String>,
     )->Result<String,String> {
-        if !self.fixture {return Err("Real production chat is not yet verified.".into());}
         checked_prompt(text)?;
         verify_cancel(cancel)?;
-        let mut child=self.connect(pin,work,profile,cancel)?;
-        if child.verify_exact_idle(pin,work,account,thread,cancel)?!=Idle::Verified {
-            return Err("The exact production thread is not verified idle.".into());
-        }
+        let mut child=self.connect(pin,work,profile,cancel,true)?;
+        child.verify_exact_idle(pin,work,account,thread,cancel)?;
         let resumed=child.server.request("thread/resume",json!({
             "threadId":thread.id,"cwd":work,"excludeTurns":true,
             "sandbox":"read-only","approvalPolicy":"never",
-        }),RPC_TIMEOUT,cancel)?;
+        }),RPC_TIMEOUT,cancel)
+            .map_err(|_| "Codex refused to resume this exact thread. No message was sent.")?;
+        verify_read_only_scope(&resumed, work)?;
         if parse_thread(&resumed["thread"],pin,work,Some(thread))?.1!=Idle::Verified
             || child.account(cancel)?!=account {
             return Err("Production thread ownership or idle state changed during resume.".into());
@@ -351,6 +335,10 @@ impl Adapter {
         if child.account(cancel)?!=account {
             return Err("The selected production account changed while handling the note.".into());
         }
+        child.server.finish_stdio(cancel)?;
+        if reply.trim().is_empty() {
+            return Err("Codex finished without a text reply.".into());
+        }
         Ok(reply)
     }
 }
@@ -364,7 +352,7 @@ impl Session {
         &mut self,pin:&Pin,work:&Path,account:&str,thread:&Thread,cancel:&AtomicBool,
     )->Result<Idle,String> {
         if self.account(cancel)? != account {
-            return Err("The saved production session belongs to another Codex account.".into());
+            return Err("The saved production session belongs to another Codex account or workspace.".into());
         }
         let listed = self
             .server
@@ -413,15 +401,46 @@ impl Session {
             .map_err(|_| "The private Codex profile could not attest its account.")?;
         if value["account"]["type"] != "chatgpt" {
             return Err(
-                "The private Codex profile does not attest a signed-in ChatGPT account.".into(),
+                "Sign in to this private Codex profile first. No model request was sent.".into(),
             );
         }
         let user = value["userId"]
             .as_str()
             .filter(|v| opaque(v))
             .ok_or("This Codex profile does not expose a stable account identity.")?;
-        Ok(digest(b"AetherFlow production account v1\0", user))
+        // The workspace display name is optional and not a stable identity.
+        // Fail closed on a protocol/build that cannot attest actual routing.
+        let routing = &value["workspaceRouting"];
+        let workspace = routing["chatgptAccountId"]
+            .as_str()
+            .filter(|v| opaque(v))
+            .ok_or("This Codex profile does not expose a stable workspace identity.")?;
+        let origin = routing["backendOrigin"]
+            .as_str()
+            .filter(|v| v.len() <= 256 && (v == &"https://chatgpt.com"
+                || v.starts_with("https://chatgpt.com/")))
+            .ok_or("This Codex profile does not attest OpenAI workspace routing.")?;
+        let policy = routing["accountRoutingOverride"]
+            .as_str()
+            .filter(|v| matches!(*v, "NO_CONSTRAINT" | "us" | "us_cr"))
+            .ok_or("This Codex profile does not attest its workspace routing policy.")?;
+        Ok(digest(b"AetherFlow production account and workspace v2\0",
+                  &serde_json::to_string(&(user, workspace, origin, policy))
+                      .map_err(|_| "Cannot fingerprint the private Codex workspace.")?))
     }
+}
+
+fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
+    let sandbox = &value["sandbox"];
+    if value["cwd"].as_str().is_none_or(|p| std::ffi::OsStr::new(p)!=work.as_os_str())
+        || value["approvalPolicy"] != "never"
+        || value["modelProvider"] != "openai"
+        || sandbox["type"] != "readOnly"
+        || !matches!(sandbox.get("networkAccess"), None | Some(Json::Bool(false)))
+    {
+        return Err("Codex did not attest the exact read-only production scope.".into());
+    }
+    Ok(())
 }
 
 fn parse_thread(

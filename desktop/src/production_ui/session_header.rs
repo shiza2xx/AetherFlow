@@ -14,11 +14,8 @@ pub(super) struct State {
     label: Option<String>,
     detail: Option<String>,
     job: Option<Job>,
-    #[cfg(test)]
-    note_idle: bool,
-    #[cfg(test)]
+    note_checked: bool,
     note_draft: Option<Entity<Editor>>,
-    #[cfg(test)]
     note_reply: Option<String>,
 }
 
@@ -87,13 +84,7 @@ impl Studio {
         match checked {
             Ok(status) => {
                 state.saved = matches!(status, Saved::Present);
-                state.available = adapter.as_ref().is_some_and(|a| {
-                    if state.saved {
-                        a.can_check()
-                    } else {
-                        a.can_create()
-                    }
-                });
+                state.available = adapter.as_ref().is_some_and(Adapter::supported_platform);
                 state.label = Some(
                     if state.saved {
                         "Saved · not checked"
@@ -135,8 +126,7 @@ impl Studio {
         let cancel = Arc::new(AtomicBool::new(false));
         let work = cancel.clone();
         state.job = Some(Job(cancel.clone()));
-        #[cfg(test)]
-        { state.note_idle=false; }
+        state.note_checked=false;
         state.label = Some("Checking exact session…".into());
         state.detail = None;
         cx.notify();
@@ -167,8 +157,7 @@ impl Studio {
                 match result {
                     Ok(idle) => {
                         state.saved = true;
-                        #[cfg(test)]
-                        { state.note_idle=idle==Idle::Verified; }
+                        state.note_checked=true;
                         state.label = Some(
                             match idle {
                                 Idle::Verified => "Verified idle",
@@ -179,7 +168,7 @@ impl Studio {
                         state.detail = Some("Metadata only. No message sent.".into());
                     }
                     Err(error) => {
-                        state.label = Some("Cannot reopen".into());
+                        state.label = Some(if intent==Intent::Start {"Session not started"} else {"Cannot reopen"}.into());
                         state.detail = Some(error);
                     }
                 }
@@ -189,12 +178,11 @@ impl Studio {
         .detach();
     }
 
-    #[cfg(test)]
-    fn open_fixture_note(&mut self,cx:&mut Context<Self>) {
+    fn open_production_note(&mut self,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
         let state=&mut self.production_ui.session_header;
-        if self.production_session_fixture.is_none() || state.owner.as_ref()!=Some(&owner)
-            || !state.note_idle || state.job.is_some() || state.note_draft.is_some() {
+        if self.import_busy || self.chat.busy() || state.owner.as_ref()!=Some(&owner)
+            || !state.note_checked || state.job.is_some() || state.note_draft.is_some() {
             return;
         }
         state.note_draft=Some(cx.new(|cx|Editor::plain_field(String::new(),8192,false,cx)));
@@ -202,12 +190,13 @@ impl Studio {
         cx.notify();
     }
 
-    #[cfg(test)]
-    fn send_fixture_note(&mut self,cx:&mut Context<Self>) {
+    fn send_production_note(&mut self,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
-        let Some((store,adapter))=self.production_session_fixture.clone() else{return};
+        if self.import_busy || self.chat.busy() {return;}
+        let (Some(store),Some(adapter))=self.session_options() else{return};
+        let offline=adapter.is_fixture();
         let state=&mut self.production_ui.session_header;
-        if state.owner.as_ref()!=Some(&owner) || !state.note_idle || state.job.is_some() {
+        if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
             return;
         }
         let Some(editor)=state.note_draft.as_ref() else{return};
@@ -217,15 +206,17 @@ impl Studio {
         let live=Arc::new(AtomicBool::new(false));
         let worker=live.clone();
         state.job=Some(Job(live.clone()));
-        state.note_idle=false;
-        state.label=Some("Sending test note…".into());
-        state.detail=Some("Sending one note to the offline fixture…".into());
+        state.note_checked=false;
+        state.label=Some("Resuming exact session…".into());
+        state.detail=Some(if offline {"Sending one note to the offline fixture…"} else {"Opening only the saved Codex conversation…"}.into());
         cx.notify();
         let expected=owner.clone();
         let task=cx.background_executor().spawn(async move{
+            let mut attempted=false;
             store.verify(&expected,&adapter,Intent::Check,&worker)
                 .map_err(|e|(false,e))
-                .and_then(|checked|checked.send_fixture_note(&text,&worker).map_err(|e|(true,e)))
+                .and_then(|checked|checked.send_note(&text,&worker,||attempted=true)
+                    .map_err(|e|(attempted,e)))
         });
         cx.spawn(async move |entity,cx|{
             let outcome=task.await;
@@ -239,9 +230,11 @@ impl Studio {
                 state.label=Some("Saved · check again".into());
                 match outcome {
                     Ok(reply)=>{
+                        state.note_checked=true;
+                        state.label=Some("Saved · ready for another message".into());
                         state.note_reply=Some(reply);
                         state.note_draft=None;
-                        state.detail=Some("Offline reply received. No asset or route changed.".into());
+                        state.detail=Some(if offline {"Offline reply received. No asset or route changed."} else {"Codex replied in the saved conversation."}.into());
                     }
                     Err((false,error))=>{
                         state.detail=Some(format!("Not sent. {error}"));
@@ -255,9 +248,9 @@ impl Studio {
         }).detach();
     }
 
-    #[cfg(test)]
-    fn fixture_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {
-        self.production_session_fixture.as_ref()?;
+    fn production_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {
+        let (_,adapter)=self.session_options();
+        let offline=adapter?.is_fixture();
         let state=&self.production_ui.session_header;
         let mut row=div();
         if let Some(reply)=&state.note_reply {
@@ -265,17 +258,17 @@ impl Studio {
         }
         if let Some(draft)=&state.note_draft {
             let focus=draft.read(cx).focus.clone();
-            let can_send=state.note_idle && state.job.is_none()
+            let can_send=state.note_checked && state.job.is_none()
                 && !draft.read(cx).is_composing() && !draft.read(cx).text.trim().is_empty();
             row=row.child(div().id("guided-fixture-note-input").w_full().h(px(34.))
                 .overflow_hidden().border_1().border_color(rgb(LINE))
                 .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
                 .child(draft.clone()))
-                .children(can_send.then(||button("guided-fixture-note-send","Send test note",true,cx,
-                    |s,cx|s.send_fixture_note(cx))));
-        } else if state.note_idle && state.job.is_none() {
-            row=row.child(button("guided-fixture-note-open","Write test note",false,cx,
-                |s,cx|s.open_fixture_note(cx)));
+                .children(can_send.then(||button("guided-fixture-note-send",if offline {"Send test note"} else {"Send to saved Codex chat"},true,cx,
+                    |s,cx|s.send_production_note(cx))));
+        } else if state.note_checked && state.job.is_none() {
+            row=row.child(button("guided-fixture-note-open",if offline {"Write test note"} else {"Continue saved Codex chat"},false,cx,
+                |s,cx|s.open_production_note(cx)));
         }
         Some(row)
     }
@@ -308,10 +301,7 @@ impl Studio {
         } else {
             None
         };
-        #[cfg(test)]
-        let notes=self.fixture_note_controls(cx);
-        #[cfg(not(test))]
-        let notes:Option<Div>=None;
+        let notes=self.production_note_controls(cx);
         Some(
             div().child(
                 div()

@@ -2975,7 +2975,21 @@ If no live connection or paint arrives, report that rather than claiming
 the user saw a given card. The remaining viewer commands are not
 advertised.
 
-### Character Production chat: metadata, not live continuation
+### Character Production chat: implementation and acceptance
+
+See the [current Production chat instructions](README.md#character-production-chat)
+for the stock adapter. It checks private workspace routing, tries only
+the saved concrete thread ID and never sends a turn from an open or a
+check. An unloaded thread is eligible to resume, but only the exact idle
+read-only response allows explicit send. Tests distinguish a different
+sibling ID in the same session tree, provider mismatch, and an unsafe
+sandbox from successful continued work. A stock signed-in round trip,
+Windows runtime and the guided context/result handoff are separate and
+not certified by these tests.
+
+#### Historical fixture-only baseline
+
+The following records the state before the stock adapter was connected.
 
 The **Production chat** line in a saved character's **Production route**
 is separate from disposable **Codex review**. Opening or switching a card

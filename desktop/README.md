@@ -290,10 +290,42 @@ in **Candidate** while **Current** remains unchanged. Saved review notes
 do not resume a real server thread. No genuine model edit was performed
 during the offline test.
 
-**Production chat** in a character's Production route is separate.
-It shows the state of a private session header. Real production session
-creation and reopening are not enabled in this build; use the manual
-prompts. Opening a character does not start Codex or send a message.
+## Character Production chat
+
+**Production chat** in a character's Production route is separate from
+Model Review. Opening a character only reads its private header. The
+first native adapter targets the exact Linux x86-64 Codex CLI
+0.172.0-alpha.2 binary pinned in the source; select that executable with
+`--codex-bin /absolute/path/to/codex`. Windows is not supported by this
+adapter yet. CLI upgrades are refused rather than silently taking over
+existing bindings.
+
+**Start metadata-only session** makes a private profile directory if
+needed, then checks the account and workspace before asking for a
+persistent empty thread. It saves the binding only if a fresh App
+Server can find and read the same thread. A signed-out profile, a CLI
+without stable workspace routing, or an empty thread that cannot be
+read back after restart fails closed, without sending a model prompt.
+This does not use or copy your regular Codex profile. For an authorized
+integration test, the profile can be provisioned independently with
+the official CLI login flow using its own `CODEX_HOME`:
+`<native-app-data>/production-sessions/<project-id>/<character-id>/profile`.
+The app keeps only the account/workspace fingerprint in its header and
+does not read credentials or bring the binding into project backups.
+
+**Check saved session** reads metadata only. After checking, explicitly
+write and send a note to continue: the app resumes by the original
+thread ID, verifies the read-only policy and idle state, and submits
+only the typed note. A related fork, a changed provider, a changed
+workspace, or an active session never falls back to another chat.
+Sending a real note can use quota. A missing or ambiguous reply does
+not trigger automatic retry. This control does not load a historical
+transcript into the interface, edit project assets, or advance the route.
+
+Test status: the production path has a protocol-fixture proof, not a
+signed-in stock acceptance run. The signed-out stock check does not
+prove that the pinned CLI can persist an empty thread or resume a real
+account on this host. Manual prompts remain available.
 
 ## Model Review MCP
 

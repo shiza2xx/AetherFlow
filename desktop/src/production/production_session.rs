@@ -379,15 +379,8 @@ impl Store {
         cancel: &AtomicBool,
     ) -> R<Checked> {
         let create = intent == Intent::Start;
-        if if create {
-            !adapter.can_create()
-        } else {
-            !adapter.can_check()
-        } {
-            return Err(
-                "The selected Codex profile has no verified production session capability yet."
-                    .into(),
-            );
+        if !adapter.supported_platform() {
+            return Err("Production sessions are not supported on this platform.".into());
         }
         if cancel.load(Ordering::Acquire) {
             return Err("Production session check cancelled.".into());
@@ -477,15 +470,23 @@ impl Checked {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn send_fixture_note(self, text:&str, cancel:&AtomicBool)->R<String> {
+    pub(crate) fn send_note(
+        self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+    )->R<String> {
         self.recheck()?;
-        if self.previous.is_none() || self.idle!=Idle::Verified {
-            return Err("Check the exact saved idle fixture thread before sending.".into());
+        if self.previous.is_none() {
+            return Err("Check the exact saved production thread before sending.".into());
         }
-        let reply=self.adapter.send_fixture_note(
+        let reply=self.adapter.send_note(
             &self.exact.adapter,&self.work,&self.profile,&self.exact.account,&self.exact.thread,
-            text,cancel,||self.recheck(),
+            text,cancel,||{
+                self.recheck()?;
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Production message cancelled.".into());
+                }
+                may_dispatch();
+                Ok(())
+            },
         )?;
         self.recheck()?;
         Ok(reply)
@@ -621,7 +622,6 @@ mod tests {
         let (t, store, a, b) = sample();
         let executable = t.path().join("never-launch");
         let adapter = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
-        assert!(!adapter.can_check() && !adapter.can_create());
         assert!(matches!(store.saved(&a).unwrap(), Saved::Missing));
         assert!(matches!(store.saved(&b).unwrap(), Saved::Missing));
         for intent in [Intent::Start, Intent::Check] {
@@ -629,10 +629,26 @@ mod tests {
                 .verify(&a, &adapter, intent, &AtomicBool::new(false))
                 .err()
                 .unwrap();
-            assert!(err.contains("no verified production session capability"));
+            assert!(err.contains("Cannot verify the Codex executable") || err.contains("not supported on this platform"), "{err}");
         }
         assert!(!store.data.join(STORE).exists());
         assert!(!executable.exists());
+    }
+
+    #[test]
+    #[ignore = "requires the certified stock CLI; uses an empty private profile, not a user account"]
+    fn signed_out_stock_refuses_before_thread_allocation() {
+        let path = PathBuf::from(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap());
+        let (_temp,store,owner,_other)=sample();
+        let adapter=Adapter::selected(&Backend::Local(path)).unwrap();
+        let err=store.verify(&owner,&adapter,Intent::Start,&AtomicBool::new(false))
+            .err().expect("signed-out stock must refuse before thread allocation");
+        assert!(err.contains("Sign in to this private Codex profile first"),"{err}");
+        let slot=store.slot(&owner,false).unwrap().unwrap();
+        assert!(!slot.join(HEADER).exists());
+        assert!(!slot.join("profile").join("auth.json").exists());
+        assert!(!slot.join("profile").join("sessions").exists());
+        assert!(matches!(store.saved(&owner).unwrap(),Saved::Missing));
     }
 
     #[test]
@@ -693,6 +709,8 @@ mod tests {
         for (case, needle) in [
             ("missing-account-id", "stable account"),
             ("other-account", "another Codex account"),
+            ("missing-workspace", "stable workspace"),
+            ("other-workspace", "another Codex account or workspace"),
             ("archived", "missing, archived"),
             ("active", "already active"),
             ("alias", "different or unverified"),
@@ -758,21 +776,32 @@ mod tests {
         let next=Adapter::fixture(executable);
         assert!(cold.verify(&b,&next,Intent::Check,&cancel).is_err());
         let check=||cold.verify(&a,&next,Intent::Check,&cancel).unwrap();
-        fs::write(&fault,"not-loaded").unwrap();
-        assert!(check().send_fixture_note("One explicit fixture note.",&cancel).is_err());
-        assert_eq!(count("turn/start"),0);
-        fs::write(&fault,"foreign-on-resume").unwrap();
-        assert!(check().send_fixture_note("One explicit fixture note.",&cancel).is_err());
-        assert_eq!(count("turn/start"),0);
+        for fault_case in ["not-loaded","foreign-on-resume","sibling-on-resume","wrong-provider","wide-sandbox","workspace-on-resume"] {
+            fs::write(&fault,fault_case).unwrap();
+            let checked=check();
+            let previous_trace=fs::read_to_string(&trace).unwrap();
+            assert!(checked.send_note("One explicit fixture note.",&cancel,
+                ||panic!("unexpected dispatch in {fault_case}")).is_err());
+            let next_trace=fs::read_to_string(&trace).unwrap();
+            let methods:Vec<_>=next_trace.strip_prefix(&previous_trace).unwrap().lines()
+                .map(|line|line.split_whitespace().last().unwrap()).collect();
+            let after=methods.iter().position(|m|*m=="thread/resume").unwrap();
+            let expected:&[&str]=if fault_case=="workspace-on-resume" { &["account/read"] } else { &[] };
+            assert_eq!(&methods[after+1..],expected,"{fault_case}: {methods:?}");
+            assert_eq!(count("turn/start"),0);
+            assert_eq!(count("thread/start"),1);
+            assert_eq!(fs::read(&header).unwrap(),saved);
+        }
         fs::remove_file(&fault).unwrap();
         let stale=check();
         let folder=a.root.join(a.relative());
         let mut changed=Route::default();
         changed.save(&folder).unwrap();
-        assert!(stale.send_fixture_note("One explicit fixture note.",&cancel).is_err());
+        assert!(stale.send_note("One explicit fixture note.",&cancel,||()).is_err());
         assert_eq!(count("turn/start"),0,"a changed route cannot dispatch an old checked note");
         fs::remove_file(folder.join(INDEX)).unwrap();
-        assert_eq!(check().send_fixture_note("One explicit fixture note.",&cancel).unwrap(),"Fixture answer.");
+        fs::write(&fault,"cold-resume").unwrap();
+        assert_eq!(check().send_note("One explicit fixture note.",&cancel,||()).unwrap(),"Fixture answer.");
         assert_eq!(count("turn/start"),1);
         assert_eq!(count("thread/start"),1);
         assert_eq!(fs::read(&header).unwrap(),saved);
