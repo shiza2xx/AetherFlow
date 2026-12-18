@@ -560,6 +560,19 @@ fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// The exact native Windows CLI identifies App Server starts as vscode.
+// This is not an ownership proof: the caller still checks account, exact
+// thread/session ID, work folder and unarchived membership before dispatch.
+fn verified_thread_source(source: Option<&str>, pin: &Pin) -> bool {
+    if cfg!(windows) && pin.schema == SCHEMA && pin.executable_sha256 == STOCK_BINARY
+        && pin.version == STOCK_VERSION
+    {
+        source == Some("vscode")
+    } else {
+        source == Some("appServer")
+    }
+}
+
 fn parse_thread(
     value: &Json,
     pin: &Pin,
@@ -585,7 +598,7 @@ fn parse_thread(
             .as_str()
             .is_none_or(|cwd| !exact_cli_directory(cwd, work))
         || value["ephemeral"] != false
-        || value["source"] != "appServer"
+        || !verified_thread_source(value["source"].as_str(), pin)
         || value["cliVersion"] != pin.version
         || value["modelProvider"] != "openai"
         || value["turns"]
@@ -783,7 +796,19 @@ mod windows_tests {
         assert!(matches!(wire["source"].as_str(), Some("vscode" | "appServer")));
         assert!(named.is_ok() && live_read.is_ok());
         verify_read_only_scope(&resumed, &work).unwrap();
-        eprintln!("windows durable restart: exact_read=true exact_resume=true, production_parser_start={}", initial.is_ok());
+        let (thread, _) = initial.expect("Verified start using the certified Windows source");
+        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
+        assert_eq!(
+            parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1,
+            Idle::Verified
+        );
+        let mut wrong_source = resumed["thread"].clone();
+        wrong_source["source"] = json!("cli");
+        assert!(parse_thread(&wrong_source, &pin, &work, Some(&thread)).is_err());
+        let mut wrong_thread = thread.clone();
+        wrong_thread.created_at += 1;
+        assert!(parse_thread(&resumed["thread"], &pin, &work, Some(&wrong_thread)).is_err());
+        eprintln!("windows durable restart: exact_read=true exact_resume=true and both pass the production parser");
         cold.server.finish_stdio(&cancel).unwrap();
         assert!(!profile.join("auth.json").exists());
     }
