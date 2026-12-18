@@ -297,6 +297,80 @@ fn create_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[repr(C)]
+struct FileStandardInfo {
+    allocation_size: i64,
+    end_of_file: i64,
+    number_of_links: u32,
+    delete_pending: u8,
+    directory: u8,
+}
+
+fn executable_file_identity(file: &File) -> io::Result<(FileId, u64, u64, u64)> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE != 0 {
+        return Err(unsafe_folder());
+    }
+    let handle = file.as_raw_handle();
+    let mut standard = MaybeUninit::<FileStandardInfo>::zeroed();
+    let mut id = MaybeUninit::<FileId>::uninit();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            1,
+            standard.as_mut_ptr().cast(),
+            size_of::<FileStandardInfo>() as u32,
+        )
+    } == 0
+        || unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                18,
+                id.as_mut_ptr().cast(),
+                size_of::<FileId>() as u32,
+            )
+        } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let standard = unsafe { standard.assume_init() };
+    if standard.number_of_links != 1
+        || standard.directory != 0
+        || standard.delete_pending != 0
+        || standard.end_of_file < 1
+        || standard.end_of_file as u64 != meta.len()
+    {
+        return Err(unsafe_folder());
+    }
+    Ok((
+        unsafe { id.assume_init() },
+        meta.len(),
+        meta.creation_time(),
+        meta.last_write_time(),
+    ))
+}
+
+fn executable_witness(root: &Path) -> io::Result<()> {
+    let original = root.join("selected.exe");
+    let twin = root.join("hardlink.exe");
+    let held = root.join("renamed.exe");
+    std::fs::write(&original, b"same executable bytes")?;
+    let fingerprint =
+        |path: &Path| -> io::Result<_> { executable_file_identity(&File::open(path)?) };
+    let first = fingerprint(&original)?;
+    assert_eq!(fingerprint(&original)?, first);
+    std::fs::hard_link(&original, &twin)?;
+    assert!(fingerprint(&original).is_err());
+    assert!(fingerprint(&twin).is_err());
+    std::fs::remove_file(&twin)?;
+    std::fs::rename(&original, &held)?;
+    assert_eq!(fingerprint(&held)?, first);
+    std::fs::write(&original, b"same executable bytes")?;
+    assert_ne!(fingerprint(&original)?.0, first.0);
+    println!("Executable identity rejects hard links and detects a same-byte replacement.");
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let provided = std::env::args_os().nth(1).ok_or_else(unsafe_folder)?;
     let root = std::fs::canonicalize(provided)?;
@@ -335,6 +409,7 @@ fn main() -> io::Result<()> {
         capture(&alias, true).is_err(),
         "Parent traversal was accepted."
     );
+    executable_witness(&root)?;
     println!(
         "Windows protected owner ACL, exact final path, and same-name replacement checks passed."
     );
