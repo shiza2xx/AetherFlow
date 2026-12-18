@@ -404,6 +404,15 @@ pub(crate) fn begin_managed_mcp(
             "manifestSha256":result["manifestSha256"]},
         "additionalRequired":["workingSha256"],
     });
+    result["editorOpen"] = serde_json::json!({
+        "tool":"model_workbench_asset_open_blender",
+        "arguments":{"projectId":project,"assetItemId":scope.binding.item,
+            "artifactId":scope.binding.source_sha256,"expectedCandidateId":scope.binding.parent,
+            "operationId":result["operationId"],"manifestSha256":result["manifestSha256"],
+            "workingSha256":result["workingSha256"]},
+        "additionalRequired":["commandId","moduleGeometryTarget"],
+        "requiresNativeClick":true,
+    });
     result["openedEditor"] = serde_json::json!(false);
     result["candidateStaged"] = serde_json::json!(false);
     result["stageAdvanced"] = serde_json::json!(false);
@@ -603,6 +612,20 @@ impl WorkbenchScope {
     pub(crate) fn select(&self, folder: &Path) -> R<ModuleWorkingCopy> {
         let reads = self.reads()?;
         let copy = select_module_working_copy(&self.root, &self.binding, &self.targets, folder)?;
+        reads.recheck(&self.root).map_err(|_| CHANGED)?;
+        Ok(copy)
+    }
+
+    pub(crate) fn select_managed(
+        &self, op: &crate::ui_context_live::ModuleManagedSelection,
+    ) -> R<ModuleWorkingCopy> {
+        let reads = self.reads()?;
+        if self.binding.parent != op.expected_candidate_id {
+            return Err(CHANGED.into());
+        }
+        let copy = select_managed_module_working_copy(
+            &self.root, &self.binding, &self.targets, op.operation_id, &op.manifest_sha256, &op.working_sha256,
+        )?;
         reads.recheck(&self.root).map_err(|_| CHANGED)?;
         Ok(copy)
     }

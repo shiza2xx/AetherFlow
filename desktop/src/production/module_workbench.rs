@@ -704,7 +704,11 @@ impl ModuleWorkingCopy {
         &self.manifest.note
     }
     pub(crate) fn can_open(&self) -> bool {
-        self.fresh.is_some()
+        self.fresh.is_some() || self.managed_return.is_some()
+    }
+
+    pub(crate) fn managed_operation(&self) -> Option<Uuid> {
+        self.operation.filter(|_| self.managed_return.is_some())
     }
 }
 
@@ -776,12 +780,13 @@ impl ModuleWorkingCopy {
         binding: &ModuleWorkBinding,
         input: projects::DeliveryReads,
     ) -> R<ModuleEditor> {
-        let seal = self
-            .fresh
-            .as_ref()
-            .ok_or("Only a new, unchanged Module working copy can be opened here.")?;
-        let captured = inspect(root, &self.directory, binding, true, None, &self.custody)?;
-        if captured.manifest != self.manifest {
+        let seal = self.fresh.as_ref().or_else(||self.managed_return.as_ref().map(|(seal,_)|seal))
+            .ok_or("Only a verified Module working copy can be opened here.")?;
+        seal.recheck()?;
+        let captured = inspect(root, &self.directory, binding, self.fresh.is_some(), None, &self.custody)?;
+        if captured.manifest != self.manifest
+            || self.managed_return.as_ref().is_some_and(|(_,working)| working != &captured.working)
+        {
             return Err(CHANGED.into());
         }
         seal.recheck()?;
@@ -996,6 +1001,46 @@ pub(crate) fn audit_module_working_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_workbench_targets_refuse_linked_placements_and_shared_position_accessors() {
+        use crate::asset_studio_jobs::catalog::image_roles::readiness::textured_fixture;
+        use serde_json::json;
+        use std::borrow::Cow;
+        let raw = textured_fixture(false);
+        let fixture = |mode: usize| {
+            let mut glb = gltf::binary::Glb::from_slice(&raw).unwrap();
+            let mut doc: Value = serde_json::from_slice(&glb.json).unwrap();
+            doc["nodes"][0]["name"] = json!("Carved trim");
+            if mode != 0 {
+                doc["nodes"].as_array_mut().unwrap().push(json!({
+                    "name":"Second facade","mesh":if mode == 1 {0} else {1},
+                    "translation":[2.0,0.0,0.0],
+                }));
+                doc["scenes"][0]["nodes"] = json!([0,1]);
+            }
+            if mode == 2 {
+                let mesh = doc["meshes"][0].clone();
+                doc["meshes"].as_array_mut().unwrap().push(mesh);
+            }
+            glb.json = Cow::Owned(serde_json::to_vec(&doc).unwrap());
+            glb.to_vec().unwrap()
+        };
+        let binding = |bytes: &[u8]| ModuleWorkBinding {
+            project:"project".into(), job:"asset-studio-job-qa0000000000".into(),
+            workflow:"asset-studio-workflow-qa0000000000".into(), revision:12, generation:1,
+            item:Uuid::new_v4(), parent:Uuid::new_v4(), lineage:"a".repeat(64),
+            source_sha256:digest(bytes), source_bytes:bytes.len() as u64,
+        };
+        let single = fixture(0);
+        let expected = vec![ModuleWorkTarget {node:0,name:"Carved trim".into()}];
+        assert_eq!(module_work_targets(&binding(&single), &single).unwrap(), expected);
+        for mode in [1,2] {
+            let shared = fixture(mode);
+            assert_eq!(module_work_targets(&binding(&shared), &shared).unwrap_err(),
+                "No exact named Module mesh has independently owned dense POSITION data.");
+        }
+    }
 
     #[test]
     fn module_workbench_destination_refuses_a_different_directory_before_staging() {

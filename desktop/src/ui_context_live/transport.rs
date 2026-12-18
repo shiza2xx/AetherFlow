@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 
 const REQUEST_MAX: usize = 1024;
+const MANAGED_MODULE_REQUEST_MAX: usize = 1536;
 const REPLY_MAX: usize = 16 * 1024;
 const REQUEST_TIME: Duration = Duration::from_millis(800);
 const CAMERA_TIME: Duration = Duration::from_secs(4);
@@ -98,7 +99,7 @@ impl Capability {
         let mac = request_mac(self.proof, identity, project, &scope_tag, camera.as_ref(), navigation.as_ref(), playback.as_ref())?;
         let schema = if playback.is_some() { 5 } else if navigation.is_some() { 4 } else if camera.is_some() { 3 } else { 2 };
         let request = WireRequest { schema, identity, project: project.into(), scope_tag, mac, camera, navigation, playback };
-        write_value(&mut io, &request, REQUEST_MAX, deadline)?;
+        write_value(&mut io, &request, request.limit(), deadline)?;
         let response: Reply = read_value(&mut io, REPLY_MAX, deadline)?;
         let expected = reply_mac(self.proof, identity, &scope_tag, &response.context)?;
         if response.identity != identity || !equal_mac(&response.mac, &expected)
@@ -136,6 +137,16 @@ struct WireRequest {
     navigation: Option<Navigation>,
     #[serde(default, skip_serializing_if="Option::is_none")]
     playback: Option<PlaybackCommand>,
+}
+
+impl WireRequest {
+    fn limit(&self) -> usize {
+        if self.schema == 4 && matches!(&self.navigation, Some(Navigation::Module(cmd)) if cmd.managed.is_some()) {
+            MANAGED_MODULE_REQUEST_MAX
+        } else {
+            REQUEST_MAX
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -302,7 +313,9 @@ fn handle(io: &mut TcpStream,
           cap: Capability, project: &str, tag: &[u8; 32], tx: &async_channel::Sender<NativeQuery>,
           stop: &AtomicBool, accepted: Instant, lease: Instant, camera_enabled: bool, navigation_enabled: bool, playback_enabled: bool) -> R<()>
 {
-    let request: WireRequest = read_value(io, REQUEST_MAX, (accepted + REQUEST_TIME).min(lease))?;
+    let raw = read_frame(io, MANAGED_MODULE_REQUEST_MAX, (accepted + REQUEST_TIME).min(lease))?;
+    let request: WireRequest = serde_json::from_slice(&raw).map_err(|_| NOT_LIVE)?;
+    if raw.len() > request.limit() { return Err(NOT_LIVE); }
     let expected = request_mac(cap.proof, request.identity, project, tag, request.camera.as_ref(), request.navigation.as_ref(), request.playback.as_ref())?;
     if request.identity.is_nil() || !equal_mac(&expected, &request.mac) || request.project != project
         || &request.scope_tag != tag || stop.load(Ordering::Acquire)
@@ -347,14 +360,18 @@ fn read_all(io: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> R<()> 
     Ok(())
 }
 
-fn read_value<T: DeserializeOwned>(io: &mut TcpStream, limit: usize, deadline: Instant) -> R<T> {
+fn read_frame(io: &mut TcpStream, limit: usize, deadline: Instant) -> R<Vec<u8>> {
     let mut tag = [0; 4];
     read_all(io, &mut tag, deadline)?;
     let len = u32::from_be_bytes(tag) as usize;
     if !(1..=limit).contains(&len) { return Err(NOT_LIVE); }
     let mut value = vec![0; len];
     read_all(io, &mut value, deadline)?;
-    serde_json::from_slice(&value).map_err(|_| NOT_LIVE)
+    Ok(value)
+}
+
+fn read_value<T: DeserializeOwned>(io: &mut TcpStream, limit: usize, deadline: Instant) -> R<T> {
+    serde_json::from_slice(&read_frame(io, limit, deadline)?).map_err(|_| NOT_LIVE)
 }
 
 fn write_value(io: &mut TcpStream, payload: &impl Serialize, limit: usize, deadline: Instant) -> R<()> {
@@ -380,6 +397,27 @@ mod tests {
     use super::*;
     use serde_json::json;
     const TAG: [u8; 32] = [1; 32];
+
+    #[test]
+    fn managed_module_frame_has_its_own_small_bound_without_expanding_legacy_requests() {
+        let id = Uuid::new_v4();
+        let project = "project-example-012345";
+        let action: OpenModule = serde_json::from_value(json!({
+            "commandId":id,"geometry":{"projectId":project,"windowInstance":id,"proof":id,
+                "jobId":"asset-studio-job-qa0000000000","revision":u64::MAX},
+            "itemId":id,"artifactId":"a".repeat(64),
+            "managed":{"operationId":id,"expectedCandidateId":id,
+                "manifestSha256":"b".repeat(64),"workingSha256":"c".repeat(64)}
+        })).unwrap();
+        let mut frame=WireRequest {schema:4,identity:id,project:project.into(),
+            scope_tag:[255;32],mac:[255;32],camera:None,navigation:Some(Navigation::Module(action.clone())),playback:None};
+        let size=serde_json::to_vec(&frame).unwrap().len();
+        assert!(size>REQUEST_MAX && size<=frame.limit());
+        assert_eq!(frame.limit(),MANAGED_MODULE_REQUEST_MAX);
+        frame.navigation=Some(Navigation::Module(OpenModule { managed:None,..action }));
+        assert_eq!(frame.limit(),REQUEST_MAX);
+        assert!(serde_json::to_vec(&frame).unwrap().len()<=frame.limit());
+    }
 
     #[test]
     fn exact_live_project_query_is_answered_only_by_its_open_endpoint() {

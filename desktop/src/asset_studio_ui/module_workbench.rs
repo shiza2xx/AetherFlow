@@ -91,7 +91,7 @@ enum FolderIntent {
 }
 
 enum Work {
-    Inspect(Key, bool),
+    Inspect(Key, bool, Option<crate::ui_context_live::ModuleManagedSelection>),
     Create(
         Arc<WorkbenchScope>,
         ModuleWorkTarget,
@@ -105,6 +105,7 @@ enum Work {
 
 enum Output {
     Scope(WorkbenchScope),
+    Managed(WorkbenchScope, ModuleWorkingCopy),
     Copy(ModuleWorkingCopy),
     Open(ModuleEditor),
     Saved(Draft),
@@ -120,15 +121,20 @@ impl Work {
             return Err(STOPPED.into());
         }
         match self {
-            Self::Inspect(key, reread) => {
+            Self::Inspect(key, reread, managed) => {
                 if reread {
                     let latest = asset_studio_jobs::open_drafts(&context.root, &context.project)?;
                     if latest.iter().find(|job| job.id == context.draft.id) != Some(&context.draft) {
                         return Err("The exact approved job changed. Reopen Geometry.".into());
                     }
                 }
-                workbench::inspect(&context.root, &context.project, &context.draft, &key)
-                    .map(Output::Scope)
+                let scope = workbench::inspect(&context.root, &context.project, &context.draft, &key)?;
+                if let Some(managed) = managed {
+                    let copy = scope.select_managed(&managed)?;
+                    Ok(Output::Managed(scope, copy))
+                } else {
+                    Ok(Output::Scope(scope))
+                }
             }
             Self::Create(scope, target, note, folder) => scope
                 .create(&target, &note, folder, || admit(token))
@@ -190,20 +196,20 @@ impl Studio {
     }
 
     pub(crate) fn open_remote_module_panel(
-        &mut self, item: uuid::Uuid, artifact: &str, cx: &mut Context<Self>,
+        &mut self, item: uuid::Uuid, artifact: &str, managed: Option<crate::ui_context_live::ModuleManagedSelection>, cx: &mut Context<Self>,
     ) -> Option<Arc<()>> {
         self.remote_module_geometry()?;
         let key = self.asset_studio_ui.module_rows.iter().filter_map(|row| row.workbench.as_ref())
             .find(|key| key.item_id() == item && key.source_sha256() == artifact)?.clone();
-        self.mount_module_workbench(key, true, cx);
+        self.mount_module_workbench(key, true, managed, cx);
         Some(self.asset_studio_ui.module_workbench.as_ref()?.session.clone())
     }
 
     pub(super) fn open_module_workbench(&mut self, key: Key, cx: &mut Context<Self>) {
-        self.mount_module_workbench(key, false, cx);
+        self.mount_module_workbench(key, false, None, cx);
     }
 
-    fn mount_module_workbench(&mut self, key: Key, reread: bool, cx: &mut Context<Self>) {
+    fn mount_module_workbench(&mut self, key: Key, reread: bool, managed: Option<crate::ui_context_live::ModuleManagedSelection>, cx: &mut Context<Self>) {
         if self.import_busy
             || self.chat.busy()
             || self.asset_studio_ui.picker.is_some()
@@ -242,7 +248,7 @@ impl Studio {
         });
         self.start_module_work(
             "Checking the exact approved Module…",
-            Work::Inspect(key, reread),
+            Work::Inspect(key, reread, managed),
             cx,
         );
     }
@@ -343,6 +349,12 @@ impl Studio {
                             panel.picked = Some(only.node);
                         }
                         panel.scope = Some(Arc::new(scope));
+                    }
+                    Ok(Output::Managed(scope, copy)) => {
+                        panel.picked = Some(copy.target().node);
+                        panel.scope = Some(Arc::new(scope));
+                        panel.copy = Some(Arc::new(copy));
+                        panel.note = Some("Verified managed copy. Click Open in Blender to launch it.".into());
                     }
                     Ok(Output::Copy(copy)) => {
                         let fresh = copy.can_open();
@@ -534,10 +546,12 @@ impl Studio {
         let Some(scope) = &panel.scope else {
             return body;
         };
-        let painted = (self.entry.is_none() && self.drag.is_none() && !self.archive_ui.open
+        let paint_scope = self.entry.is_none() && self.drag.is_none() && !self.archive_ui.open
             && self.asset_studio_ui.picker.is_none()
-            && self.scope_matches(&scope.root,&scope.project,&scope.draft))
-            .then(|| self.live_ui_context.module_paint(&panel.session)).flatten();
+            && self.scope_matches(&scope.root,&scope.project,&scope.draft);
+        let operation = panel.copy.as_ref().and_then(|copy| copy.managed_operation());
+        let painted = (paint_scope && operation.is_none())
+            .then(|| self.live_ui_context.module_paint(&panel.session, None)).flatten();
         body = body.child(div().relative().flex()
             .child(small(format!("Module: {}", scope.module_name)))
             .children(painted));
@@ -552,13 +566,20 @@ impl Studio {
                     "Edit only working.blend. Leave every other file in the folder unchanged.",
                 ));
             if copy.can_open() {
-                actions = actions.child(button(
+                let confirm = button(
                     "studio-module-workbench-open",
                     "Open in Blender",
                     false,
                     cx,
                     |s, cx| s.use_module_working_copy(true, cx),
-                ));
+                );
+                let observed = (paint_scope && operation.is_some())
+                    .then(||self.live_ui_context.module_paint(&panel.session, operation)).flatten();
+                actions = if operation.is_some() {
+                    actions.child(div().relative().child(confirm).children(observed))
+                } else {
+                    actions.child(confirm)
+                };
             }
             actions = actions.child(button(
                 "studio-module-workbench-submit",

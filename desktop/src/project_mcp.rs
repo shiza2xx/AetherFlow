@@ -1460,6 +1460,24 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","target","note"]),
         ),
         tool(
+            "model_workbench_asset_open_blender",
+            "Open the exact managed Asset Module operation in the live Geometry Workbench for native confirmation. Supply the live moduleGeometryTarget and exact candidate, operation, manifest and working SHA-256. An explicit native click is required to launch Blender; this call cannot run a caller path.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string"},"commandId":{"type":"string","format":"uuid"},
+                "assetItemId":{"type":"string","format":"uuid"},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedCandidateId":{"type":"string","format":"uuid"},"operationId":{"type":"string","format":"uuid"},
+                "manifestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "moduleGeometryTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","proof","jobId","revision"],
+                    "properties":{"projectId":{"type":"string"},"windowInstance":{"type":"string","format":"uuid"},
+                        "proof":{"type":"string","format":"uuid"},"jobId":{"type":"string"},
+                        "revision":{"type":"integer","minimum":0}}}
+            }), &["projectId","commandId","assetItemId","artifactId","expectedCandidateId","operationId",
+                "manifestSha256","workingSha256","moduleGeometryTarget"]),
+        ),
+        tool(
             "model_workbench_asset_submit",
             "Audit working.blend for a managed position-only Module operation created by model_workbench_asset_begin. Supply exact accepted source pins, saved manifest and SHA-256 of the edited BLEND. A verified result is staged for manual review only; no path, approval or stage change.",
             false,
@@ -4980,7 +4998,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_open_blender"
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_open_blender"
                                         | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel") {
                                         return scope.call(t.name, a);
                                     }
@@ -5040,6 +5058,15 @@ fn run_with_ui(
                                             json!({"commandId":a["commandId"],"scene":a["sceneTarget"],"nodeIndex":a["nodeIndex"]})
                                         ).map_err(|_| "Pass a fresh scene target for the exact live model and node index.".to_string())?;
                                         return crate::ui_context_live::request_scene_part(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name == "model_workbench_asset_open_blender" {
+                                        let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(json!({
+                                            "commandId":a["commandId"],"geometry":a["moduleGeometryTarget"],
+                                            "itemId":a["assetItemId"],"artifactId":a["artifactId"],
+                                            "managed":{"expectedCandidateId":a["expectedCandidateId"],"operationId":a["operationId"],
+                                                "manifestSha256":a["manifestSha256"],"workingSha256":a["workingSha256"]},
+                                        })).map_err(|_|"Pass the exact live Geometry target and managed Module operation.")?;
+                                        return crate::ui_context_live::request_module_panel(ui,&scope.root,&scope.id,command);
                                     }
                                     if t.name == "model_workbench_open" {
                                         let command = serde_json::from_value::<crate::ui_context_live::ModulePanelCommand>(

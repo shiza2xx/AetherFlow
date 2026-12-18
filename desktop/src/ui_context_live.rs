@@ -19,7 +19,7 @@ pub(crate) use delivery::{Issue as IssueFinalDelivery, Recover as RecoverFinalDe
     request as request_final_delivery, request_issue as request_final_issue};
 pub(crate) use scene_part::{SelectPart as ScenePartCommand, request as request_scene_part};
 pub(crate) use playback::{Command as PlaybackCommand, request as request_playback};
-pub(crate) use module_panel::OpenModule as ModulePanelCommand;
+pub(crate) use module_panel::{OpenModule as ModulePanelCommand,ManagedSelection as ModuleManagedSelection};
 use module_panel::GeometryTarget;
 use transport::Navigation;
 use navigation::{AssetReceipt, NavWitness, OpenScreen, ProductionReceipt, Screen};
@@ -219,14 +219,14 @@ impl State {
         }).absolute().top_0().left_0().w(px(1.)).h(px(12.)).into_any_element())
     }
 
-    pub(crate) fn module_paint(&self, panel: &Arc<()>) -> Option<AnyElement> {
+    pub(crate) fn module_paint(&self, panel: &Arc<()>, operation: Option<uuid::Uuid>) -> Option<AnyElement> {
         let state = self.0.as_ref()?;
         let awaiting = state.module_awaiting.clone();
-        let same = awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, panel));
+        let same = awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, panel) && a.command.managed.as_ref().map(|m| m.operation_id) == operation);
         if !same { return None; }
         let panel = panel.clone();
         Some(canvas(|_,_,_| (), move |bounds, (), window, _| {
-            if !awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, &panel))
+            if !awaiting.borrow().as_ref().is_some_and(|a| Arc::ptr_eq(&a.panel, &panel) && a.command.managed.as_ref().map(|m| m.operation_id) == operation)
                 || crate::model_surface::review_clip(bounds,window.content_mask().bounds).is_none() {
                 return;
             }
@@ -561,7 +561,7 @@ impl Studio {
             {
                 return;
             }
-            let Some(panel) = self.open_remote_module_panel(command.item_id, &command.artifact_id, cx) else { return; };
+            let Some(panel) = self.open_remote_module_panel(command.item_id, &command.artifact_id, command.managed.clone(), cx) else { return; };
             let Some(state) = self.live_ui_context.0.as_mut() else { return; };
             *state.module_awaiting.borrow_mut() = Some(AwaitingModule { query, command, panel });
             return;
