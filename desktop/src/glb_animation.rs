@@ -1,5 +1,5 @@
 //! A bounded, file-local glTF animation runtime for 3D Workbench.
-//! Initial profile: one scene, one skin, one TRS clip, LINEAR/STEP, no morphs.
+//! Exact local clip selection; one skin, LINEAR/STEP, bounded weights and morph targets.
 use crate::glb::{self, Primitive, Scene, Vertex};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, Property, util::ReadOutputs};
@@ -16,6 +16,11 @@ const MAX_TRIANGLES: usize = 240_000;
 const MAX_CHANNELS: usize = 1024;
 const MAX_KEYS: usize = 180_000;
 const MAX_SECONDS: f32 = 120.;
+const MAX_CLIPS: usize = 32;
+const MAX_MORPHS: usize = 32;
+// Count actual authored delta vectors across POSITION, NORMAL and TANGENT.
+const MAX_DELTA_VECTORS: usize = 4_000_000;
+const MAX_MORPH_VALUES: usize = 1_000_000;
 
 #[derive(Clone, Copy)]
 enum Local {
@@ -35,6 +40,7 @@ enum Output {
     Translation(Vec<Vec3>),
     Rotation(Vec<Quat>),
     Scale(Vec<Vec3>),
+    Weights { count: usize, values: Vec<f32> },
 }
 struct Track {
     node: usize,
@@ -43,10 +49,17 @@ struct Track {
     values: Output,
 }
 
+struct Morph {
+    position: Option<Vec<Vec3>>,
+    normal: Option<Vec<Vec3>>,
+    tangent: Option<Vec<Vec3>>,
+}
+type Influences=([u16;8],[f32;8]);
 struct Part {
     node: usize,
     vertices: Vec<Vertex>,
-    influences: Option<Vec<([u16; 4], [f32; 4])>>,
+    influences: Option<Vec<Influences>>,
+    morphs: Vec<Morph>,
 }
 
 pub struct Clip {
@@ -62,6 +75,7 @@ pub struct Clip {
     order: Vec<usize>,
     joints: Vec<(usize, Mat4)>,
     parts: Vec<Part>,
+    default_morph_weights: Vec<Vec<f32>>,
     tracks: Vec<Track>,
 }
 
@@ -83,7 +97,23 @@ fn scale(s: Vec3) -> bool {
     s.is_finite() && s.min_element() >= 1e-5 && s.max_element() <= 1e4
 }
 
+pub(crate) struct Catalog {
+    pub(crate) base: Arc<Scene>,
+    pub(crate) names: Vec<String>,
+}
+impl Catalog {
+    pub(crate) fn clip(&self,index:usize)->R<Clip>{
+        self.names.get(index).ok_or("The selected animation clip is not in this saved GLB.")?;
+        std::panic::catch_unwind(|| decode(self.base.clone(),false,index))
+            .map_err(|_|"Invalid GLB animation data.".to_owned())?
+    }
+}
 pub fn load(path: &Path) -> R<Clip> {
+    let catalog=inspect_local(path)?;
+    if catalog.names.len()!=1 {return Err("Load a verified single-clip animation GLB or select a saved clip explicitly.".into());}
+    catalog.clip(0)
+}
+pub(crate) fn inspect_local(path: &Path) -> R<Catalog> {
     if !path.is_absolute()
         || !path
             .extension()
@@ -96,9 +126,21 @@ pub fn load(path: &Path) -> R<Clip> {
     if !crate::projects::ordinary(&meta) || !meta.is_file() || meta.len() > (256 << 20) {
         return Err("Choose a regular animation GLB under 256 MiB.".into());
     }
-    let base = glb::load_stream(path.to_owned(), File::open(path).map_err(err)?, None)?;
-    std::panic::catch_unwind(|| decode(Arc::new(base), false))
-        .map_err(|_| "Invalid GLB animation data.".to_string())?
+    let base=Arc::new(glb::load_stream(path.to_owned(),File::open(path).map_err(err)?,None)?);
+    let names=std::panic::catch_unwind(||->R<Vec<String>>{
+        let raw=gltf::binary::Glb::from_slice(&base.bytes).map_err(err)?;
+        let doc=gltf::Gltf::from_slice(&raw.json).map_err(err)?.document;
+        let list=doc.animations();
+        if !(1..=MAX_CLIPS).contains(&list.len()) {
+            return Err("Motion preview needs between one and 32 saved clips.".into());
+        }
+        Ok(list.map(|a|clip_title(a.name(),a.index())).collect())
+    }).map_err(|_|"Invalid GLB animation data.".to_owned())??;
+    Ok(Catalog{base,names})
+}
+fn clip_title(name:Option<&str>,index:usize)->String {
+    let clean=name.unwrap_or("").chars().filter(|c|!c.is_control()).take(96).collect::<String>();
+    if clean.trim().is_empty(){if index==0{"Animation".to_owned()}else{format!("Clip {}",index+1)}}else{clean}
 }
 
 pub(crate) fn comparison_geometry_budget(current: &Scene, candidate: &Scene) -> R<()> {
@@ -116,7 +158,7 @@ pub(crate) fn comparison_geometry_budget(current: &Scene, candidate: &Scene) -> 
 }
 
 pub(crate) fn decode_comparison(base: Arc<Scene>, sha: &str) -> R<Clip> {
-    let clip = std::panic::catch_unwind(|| decode(base, true))
+    let clip = std::panic::catch_unwind(|| decode(base, true,0))
         .map_err(|_| "Invalid GLB animation data.".to_string())??;
     if clip.source_sha256 != sha {
         return Err("The animation does not match its saved revision.".into());
@@ -124,7 +166,7 @@ pub(crate) fn decode_comparison(base: Arc<Scene>, sha: &str) -> R<Clip> {
     Ok(clip)
 }
 
-fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
+fn decode(base: Arc<Scene>, comparison: bool, clip_index:usize) -> R<Clip> {
     use sha2::{Digest, Sha256};
     let container = gltf::binary::Glb::from_slice(&base.bytes).map_err(err)?;
     let bin = container
@@ -150,7 +192,7 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
     } else {
         None
     };
-    if doc.animations().len() != 1
+    if !(1..=MAX_CLIPS).contains(&doc.animations().len()) || clip_index>=doc.animations().len()
         || doc.scenes().len() != 1
         || doc.skins().len() != 1
         || doc.extensions_required().next().is_some()
@@ -160,7 +202,7 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
         || base.bones == 0
         || base.bones > 256
     {
-        return Err("Motion preview needs one scene, one rig, one clip, no required extensions and at most 240k vertices/triangles.".into());
+        return Err("Motion preview needs one scene, one rig, a saved clip, no required extensions and at most 240k vertices/triangles.".into());
     }
 
     let scene = doc
@@ -243,14 +285,25 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
     }
     let joints: Vec<_> = ids.into_iter().zip(inv).collect();
     let mut parts = vec![];
+    let mut default_morph_weights=vec![Vec::new(); nodes.len()];
+    let mut morph_deltas=0usize;
     for (n, mesh) in selected
         .into_iter()
         .filter_map(|n| n.mesh().map(|m| (n, m)))
     {
-        let skinned = n.skin().is_some();
+        let skinned=n.skin().is_some();
+        let count=mesh.primitives().next().ok_or("Missing animated mesh primitive.")?.morph_targets().len();
+        if count>MAX_MORPHS || (comparison && count>0) {
+            return Err("Unsupported morph target count for this playback mode.".into());
+        }
+        let initial=n.weights().or_else(||mesh.weights()).map_or_else(||vec![0.;count],|w|w.to_vec());
+        if initial.len()!=count || initial.iter().any(|w|!w.is_finite()||w.abs()>16.) {
+            return Err("Invalid mesh default morph weights.".into());
+        }
+        default_morph_weights[n.index()]=initial;
         for p in mesh.primitives() {
-            if p.morph_targets().len() != 0 {
-                return Err("Morph animation is not supported by this viewer.".into());
+            if p.morph_targets().len()!=count {
+                return Err("Mesh primitives disagree on morph target count.".into());
             }
             let bound = base
                 .parts
@@ -280,51 +333,68 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
                     v.tangent = t.into();
                 }
             }
-            let influences = if skinned {
-                if rd.read_joints(1).is_some() || rd.read_weights(1).is_some() {
-                    return Err("Motion preview supports up to four weights per vertex.".into());
+            let morphs=rd.read_morph_targets().map(|(dp,dn,dt)|{
+                fn take<I:Iterator<Item=[f32;3]>>(data:Option<I>,len:usize,budget:&mut usize)->R<Option<Vec<Vec3>>>{
+                    let Some(data)=data else{return Ok(None);};
+                    *budget=budget.checked_add(len).ok_or("Morph delta count overflow.")?;
+                    if *budget>MAX_DELTA_VECTORS {return Err("GLB morph delta budget exceeded.".into());}
+                    let vectors=data.take(len+1).map(Vec3::from_array).collect::<Vec<_>>();
+                    if vectors.len()!=len || vectors.iter().any(|&d|!translation(d)){
+                        return Err("Invalid morph delta accessor.".into());
+                    }
+                    Ok(Some(vectors))
                 }
-                let ii = rd
-                    .read_joints(0)
-                    .ok_or("Missing animation joint indices.")?
-                    .into_u16();
-                let ww = rd
-                    .read_weights(0)
-                    .ok_or("Missing animation joint weights.")?
-                    .into_f32();
-                if ii.len() != verts.len() || ww.len() != verts.len() {
-                    return Err("Animation weight count mismatch.".into());
+                Ok(Morph{
+                    position:take(dp,verts.len(),&mut morph_deltas)?,
+                    normal:take(dn,verts.len(),&mut morph_deltas)?,
+                    tangent:take(dt,verts.len(),&mut morph_deltas)?,
+                })
+            }).collect::<R<Vec<_>>>()?;
+            let influences=if skinned {
+                use gltf::Semantic;
+                if p.attributes().any(|(kind,_)|matches!(kind,Semantic::Joints(n)|Semantic::Weights(n) if n>1))
+                    || (comparison && (rd.read_joints(1).is_some()||rd.read_weights(1).is_some())) {
+                    return Err("The number of skin influences exceeds this playback mode.".into());
                 }
-                Some(
-                    ii.zip(ww)
-                        .map(|(i, mut w)| {
-                            let sum = w.iter().sum::<f32>();
-                            if !sum.is_finite()
-                                || sum <= 1e-8
-                                || w.iter().any(|&x| x < 0.)
-                                || i.iter().any(|&j| j as usize >= joints.len())
-                            {
-                                return Err("Invalid joint weighting in the animation GLB.".into());
+                let mut rows=vec![([0u16;8],[0f32;8]);verts.len()];
+                for set in 0..=1 {
+                    match (rd.read_joints(set),rd.read_weights(set)){
+                        (None,None) if set==1 => break,
+                        (Some(j),Some(w))=>{
+                            let (j,w)=(j.into_u16(),w.into_f32());
+                            if j.len()!=rows.len() || w.len()!=rows.len(){
+                                return Err("Animation weight count mismatch.".into());
                             }
-                            w.iter_mut().for_each(|x| *x /= sum);
-                            Ok((i, w))
-                        })
-                        .collect::<R<Vec<_>>>()?,
-                )
-            } else {
-                None
-            };
+                            let base=set as usize*4;
+                            for ((j,w),(indices,weights)) in j.zip(w).zip(&mut rows) {
+                                indices[base..base+4].copy_from_slice(&j);
+                                weights[base..base+4].copy_from_slice(&w);
+                            }
+                        }
+                        _=>return Err("Animation joint indices and weights are incomplete.".into()),
+                    }
+                }
+                for (ids,w) in &mut rows {
+                    let sum=w.iter().sum::<f32>();
+                    if !sum.is_finite()||sum<=1e-8||w.iter().any(|&x|x<0.)||ids.iter().any(|&id|id as usize>=joints.len()){
+                        return Err("Invalid joint weighting in the animation GLB.".into());
+                    }
+                    w.iter_mut().for_each(|v|*v/=sum);
+                }
+                Some(rows)
+            }else{None};
             parts.push(Part {
                 node: n.index(),
                 vertices: verts,
                 influences,
+                morphs,
             });
         }
     }
     if parts.len() != base.parts.len() {
         return Err("Animation scene part mismatch.".into());
     }
-    let animation = doc.animations().next().unwrap();
+    let animation=doc.animations().nth(clip_index).ok_or("Selected clip is absent.")?;
     if animation.channels().count() > MAX_CHANNELS {
         return Err("Animation channel limit exceeded.".into());
     }
@@ -332,6 +402,7 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
     let mut tracks = vec![];
     let mut end = 0f32;
     let mut total = 0usize;
+    let mut morph_values=0usize;
     for c in animation.channels() {
         let node = c.target().node().index();
         let kind = c.target().property();
@@ -340,8 +411,8 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
             Interpolation::Linear => false,
             _ => return Err("Motion preview supports STEP and LINEAR keyframes only.".into()),
         };
-        if !matches!(nodes[node], Some((_, Local::Trs { .. }))) || !seen.insert((node, kind as u8))
-        {
+        if nodes[node].is_none() || (kind!=Property::MorphTargetWeights && !matches!(nodes[node],Some((_,Local::Trs{..}))))
+            || !seen.insert((node,kind as u8)) {
             return Err("Animation targets a duplicate, matrix, or inactive node.".into());
         }
         let rd = c.reader(|_| Some(bin));
@@ -362,7 +433,15 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
             return Err("GLB keyframes must have ordered, finite times within 120 seconds.".into());
         }
         end = end.max(*times.last().unwrap());
-        if c.sampler().output().count() != times.len() {
+        let value_count=if kind==Property::MorphTargetWeights {
+            let count=default_morph_weights[node].len();
+            if count==0 || comparison {return Err("Morph track has no supported mesh component.".into());}
+            let values=times.len().checked_mul(count).ok_or("Morph sample overflow.")?;
+            morph_values=morph_values.checked_add(values).ok_or("Morph sample overflow.")?;
+            if morph_values>MAX_MORPH_VALUES {return Err("GLB morph sample budget exceeded.".into());}
+            values
+        } else {times.len()};
+        if c.sampler().output().count() != value_count {
             return Err("Animation input/output count mismatch.".into());
         }
         let values = match (kind, rd.read_outputs().ok_or("Missing animation values.")?) {
@@ -385,7 +464,15 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
                     .map(|r| quat(Quat::from_array(r)))
                     .collect::<R<_>>()?,
             ),
-            _ => return Err("Only translation, rotation and scale channels are supported.".into()),
+            (Property::MorphTargetWeights,ReadOutputs::MorphTargetWeights(w))=>{
+                let count=default_morph_weights[node].len();
+                let values=w.into_f32().collect::<Vec<_>>();
+                if values.len()!=value_count || values.iter().any(|w|!w.is_finite()||w.abs()>16.) {
+                    return Err("Invalid morph weights in selected clip.".into());
+                }
+                Output::Weights{count,values}
+            }
+            _=>return Err("Animation property does not match its stored values.".into()),
         };
         tracks.push(Track {
             node,
@@ -397,15 +484,7 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
     if end < 0.05 || tracks.is_empty() {
         return Err("GLB has no playable animation duration.".into());
     }
-    let name = exact_name.map(str::to_owned).unwrap_or_else(|| {
-        animation
-            .name()
-            .unwrap_or("Animation")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(96)
-            .collect::<String>()
-    });
+    let name=exact_name.map(str::to_owned).unwrap_or_else(||clip_title(animation.name(),clip_index));
     let mut clip = Clip {
         name: if name.trim().is_empty() {
             "Animation".into()
@@ -426,6 +505,7 @@ fn decode(base: Arc<Scene>, comparison: bool) -> R<Clip> {
         order,
         joints,
         parts,
+        default_morph_weights,
         tracks,
     };
     for i in 0..=8 {
@@ -478,8 +558,16 @@ impl Clip {
 
     fn pose_seconds(&self, time: f32) -> R<Scene> {
         let mut nodes = self.nodes.clone();
+        let mut morph_weights=self.default_morph_weights.clone();
         for track in &self.tracks {
             let (a, b, f) = lookup(&track.times, track.step, time);
+            if let Output::Weights{count,values}=&track.values {
+                for (i,w) in morph_weights[track.node].iter_mut().enumerate(){
+                    let (u,v)=(values[a*count+i],values[b*count+i]);
+                    *w=u+(v-u)*f;
+                }
+                continue;
+            }
             let Local::Trs { t, r, s } = &mut nodes[track.node].as_mut().unwrap().1 else {
                 unreachable!()
             };
@@ -487,6 +575,7 @@ impl Clip {
                 Output::Translation(v) => *t = v[a].lerp(v[b], f),
                 Output::Scale(v) => *s = v[a].lerp(v[b], f),
                 Output::Rotation(v) => *r = v[a].slerp(v[b], f).normalize(),
+                Output::Weights{..}=>unreachable!("weights handled before skeletal transforms"),
             }
         }
         let mut world = vec![Mat4::IDENTITY; nodes.len()];
@@ -507,12 +596,16 @@ impl Clip {
             .map(|(part, base)| {
                 let mut verts = part.vertices.clone();
                 for (i, v) in verts.iter_mut().enumerate() {
+                    for (target,&weight) in part.morphs.iter().zip(&morph_weights[part.node]) {
+                        if weight==0. {continue;}
+                        if let Some(values)=&target.position {v.pos+=values[i]*weight;}
+                        if let Some(values)=&target.normal {v.normal+=values[i]*weight;}
+                        if let Some(values)=&target.tangent {v.tangent+=(values[i]*weight).extend(0.);}
+                    }
                     let m = if let Some(weights) = &part.influences {
                         let (ids, w) = weights[i];
-                        joints[ids[0] as usize] * w[0]
-                            + joints[ids[1] as usize] * w[1]
-                            + joints[ids[2] as usize] * w[2]
-                            + joints[ids[3] as usize] * w[3]
+                        ids.into_iter().zip(w).filter(|(_,w)|*w!=0.)
+                            .fold(Mat4::ZERO,|m,(j,w)|m+joints[j as usize]*w)
                     } else {
                         world[part.node]
                     };
@@ -625,5 +718,60 @@ mod tests {
             &serde_json::to_vec(&report).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    #[ignore="requires the direct local Atelier 80-bone reference GLB; not a verified delivery"]
+    fn real_morph_clips_keep_exact_selection_and_match_independent_samples() {
+        let path=PathBuf::from(std::env::var_os("AETHERFLOW_QA_ATELIER_MOTION_GLB").unwrap());
+        let visible=inspect_local(&path).unwrap();
+        assert_eq!(visible.names,["Atelier | Deformation checks","Atelier | Stress poses"]);
+        assert!(visible.clip(visible.names.len()).is_err());
+        let first=visible.clip(0).unwrap();
+        assert!(Arc::ptr_eq(&first.base,&visible.base));
+        assert_eq!(first.base.bones,80);
+        assert_eq!(first.base.triangles,75_764);
+        assert!(first.parts.iter().any(|p|!p.morphs.is_empty()));
+        assert!(first.tracks.iter().any(|p|matches!(p.values,Output::Weights{..})));
+        let frames=std::env::var_os("AETHERFLOW_QA_MOTION_FRAME_DIR").map(PathBuf::from);
+        fn witnesses(clip:&Clip,index:usize,folder:&Path){
+            use std::io::{BufWriter,Write};
+            for frame in [1,40,80,120] {
+                let posed=clip.comparison_pose(frame as f32/24.).unwrap();
+                let path=folder.join(format!("clip{index}-frame{frame}.f32"));
+                let file=fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap();
+                let mut writer=BufWriter::new(file);
+                for part in posed.parts {
+                    for v in part.verts {
+                        for n in v.pos.to_array(){writer.write_all(&n.to_le_bytes()).unwrap();}
+                    }
+                }
+                writer.flush().unwrap();
+            }
+        }
+        if let Some(folder)=&frames {witnesses(&first,0,folder);}
+        let s=first.pose(first.length_ms/3).unwrap();
+        assert!(Arc::ptr_eq(&s.bytes,&visible.base.bytes));
+        drop(first);
+        let other=visible.clip(1).unwrap();
+        assert_eq!(other.name,"Atelier | Stress poses");
+        if let Some(folder)=&frames {witnesses(&other,1,folder);}
+        if let Some(extra)=std::env::var_os("AETHERFLOW_QA_EXTRA_INFLUENCE_GLB"){
+            let six=load(&PathBuf::from(extra)).unwrap();
+            assert!(six.parts.iter().flat_map(|p|p.influences.iter().flatten())
+                .any(|(_,w)|w.iter().filter(|&&x|x>0.).count()==6));
+        }
+        assert!(Arc::ptr_eq(&other.base,&visible.base));
+        let q=other.pose(other.length_ms/3).unwrap();
+        assert!(s.parts.iter().zip(&q.parts).flat_map(|(a,b)|a.verts.iter().zip(&b.verts))
+            .any(|(a,b)|a.pos.distance(b.pos)>0.01));
+        let report=std::env::var_os("AETHERFLOW_QA_ATELIER_MOTION_QA");
+        if let Some(report)=report {
+            let json=serde_json::json!({"sha256":other.source_sha256,"clips":visible.names,
+                "triangles":q.triangles,"bones":q.bones,"stressLengthMs":other.length_ms,
+                "stressVertices":q.parts.iter().map(|p|p.verts.len()).sum::<usize>(),
+                "mapsRestored":q.images.len()});
+            fs::write(report,serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        }
     }
 }

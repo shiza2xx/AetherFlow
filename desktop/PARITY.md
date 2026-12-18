@@ -2804,14 +2804,18 @@ if selected marks or the confirmed plan change during rendering. Generic
 **Export review** still captures all marks for the current pose.
 
 A separate **Open model → GLB** route plays a self-contained
-animated GLB with one scene, one skin, and one clip. It supports STEP
-and LINEAR translation, rotation, and scale channels, with four
-weights per vertex and no morph targets. Play/Pause, ±0.25 s, Reset,
-and fixed camera views use a monotonic clock and reuse the decoded
-materials/textures while evaluating the rig in Rust. This is a bounded
-native CPU preview, not Blender's full animation pipeline. GLB motion
-does not reuse marks from the static or sampled BLEND views. Controlled
-Blender fixture and independent comparison scripts:
+animated GLB with one scene, one skin and up to 32 saved clips. The
+**Saved GLB clips** buttons select by the opened file's clip ordinal,
+not by a potentially duplicated title. STEP and LINEAR tracks support
+translation, rotation, scale and bounded morph weights; morph deltas
+are applied before skinning, with up to eight influences per vertex.
+An unsupported clip does not replace the last working preview. Reviewing
+a pose does not certify the scene for export or approve a revision.
+Play/Pause, ±0.25 s, Reset and fixed camera views reuse the decoded
+materials/textures. GLB motion does not reuse marks from the static
+or sampled BLEND views. The exact two-revision comparison still uses
+its separate, narrower single-clip profile. Controlled Blender fixture
+and independent comparison scripts:
 `desktop/tools/fixture_workbench_motion.py` and
 `desktop/tools/verify_workbench_motion.py`.
 

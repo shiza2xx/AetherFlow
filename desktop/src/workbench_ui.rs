@@ -34,6 +34,7 @@ struct Motion {
     start: Option<std::time::Instant>,
     token: u64,
     prepared: Option<workbench::MotionProof>,
+    local_clip_index: Option<usize>,
 }
 
 struct MapSelection {
@@ -81,6 +82,7 @@ pub struct WorkbenchUi {
     selected_marks: BTreeSet<u64>,
     packet_task: Option<crate::workbench_packet::TaskScope>,
     motion: Option<Motion>,
+    glb_catalog: Option<Arc<crate::glb_animation::Catalog>>,
     parked_preview: Option<Entity<ModelSurface>>,
     map_view: Option<MapView>,
     map_running: bool,
@@ -717,6 +719,8 @@ impl Studio {
                         s.workbench_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(model, guide(0., 0.))));
                         s.workbench_ui.parked_preview = None;
+                        s.workbench_ui.motion = None;
+                        s.workbench_ui.glb_catalog = None;
                         s.workbench_ui.last = None;
                         s.workbench_ui.source = None;
                         s.workbench_ui.name = opened.revision.display_name().to_owned();
@@ -811,6 +815,7 @@ impl Studio {
                         s.workbench_ui.asset_origin = None;
                         s.workbench_ui.asset_maps.clear();
                         s.workbench_ui.motion = None;
+                        s.workbench_ui.glb_catalog = None;
                         s.workbench_ui.parked_preview = None;
                         s.workbench_ui.inspection = Some(inspection);
                         s.workbench_ui.name = name;
@@ -1308,58 +1313,97 @@ impl Studio {
         self.entry = None;
         self.workbench_ui.last = Some(path.clone());
         self.import_busy = true;
-        self.status = Some("Loading and verifying the local GLB clip…".into());
+        self.status = Some("Loading the saved GLB animation clips…".into());
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { crate::glb_animation::load(&path) });
-        cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |s, cx| {
-                s.import_busy = false;
+        let expected=path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let catalog=Arc::new(crate::glb_animation::inspect_local(&path)?);
+            let first=catalog.clip(0);
+            Ok::<_,String>((catalog,first))
+        });
+        cx.spawn(async move |this,cx| {
+            let res=task.await;
+            let _=this.update(cx,|s,cx|{
+                s.import_busy=false;
+                if s.page!=Page::Workbench || s.workbench_ui.last.as_ref()!=Some(&expected) {
+                    cx.notify();return;
+                }
                 match res {
-                    Ok(clip) => {
-                        s.workbench_ui.asset_origin = None;
+                    Ok((catalog,selected)) => {
+                        s.close_workbench_map();
+                        if let Some(old)=s.workbench_ui.preview.take(){s.retired=Some(old);}
+                        s.workbench_ui.asset_origin=None;
                         s.workbench_ui.asset_maps.clear();
-                        if let Some(old) = s.workbench_ui.preview.take() {
-                            s.retired = Some(old);
-                        }
-                        let clip = Arc::new(clip);
-                        let playback = clip.clone();
-                        s.workbench_ui.name = clip
-                            .base
-                            .name
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .take(120)
-                            .collect();
-                        s.workbench_ui.preview =
-                            Some(cx.new(|_| ModelSurface::new_motion(playback, guide(0., 0.))));
-                        s.workbench_ui.parked_preview = None;
-                        s.workbench_ui.motion = Some(Motion {
-                            clip,
-                            anchor_ms: 0,
-                            start: None,
-                            token: 0,
-                            prepared: None,
-                        });
-                        s.workbench_ui.inspection = None;
-                        s.workbench_ui.source = None;
-                        s.reload_workbench_marks(cx);
-                        s.status = None;
-                    }
-                    Err(e) => {
-                        s.status = Some(if s.workbench_ui.preview.is_some() {
-                            format!("{e} Previous preview unchanged.")
+                        s.workbench_ui.name=catalog.base.name.chars().filter(|c|!c.is_control()).take(120).collect();
+                        s.workbench_ui.parked_preview=None;
+                        s.workbench_ui.inspection=None;
+                        s.workbench_ui.source=None;
+                        s.workbench_ui.motion=None;
+                        s.workbench_ui.glb_catalog=Some(catalog.clone());
+                        if let Ok(clip)=selected {
+                            s.set_local_glb_clip(clip,0,cx);
                         } else {
-                            e
-                        })
+                            let reason=selected.err().unwrap();
+                            s.workbench_ui.preview=Some(cx.new(|_|ModelSurface::new(catalog.base.clone(),guide(0.,0.))));
+                            s.status=Some(format!("{reason} The GLB is available at rest."));
+                        }
+                        s.reload_workbench_marks(cx);
+                    }
+                    Err(e)=>{
+                        s.status=Some(if s.workbench_ui.preview.is_some(){format!("{e} Previous preview unchanged.")}else{e});
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
+    }
+
+    fn set_local_glb_clip(&mut self,clip:crate::glb_animation::Clip,index:usize,cx:&mut Context<Self>){
+        let view=self.workbench_ui.preview.as_ref().map_or_else(||guide(0.,0.),|p|p.read(cx).camera_view());
+        if let Some(old)=self.workbench_ui.preview.take(){self.retired=Some(old);}
+        let clip=Arc::new(clip);
+        let playback=clip.clone();
+        self.workbench_ui.preview=Some(cx.new(|_|ModelSurface::new_motion(playback,view)));
+        self.workbench_ui.motion=Some(Motion{clip,anchor_ms:0,start:None,token:0,prepared:None,local_clip_index:Some(index)});
+        self.status=None;
+    }
+
+    fn select_saved_glb_clip(&mut self,index:usize,cx:&mut Context<Self>){
+        if self.page!=Page::Workbench || self.import_busy || self.chat.busy()
+            || self.workbench_ui.motion.as_ref().and_then(|m|m.local_clip_index)==Some(index) {return;}
+        let Some(table)=self.workbench_ui.glb_catalog.clone() else{return;};
+        if table.names.get(index).is_none(){return;}
+        self.stop_workbench_motion(cx);
+        self.import_busy=true;
+        self.status=Some(format!("Checking saved clip {}…",index+1));
+        let worker=table.clone();
+        let task=cx.background_executor().spawn(async move{worker.clip(index)});
+        cx.notify();
+        cx.spawn(async move |this,cx|{
+            let result=task.await;
+            let _=this.update(cx,|s,cx|{
+                s.import_busy=false;
+                if s.page==Page::Workbench
+                    && s.workbench_ui.glb_catalog.as_ref().is_some_and(|view|Arc::ptr_eq(view,&table)) {
+                    match result{
+                        Ok(clip)=>s.set_local_glb_clip(clip,index,cx),
+                        Err(e)=>s.status=Some(format!("{e} Previous preview unchanged.")),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn saved_glb_clip_panel(&self,cx:&mut Context<Self>)->Option<Div>{
+        let table=self.workbench_ui.glb_catalog.as_ref()?;
+        if table.names.len()==1 && self.workbench_ui.motion.is_some(){return None;}
+        let selected=self.workbench_ui.motion.as_ref().and_then(|m|m.local_clip_index);
+        let options=table.names.iter().enumerate().fold(div().flex().flex_wrap().gap_1(),|row,(i,name)|
+            row.child(button(gpui::SharedString::from(format!("glb-saved-clip-{}",i+1)),
+                gpui::SharedString::from(format!("{} · {}",i+1,name)),selected==Some(i),cx,
+                move |s,cx|s.select_saved_glb_clip(i,cx))));
+        Some(div().flex().flex_col().gap_1().child(small("Saved GLB clips")).child(options))
     }
 
     fn play_inspected_clip(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1444,6 +1488,7 @@ impl Studio {
                             anchor_ms: 0,
                             start: None,
                             token: 0,
+                            local_clip_index:None,
                             prepared: Some(proof),
                         });
                         s.status = None;
@@ -1507,6 +1552,7 @@ impl Studio {
         m.start = Some(std::time::Instant::now());
         m.token = m.token.wrapping_add(1);
         let token = m.token;
+        let surface_id=surface.entity_id();
         surface.update(cx, |p, cx| p.set_motion(m.anchor_ms, true, cx));
         let timer = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -1517,7 +1563,7 @@ impl Studio {
                     let (Some(m), Some(surface)) = (&mut ui.motion, &ui.preview) else {
                         return false;
                     };
-                    if m.token != token {
+                    if m.token != token || surface.entity_id()!=surface_id {
                         return false;
                     }
                     if s.page != Page::Workbench || surface.read(cx).motion_error() {
@@ -1659,6 +1705,7 @@ impl Studio {
                     None => "GLB motion",
                 }
             )))
+            .children(self.saved_glb_clip_panel(cx))
             .child(controls)
             .child(views)
             .child(div().flex_1().min_h_0().child(surface))
@@ -1816,6 +1863,11 @@ impl Studio {
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
         if let (Some(m), Some(surface)) = (&ui.motion, &ui.preview) {
             return outer.child(self.workbench_motion_panel(m, surface.clone(), cx));
+        }
+        if ui.glb_catalog.is_some() && let Some(surface)=&ui.preview {
+            return outer.child(panel().p_2().gap_2().flex_1().min_h_0()
+                .child(title("GLB at rest")).children(self.saved_glb_clip_panel(cx))
+                .child(div().flex_1().min_h_0().child(surface.clone())));
         }
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
             return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
