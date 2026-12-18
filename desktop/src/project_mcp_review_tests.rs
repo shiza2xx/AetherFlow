@@ -3265,3 +3265,72 @@ fn scoped_single_texture_note_package_is_exact_and_never_overwrites() {
     call(&scope,prepare,arg,Some("does not belong"));
     assert_eq!(hashes(&scope.root),final_state);
 }
+
+#[test]
+#[ignore="requires stock Blender 5.3 and the authored two-mesh Assets GLB"]
+fn static_join_scoped_mcp_adopts_candidate_and_restores_verified_editable_bundle() {
+    use crate::assets_catalog::{Catalog,Kind};
+    let t=tempfile::tempdir().unwrap();
+    let lib=projects::Library::at(t.path().join("library"));
+    let p=lib.create("Verify static join").unwrap();
+    let scope=Scope{root:p.root.clone(),id:p.info.id.clone()};
+    let raw=fs::read(std::env::var_os("AETHERFLOW_QA_STATIC_JOIN_SOURCE").unwrap()).unwrap();
+    let (catalog,review)=Catalog::default().add(&scope.root,"Two physical parts",Kind::Modular,&raw).unwrap();
+    let card=catalog.selected().unwrap();
+    let folder=card.path(&scope.root);
+    let current=review.current.as_ref().unwrap();
+    let args=json!({"projectId":scope.id,"id":card.id,"expectedCurrentSha256":current.id(),
+        "objects":["Correct this node","Sibling"]});
+    const TOOL:&str="blender_assembly_join";
+    let before=hashes(&scope.root);
+    call(&scope,TOOL,args.clone(),Some("approved Current"));
+    assert_eq!(hashes(&scope.root),before);
+    catalog.approve(&scope.root,&card.id,current.id()).unwrap();
+    let before=hashes(&scope.root);
+    for (field,value,message) in [
+        ("projectId",json!("foreign-project"),"does not match"),
+        ("expectedCurrentSha256",json!("a".repeat(64)),"asset slot changed"),
+        ("objects",json!(["Correct this node","Correct this node"]),"exact full set"),
+        ("path",json!("/invalid/attempt"),"Unknown argument"),
+    ] {
+        let mut bad=args.clone();bad[field]=value;
+        call(&scope,TOOL,bad,Some(message));
+        assert_eq!(hashes(&scope.root),before);
+    }
+    let r=call(&scope,TOOL,args.clone(),None);
+    assert_eq!(r["status"],"pending-review");
+    assert_eq!(r["approved"],false);
+    assert_eq!(r["triangles"],28);
+    assert_eq!(fs::read(current.path(&folder)).unwrap(),raw);
+    let saved=Review::open(&folder).unwrap();
+    assert_eq!(saved.current.as_ref().unwrap().id(),current.id());
+    let chosen=saved.candidate.as_ref().unwrap();
+    assert_eq!(chosen.id(),r["artifactId"]);
+    let receipt=chosen.manual_version.as_ref().unwrap().static_join.as_ref().unwrap();
+    let files=receipt.paths(&folder,chosen.id()).unwrap();
+    for (path,expected) in &files{
+        assert_eq!(format!("{:x}",Sha256::digest(fs::read(path).unwrap())),*expected);
+    }
+    let manifest=call(&scope,"artifact_get_manifest",json!({"projectId":scope.id,"id":card.id,
+        "artifactId":chosen.id(),"slot":"candidate"}),None);
+    assert_eq!(manifest["revision"]["manualVersion"]["provenance"],"native-static-assembly-join");
+    assert_eq!(manifest["dependencies"][0]["kind"],"joinBaseline");
+    let registered=hashes(&scope.root);
+    assert_eq!(call(&scope,TOOL,args.clone(),None)["idempotent"],true);
+    assert_eq!(hashes(&scope.root),registered);
+    let backup=lib.backup(&p,None).unwrap();
+    let reopened=lib.restore(&backup).unwrap();
+    let reopened_folder=reopened.root.join("assets").join(&card.id);
+    assert_eq!(Review::open(&reopened_folder).unwrap(),saved);
+    for (path,_) in &files{
+        assert_eq!(fs::read(reopened.root.join(path.strip_prefix(&scope.root).unwrap())).unwrap(),
+            fs::read(path).unwrap());
+    }
+    let report=&files[1].0;
+    let mut changed=fs::read(report).unwrap();changed[32]^=1;
+    fs::write(report,&changed).unwrap();
+    assert!(lib.backup(&p,None).is_err());
+    let tampered=hashes(&scope.root);
+    call(&scope,TOOL,args,Some("editable output or proof changed"));
+    assert_eq!(hashes(&scope.root),tampered);
+}

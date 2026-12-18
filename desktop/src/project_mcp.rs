@@ -1674,6 +1674,16 @@ fn catalog() -> Vec<Tool> {
                 &["projectId","relativePath","expectedSha256","kind","idempotencyKey"]),
         ),
         tool(
+            "blender_assembly_join",
+            "Run a verified local Blender 5.3 static join for an exact approved Assets Current GLB. Name every separate static mesh explicitly and in join order; the result is a separate GLB Candidate, editable BLEND and proof. No rigged joins, paths, approval or provider.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
+                "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "objects":{"type":"array","minItems":2,"maxItems":16,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"maxLength":60}}}),
+                &["projectId","id","expectedCurrentSha256","objects"]),
+        ),
+        tool(
             "blender_assembly_transform",
             "Stage a separate native Candidate by changing only the local TRS of exact named leaf mesh nodes on one exact registered Current static Asset GLB. Does not run Blender or alter the binary mesh/material payload. No rig, animation, matrices or parent move; the user still reviews and accepts.",
             false,
@@ -2798,6 +2808,12 @@ impl Scope {
             let request=serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_|"Use one exact scoped inbox GLB to create a new Prop or Modular Asset.")?;
             return crate::assets_catalog::registration::register(&self.root,&self.id,request)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
+        if name=="blender_assembly_join" {
+            let req=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact approved static Asset and complete mesh name list.")?;
+            return crate::workspace::static_join::stage(&self.root,&self.id,req)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name=="blender_assembly_transform" {

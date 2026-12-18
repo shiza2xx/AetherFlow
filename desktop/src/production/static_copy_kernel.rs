@@ -24,6 +24,8 @@ pub(super) enum Step {
     VerifyBaseline,
     AuditPositions,
     VerifyReturn,
+    GenerateStaticJoin,
+    VerifyStaticJoin,
 }
 
 impl Step {
@@ -33,6 +35,8 @@ impl Step {
             Self::VerifyBaseline => ("asset_working_copy.py", "verify-asset-blend"),
             Self::AuditPositions => ("asset_copy_geometry_audit.py", "audit-mesh-positions"),
             Self::VerifyReturn => ("asset_copy_geometry_audit.py", "verify-geometry-return"),
+            Self::GenerateStaticJoin => ("asset_static_join.py", "generate-static-join"),
+            Self::VerifyStaticJoin => ("asset_static_join.py", "verify-static-join"),
         }
     }
 }
@@ -128,7 +132,9 @@ impl Runner {
             // Only our structured diagnostics can reach the UI; a raw Blender
             // error can contain an external pathname or untrusted object data.
             return Err(
-                if message == "No vertex positions changed on the selected object." {
+                if matches!(step, Step::GenerateStaticJoin | Step::VerifyStaticJoin) {
+                    "Blender could not verify a static join with the selected objects and preserved material, UV, normal and geometry data."
+                } else if message == "No vertex positions changed on the selected object." {
                     "No vertex positions changed on the selected object."
                 } else if message.starts_with("Geometry audit rejected changes") {
                     "The edit changed protected geometry, UVs, materials or another object."

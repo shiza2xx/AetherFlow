@@ -127,10 +127,14 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
     let mut data=json!({"slot":slot,"sha256":rev.id(),"name":rev.display_name()});
     if let Some(version)=&rev.manual_version {
         data["manualVersion"]=json!({"assetId":version.asset_id,"parentArtifactId":version.baseline_sha256,
-            "provenance":if version.static_transform.is_some(){"native-static-node-transform"}else{"project-inbox-glb"},
+            "provenance":if version.static_join.is_some(){"native-static-assembly-join"}
+                else if version.static_transform.is_some(){"native-static-node-transform"}else{"project-inbox-glb"},
             "productionAuditRecorded":false});
         if let Some(transform)=&version.static_transform {
             data["manualVersion"]["transformReceipt"]=json!(transform);
+        }
+        if let Some(join)=&version.static_join{
+            data["manualVersion"]["joinReceipt"]=json!(join);
         }
     }
     data
@@ -351,7 +355,8 @@ pub(crate) fn native_asset_manifest(
     result["scope"]=json!("nativeAssetArtifactManifest");
     result["artifactId"]=json!(artifact);
     let origin=&result["revision"]["manualVersion"];
-    let role=if origin.get("transformReceipt").is_some(){"transformBaseline"}else{"importBaseline"};
+    let role=if origin.get("joinReceipt").is_some(){"joinBaseline"}
+        else if origin.get("transformReceipt").is_some(){"transformBaseline"}else{"importBaseline"};
     result["dependencies"]=origin["parentArtifactId"].as_str()
         .map(|sha|vec![json!({"kind":role,"sha256":sha,"byteVerification":"notChecked"})])
         .map_or_else(||json!([]),|rows|json!(rows));

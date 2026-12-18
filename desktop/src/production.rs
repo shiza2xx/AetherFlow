@@ -191,6 +191,7 @@ pub(crate) use module_workbench::{
 mod polish;
 pub(crate) use polish::{AuditTextureKeepMcp, audit_texture_keep_mcp};
 mod static_copy_kernel;
+pub(crate) mod static_join;
 #[cfg(test)]
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{

@@ -11,6 +11,7 @@ use std::{
 pub(crate) mod checkpoints;
 pub(crate) mod manual_versions;
 pub(crate) mod static_transform;
+pub(crate) mod static_join;
 pub(crate) const INDEX: &str = "review.json";
 pub(crate) const ARCHIVE_LIMIT: usize = 16;
 

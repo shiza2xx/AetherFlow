@@ -1078,6 +1078,9 @@ fn allowed_payload(path: &Path) -> bool {
                 },
             ) && object(file)
         }
+        ["assets", id, "static-join", artifact, file] => {
+            named(id,"asset-") && characters::valid_digest(artifact) && matches!(*file,"joined.blend"|"audit.json")
+        }
         ["assets", id, crate::assets_catalog::SOURCES, file] => {
             named(id, "asset-")
                 && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip"]
@@ -1173,13 +1176,19 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
     }
     for origin in [Slot::Current, Slot::Candidate, Slot::Previous]
         .into_iter().filter_map(|slot| review.get(slot)).chain(review.archived())
-        .filter_map(|r|r.manual_version.as_ref())
+        .filter_map(|r|r.manual_version.as_ref().map(|o|(r.id(),o)))
     {
+        let (artifact,origin)=origin;
         if root.join("assets").join(&origin.asset_id) != folder {
             return Err("Manual model version is missing its exact saved asset card.".into());
         }
         let path=folder.join("objects").join(format!("{}.glb",origin.baseline_sha256));
         add(plan,root,&path,false,Some(&origin.baseline_sha256))?;
+        if let Some(join)=&origin.static_join{
+            for (path,sha) in join.paths(folder,artifact)?{
+                add(plan,root,&path,false,Some(sha))?;
+            }
+        }
     }
     for pin in review.checkpoints() {
         if folder.file_name().and_then(|name|name.to_str())!=Some(&pin.owner_id) {
