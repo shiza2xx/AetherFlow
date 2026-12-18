@@ -3442,3 +3442,11 @@ model. The original-source MCP weight prepare, manual edit, and transfer calls
 refuse a selected joined input rather than silently using the other file.
 
 The native `guided_handoff_export_directory` reissues the exact saved Rig receipt and FBX, or materializes the active early mesh/segmentation handoff from an explicit exact receipt offered by inspection. It does not overwrite partial or changed directories, register a new Rig receipt, or advance the route. Texture group preparation stays separate.
+
+The native Current-material / Candidate-wire comparison can reuse images from
+either already-open exact revision. It verifies both saved files again and
+can decode only a bounded number of additional texels across the pair. It
+never resizes the model or textures, and the Candidate wire is still a
+geometry comparison, not a preview of its colors. For high-resolution
+models, open one saved revision first. Review the two versions separately
+if the new texture data still exceeds the overlay's allocation budget.

@@ -65,7 +65,8 @@ impl Pair {
                 label: &str,
                 fd: File,
                 size: u64,
-                reuse: Option<&glb::Scene>,
+                reuse: [Option<&glb::Scene>; 2],
+                budget: &mut glb::ComparisonTextures,
             ) -> Result<glb::Scene, String> {
                 glb::load_comparison_stream(
                     PathBuf::from(revision.display_name()),
@@ -73,6 +74,7 @@ impl Pair {
                     size,
                     revision.id(),
                     reuse,
+                    budget,
                 )
                 .map_err(|error| {
                     if error.starts_with("Staged GLB") {
@@ -82,19 +84,29 @@ impl Pair {
                     }
                 })
             }
+            use sha2::{Digest,Sha256};
+            let exact_reuse=reuse.as_deref().filter(|scene| {
+                let size=scene.bytes.len() as u64;
+                if size!=a && size!=b {return false;}
+                let sha=format!("{:x}",Sha256::digest(scene.bytes.as_slice()));
+                (size==a && sha==self.current.id()) || (size==b && sha==self.candidate.id())
+            });
+            let mut textures=glb::ComparisonTextures::new();
             let current = Arc::new(decode(
                 &self.current,
                 "Current",
                 first,
                 a,
-                reuse.as_deref(),
+                [exact_reuse,None],
+                &mut textures,
             )?);
             let candidate = Arc::new(decode(
                 &self.candidate,
                 "Candidate",
                 second,
                 b,
-                Some(&current),
+                [Some(current.as_ref()),exact_reuse],
+                &mut textures,
             )?);
             let wire = raster::ComparisonWire::from_scene(&candidate);
             let motion = SharedMotion::read(
@@ -734,5 +746,77 @@ mod tests {
                 .unwrap()
                 .contains("No saved animation clip.")
         );
+    }
+
+    #[test]
+    #[ignore="requires the authorized representative static scene with 21 original 4K maps"]
+    fn representative_compare_reuses_original_maps_but_verifies_one_true_color_change() {
+        use image::ImageEncoder;
+        use sha2::{Digest,Sha256};
+        let src=PathBuf::from(std::env::var_os("AETHERFLOW_QA_REPRESENTATIVE_GLB").unwrap());
+        let source=fs::read(&src).unwrap();
+        let source_sha=Sha256::digest(&source);
+        let mut raw=gltf::binary::Glb::from_slice(&source).unwrap();
+        let mut doc:serde_json::Value=serde_json::from_slice(&raw.json).unwrap();
+        let image_id={
+            let texture_id=doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64().unwrap() as usize;
+            doc["textures"][texture_id]["source"].as_u64().unwrap() as usize
+        };
+        assert_eq!(doc["images"].as_array().unwrap().len(),21);
+        let image_view=doc["images"][image_id]["bufferView"].as_u64().unwrap() as usize;
+        let view=&doc["bufferViews"][image_view];
+        let offset=view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let size=view["byteLength"].as_u64().unwrap() as usize;
+        let mut bin=raw.bin.take().unwrap().into_owned();
+        let mut pixels=image::load_from_memory(&bin[offset..offset+size]).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(),(4096,4096));
+        let witness=*((pixels.get_pixel(1044,1044)).0.first().unwrap());
+        let neighbor=*pixels.get_pixel(1056,1056);
+        pixels.get_pixel_mut(1044,1044).0[0]^=0xff;
+        let mut altered=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut altered).write_image(
+            pixels.as_raw(),4096,4096,image::ExtendedColorType::Rgba8,
+        ).unwrap();
+        drop(pixels);
+        while bin.len()%4!=0 {bin.push(0);}
+        let new_view=doc["bufferViews"].as_array().unwrap().len();
+        doc["bufferViews"].as_array_mut().unwrap().push(
+            serde_json::json!({"buffer":0,"byteOffset":bin.len(),"byteLength":altered.len()})
+        );
+        bin.extend_from_slice(&altered);
+        doc["buffers"][0]["byteLength"]=bin.len().into();
+        doc["images"][image_id]["bufferView"]=new_view.into();
+        doc["images"][image_id]["mimeType"]="image/png".into();
+        raw.json=serde_json::to_vec(&doc).unwrap().into();
+        raw.bin=Some(bin.into());
+        let encoded=raw.to_vec().unwrap();
+        drop(raw);
+        let f=fixture(&triangle(2.));
+        let folder=f.pair.folder();
+        let with_base=Review::open(&folder).unwrap().keep(&folder).unwrap()
+            .stage(&folder,"4K Current",&source).unwrap().0.accept(&folder).unwrap();
+        let both=with_base.stage(&folder,"4K Color edit",&encoded).unwrap().0;
+        let pair=Pair {current:both.current.unwrap(),candidate:both.candidate.unwrap(),..f.pair.clone()};
+        let (current,candidate)=(pair.current.path(&folder),pair.candidate.path(&folder));
+        drop(source);drop(encoded);
+        assert!(pair.clone().read(None).err().unwrap().contains("too many new textures"));
+        let warm=Arc::new(glb::load(&current).unwrap());
+        let ids=|p:&Path|->Vec<u8>{Sha256::digest(fs::read(p).unwrap()).to_vec()};
+        let before=(ids(&current),ids(&candidate));
+        let mut budget=glb::ComparisonTextures::new();
+        let changed=glb::load_comparison_stream(candidate.clone(),File::open(&candidate).unwrap(),
+            candidate.metadata().unwrap().len(),pair.candidate.id(),[Some(&warm),None],&mut budget).unwrap();
+        assert_eq!(warm.triangles,70_554);
+        assert_eq!(warm.triangles,changed.triangles);
+        assert_eq!(warm.images.iter().zip(&changed.images).filter(|(a,b)|Arc::ptr_eq(a,b)).count(),20);
+        assert_eq!(changed.images[image_id].get_pixel(1044,1044).0[0],witness^0xff);
+        assert_eq!(*changed.images[image_id].get_pixel(1056,1056),neighbor);
+        drop(changed);
+        let visible=pair.clone().read(Some(warm.clone())).unwrap();
+        assert!(visible.proof.recheck().is_ok());
+        assert_eq!(&visible.current.image_keys,&warm.image_keys);
+        assert!(visible.current.images.iter().zip(&warm.images).all(|(a,b)|Arc::ptr_eq(a,b)));
+        assert_eq!(before,(ids(&current),ids(&candidate)));
+        assert_eq!(source_sha,Sha256::digest(fs::read(src).unwrap()));
     }
 }

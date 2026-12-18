@@ -16,11 +16,28 @@ pub(crate) const ASSET_INBOX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_VERTICES: usize = 1_500_000;
 const MAX_TRIANGLES: usize = 750_000;
 const MAX_TEXELS: u64 = 430_000_000;
-// The explicit two-model tool uses a smaller bound than a normal one-model
-// viewer. Loading a comparison does not widen support for the normal viewer.
+// The two-model tool keeps narrower geometry and bounds new decoded
+// textures across the whole pair. It can reuse already-open pixels by
+// exact content without making a second allocation for a 4K map.
 const COMPARE_VERTICES: usize = 500_000;
 const COMPARE_TRIANGLES: usize = 200_000;
-const COMPARE_TEXELS: u64 = 64 * 1024 * 1024;
+const COMPARE_NEW_TEXELS: u64 = 64 * 1024 * 1024;
+
+pub(crate) struct ComparisonTextures {
+    remaining: u64,
+}
+
+impl ComparisonTextures {
+    pub(crate) fn new() -> Self {
+        Self { remaining: COMPARE_NEW_TEXELS }
+    }
+
+    fn reserve(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.remaining = self.remaining.checked_sub(u64::from(width) * u64::from(height))
+            .ok_or("Compare would decode too many new textures. Open Current or Candidate first, then compare the saved pair.")?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Alpha {
@@ -168,10 +185,12 @@ pub(crate) fn load_comparison_stream(
     stream: File,
     size: u64,
     sha: &str,
-    reuse: Option<&Scene>,
+    reuse: [Option<&Scene>; 2],
+    textures: &mut ComparisonTextures,
 ) -> Result<Scene, String> {
     let bytes = sized_verified_bytes(stream, size, sha)?;
-    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse, true))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+        parse_reusing(source, bytes, reuse, Some(textures))))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
@@ -197,7 +216,7 @@ pub(crate) fn parse_staged_bytes(
     source: std::path::PathBuf,
     bytes: Vec<u8>,
 ) -> Result<Scene, String> {
-    std::panic::catch_unwind(|| parse_reusing(source, bytes, None, false))
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, [None,None], None))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
@@ -224,21 +243,22 @@ fn load_checked_stream(
     if expected.is_some_and(|sha256| format!("{:x}", Sha256::digest(&bytes)) != sha256) {
         return Err("Stored GLB does not match the requested revision SHA-256.".into());
     }
-    std::panic::catch_unwind(|| parse_reusing(source, bytes, reuse, false))
+    std::panic::catch_unwind(|| parse_reusing(source, bytes, [reuse,None], None))
         .map_err(|_| "Invalid GLB data.".to_string())?
 }
 
 #[cfg(test)]
 fn parse(source: std::path::PathBuf, bytes: Vec<u8>) -> Result<Scene, String> {
-    parse_reusing(source, bytes, None, false)
+    parse_reusing(source, bytes, [None,None], None)
 }
 
 fn parse_reusing(
     source: std::path::PathBuf,
     bytes: Vec<u8>,
-    reuse: Option<&Scene>,
-    comparison: bool,
+    reuse: [Option<&Scene>; 2],
+    mut compare_textures: Option<&mut ComparisonTextures>,
 ) -> Result<Scene, String> {
+    let comparison=compare_textures.is_some();
     let binary =
         gltf::binary::Glb::from_slice(&bytes).map_err(|e| format!("Invalid GLB container: {e}"))?;
     if binary.header.version != 2 || binary.header.length as usize != bytes.len() {
@@ -247,10 +267,10 @@ fn parse_reusing(
     let d = gltf::Gltf::from_slice(&binary.json)
         .map_err(|e| format!("Invalid or unsupported GLB: {e}"))?
         .document;
-    let (max_vertices, max_triangles, max_texels) = if comparison {
-        (COMPARE_VERTICES, COMPARE_TRIANGLES, COMPARE_TEXELS)
+    let (max_vertices, max_triangles) = if comparison {
+        (COMPARE_VERTICES, COMPARE_TRIANGLES)
     } else {
-        (MAX_VERTICES, MAX_TRIANGLES, MAX_TEXELS)
+        (MAX_VERTICES, MAX_TRIANGLES)
     };
     let bin = binary.bin.as_deref().ok_or("GLB has no embedded buffer.")?;
     if d.buffers().len() != 1
@@ -630,11 +650,8 @@ fn parse_reusing(
             .position(|k| *k == key)
             .map(|i| images[i].clone())
             .or_else(|| {
-                reuse.and_then(|s| {
-                    s.image_keys
-                        .iter()
-                        .position(|k| *k == key)
-                        .map(|i| s.images[i].clone())
+                reuse.into_iter().flatten().find_map(|s| {
+                    s.image_keys.iter().position(|k| *k == key).map(|i| s.images[i].clone())
                 })
             });
         let im = if let Some(im) = present {
@@ -645,6 +662,15 @@ fn parse_reusing(
             limits.max_image_width = Some(8192);
             limits.max_image_height = Some(8192);
             limits.max_alloc = Some(300 * 1024 * 1024);
+            if let Some(budget)=compare_textures.as_deref_mut() {
+                let mut probe=image::ImageReader::with_format(Cursor::new(data),format);
+                probe.limits(limits.clone());
+                let (w,h)=probe.into_dimensions().map_err(|e|format!("Cannot read GLB image size: {e}"))?;
+                if w==0 || h==0 || w>8192 || h>8192 {
+                    return Err("GLB texture dimensions exceed the comparison limit.".into());
+                }
+                budget.reserve(w,h)?;
+            }
             reader.limits(limits);
             Arc::new(
                 reader
@@ -654,13 +680,8 @@ fn parse_reusing(
             )
         };
         texels += u64::from(im.width()) * u64::from(im.height());
-        if texels > max_texels {
-            return Err(if comparison {
-                "GLB texture data exceeds the comparison memory limit."
-            } else {
-                "GLB texture data exceeds the preview memory limit."
-            }
-            .into());
+        if texels > MAX_TEXELS {
+            return Err("GLB texture data exceeds the preview memory limit.".into());
         }
         images.push(im);
         image_keys.push(key);
