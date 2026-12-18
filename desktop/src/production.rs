@@ -219,7 +219,7 @@ mod texture_correction;
 pub(crate) use texture_correction::{TextureCorrectionRequest,stage_texture_correction};
 mod view_history;
 pub(crate) use manual_view_prompts::{
-    ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
+    CheckedCopyDirectory, ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
     LocalReferenceFiles, MAX_PROMPT, TextureCopyDestination, TextureCopyTarget, ViewPromptEdit,
     ViewPromptScope, VisibleViewPrompt, VisibleViewPrompts, manual_view_prompt_context, publish_reference_folder,
     publish_reference_folder_checked, save_manual_view_prompts,

@@ -795,6 +795,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "texture_annotation_prepare_repair",
+            "Save one native Assets pixel-note repair request and its exact original PNG or JPEG into a package. Get noteSha256 from texture_annotation_get for this project, live slot and GLB. No repair, paint mask, provider, arbitrary destination, approval, or Blender.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
+                "slot":{"enum":["current","candidate"]},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "noteId":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
+                "expectedNoteSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","assetId","slot","expectedSha256","noteId","expectedNoteSha256"]),
+        ),
+        tool(
             "asset_job_create",
             "Save an Asset Studio Composite or Prop Set draft at Source in this project. Stores the brief and image workflow preference, but does not import a source, create an asset card, or start generation.",
             false,
@@ -3076,7 +3086,7 @@ impl Scope {
                     name == "asset_job_validate",
                 );
             }
-            "texture_annotation_list" | "texture_annotation_get" => {
+            "texture_annotation_list" | "texture_annotation_get" | "texture_annotation_prepare_repair" => {
                 if required(args, "projectId")? != self.id {
                     return Err("The requested project does not match this session.".into());
                 }
@@ -3094,6 +3104,12 @@ impl Scope {
                     slot,
                     digest: required(args, "expectedSha256")?.to_owned(),
                 };
+                if name == "texture_annotation_prepare_repair" {
+                    return crate::workbench_asset_notes::prepare_saved_pixel_request(request,&self.id,
+                        int_arg(args,"noteId")?.ok_or("noteId is required.")?,
+                        required(args,"expectedNoteSha256")?)
+                        .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+                }
                 if name == "texture_annotation_get" {
                     return crate::workbench_asset_notes::get_saved_pixel_note(
                         request, &self.id, int_arg(args, "noteId")?.ok_or("noteId is required.")?,

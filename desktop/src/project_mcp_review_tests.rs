@@ -3166,3 +3166,102 @@ fn native_character_stage_artifacts_verify_exact_index_and_never_use_fallback_by
     assert_eq!(call(&s,"artifact_list_versions",b(1,&second_sha),None)["byteVerification"],"notChecked");
     assert_eq!(hashes(&s.root),inactive);
 }
+
+#[test]
+fn scoped_single_texture_note_package_is_exact_and_never_overwrites() {
+    use crate::{asset_studio_jobs::catalog::image_roles::readiness::textured_fixture,
+        assets_catalog::{Catalog,Kind},workbench::{MapRole,managed_maps},workbench_asset::Request,
+        workbench_asset_notes::{Book,INDEX},workbench_map_notes::{Edit,ImagePoint}};
+    let t=tempfile::tempdir().unwrap();
+    let lib=projects::Library::at(t.path().join("library"));
+    let p=lib.create("Exact packaged texture note").unwrap();
+    let scope=Scope{root:p.root.clone(),id:p.info.id.clone()};
+    let raw=match std::env::var_os("AETHERFLOW_QA_TEXTURE_NOTE_GLB"){
+        Some(real)=>fs::read(real).unwrap(),None=>textured_fixture(false),
+    };
+    let (catalog,source)=Catalog::default().add(&scope.root,"Same",Kind::Prop,&raw).unwrap();
+    let (catalog,_)=catalog.add(&scope.root,"Same",Kind::Prop,&raw).unwrap();
+    let id=&catalog.entries[0].id;
+    let other=&catalog.entries[1].id;
+    let binding=Request{root:scope.root.clone(),asset:id.to_owned(),slot:Slot::Current,
+        digest:source.current.as_ref().unwrap().id().into()};
+    let (open,_)=binding.clone().open().unwrap();
+    let maps=managed_maps(&open).unwrap();
+    let map=maps.iter().find(|m|m.request.channel==MapRole::BaseColor).unwrap();
+    let book=Book::load(&open).unwrap().write(&open,map,
+        Edit::Add(ImagePoint{u:0.4,v:0.6},"Burr on the lower edge".into())).unwrap();
+    book.write(&open,map,Edit::Add(ImagePoint{u:0.9,v:0.8},"do not include second note".into())).unwrap();
+    let notes=fs::read(scope.root.join(INDEX)).unwrap();
+    let ids=json!({"projectId":scope.id,"assetId":id,"slot":"current",
+        "expectedSha256":binding.digest,"noteId":1});
+    let result=call(&scope,"texture_annotation_get",ids.clone(),None);
+    let mut arg=ids;
+    arg["expectedNoteSha256"]=result["noteSha256"].clone();
+    assert!(result["noteSha256"].as_str().is_some_and(characters::valid_digest));
+    let prepare="texture_annotation_prepare_repair";
+    let before=hashes(&scope.root);
+    for (key,value,error) in [
+        ("projectId",json!("different"),"does not match this session"),
+        ("assetId",json!(other),"does not belong"),
+        ("noteId",json!(2),"receipt SHA-256"),
+        ("expectedNoteSha256",json!("0".repeat(64)),"receipt SHA-256"),
+        ("destination",json!("/not-authorized"),"Unknown argument"),
+    ] {
+        let mut wrong=arg.clone(); wrong[key]=value;
+        call(&scope,prepare,wrong,Some(error));
+        assert_eq!(hashes(&scope.root),before);
+    }
+    let out=call(&scope,prepare,arg.clone(),None);
+    assert_eq!(out["status"],"prepared-only");
+    assert_eq!(out["repairPerformed"],false);
+    let folder=scope.root.join(out["packageDirectory"].as_str().unwrap());
+    let manifest=fs::read(folder.join("manifest.json")).unwrap();
+    assert_eq!(out["requestSha256"],format!("{:x}",Sha256::digest(&manifest)));
+    let desc:J=serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(desc["detail"]["x"],result["note"]["x"]);
+    assert_eq!(desc["detail"]["y"],result["note"]["y"]);
+    assert_eq!(desc["detail"]["defectReport"],"Burr on the lower edge");
+    assert_eq!(desc["maskIncluded"],false);
+    assert!(!String::from_utf8_lossy(&manifest).contains("second note"));
+    let original=folder.join(desc["original"]["path"].as_str().unwrap());
+    map.with_export_pixels(&open,|bytes,_,_|{
+        assert_eq!(fs::read(&original).unwrap(),bytes);
+        Ok(())
+    }).unwrap();
+    assert_eq!(fs::read_dir(&folder).unwrap().count(),3);
+    assert_eq!(fs::read(scope.root.join(INDEX)).unwrap(),notes);
+    assert_eq!(Review::open(&binding.folder()).unwrap(),source);
+    let after=hashes(&scope.root);
+    assert_eq!(call(&scope,prepare,arg.clone(),None)["status"],"already-intact");
+    assert_eq!(hashes(&scope.root),after);
+    let mut changed=fs::read(&original).unwrap();
+    changed[17]^=1;
+    fs::write(&original,&changed).unwrap();
+    let damaged=hashes(&scope.root);
+    call(&scope,prepare,arg.clone(),Some("no file was overwritten"));
+    assert_eq!(hashes(&scope.root),damaged);
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(call(&scope,prepare,arg.clone(),None)["requestSha256"],out["requestSha256"]);
+    assert_eq!(fs::read(folder.join("manifest.json")).unwrap(),manifest);
+    let portable=lib.backup(&p,None).unwrap();
+    let restored=lib.restore(&portable).unwrap();
+    let restored_scope=Scope{root:restored.root,id:restored.info.id};
+    assert_ne!(restored_scope.id,scope.id);
+    assert!(!restored_scope.root.join("texture-note-requests").exists());
+    let mut restore_args=arg.clone();
+    restore_args["projectId"]=json!(restored_scope.id);
+    call(&restored_scope,prepare,restore_args.clone(),Some("receipt SHA-256"));
+    restore_args.as_object_mut().unwrap().remove("expectedNoteSha256");
+    let restored_note=call(&restored_scope,"texture_annotation_get",restore_args.clone(),None);
+    restore_args["expectedNoteSha256"]=restored_note["noteSha256"].clone();
+    assert_ne!(restored_note["noteSha256"],out["noteSha256"]);
+    let packet=call(&restored_scope,prepare,restore_args,None);
+    let restored_folder=restored_scope.root.join(packet["packageDirectory"].as_str().unwrap());
+    assert_eq!(fs::read(restored_folder.join(desc["original"]["path"].as_str().unwrap())).unwrap(),
+        fs::read(&original).unwrap());
+    let latest=Book::load(&open).unwrap();
+    latest.write(&open,map,Edit::Remove(1)).unwrap();
+    let final_state=hashes(&scope.root);
+    call(&scope,prepare,arg,Some("does not belong"));
+    assert_eq!(hashes(&scope.root),final_state);
+}

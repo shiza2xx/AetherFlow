@@ -154,13 +154,13 @@ pub(crate) struct TextureCopyDestination {
     directory: Directory,
 }
 
-pub(in crate::production) struct Directory {
+pub(crate) struct Directory {
     path: PathBuf,
     handle: File,
 }
 
 impl Directory {
-    pub(in crate::production) fn open(path: PathBuf, hold_parent: bool) -> std::io::Result<Self> {
+    pub(crate) fn open(path: PathBuf, hold_parent: bool) -> std::io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -181,7 +181,7 @@ impl Directory {
         Ok(Self { path, handle })
     }
 
-    pub(in crate::production) fn current(&self, named: &Path) -> std::io::Result<Metadata> {
+    pub(crate) fn current(&self, named: &Path) -> std::io::Result<Metadata> {
         let opened = self.handle.metadata()?;
         let live = fs::symlink_metadata(named)?;
         if !opened.is_dir()
@@ -195,7 +195,7 @@ impl Directory {
         Ok(live)
     }
 
-    pub(in crate::production) fn anchored(&self) -> PathBuf {
+    pub(crate) fn anchored(&self) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;

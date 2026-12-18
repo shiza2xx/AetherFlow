@@ -3325,9 +3325,6 @@ copies never overwrite an existing folder. No provider is started.
 | `blender_weight_transfer` | Partial: exact approved texture master and distinct retained native returned-rig donor at active Character Weight cleanup. Selected meshes, topology, vertices/regions, groups and distance must be explicit. Independent reopen audit and Pending rest preview only. No caller paths, approval, or deformation acceptance. |
 | `blender_uv_surface` | Scoped Stage 14 mask, capture and restore modes. Restore produces a separately audited BLEND candidate with matching topology; no automatic adoption. |
 | `blender_assembly_join` | Not yet |
-| `blender_job_list` | Not yet |
-| `blender_job_events` | Not yet |
-| `blender_job_cancel` | Not yet |
 | `checkpoint_create` | Partial: keep a bounded exact native Review Current or Previous GLB checkpoint. Its source bytes stay in portable backups even if ordinary history compacts. No changes to active selection or approvals. |
 | `checkpoint_list` | Read native checkpoints from one exact managed card, without source paths. |
 | `checkpoint_restore` | Partial: verify one exact retained GLB and stage it only as Candidate when Current matches and no other candidate is pending. Never attach a stale audit or approve. No whole-project rollback. |
@@ -3417,7 +3414,7 @@ copies never overwrite an existing folder. No provider is started.
 | `character_list_deleted` | Bounded read-only native list of archived Character cards. |
 | `texture_annotation_list` | Partial: read saved native pixel notes on an exact active Assets Current/Candidate GLB. Verifies the slot, full GLB bytes, and exact material/channel/image/UV binding. Does not expose brushes, completed legacy markup operations, or exported masks. |
 | `texture_annotation_get` | Partial: read one saved native note by the `noteId` returned by the list, on the same project/card/live Current or Candidate GLB SHA-256. Checks the stored texture and pixel binding again; does not turn a note into brush markup or expose legacy repair operations. |
-| `texture_annotation_prepare_repair` | Not yet |
+| `texture_annotation_prepare_repair` | Partial: exact single saved Assets pixel note and the original embedded PNG/JPEG become a verified local request packet. No brush mask, legacy operations, Character/Asset Studio item binding, model edit or provider. The packet can be rematerialized while its saved note, slot and source remain valid. |
 | `storage_layout_status` | Native relative project or exact active Character storage roles. Does not probe folders or expose absolute paths for Electron layout. |
 | `storage_audit` | Native registered portable closure only, scoped to the project or one active Character. Bounded content SHA-256 checks report mismatches, unchecked budgets and closure failure. No file walk, cleanup, backup creation or legacy migration. |
 | `storage_migration_status` | Not yet |
