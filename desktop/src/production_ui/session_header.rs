@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     codex_bridge::production_metadata::{Adapter, Idle},
-    production::{production_session::{DraftKey, Intent, Owner, Saved, Store}},
+    production::{production_session::{DraftKey, FirstSend, Intent, Owner, Saved, Store}},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) struct State {
     owner: Option<Owner>,
     saved: bool,
+    first_pending: bool,
     available: bool,
     label: Option<String>,
     detail: Option<String>,
@@ -87,11 +88,14 @@ impl Studio {
         };
         match checked {
             Ok(status) => {
+                state.first_pending = matches!(status, Saved::FirstSendPending);
                 state.saved = matches!(status, Saved::Present);
                 state.available = adapter.as_ref().is_some_and(Adapter::supported_platform);
                 state.label = Some(
                     if state.saved {
                         "Saved · not checked"
+                    } else if state.first_pending {
+                        "First send · binding not verified"
                     } else {
                         "No saved session"
                     }
@@ -123,7 +127,7 @@ impl Studio {
         if state.owner.as_ref() != Some(&owner)
             || !state.available
             || state.job.is_some()
-            || state.saved != (intent == Intent::Check)
+            || state.first_pending || state.saved != (intent == Intent::Check)
         {
             return;
         }
@@ -186,12 +190,128 @@ impl Studio {
         let Some(owner)=self.session_owner() else{return};
         let state=&mut self.production_ui.session_header;
         if self.import_busy || self.chat.busy() || state.owner.as_ref()!=Some(&owner)
-            || !state.note_checked || state.job.is_some() || state.note_draft.is_some() {
+            || !(state.note_checked || Self::can_compose_first(state))
+            || state.job.is_some() || state.note_draft.is_some() {
             return;
         }
         state.note_draft=Some(cx.new(|cx|Editor::plain_field(String::new(),8192,false,cx)));
         state.note_reply=None;
         cx.notify();
+    }
+
+    fn can_compose_first(state: &State) -> bool {
+        state.available && !state.saved && !state.first_pending
+    }
+
+    fn send_first_production_note(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() { return; }
+        let Some(owner) = self.session_owner() else { return; };
+        let (Some(store), Some(adapter)) = self.session_options() else { return; };
+        let state = &mut self.production_ui.session_header;
+        if state.owner.as_ref() != Some(&owner) || !Self::can_compose_first(state)
+            || state.job.is_some() { return; }
+        let Some(editor) = state.note_draft.as_ref() else { return; };
+        let editor = editor.read(cx);
+        if editor.is_composing() || editor.text.trim().is_empty() { return; }
+        let text = editor.text.to_string();
+        let live = Arc::new(AtomicBool::new(false));
+        let worker = live.clone();
+        let expected = owner.clone();
+        state.job = Some(Job(live.clone()));
+        state.label = Some("Starting and sending first note…".into());
+        state.detail = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let result = store.send_first_note(&expected, &adapter, &text, &worker);
+            let observed = store.saved(&expected);
+            (result, observed)
+        });
+        cx.spawn(async move |entity, cx| {
+            let (result, observed) = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                let current = s.session_owner().as_ref() == Some(&owner);
+                let state = &mut s.production_ui.session_header;
+                if !current || !state.job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.0, &live)) {
+                    return;
+                }
+                state.job = None;
+                state.saved = matches!(observed, Ok(Saved::Present));
+                state.first_pending = !state.saved && !matches!(observed, Ok(Saved::Missing));
+                match result {
+                    Ok(FirstSend::Bound(reply)) if state.saved => {
+                        state.note_reply = Some(reply.reply);
+                        state.note_draft = None;
+                        state.note_checked = true;
+                        state.label = Some("Saved · ready for another message".into());
+                        state.detail = Some("First reply received and exact session verified.".into());
+                    }
+                    Ok(FirstSend::Bound(reply)) | Ok(FirstSend::Unlinked(Some(reply))) => {
+                        state.note_reply = Some(reply.reply);
+                        state.note_checked = false;
+                        state.first_pending = true;
+                        state.label = Some("Reply received · binding not verified".into());
+                        state.detail = Some("Draft kept. Verify the exact session without resending.".into());
+                    }
+                    Ok(FirstSend::Unlinked(None)) => {
+                        state.note_checked = false;
+                        state.first_pending = true;
+                        state.label = Some("Delivery not confirmed".into());
+                        state.detail = Some("Draft kept. There will be no automatic resend.".into());
+                    }
+                    Err(error) => {
+                        state.note_checked = false;
+                        state.label = Some(if state.first_pending {"First send · binding not verified"} else {"Not sent"}.into());
+                        state.detail = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn recover_first_production_note(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy || self.chat.busy() { return; }
+        let Some(owner) = self.session_owner() else { return; };
+        let (Some(store), Some(adapter)) = self.session_options() else { return; };
+        let state = &mut self.production_ui.session_header;
+        if state.owner.as_ref() != Some(&owner) || !state.available || state.saved
+            || !state.first_pending || state.job.is_some() { return; }
+        let live = Arc::new(AtomicBool::new(false));
+        let worker = live.clone();
+        let expected = owner.clone();
+        state.job = Some(Job(live.clone()));
+        state.label = Some("Checking first-send session…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            store.recover_first_note(&expected, &adapter, &worker)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s, cx| {
+                let current = s.session_owner().as_ref() == Some(&owner);
+                let state = &mut s.production_ui.session_header;
+                if !current || !state.job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.0, &live)) {
+                    return;
+                }
+                state.job = None;
+                // Keep the draft and do not turn it into a sendable retry.
+                // Reopen or separately check the saved session to write a new note.
+                state.note_checked = false;
+                match result {
+                    Ok(_) => {
+                        state.first_pending = false;
+                        state.saved = true;
+                        state.label = Some("Exact session recovered".into());
+                        state.detail = Some("No message was resent. Recovery does not confirm delivery of the earlier note.".into());
+                    }
+                    Err(error) => {
+                        state.label = Some("First send · binding not verified".into());
+                        state.detail = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn send_production_note(&mut self,kind:NoteKind,cx:&mut Context<Self>) {
@@ -373,17 +493,24 @@ impl Studio {
         }
         if let Some(draft)=&state.note_draft {
             let focus=draft.read(cx).focus.clone();
-            let can_send=state.note_checked && state.job.is_none()
-                && !draft.read(cx).is_composing() && !draft.read(cx).text.trim().is_empty();
+            let draft_ready=state.job.is_none() && !draft.read(cx).is_composing()
+                && !draft.read(cx).text.trim().is_empty();
+            let can_send=state.note_checked && draft_ready;
+            let can_send_first=Self::can_compose_first(state) && draft_ready;
             row=row.child(div().id("guided-fixture-note-input").w_full().h(px(34.))
                 .overflow_hidden().border_1().border_color(rgb(LINE))
                 .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
                 .child(draft.clone()))
+                .children(can_send_first.then(||button("guided-first-note-send","Send first note",true,cx,
+                    |s,cx|s.send_first_production_note(cx))))
                 .children(can_send.then(||button("guided-fixture-note-send",if offline {"Send test note"} else {"Send to saved Codex chat"},true,cx,
                     |s,cx|s.send_production_note(NoteKind::Plain,cx))))
                 .children((can_send && self.production_ui.chosen==0 && self.production_ui.route.completed==0)
                     .then(||button("guided-production-note-with-source","Send with Source context",false,cx,
                         |s,cx|s.send_production_note(NoteKind::Source,cx))));
+        } else if Self::can_compose_first(state) && state.job.is_none() {
+            row=row.child(button("guided-first-note-open","Write first note",false,cx,
+                |s,cx|s.open_production_note(cx)));
         } else if state.note_checked && state.job.is_none() {
             row=row.child(button("guided-fixture-note-open",if offline {"Write test note"} else {"Continue saved Codex chat"},false,cx,
                 |s,cx|s.open_production_note(cx)));
@@ -472,7 +599,11 @@ impl Studio {
                 "Production chat · Reopen the route to check its saved session.",
             )));
         }
-        let action = if state.available && state.job.is_none() {
+        let action = if state.available && state.first_pending && !state.saved && state.job.is_none() {
+            Some(button("guided-production-session-recover","Verify without resending",false,cx,
+                |s,cx|s.recover_first_production_note(cx)).into_any_element())
+        } else if state.available && state.job.is_none()
+            && (state.saved || self.session_options().1.is_some_and(|adapter| adapter.is_fixture())) {
             let (id, label, intent) = if state.saved {
                 (
                     "guided-production-session-check",
