@@ -259,10 +259,67 @@ impl futures_lite::io::AsyncSeek for LocalArchiveFile{
         ->std::task::Poll<io::Result<u64>>{std::task::Poll::Ready(io::Seek::seek(&mut self.0,pos))}
 }
 
-pub(crate) fn prepare_segmentation_archive(root:&Path,session:&str,req:Request)->R<Value>{
+pub(crate) fn write_exact_archive(
+    root:&Path,scope:&RigMcpScope<'_>,work:&Path,leaf:&str,models:&[(String,&Artifact)],
+)->R<(u64,String)>{
     use async_zip::{base::{read::seek::ZipFileReader,write::ZipFileWriter},Compression,ZipEntryBuilder};
     use futures_lite::{future::block_on,io::{AsyncReadExt,BufReader}};
     use sha2::{Digest,Sha256};
+    let safe_name = |name: &str| {
+        !name.is_empty() && name.len() <= 128 && !name.starts_with('.')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let mut names = std::collections::BTreeSet::new();
+    if !safe_name(leaf) || !leaf.ends_with(".zip") || !(1..=4).contains(&models.len())
+        || models.iter().any(|(name, a)| !safe_name(name) || !names.insert(name)
+            || a.bytes == 0 || a.bytes > 384 * 1024 * 1024)
+    {
+        return Err("An exact archive member is outside the supported file name, uniqueness or size contract.".into());
+    }
+    let work_rel=work.strip_prefix(root).map_err(err)?;
+    let file=fs::OpenOptions::new().create_new(true).write(true).open(work.join(leaf)).map_err(err)?;
+    let mut writer=ZipFileWriter::new(LocalArchiveFile(file)).force_no_zip64();
+    for (name,a) in models {
+        let mut bytes=Vec::with_capacity(a.bytes as usize);
+        scope.verify(a,&mut bytes,name)?;
+        if name.ends_with(".glb") && bytes.get(..4)!=Some(b"glTF"){return Err("The accepted native GLB header is invalid.".into());}
+        block_on(writer.write_entry_whole(ZipEntryBuilder::new(name.as_str().into(),Compression::Stored),&bytes))
+            .map_err(|_|"Could not write the exact handoff archive member.")?;
+    }
+    block_on(writer.close()).map_err(|_|"Could not finish the exact handoff archive.")?.0.sync_all().map_err(err)?;
+    let reopen=projects::open_regular_member(root,&work_rel.join(leaf))?;
+    let bytes=reopen.metadata().map_err(err)?.len();
+    let mut zip=block_on(ZipFileReader::new(BufReader::new(LocalArchiveFile(reopen)))).map_err(|_|"Cannot reopen the handoff ZIP.")?;
+    if zip.file().zip64()||zip.file().entries().len()!=models.len(){return Err("The reopened archive does not contain exactly the selected handoff members.".into());}
+    for (index,(name,a)) in models.iter().enumerate(){
+        let entry=&zip.file().entries()[index];
+        if entry.filename().as_bytes()!=name.as_bytes() || entry.uncompressed_size()!=a.bytes
+            || entry.compressed_size()!=a.bytes || entry.compression()!=Compression::Stored {
+            return Err("The reopened handoff archive has the wrong file names or sizes.".into());
+        }
+        let (size,hash,crc)=block_on(async{
+            let mut rd=zip.reader_with_entry(index).await.map_err(|_|"Cannot open the verified archive member.")?;
+            let expected=rd.entry().crc32();
+            let mut sha=Sha256::new();
+            let mut total=0u64;
+            let mut buf=vec![0u8;128*1024];
+            loop{
+                let n=rd.read(&mut buf).await.map_err(|_|"Cannot read the verified archive member.")?;
+                if n==0{break;}
+                total+=n as u64;
+                if total>a.bytes{return Err("A reopened handoff ZIP member exceeded its size.");}
+                sha.update(&buf[..n]);
+            }
+            Ok::<_,&str>((total,format!("{:x}",sha.finalize()),rd.compute_hash()==expected))
+        })?;
+        if size!=a.bytes||!crc||hash!=a.sha256{return Err("The reopened handoff ZIP did not preserve the exact approved original.".into());}
+    }
+    drop(zip);
+    let (_,sha)=projects::stream(projects::open_regular_member(root,&work_rel.join(leaf))?,io::sink(),bytes)?;
+    Ok((bytes,sha))
+}
+
+pub(crate) fn prepare_segmentation_archive(root:&Path,session:&str,req:Request)->R<Value>{
     const LEAF:&str="segmentation.zip";
     const MODEL_MAX:u64=384*1024*1024;
     if req.project_id!=session || !valid_digest(&req.expected_receipt_sha256) {
@@ -288,46 +345,7 @@ pub(crate) fn prepare_segmentation_archive(root:&Path,session:&str,req:Request)-
     owned_dir(&parent,true)?;
     let work=tempfile::Builder::new().prefix(".segmentation-archive-").tempdir_in(&parent).map_err(err)?;
     let parent_stamp=fs::symlink_metadata(&parent).map_err(err)?;
-    let work_rel=work.path().strip_prefix(root).map_err(err)?;
-    let file=fs::OpenOptions::new().create_new(true).write(true).open(work.path().join(LEAF)).map_err(err)?;
-    let mut writer=ZipFileWriter::new(LocalArchiveFile(file)).force_no_zip64();
-    for (name,a) in &models {
-        let mut bytes=Vec::with_capacity(a.bytes as usize);
-        scope.verify(a,&mut bytes,name)?;
-        if bytes.get(..4)!=Some(b"glTF"){return Err("The accepted native GLB header is invalid.".into());}
-        block_on(writer.write_entry_whole(ZipEntryBuilder::new(name.as_str().into(),Compression::Stored),&bytes))
-            .map_err(|_|"Could not write the exact segmentation archive member.")?;
-    }
-    block_on(writer.close()).map_err(|_|"Could not finish the exact segmentation archive.")?.0.sync_all().map_err(err)?;
-    let reopen=projects::open_regular_member(root,&work_rel.join(LEAF))?;
-    let bytes=reopen.metadata().map_err(err)?.len();
-    let mut zip=block_on(ZipFileReader::new(BufReader::new(LocalArchiveFile(reopen)))).map_err(|_|"Cannot reopen the segmentation ZIP.")?;
-    if zip.file().zip64()||zip.file().entries().len()!=models.len(){return Err("The reopened archive does not contain exactly Head and Body.".into());}
-    for (index,(name,a)) in models.iter().enumerate(){
-        let entry=&zip.file().entries()[index];
-        if entry.filename().as_bytes()!=name.as_bytes() || entry.uncompressed_size()!=a.bytes
-            || entry.compressed_size()!=a.bytes || entry.compression()!=Compression::Stored {
-            return Err("The reopened segmentation archive has the wrong file names or sizes.".into());
-        }
-        let (size,hash,crc)=block_on(async{
-            let mut rd=zip.reader_with_entry(index).await.map_err(|_|"Cannot open the verified GLB.")?;
-            let expected=rd.entry().crc32();
-            let mut sha=Sha256::new();
-            let mut total=0u64;
-            let mut buf=vec![0u8;128*1024];
-            loop{
-                let n=rd.read(&mut buf).await.map_err(|_|"Cannot read the verified GLB.")?;
-                if n==0{break;}
-                total+=n as u64;
-                if total>a.bytes{return Err("A reopened segmentation ZIP member exceeded its size.");}
-                sha.update(&buf[..n]);
-            }
-            Ok::<_,&str>((total,format!("{:x}",sha.finalize()),rd.compute_hash()==expected))
-        })?;
-        if size!=a.bytes||!crc||hash!=a.sha256{return Err("The reopened segmentation ZIP did not preserve the exact approved GLB.".into());}
-    }
-    drop(zip);
-    let (_,sha)=projects::stream(projects::open_regular_member(root,&work_rel.join(LEAF))?,io::sink(),bytes)?;
+    let (bytes,sha)=write_exact_archive(root,&scope,work.path(),LEAF,&models)?;
     let files=models.iter().map(|(name,a)|json!({"name":name,"bytes":a.bytes,"sha256":a.sha256})).collect::<Vec<_>>();
     let manifest=serde_json::to_vec_pretty(&json!({"format":1,"kind":"character-segmentation-zip",
         "sourceReceiptSha256":spec.sha256,"archive":{"name":LEAF,"bytes":bytes,"sha256":sha},"members":files})).map_err(err)?;

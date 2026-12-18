@@ -343,11 +343,94 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
         }
     }
     scope.recheck(&references, &route, &stamps)?;
-    Ok(
-        json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+    let mut out=json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
         "currentStepKey":STEPS[8].0,"group":group.id,"groupName":group.name,
         "source":group.source,"partitionSha256":run.manifest.sha256,
         "inputsReady":blockers.is_empty(),"localPackage":local_package,"deliveryVerification":"notChecked",
-        "files":files,"blockers":blockers}),
-    )
+        "files":files,"blockers":blockers});
+    if blockers.is_empty() && local_package["status"]=="verified"{
+        out["textureArchivePrepare"]=json!({"tool":"guided_handoff_archive_prepare","arguments":{
+            "projectId":project,"id":req.id,"expectedRevision":route.revision,"mode":"texture-archive",
+            "group":group.id,"expectedPartitionSha256":run.manifest.sha256,"expectedReceiptSha256":local_package["lineage"]}});
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct TextureArchivePreparation {
+    project_id:String,id:String,expected_revision:u64,group:String,
+    expected_partition_sha256:String,expected_receipt_sha256:String,
+}
+
+pub(crate) fn prepare_texture_archive(root:&Path,project:&str,req:TextureArchivePreparation)->R<Value>{
+    use crate::{production::early_handoff_directory::write_exact_archive,projects};
+    use std::io::Write;
+    const LEAF:&str="texture-group.zip";
+    if req.project_id!=project||!valid_digest(&req.expected_receipt_sha256) {
+        return Err("Use this project and the exact verified group package lineage.".into());
+    }
+    let scope=RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (references,route)=scope.load()?;
+    if route.completed!=8 {return Err("The exact active Texture references stage is required.".into());}
+    let (i,run,group)=exact_texture_group(&route,&req.group,&req.expected_partition_sha256)?;
+    let approved=|face|{
+        let slot=Slot::Texture(i,face);
+        route.get(slot).filter(|_|route.texture_accepted(slot)).ok_or("Accept both current paint references first.")
+    };
+    let front=approved(Face::Front)?;let back=approved(Face::Back)?;
+    let members=vec![(format!("{}.fbx",group.id),&group.model),
+        (format!("front-paint-reference.{}",front.extension),front),(format!("back-paint-reference.{}",back.extension),back)];
+    let mut stamps=texture_binding(&scope,&route,run)?;
+    for (name,a) in &members {stamps.push((*a,scope.verify(a,io::sink(),name)?));}
+    let check=||scope.recheck(&references,&route,&stamps);
+    let prompts=ViewPromptScope{root:root.into(),project:project.into(),card:req.id.clone(),revision:route.revision,
+        source:references.clone(),texture_group:Some(group.id.clone())};
+    let (package,_guards)=prompts.prepare_texture_group_package_with(i,&run.manifest.sha256,Some(&req.expected_receipt_sha256),check)
+        .map_err(|_|"Prepare the exact texture group folder first; a missing or changed package is not replaced.")?;
+    let card=Path::new("characters").join(&req.id);
+    let (_,package_reads)=projects::capture_project_reads(root,||{
+        for ((_,a),(_,file)) in members.iter().zip(&package.files){
+            let sub=file.strip_prefix(root).map_err(err)?;
+            let (bytes,sha)=projects::stream(projects::open_regular_member(root,sub)?,io::sink(),a.bytes)?;
+            if bytes!=a.bytes||sha!=a.sha256{return Err("The verified texture folder no longer contains its exact approved input bytes.".into());}
+        }
+        Ok(())
+    })?;
+    let parent=root.join(&card).join("texture-group-archives");
+    owned_dir(&parent,true)?;
+    let work=tempfile::Builder::new().prefix(".texture-archive-").tempdir_in(&parent).map_err(err)?;
+    let parent_stamp=fs::symlink_metadata(&parent).map_err(err)?;
+    let (bytes,sha)=write_exact_archive(root,&scope,work.path(),LEAF,&members)?;
+    let files=members.iter().map(|(name,a)|json!({"name":name,"bytes":a.bytes,"sha256":a.sha256})).collect::<Vec<_>>();
+    let manifest=serde_json::to_vec_pretty(&json!({"format":1,"kind":"character-texture-group-zip","group":group.id,
+        "partitionSha256":run.manifest.sha256,"sourcePackageLineage":package.lineage,
+        "archive":{"name":LEAF,"bytes":bytes,"sha256":sha},"members":files})).map_err(err)?;
+    let receipt=digest(&manifest);
+    let directory=parent.join(&receipt);let rel=directory.strip_prefix(root).map_err(err)?;
+    let verify=|folder:&Path|->R<()>{
+        let relative=folder.strip_prefix(root).map_err(err)?;
+        if projects::directory(folder)?!=folder || fs::read_dir(folder).map_err(err)?.count()!=2 {
+            return Err("The existing texture archive folder is not exact; no files were overwritten.".into());
+        }
+        for (name,size,expected) in [(LEAF,bytes,sha.as_str()),("handoff.json",manifest.len() as u64,receipt.as_str())]{
+            let (actual,hash)=projects::stream(projects::open_regular_member(root,&relative.join(name))?,io::sink(),size)?;
+            if actual!=size||hash!=expected {return Err("The existing texture archive changed; no files were overwritten.".into());}
+        }
+        Ok(())
+    };
+    let existed=projects::checked(root,rel)?.is_some();
+    if !existed{
+        fs::OpenOptions::new().create_new(true).write(true).open(work.path().join("handoff.json"))
+            .and_then(|mut f|{f.write_all(&manifest)?;f.sync_all()}).map_err(err)?;
+        verify(work.path())?;
+        check()?;package_reads.recheck(root)?;
+        crate::production::manual_view_prompts::publish_reference_folder_checked(work.path(),&directory,&parent_stamp).map_err(err)?;
+        sync_dir(&parent);
+    }
+    verify(&directory)?;check()?;package_reads.recheck(root)?;
+    let folder=rel.to_str().ok_or("Invalid texture archive path.")?.replace(std::path::MAIN_SEPARATOR,"/");
+    Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,"group":group.id,
+        "receiptSha256":receipt,"packageDirectory":folder,"archive":{"name":LEAF,"bytes":bytes,"sha256":sha,"members":files},
+        "status":if existed{"already-intact"}else{"materialized-exact"},"stageAdvanced":false,"startsBlender":false,"uploaded":false}))
 }

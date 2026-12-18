@@ -4,6 +4,7 @@
 use super::*;
 mod handoff_inspect;
 pub(crate) use handoff_inspect::{
+    TextureArchivePreparation, prepare_texture_archive,
     HandoffInspection, HandoffPreparation, inspect_handoff, prepare_handoff,
 };
 pub(super) use handoff_inspect::texture_binding;

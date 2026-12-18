@@ -3562,3 +3562,55 @@ fn joined_weight_input_flows_to_final_without_replacing_original_textures(){
     assert_eq!(new_cycle.texture_model(),Some(&approved));
     assert_eq!(new_cycle.verify_rigged_join_preview(&folder,audit).unwrap().nodes.len(),1);
 }
+
+#[test]
+fn exact_texture_archive_preserves_approved_group_fbx_and_both_original_images() {
+    use async_zip::base::read::mem::ZipFileReader;
+    use futures_lite::{future::block_on,io::AsyncReadExt};
+    use crate::production::{self as p,texture_handoff_fixture};
+    let (_temp,view,route)=texture_handoff_fixture();
+    let s=Scope{root:view.root.clone(),id:view.project.clone()};
+    let card=s.root.join("characters").join(&view.card);
+    let inspect_args=texture_handoff_args(&s,&view.card);
+    let before=call(&s,HANDOFF_INSPECT,inspect_args.clone(),None);
+    assert_eq!(before["localPackage"]["status"],"missing");
+    assert!(before.get("textureArchivePrepare").is_none());
+    let ready=call(&s,HANDOFF_PREPARE,inspect_args.clone(),None);
+    let verified=call(&s,HANDOFF_INSPECT,inspect_args,None);
+    let args=verified["textureArchivePrepare"]["arguments"].clone();
+    let tool=verified["textureArchivePrepare"]["tool"].as_str().unwrap();
+    assert_eq!(tool,"guided_handoff_archive_prepare");
+    let clean=hashes(&s.root);
+    let mut wrong=args.clone();wrong["expectedReceiptSha256"]=json!("f".repeat(64));
+    call(&s,tool,wrong,Some("exact texture group folder"));
+    assert_eq!(hashes(&s.root),clean);
+    let created=call(&s,tool,args.clone(),None);
+    assert_eq!(created["group"],"head");
+    assert_eq!(created["stageAdvanced"],false);
+    assert_eq!(created["startsBlender"],false);
+    assert_eq!(created["uploaded"],false);
+    let path=s.root.join(created["packageDirectory"].as_str().unwrap()).join(created["archive"]["name"].as_str().unwrap());
+    let archive=fs::read(&path).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&archive)), created["archive"]["sha256"]);
+    let zip=block_on(ZipFileReader::new(archive.clone())).unwrap();
+    let members=ready["localPackage"]["files"].as_array().unwrap();
+    let approved=s.root.join(ready["localPackage"]["directory"].as_str().unwrap());
+    assert_eq!(zip.file().entries().len(),3);
+    for (i,row) in members.iter().enumerate(){
+        let name=row["name"].as_str().unwrap();
+        assert_eq!(zip.file().entries()[i].filename().as_bytes(),name.as_bytes());
+        let data=block_on(async{
+            let mut entry=zip.reader_with_entry(i).await.unwrap();
+            let mut stored=Vec::new();entry.read_to_end(&mut stored).await.unwrap();stored
+        });
+        assert_eq!(data,fs::read(approved.join(name)).unwrap());
+        assert_eq!(format!("{:x}", Sha256::digest(&data)), row["sha256"]);
+    }
+    assert_eq!(call(&s,tool,args.clone(),None)["status"],"already-intact");
+    let mut changed=archive;changed[12]^=1;fs::write(&path,&changed).unwrap();
+    let after=hashes(&s.root);
+    call(&s,tool,args,Some("no files were overwritten"));
+    assert_eq!(hashes(&s.root),after);
+    assert_eq!(fs::read(path).unwrap(),changed);
+    assert_eq!(p::Route::open(&card).unwrap(),route);
+}

@@ -1287,13 +1287,18 @@ fn catalog() -> Vec<Tool> {
             "guided_handoff_archive_prepare",
             "Create or reverify the exact accepted Character handoff ZIP package from guided_handoff_inspect. No input path, Blender, upload or workflow change.",
             false,
-            schema(
+            {let mut shape=schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["depth-archives","segmentation-archive"]},
+                    "mode":{"enum":["depth-archives","segmentation-archive","texture-archive"]},
+                    "group":{"type":"string","maxLength":48},"expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","id","expectedRevision","mode","expectedReceiptSha256"],
-            ),
+            );
+            shape["oneOf"]=json!([
+                {"properties":{"mode":{"enum":["depth-archives","segmentation-archive"]}},"not":{"anyOf":[{"required":["group"]},{"required":["expectedPartitionSha256"]}]}},
+                {"properties":{"mode":{"const":"texture-archive"}},"required":["group","expectedPartitionSha256"]}
+            ]);shape },
         ),
         tool(
             "guided_components_list",
@@ -2676,6 +2681,12 @@ impl Scope {
         if name == "guided_handoff_archive_prepare" {
             let mode=required(args,"mode")?;
             let mut body=args.clone();body.remove("mode");
+            if mode=="texture-archive" {
+                let req:crate::production::TextureArchivePreparation=serde_json::from_value(J::Object(body))
+                    .map_err(|_|"Use the exact verified texture group package lineage, group and partition.")?;
+                return crate::production::prepare_texture_archive(&self.root,&self.id,req)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+            }
             let request=serde_json::from_value(J::Object(body)).map_err(|_|"Use the exact current archive handoff receipt.")?;
             return match mode{
                 "depth-archives"=>crate::production::early_handoff_directory::prepare_depth_archives(&self.root,&self.id,request),
