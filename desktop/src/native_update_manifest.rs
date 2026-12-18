@@ -166,6 +166,20 @@ impl Verified {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn test_offer(payload: &[u8]) -> Verified {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let key = Ed25519KeyPair::from_seed_unchecked(&[0x55;32]).unwrap();
+    let mut m = Manifest {
+        schema_version: 1, repository: REPO.into(), channel: CHANNEL.into(),
+        version: "0.1.6".into(), asset_name: "AetherFlow-Native-0.1.6-Windows-x64-Setup.exe".into(),
+        size: payload.len() as u64, sha512: format!("{:x}",Sha512::digest(payload)), signature: String::new(),
+    };
+    m.signature=STANDARD.encode(key.sign(&signed_bytes(&m).unwrap()).as_ref());
+    verify_manifest(&serde_json::to_vec(&m).unwrap(),&Version::parse("0.1.5").unwrap(),
+                    key.public_key().as_ref().try_into().unwrap()).unwrap().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

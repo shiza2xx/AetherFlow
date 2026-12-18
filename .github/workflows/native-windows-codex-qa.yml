@@ -59,6 +59,16 @@ jobs:
           $env:RUST_MIN_STACK = '33554432'
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' native_update_manifest::tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check installer handoff using a harmless process, not a real update
+        shell: pwsh
+        run: |
+          $env:RUST_MIN_STACK = '33554432'
+          $fixture = Join-Path $env:RUNNER_TEMP 'update-handoff-fixture.exe'
+          rustc +1.100.1 --edition 2024 desktop/packaging/windows/update_handoff_fixture.rs -o $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:AETHERFLOW_NATIVE_INSTALLER_FIXTURE = $fixture
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' windows_verified_installer_handoff_never_launches_changed_bytes -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   linux-first-send-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -160,10 +160,8 @@ pub(crate) fn stage_root() -> Result<PathBuf, String> {
 /// workspace-free maintenance window. Never kills another app or self-updates
 /// silently. Inno Setup handles its own interactive confirmation.
 pub(crate) fn launch(update: &Verified, stage: &Path) -> Result<(), String> {
-    use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
     let installed = installed_version().ok_or("This build cannot install updates.")?;
     if update.version <= installed { return Err("The verified update is not newer.".into()); }
-    let stage = crate::projects::directory(stage)?;
     let running = std::env::current_exe().map_err(|e| e.to_string())?;
     let app_dir = crate::projects::directory(running.parent().ok_or("Missing installation folder.")?)?;
     if running.file_name().and_then(|n|n.to_str()) != Some("aetherflow-desktop.exe")
@@ -171,6 +169,12 @@ pub(crate) fn launch(update: &Verified, stage: &Path) -> Result<(), String> {
     {
         return Err("Apply updates only from the installed AetherFlow Native app.".into());
     }
+    launch_verified(update,stage,&app_dir).map(|_|())
+}
+
+fn launch_verified(update: &Verified, stage: &Path, app_dir: &Path) -> Result<std::process::Child,String> {
+    use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
+    let stage = crate::projects::directory(stage)?;
     // Do not allow rename of a parent or write/delete sharing on the
     // verified installer between checksum validation and process creation.
     let mut chain: Vec<_> = stage.ancestors().filter(|p| p.has_root() && p.file_name().is_some()).collect();
@@ -197,11 +201,55 @@ pub(crate) fn launch(update: &Verified, stage: &Path) -> Result<(), String> {
     if !(path.len()>3 && path[0].is_ascii_alphabetic() && path[1]==b':' && path[2]==b'\\') {
         return Err("Apply updates only in a local Windows drive folder.".into());
     }
-    std::process::Command::new(stage.join(name)).current_dir(&app_dir)
+    let child = std::process::Command::new(stage.join(name)).current_dir(app_dir)
         .arg(format!("/DIR={local}"))
         .args(["/NOCLOSEAPPLICATIONS","/NORESTART"])
         .creation_flags(0x0800_0000)
         .spawn().map_err(|_| "Could not start the verified installer.")?;
     drop((file,parents));
-    Ok(())
+    Ok(child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires a harmless fixture executable built in Windows CI"]
+    fn windows_verified_installer_handoff_never_launches_changed_bytes() {
+        let fixture = PathBuf::from(std::env::var_os("AETHERFLOW_NATIVE_INSTALLER_FIXTURE").unwrap());
+        let mut payload = std::fs::read(fixture).unwrap();
+        payload.resize(payload.len().max(256*1024),0);
+        let offer = manifest::test_offer(&payload);
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path().join("staging");
+        let app = tmp.path().join("app with space");
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::create_dir(&app).unwrap();
+        let marker = app.join("installer-ran.txt");
+        offer.stage_payload(&stage,payload.as_slice()).unwrap();
+        let staged = stage.join(&offer.name);
+        payload[128] ^= 1;
+        std::fs::write(&staged,&payload).unwrap();
+        assert!(launch_verified(&offer,&stage,&app).is_err());
+        assert!(!marker.exists());
+        payload[128] ^= 1;
+        std::fs::write(staged,&payload).unwrap();
+        let mut child=launch_verified(&offer,&stage,&app).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(8);
+        loop {
+            if let Some(status)=child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if Instant::now()>deadline {
+                child.kill().unwrap();
+                panic!("Harmless fixture did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text=std::fs::read_to_string(marker).unwrap();
+        assert!(text.lines().any(|line|line.starts_with("/DIR=") && line.ends_with("app with space")));
+        assert!(text.lines().any(|line|line=="/NORESTART"));
+        assert!(text.lines().any(|line|line=="/NOCLOSEAPPLICATIONS"));
+    }
 }
