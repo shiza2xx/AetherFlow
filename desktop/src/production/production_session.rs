@@ -7,6 +7,9 @@ use crate::{
     projects,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+mod source_context;
+mod source_context_skills;
+
 
 const STORE: &str = "production-sessions";
 const HEADER: &str = "header.json";
@@ -473,6 +476,24 @@ impl Checked {
     pub(crate) fn send_note(
         self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
     )->R<String> {
+        self.dispatch_note(text,None,cancel,may_dispatch)
+    }
+
+    pub(crate) fn send_source_note(
+        self, text:&str, cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+    )->R<String> {
+        if text.trim().is_empty() || text.len()>7500 {
+            return Err("Enter a Source context note of 1–7,500 bytes.".into());
+        }
+        let context=source_context::prepare(&self,cancel)?;
+        let text=context.note(text)?;
+        self.dispatch_note(&text,Some(&context),cancel,may_dispatch)
+    }
+
+    fn dispatch_note(
+        self, text:&str, context:Option<&source_context::Snapshot>,
+        cancel:&AtomicBool, may_dispatch:impl FnOnce(),
+    )->R<String> {
         self.recheck()?;
         if self.previous.is_none() {
             return Err("Check the exact saved production thread before sending.".into());
@@ -481,6 +502,7 @@ impl Checked {
             &self.exact.adapter,&self.work,&self.profile,&self.exact.account,&self.exact.thread,
             text,cancel,||{
                 self.recheck()?;
+                if let Some(snapshot)=context {snapshot.recheck()?;}
                 if cancel.load(Ordering::Acquire) {
                     return Err("Production message cancelled.".into());
                 }
@@ -489,6 +511,7 @@ impl Checked {
             },
         )?;
         self.recheck()?;
+        if let Some(snapshot)=context {snapshot.recheck()?;}
         Ok(reply)
     }
 
@@ -807,6 +830,71 @@ mod tests {
         assert_eq!(fs::read(&header).unwrap(),saved);
         assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
         assert!(!a.root.join(a.relative()).join(INDEX).exists());
+    }
+
+    #[test]
+    #[ignore = "uses a separate strict no-network App Server for the native Source request"]
+    fn current_source_context_snapshots_selected_skills_and_refuses_same_size_tampering() {
+        let (t,store,a,b)=sample();
+        let executable=t.path().join("source-context-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let checked=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
+        let work=checked.work.clone();
+        let fault=checked.profile.join("fixture-fault");
+        let trace=checked.profile.join("fixture-methods.log");
+        let header=checked.slot.join(HEADER);
+        checked.dispatch().unwrap();
+        let saved=fs::read(&header).unwrap();
+        let catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
+        let check=||store.verify(&a,&adapter,Intent::Check,&cancel).unwrap();
+        let count=|method:&str|fs::read_to_string(&trace).unwrap().matches(method).count();
+        let get_packs=||fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
+            .filter(|p|p.file_name().unwrap().to_string_lossy().starts_with("source-context-"))
+            .collect::<Vec<_>>();
+        let mut sent=false;
+        assert!(get_packs().is_empty());
+        assert_eq!(check().send_source_note("One Source context note.",&cancel,||sent=true).unwrap(),"Fixture answer.");
+        assert!(sent);
+        let folder=get_packs().pop().unwrap();
+        assert_eq!(get_packs(),vec![folder.clone()]);
+        let request=fs::read(folder.join("request.json")).unwrap();
+        let body:serde_json::Value=serde_json::from_slice(&request).unwrap();
+        assert_eq!(body["characterId"],a.card);
+        assert_ne!(body["characterId"],b.card);
+        assert_eq!(body["expectedArtworkSha256s"],serde_json::json!(a.sources));
+        assert_eq!(body["stage"],"source");
+        assert_eq!(body["skills"].as_object().unwrap().len(),2);
+        let skill=folder.join("skills/aetherflow-reference-planning/SKILL.md");
+        let original=fs::read(&skill).unwrap();
+        assert_eq!(check().send_source_note("One Source context note.",&cancel,||()).unwrap(),"Fixture answer.");
+        assert_eq!(get_packs(),vec![folder.clone()]);
+        assert_eq!(count("turn/start"),2);
+
+        fs::write(&fault,"tamper-source-context-on-resume").unwrap();
+        assert!(check().send_source_note("One Source context note.",&cancel,||panic!("dispatched tampered context")).is_err());
+        assert_eq!(count("turn/start"),2);
+        fs::remove_file(&fault).unwrap();
+        assert_ne!(fs::read(&skill).unwrap(),original);
+        assert_eq!(fs::metadata(&skill).unwrap().len(),original.len() as u64);
+        assert!(check().send_source_note("One Source context note.",&cancel,||panic!("reused tampered context")).is_err());
+        assert_eq!(count("turn/start"),2);
+        assert_ne!(fs::read(&skill).unwrap(),original,"do not overwrite existing damaged context");
+        assert_eq!(fs::read(folder.join("request.json")).unwrap(),request);
+        assert_eq!(fs::read(&header).unwrap(),saved);
+        assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
+        assert!(!a.root.join(a.relative()).join(INDEX).exists());
+        let dir=a.root.join(a.relative());
+        let advanced=Route::default().advance(&dir,&a.sources).unwrap();
+        assert_eq!(advanced.completed,1);
+        let later=Owner{revision:advanced.revision,..a.clone()};
+        let checked=store.verify(&later,&adapter,Intent::Check,&cancel).unwrap();
+        let err=checked.send_source_note("One Source context note.",&cancel,||panic!("sent Source from Views")).unwrap_err();
+        assert!(err.contains("current Source artwork"),"{err}");
+        assert_eq!(get_packs(),vec![folder]);
+        assert_eq!(count("turn/start"),2);
     }
 
 }

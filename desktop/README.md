@@ -322,6 +322,16 @@ Sending a real note can use quota. A missing or ambiguous reply does
 not trigger automatic retry. This control does not load a historical
 transcript into the interface, edit project assets, or advance the route.
 
+On the current **Source artwork** step, the composer also offers **Send
+with Source context**. This explicit action snapshots the active
+Character's ordered original art, quoted brief, any enabled current
+reference plan, and the two selected Source skill closures. The retained
+private request is addressed by the SHA-256 of its exact manifest. An
+unchanged request reuses the same folder; a missing, substituted or
+damaged member in an existing folder prevents sending rather than being
+silently repaired. It does not import outputs, acknowledge that an agent
+read the context, or move past Source. Other steps still send plain notes.
+
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
 prove that the pinned CLI can persist an empty thread or resume a real

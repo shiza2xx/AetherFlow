@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Test-only metadata and note peer: no external connection or commands."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -90,6 +91,10 @@ for raw in sys.stdin:
                                                   "data": {"type": "modelProviderMismatch"}}}), flush=True)
             continue
         resumed = True
+        if fault == "tamper-source-context-on-resume":
+            path, = Path(cwd).glob("source-context-*/skills/aetherflow-reference-planning/SKILL.md")
+            raw = path.read_bytes()
+            path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
         result = conversation(thread)
         if fault == "wide-sandbox":
             result["sandbox"] = {"type": "workspaceWrite", "networkAccess": True}
@@ -98,7 +103,26 @@ for raw in sys.stdin:
         assert params["threadId"] == identity
         assert params["cwd"] == cwd and params["approvalPolicy"] == "never"
         assert params["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
-        assert params["input"] == [{"type":"text","text":"One explicit fixture note.","text_elements":[]}]
+        message, = params["input"]
+        assert message["type"] == "text" and message["text_elements"] == []
+        if message["text"] != "One explicit fixture note.":
+            text = message["text"]
+            assert text.endswith("\n\nOne Source context note.")
+            folder = text.split(" at ",1)[1].split("/request.json",1)[0]
+            assert folder.startswith("source-context-") and len(folder) == len("source-context-") + 64
+            root = Path(cwd) / folder
+            raw = (root / "request.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            assert folder == "source-context-" + digest
+            assert "Request SHA-256: " + digest in text
+            manifest = json.loads(raw)
+            assert manifest["stage"] == "source"
+            for record in manifest["artwork"]:
+                assert hashlib.sha256((root / record["file"]).read_bytes()).hexdigest() == record["sha256"]
+            for skill, record in manifest["skills"].items():
+                assert (root / record["entry"]).is_file()
+                for path, digest in record["files"].items():
+                    assert hashlib.sha256((root / "skills" / skill / path).read_bytes()).hexdigest() == digest
         turn = "fixture-note-turn"
         response(i, {"turn": {"id": turn}})
         def event(method, params):

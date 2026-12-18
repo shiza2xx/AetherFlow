@@ -190,9 +190,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn send_production_note(&mut self,cx:&mut Context<Self>) {
+    fn send_production_note(&mut self,source_context:bool,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
-        if self.import_busy || self.chat.busy() {return;}
+        if self.import_busy || self.chat.busy()
+            || source_context && (self.production_ui.chosen!=0 || self.production_ui.route.completed!=0)
+        {return;}
         let (Some(store),Some(adapter))=self.session_options() else{return};
         let offline=adapter.is_fixture();
         let state=&mut self.production_ui.session_header;
@@ -215,8 +217,12 @@ impl Studio {
             let mut attempted=false;
             store.verify(&expected,&adapter,Intent::Check,&worker)
                 .map_err(|e|(false,e))
-                .and_then(|checked|checked.send_note(&text,&worker,||attempted=true)
-                    .map_err(|e|(attempted,e)))
+                .and_then(|checked|{
+                    let mark=||attempted=true;
+                    let result=if source_context {checked.send_source_note(&text,&worker,mark)}
+                        else {checked.send_note(&text,&worker,mark)};
+                    result.map_err(|e|(attempted,e))
+                })
         });
         cx.spawn(async move |entity,cx|{
             let outcome=task.await;
@@ -265,7 +271,10 @@ impl Studio {
                 .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
                 .child(draft.clone()))
                 .children(can_send.then(||button("guided-fixture-note-send",if offline {"Send test note"} else {"Send to saved Codex chat"},true,cx,
-                    |s,cx|s.send_production_note(cx))));
+                    |s,cx|s.send_production_note(false,cx))))
+                .children((can_send && self.production_ui.chosen==0 && self.production_ui.route.completed==0)
+                    .then(||button("guided-production-note-with-source","Send with Source context",false,cx,
+                        |s,cx|s.send_production_note(true,cx))));
         } else if state.note_checked && state.job.is_none() {
             row=row.child(button("guided-fixture-note-open",if offline {"Write test note"} else {"Continue saved Codex chat"},false,cx,
                 |s,cx|s.open_production_note(cx)));
