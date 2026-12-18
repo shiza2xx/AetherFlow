@@ -216,10 +216,11 @@ impl Adapter {
         false
     }
 
-    /// The stock protocol is currently pinned to one native Linux binary.
+    /// Windows support is available only in the opt-in preview build.
     /// This inexpensive UI hint never verifies an executable or a profile.
     pub(crate) fn supported_platform(&self) -> bool {
         self.is_fixture() || cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            || cfg!(all(windows, target_arch = "x86_64", feature = "windows-codex-preview"))
     }
 
     pub(crate) fn pin(&self) -> Result<Pin, String> {
@@ -699,6 +700,7 @@ mod windows_tests {
     fn exact_windows_cli_metadata_uses_ordinary_empty_home() {
         let executable = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
         let native = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
+        assert_eq!(native.supported_platform(), cfg!(feature = "windows-codex-preview"));
         let pin = native.pin().unwrap();
         let guard = lock_cli_launch(&executable, &pin).unwrap();
         assert!(fs::OpenOptions::new().write(true).open(&executable).is_err());

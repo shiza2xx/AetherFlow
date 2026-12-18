@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[features]
+# Experimental Windows chat path; never enabled in standard builds.
+windows-codex-preview = []
+
 [dependencies]
 async_zip = { version = "=0.0.17", features = ["deflate"] }
 futures-lite = "=2.7.0"

@@ -40,7 +40,7 @@ jobs:
       - name: Check native app sources against the Windows target
         shell: pwsh
         run: |
-          cargo +1.100.1 check --manifest-path desktop/Cargo.toml --locked
+          cargo +1.100.1 check --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Start exact stock CLI through the application bridge
         shell: pwsh
@@ -51,7 +51,7 @@ jobs:
           # The optimized monolithic test crate overflowed the rustc worker
           # stack; keep this QA binary unoptimized as in the Linux test run.
           $env:RUST_MIN_STACK = '33554432'
-          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_ -- --ignored --nocapture
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_ -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   linux-first-send-fixture:
     runs-on: ubuntu-24.04
