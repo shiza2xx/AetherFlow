@@ -5,7 +5,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
-use std::io::Read;
+use std::{io::{Read, Seek, Write}, path::Path};
 
 const REPO: &str = "shiza2xx/AetherFlow";
 const CHANNEL: &str = "rust-windows-x64";
@@ -79,6 +79,45 @@ fn verify_manifest(bytes: &[u8], installed: &Version, public: &[u8;32]) -> Resul
 }
 
 impl Verified {
+    /// Offline staging only. The caller must pass a private app-owned
+    /// directory and a source already scoped to the verified release asset.
+    /// No install or process execution happens here.
+    fn stage_payload(&self, directory: &Path, source: impl Read) -> Result<(), String> {
+        let directory = crate::projects::directory(directory)?;
+        let name = Path::new(&self.name);
+        if crate::projects::checked(&directory, name)?.is_some() {
+            return Err("The staged installer name is already in use.".into());
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
+        let size = std::io::copy(&mut source.take(self.size + 1), temp.as_file_mut())
+            .map_err(|e| e.to_string())?;
+        if size != self.size {
+            return Err("Download length differs from the signed size.".into());
+        }
+        temp.as_file_mut().flush().map_err(|e| e.to_string())?;
+        temp.as_file().sync_all().map_err(|e| e.to_string())?;
+        temp.as_file_mut().rewind().map_err(|e| e.to_string())?;
+        self.verify_payload(temp.as_file_mut())?;
+        if crate::projects::directory(&directory)? != directory {
+            return Err("The staging directory changed.".into());
+        }
+        temp.persist_noclobber(directory.join(name)).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Check the exact file again after staging/reopen. This deliberately does
+    /// not return a runnable path: a later Windows launch handoff must hold an
+    /// exact no-write/no-delete handle through execution and confirm app save.
+    fn recheck_staged(&self, dir: &Path) -> Result<(), String> {
+        let dir = crate::projects::directory(dir)?;
+        let name = Path::new(&self.name);
+        #[cfg(windows)]
+        let file = crate::projects::lock_windows_executable(&dir, name)?;
+        #[cfg(not(windows))]
+        let file = crate::projects::open_regular_member(&dir, name)?;
+        self.verify_payload(file).map_err(str::to_owned)
+    }
+
     fn verify_payload(&self, source: impl Read) -> Result<(), &'static str> {
         let mut reader = source.take(self.size + 1);
         let mut sha = Sha512::new();
@@ -130,6 +169,29 @@ mod tests {
         payload[0] ^= 1;
         payload.push(0x5a);
         assert!(v.verify_payload(payload.as_slice()).is_err());
+    }
+
+    #[test]
+    fn staged_bytes_are_exact_and_never_overwrite_an_existing_file() {
+        let (payload, m, key) = sample();
+        let v = verify(&m, &key, "0.1.5").unwrap().unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
+        let dir = sandbox.path();
+        let staged = dir.join(&m.asset_name);
+        let mut corrupt = payload.clone();
+        corrupt[0] ^= 1;
+        assert!(v.stage_payload(dir, corrupt.as_slice()).is_err());
+        assert!(!staged.exists());
+        assert!(v.stage_payload(dir, &payload[..payload.len()-1]).is_err());
+        assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+        assert!(v.stage_payload(dir, payload.as_slice()).is_ok());
+        assert_eq!(v.recheck_staged(dir), Ok(()));
+        assert!(v.stage_payload(dir, payload.as_slice()).is_err());
+        assert_eq!(std::fs::read(&staged).unwrap(), payload);
+        std::fs::write(&staged, &corrupt).unwrap();
+        assert!(v.recheck_staged(dir).is_err());
+        assert!(v.stage_payload(dir, payload.as_slice()).is_err());
+        assert_eq!(std::fs::read(staged).unwrap(), corrupt);
     }
 
     #[test]
