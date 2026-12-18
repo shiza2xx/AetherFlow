@@ -161,7 +161,7 @@ impl Route {
         c.pending.and_then(|i| c.versions.get(i))
     }
 
-    pub(super) fn texture_base(&self) -> Option<(&Artifact, &Artifact)> {
+    pub(in crate::production) fn texture_base(&self) -> Option<(&Artifact, &Artifact)> {
         self.accepted_character_correction()
             .map(|c| (&c.model, &c.preview))
             .or_else(|| self.returned_rig().map(|r| (&r.model, &r.preview)))

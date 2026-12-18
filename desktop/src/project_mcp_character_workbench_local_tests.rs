@@ -550,3 +550,39 @@ fn prepare_character_workbench_request_keeps_the_source_and_all_color_pins_porta
     assert_eq!(hashes(&s.root),damaged);
     assert_eq!(fs::read(s.root.join(doc)).unwrap(),note);
 }
+
+#[test]
+#[ignore = "requires stock Blender and the saved Stage14 Character fixture"]
+fn exact_character_inspection_uses_the_active_blend_and_leaves_every_project_file() {
+    let seed = PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid = std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("native-inspection");
+    clone_fixture(&seed, &project);
+    let s = read_scope(&project);
+    let root = s.root.join("characters").join(&cid);
+    let route = Route::open(&root).unwrap();
+    let id = route.character_workbench_source_id().unwrap();
+    let before = hashes(&s.root);
+    let inspect = |revision, artifact| crate::production::inspect_character_workbench(
+        &s.root, &s.id, &cid, revision, artifact
+    );
+    for (revision, artifact) in [(route.revision+1,id),(route.revision,"wrong-artifact")] {
+        assert!(inspect(revision,artifact).is_err());
+        assert_eq!(hashes(&s.root),before);
+    }
+    let opened = inspect(route.revision,id).unwrap();
+    assert_eq!(opened.inspection.source_sha256,id);
+    assert_eq!(opened.source,root.join("production-files").join(format!("{id}.blend")));
+    assert_eq!(opened.inspection.triangles,4);
+    assert!(opened.inspection.materials.iter().any(|m| m.bindings.iter().any(|b|
+        b.payload_sha256.is_some() && b.width.is_some() && b.height.is_some())));
+    assert_eq!(opened.scene.triangles,4);
+    assert_eq!(hashes(&s.root),before);
+    let mut bytes=fs::read(&opened.source).unwrap();
+    let i=bytes.len()-1;bytes[i]^=1;
+    fs::write(&opened.source,bytes).unwrap();
+    let tampered=hashes(&s.root);
+    assert!(inspect(route.revision,id).is_err());
+    assert_eq!(hashes(&s.root),tampered);
+}

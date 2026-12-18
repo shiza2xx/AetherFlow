@@ -365,6 +365,47 @@ impl Studio {
         }).detach();
     }
 
+    fn open_pinned_character_inspection(&mut self, artifact: String, cx: &mut Context<Self>) {
+        let Some(scope) = self.character_workbench_scope() else { return; };
+        if self.import_busy || self.chat.busy() || self.entry.is_some()
+            || self.fresh_character_copy().is_some()
+            || self.production_ui.route.pending_character_correction().is_some()
+            || self.production_ui.route.character_workbench_source_id() != Some(artifact.as_str())
+        {
+            return;
+        }
+        self.import_busy = true;
+        self.status = Some("Inspecting the exact Character BLEND with local Blender…".into());
+        self.production_ui.note = None;
+        cx.notify();
+        let target = scope.clone();
+        let expected = artifact.clone();
+        let task = cx.background_executor().spawn(async move {
+            production::inspect_character_workbench(
+                &target.project, &target.project_id, &target.card, target.revision, &expected,
+            )
+        });
+        cx.spawn(async move |entity,cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |s,cx| {
+                s.import_busy = false;
+                s.status = None;
+                if s.character_workbench_scope().as_ref() == Some(&scope)
+                    && s.production_ui.route.character_workbench_source_id() == Some(artifact.as_str())
+                {
+                    match result {
+                        Ok(opened) => {
+                            let label = s.catalog.selected().map(|c|c.name.clone()).unwrap_or_else(||"Character".into());
+                            s.show_character_workbench_inspection(opened, scope.project, scope.card, label, cx);
+                        }
+                        Err(why) => s.production_ui.note = Some(why),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(super) fn character_workbench_controls(&self, cx: &mut Context<Self>) -> Div {
         let mut actions = div().flex().flex_wrap().gap_2();
         let mut hint = None;
@@ -445,6 +486,14 @@ impl Studio {
                 if self.fresh_character_copy().is_none() {
                     if let Some(artifact) = ui.route.character_workbench_source_id() {
                         let artifact = artifact.to_owned();
+                        let inspection = artifact.clone();
+                        actions = actions.child(button(
+                            "open-wb-character-inspection",
+                            "Inspect model and maps",
+                            false,
+                            cx,
+                            move |s,cx| s.open_pinned_character_inspection(inspection.clone(),cx),
+                        ));
                         actions = actions.child(button(
                             "prepare-wb-inspection",
                             "Save inspection request",

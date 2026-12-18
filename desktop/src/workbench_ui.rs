@@ -60,6 +60,7 @@ struct MapView {
 #[derive(Default)]
 pub struct WorkbenchUi {
     last: Option<PathBuf>,
+    character_origin: Option<(PathBuf, String)>,
     asset_origin: Option<Arc<crate::workbench_asset::Opened>>,
     copy_origin: Option<Arc<crate::workbench_asset::Opened>>,
     geometry_audit: Option<(Arc<crate::workbench_asset::Opened>, String)>,
@@ -726,6 +727,7 @@ impl Studio {
                         s.workbench_ui.name = opened.revision.display_name().to_owned();
                         s.workbench_ui.inspection = Some(proof);
                         s.workbench_ui.details = Details::Objects;
+                        s.workbench_ui.character_origin = None;
                         s.workbench_ui.asset_origin = Some(Arc::new(opened));
                         s.workbench_ui.asset_maps = maps;
                         s.reload_workbench_marks(cx);
@@ -767,6 +769,52 @@ impl Studio {
             self.status = None;
         }
         cx.notify();
+    }
+
+    pub(crate) fn show_character_workbench_inspection(
+        &mut self,
+        checked: crate::production::CharacterInspection,
+        project: PathBuf,
+        card: String,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Page::Workbench, cx);
+        if self.page != Page::Workbench { return; }
+        self.stop_workbench_motion(cx);
+        self.close_workbench_map();
+        if let Some(old) = self.workbench_ui.preview.take() {
+            self.retired = Some(old);
+        }
+        let model = Arc::new(checked.scene);
+        self.workbench_ui.preview = Some(cx.new(|_| ModelSurface::new(model, guide(0., 0.))));
+        self.workbench_ui.last = None;
+        self.workbench_ui.parked_preview = None;
+        self.workbench_ui.motion = None;
+        self.workbench_ui.glb_catalog = None;
+        self.workbench_ui.asset_origin = None;
+        self.workbench_ui.asset_maps.clear();
+        self.workbench_ui.source = Some(checked.source);
+        self.workbench_ui.inspection = Some(checked.inspection);
+        self.workbench_ui.details = Details::Materials;
+        self.workbench_ui.name = label;
+        self.workbench_ui.character_origin = Some((project, card));
+        self.reload_workbench_marks(cx);
+    }
+
+    fn return_character_workbench(&mut self, cx: &mut Context<Self>) {
+        let Some((root,id)) = &self.workbench_ui.character_origin else { return; };
+        if self.page != Page::Workbench || self.import_busy || self.chat.busy() { return; }
+        if self.project.as_ref().is_some_and(|p| &p.root == root)
+            && self.catalog.selected().is_some_and(|c| &c.id == id)
+        {
+            self.close_workbench_map();
+            self.workbench_ui.character_origin = None;
+            self.open_production(cx);
+        } else {
+            self.status = Some("The Character is no longer active. Open it again from Characters.".into());
+            cx.notify();
+        }
     }
 
     pub fn inspect_workbench_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -814,6 +862,7 @@ impl Studio {
                             Some(cx.new(|_| ModelSurface::new(scene, guide(0., 0.))));
                         s.workbench_ui.asset_origin = None;
                         s.workbench_ui.asset_maps.clear();
+                        s.workbench_ui.character_origin = None;
                         s.workbench_ui.motion = None;
                         s.workbench_ui.glb_catalog = None;
                         s.workbench_ui.parked_preview = None;
@@ -1338,6 +1387,7 @@ impl Studio {
                         s.workbench_ui.parked_preview=None;
                         s.workbench_ui.inspection=None;
                         s.workbench_ui.source=None;
+                        s.workbench_ui.character_origin=None;
                         s.workbench_ui.motion=None;
                         s.workbench_ui.glb_catalog=Some(catalog.clone());
                         if let Ok(clip)=selected {
@@ -1743,6 +1793,10 @@ impl Studio {
                             .flex()
                             .flex_wrap()
                             .gap_2()
+                            .children(ui.character_origin.as_ref().map(|_| {
+                                button("return-character-textures","Back to Texture repair",true,cx,
+                                    |s,cx|s.return_character_workbench(cx))
+                            }))
                             .children(ui.asset_origin.as_ref().map(|_| {
                                 button(
                                     "return-asset-review",
@@ -1841,7 +1895,9 @@ impl Studio {
                         }),
                     )
             }))
-            .child(small(if ui.asset_origin.is_some() {
+            .child(small(if ui.character_origin.is_some() {
+                "Read-only · Exact Character BLEND · Packed maps"
+            } else if ui.asset_origin.is_some() {
                 "Read-only · Exact managed asset GLB · Static preview"
             } else if let Some(proof) = ui.motion.as_ref().and_then(|m| m.prepared.as_ref()) {
                 if proof.is_fbx() {
