@@ -408,6 +408,63 @@ impl Adapter {
         child.verify_exact_idle(pin,work,account,thread,cancel)
     }
 
+    /// Start and send in one process; an empty thread is not yet a binding.
+    /// The caller must commit a no-overwrite attempt receipt in its held
+    /// owner lease. The callback runs after verification but before the only
+    /// model dispatch; neither this method nor the caller should retry after
+    /// the receipt is written.
+    #[allow(dead_code)]
+    pub(crate) fn send_first_note(
+        &self, pin: &Pin, work: &Path, profile: &Path, text: &str,
+        cancel: &AtomicBool,
+        reserve_attempt: impl FnOnce(&str, &Thread) -> Result<(), String>,
+    ) -> Result<FirstNote, String> {
+        checked_prompt(text)?;
+        verify_cancel(cancel)?;
+        let mut child = self.connect(pin, work, profile, cancel, true)?;
+        let account = child.account(cancel)?;
+        let started = child.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, cancel,
+        ).map_err(|_| "Codex could not prepare a new production chat. Nothing was sent.")?;
+        verify_read_only_scope(&started, work)?;
+        let (thread, idle) = parse_thread(&started["thread"], pin, work, None)?;
+        if idle != Idle::Verified || child.account(cancel)? != account {
+            return Err("The production account or new thread changed. Nothing was sent.".into());
+        }
+        verify_cancel(cancel)?;
+        reserve_attempt(&account, &thread)?;
+
+        let mut reply = String::new();
+        let completion = receive_typed_turn(&mut child.server, &thread.id.to_string(), json!({
+            "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+            "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
+        }), cancel, &mut |event| match event {
+            SessionEvent::Delta(text) => reply.push_str(&text),
+            SessionEvent::FinalText(text) => reply = text,
+        });
+        let Ok(completion) = completion else {
+            return Ok(FirstNote::Unconfirmed { thread });
+        };
+        if child.account(cancel).ok().as_deref() != Some(account.as_str()) || reply.trim().is_empty() {
+            return Ok(FirstNote::Unconfirmed { thread });
+        }
+        let closed_cleanly = child.server.finish_stdio(cancel).is_ok();
+        drop(child);
+        let membership = if closed_cleanly {
+            self.check(pin, work, profile, &account, &thread, cancel).ok()
+        } else {
+            None
+        };
+        Ok(FirstNote::Completed {
+            thread,
+            reply: NoteCompletion { reply, turn_id: completion.id, final_text: completion.final_text },
+            membership,
+        })
+    }
+
     /// Reopen only a previously attested thread. An unloaded thread is
     /// eligible for resume, but only the exact live idle response allows a turn.
     pub(crate) fn send_note(
@@ -458,6 +515,15 @@ impl Adapter {
         }
         Ok(NoteCompletion {reply,turn_id:completion.id,final_text:completion.final_text})
     }
+}
+
+/// No implicit retry: only an error outside this enum means no turn dispatch
+/// was attempted. Until the UI has a durable receipt and explicit Send, this
+/// private adapter path has no production caller.
+#[allow(dead_code)]
+pub(crate) enum FirstNote {
+    Unconfirmed { thread: Thread },
+    Completed { thread: Thread, reply: NoteCompletion, membership: Option<Idle> },
 }
 
 struct Session {
@@ -810,6 +876,10 @@ mod windows_tests {
         assert!(parse_thread(&resumed["thread"], &pin, &work, Some(&wrong_thread)).is_err());
         eprintln!("windows durable restart: exact_read=true exact_resume=true and both pass the production parser");
         cold.server.finish_stdio(&cancel).unwrap();
+        assert!(native.send_first_note(
+            &pin, &work, &profile, "This disposable profile is signed out.",
+            &cancel, |_, _| panic!("A signed-out process must not reserve a send"),
+        ).err().is_some_and(|error| error.contains("Sign in using your ordinary Codex CLI")));
         assert!(!profile.join("auth.json").exists());
     }
 }
