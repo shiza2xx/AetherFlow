@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const STOCK_VERSION: &str = "0.172.0-alpha.2";
+#[cfg(not(windows))]
 const STOCK_BINARY: &str = "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0";
+#[cfg(windows)]
+const STOCK_BINARY: &str = "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57";
 const SCHEMA: &str = "032bc2b0976e845c9ed2f309b3e1ff6fe248d86f2657cecd237d4a5f96ed3950";
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
@@ -54,7 +57,8 @@ fn digest(domain: &[u8], value: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, String> {
+fn executable_identity(path: &Path, file: &fs::File) -> Result<String, String> {
+    let metadata = file.metadata().map_err(|_| "Cannot verify the Codex executable.")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -74,10 +78,97 @@ fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, S
         }
         Ok(format!("{:x}", hash.finalize()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::{ffi::c_void, mem::{size_of, MaybeUninit}, os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, RawHandle}}};
+        #[repr(C)]
+        struct FileId { volume: u64, id: [u8; 16] }
+        #[repr(C)]
+        struct StandardInfo { allocation: i64, length: i64, links: u32, delete_pending: u8, directory: u8 }
+        #[link(name="kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(handle: RawHandle, class: i32, info: *mut c_void, len: u32) -> i32;
+        }
+        let err = "Cannot verify the exact Windows Codex executable.";
+        if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 { return Err(err.into()); }
+        let mut standard = MaybeUninit::<StandardInfo>::zeroed();
+        let mut identity = MaybeUninit::<FileId>::uninit();
+        let handle = file.as_raw_handle();
+        if unsafe { GetFileInformationByHandleEx(handle, 1, standard.as_mut_ptr().cast(), size_of::<StandardInfo>() as u32) } == 0
+            || unsafe { GetFileInformationByHandleEx(handle, 18, identity.as_mut_ptr().cast(), size_of::<FileId>() as u32) } == 0
+        { return Err(err.into()); }
+        let standard = unsafe { standard.assume_init() };
+        let identity = unsafe { identity.assume_init() };
+        if standard.links != 1 || standard.delete_pending != 0 || standard.directory != 0
+            || standard.length < 1 || standard.length as u64 != metadata.len()
+        { return Err(err.into()); }
+        let mut hash = Sha256::new();
+        hash.update(b"AetherFlow Windows production CLI identity v1\0");
+        for unit in path.as_os_str().encode_wide() { hash.update(unit.to_le_bytes()); }
+        hash.update(identity.volume.to_le_bytes());
+        hash.update(identity.id);
+        for value in [metadata.len(), metadata.creation_time(), metadata.last_write_time()] {
+            hash.update(value.to_le_bytes());
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, metadata);
         Err("Stable Codex executable identity is not supported on this platform yet.".into())
+    }
+}
+
+#[cfg(windows)]
+fn lock_cli_launch(path: &Path, pin: &Pin) -> Result<(Vec<fs::File>, fs::File), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let changed = "The selected Codex executable changed.";
+    let parent = path.parent().ok_or(changed)?;
+    let name = path.file_name().ok_or(changed)?;
+    let mut chain: Vec<_> = parent.ancestors()
+        .filter(|dir| dir.has_root() && dir.file_name().is_some()).collect();
+    chain.reverse();
+    let mut guards = Vec::new();
+    for dir in chain {
+        let guard = fs::OpenOptions::new()
+            .access_mode(0x80) // FILE_READ_ATTRIBUTES
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE; no directory rename
+            .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(dir).map_err(|_| changed)?;
+        let meta = guard.metadata().map_err(|_| changed)?;
+        if !projects::ordinary(&meta) || !meta.is_dir() {
+            return Err(changed.into());
+        }
+        guards.push(guard);
+    }
+    let canonical = projects::directory(parent).map_err(|_| changed)?;
+    if canonical.as_os_str() != parent.as_os_str() {
+        return Err(changed.into());
+    }
+    let file = projects::lock_windows_executable(parent, Path::new(name)).map_err(|_| changed)?;
+    if executable_identity(path, &file)? != pin.executable_identity {
+        return Err(changed.into());
+    }
+    Ok((guards, file))
+}
+
+/// Windows may report a DOS spelling for the same canonical verbatim drive
+/// path. Admit only those two spellings, not junctions, short names or suffixes.
+fn exact_cli_directory(report: &str, expected: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(expected_text) = expected.to_str() else { return false; };
+        let dos = expected_text.strip_prefix(r"\\?\").filter(|p| {
+            let b = p.as_bytes();
+            b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+        (report == expected_text || dos == Some(report))
+            && projects::directory(Path::new(report))
+                .is_ok_and(|dir| dir.as_os_str() == expected.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        std::ffi::OsStr::new(report) == expected.as_os_str()
     }
 }
 
@@ -152,12 +243,14 @@ impl Adapter {
         if !(1..=MAX_BINARY).contains(&before.len()) {
             return Err("The Codex executable exceeds the verification limit.".into());
         }
+        let first_identity = executable_identity(executable, &file)?;
         let (_, sha) = projects::stream(file, std::io::sink(), before.len())
             .map_err(|_| "The Codex executable changed during verification.")?;
-        let after = open()?
-            .metadata()
+        let reopened = open()?;
+        let after = reopened.metadata()
             .map_err(|_| "Cannot verify the Codex executable.")?;
-        if !crate::viewer_inspect::same_object(&before, &after) {
+        let exact_identity = executable_identity(executable, &reopened)?;
+        if first_identity != exact_identity || !crate::viewer_inspect::same_object(&before, &after) {
             return Err("The Codex executable changed during verification.".into());
         }
         if !self.is_fixture() && sha != STOCK_BINARY {
@@ -167,7 +260,7 @@ impl Adapter {
         }
         Ok(Pin {
             executable_sha256: sha,
-            executable_identity: executable_identity(executable, &after)?,
+            executable_identity: exact_identity,
             version: STOCK_VERSION.into(),
             schema: if self.is_fixture() {
                 format!("test-{SCHEMA}")
@@ -192,10 +285,9 @@ impl Adapter {
         {
             return Err("The selected Codex executable changed.".into());
         }
-        let meta = projects::open_regular_member(parent, Path::new(name))
-            .and_then(|f| f.metadata().map_err(|e| e.to_string()))
+        let file = projects::open_regular_member(parent, Path::new(name))
             .map_err(|_| "The selected Codex executable changed.")?;
-        if executable_identity(path, &meta)? != pin.executable_identity {
+        if executable_identity(path, &file)? != pin.executable_identity {
             return Err("The selected Codex executable changed.".into());
         }
         Ok(())
@@ -209,11 +301,19 @@ impl Adapter {
         cancel: &AtomicBool,
         send: bool,
     ) -> Result<Session, String> {
+        #[cfg(windows)]
+        let launch_guard = lock_cli_launch(&self.executable, pin)?;
         if &self.pin()? != pin || cancel.load(Ordering::Acquire) {
             return Err(
                 "The selected Codex executable changed or the metadata check was cancelled.".into(),
             );
         }
+        let home = if profile.file_name().is_some_and(|name| name == ".codex") {
+            profile.parent().ok_or("The ordinary Codex home has no user directory.")?
+        } else {
+            // Synthetic test peer, not reachable by the native store.
+            profile
+        };
         let mut command = Command::new(&self.executable);
         command
             .args([
@@ -227,8 +327,8 @@ impl Adapter {
             ])
             .current_dir(work)
             .env_clear()
-            .env("HOME", profile)
-            .env("USERPROFILE", profile)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("CODEX_HOME", profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -247,6 +347,8 @@ impl Adapter {
         // No env credential, arbitrary caller arguments, or legacy profile import.
         let mut server = Server::pipe(command, self.is_fixture())
             .map_err(|_| "Cannot open this exact Codex metadata transport.")?;
+        #[cfg(windows)]
+        drop(launch_guard);
         let info = server
             .start(cancel)
             .map_err(|_| "Codex did not complete the metadata handshake.")?;
@@ -255,12 +357,11 @@ impl Adapter {
             .filter(|ua| ua.len() <= 512)
             .and_then(|ua| ua.split_whitespace().next())
             .and_then(|ua| ua.split_once('/'));
-        if version.is_none_or(|(_, v)| v != pin.version.as_str())
-            || info["codexHome"]
-                .as_str()
-                .is_none_or(|path| std::ffi::OsStr::new(path) != profile.as_os_str())
-        {
-            return Err("Codex did not attest the pinned version and private profile.".into());
+        if version.is_none_or(|(_, v)| v != pin.version.as_str()) {
+            return Err("Codex did not attest the pinned CLI version.".into());
+        }
+        if info["codexHome"].as_str().is_none_or(|p| !exact_cli_directory(p, profile)) {
+            return Err("Codex did not attest the selected CLI home.".into());
         }
         Ok(Session { server })
     }
@@ -283,7 +384,7 @@ impl Adapter {
         let (thread, _) = parse_thread(&info["thread"], pin, work, None)?;
         verify_read_only_scope(&info, work)?;
         if child.account(cancel)? != account {
-            return Err("The private Codex account or workspace changed during thread creation.".into());
+            return Err("The Codex account or workspace changed during thread creation.".into());
         }
         child.server.finish_stdio(cancel)?;
         drop(child);
@@ -414,10 +515,10 @@ impl Session {
                 RPC_TIMEOUT,
                 cancel,
             )
-            .map_err(|_| "The private Codex profile could not attest its account.")?;
+            .map_err(|_| "The Codex CLI could not attest its account.")?;
         if value["account"]["type"] != "chatgpt" {
             return Err(
-                "Sign in to this private Codex profile first. No model request was sent.".into(),
+                "Sign in using your ordinary Codex CLI first. No model request was sent.".into(),
             );
         }
         let user = value["userId"]
@@ -442,7 +543,7 @@ impl Session {
             .ok_or("This Codex profile does not attest its workspace routing policy.")?;
         Ok(digest(b"AetherFlow production account and workspace v2\0",
                   &serde_json::to_string(&(user, workspace, origin, policy))
-                      .map_err(|_| "Cannot fingerprint the private Codex workspace.")?))
+                      .map_err(|_| "Cannot fingerprint the Codex workspace.")?))
     }
 }
 
@@ -504,4 +605,48 @@ fn parse_thread(
         _ => return Err("Codex could not attest the saved thread's state.".into()),
     };
     Ok((thread, idle))
+}
+
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the exact official Windows CLI and a disposable user directory"]
+    fn exact_windows_cli_metadata_uses_ordinary_empty_home() {
+        let executable = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(executable.clone())).unwrap();
+        let pin = native.pin().unwrap();
+        let guard = lock_cli_launch(&executable, &pin).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&executable).is_err());
+        drop(guard);
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let profile = home.join(".codex");
+        fs::create_dir(&profile).unwrap();
+        let canonical = profile.to_str().unwrap();
+        assert!(exact_cli_directory(canonical, &profile));
+        let dos = canonical.strip_prefix(r"\\?\").unwrap();
+        assert!(exact_cli_directory(dos, &profile));
+        let wrong = home.join("wrong").join(".codex");
+        fs::create_dir_all(&wrong).unwrap();
+        assert!(!exact_cli_directory(wrong.to_str().unwrap(), &profile));
+        assert!(!exact_cli_directory(&format!("{dos}\\\\..\\\\.codex"), &profile));
+        let work = home.join("project");
+        fs::create_dir(&work).unwrap();
+        let cfg = profile.join("config.toml");
+        let original = b"# fixture; leave unchanged\n";
+        fs::write(&cfg, original).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut session = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let error = session.account(&cancel).unwrap_err();
+        assert!(error.contains("Sign in using your ordinary Codex CLI first"), "{error}");
+        session.server.finish_stdio(&cancel).unwrap();
+        assert_eq!(fs::read(cfg).unwrap(), original);
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+        assert!(!work.join(".codex").exists());
+    }
 }

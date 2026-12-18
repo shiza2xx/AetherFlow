@@ -340,14 +340,19 @@ fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
                 }
             }
         }
-        let mut builder=tempfile::Builder::new();
-        builder.prefix(".source-context-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let staged=builder.tempdir_in(&checked.work).map_err(err)?;
+        #[cfg(windows)]
+        let staged=super::windows_profile::Scratch::new(&checked.work).map_err(err)?;
+        #[cfg(not(windows))]
+        let staged={
+            let mut builder=tempfile::Builder::new();
+            builder.prefix(".source-context-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            builder.tempdir_in(&checked.work).map_err(err)?
+        };
         seal_path(staged.path(),true)?;
         for (name,bytes) in &plan.static_files {put(staged.path(),name,bytes)?;}
         for row in &plan.source {

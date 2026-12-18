@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod source_context;
 mod source_context_skills;
 mod source_drafts;
+#[cfg(windows)]
+mod windows_profile;
 pub(crate) use source_drafts::DraftKey;
 
 
@@ -68,6 +70,10 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
 #[derive(Clone)]
 pub(crate) struct Store {
     data: PathBuf,
+    #[cfg(test)]
+    test_home: Option<PathBuf>,
+    #[cfg(test)]
+    test_private_profile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +113,7 @@ pub(crate) struct Checked {
     slot: PathBuf,
     work: PathBuf,
     profile: PathBuf,
+    profile_is_app_owned: bool,
     previous: Option<Header>,
     exact: Header,
     idle: Idle,
@@ -130,10 +137,10 @@ fn compare_path(path: &Path) -> R<()> {
 
 fn seal_path(path: &Path, private: bool) -> R<String> {
     compare_path(path)?;
-    let m = fs::symlink_metadata(path).map_err(|_| UNSAFE)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let m = fs::symlink_metadata(path).map_err(|_| UNSAFE)?;
         if private && (m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0) {
             return Err(UNSAFE.into());
         }
@@ -144,9 +151,22 @@ fn seal_path(path: &Path, private: bool) -> R<String> {
         hash.update(m.ino().to_le_bytes());
         Ok(format!("{:x}", hash.finalize()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (m, private);
+        use std::os::windows::ffi::OsStrExt;
+        let id = windows_profile::capture(path, private).map_err(|_| UNSAFE)?;
+        let mut hash = Sha256::new();
+        hash.update(b"AetherFlow Windows production directory v1\0");
+        for unit in path.as_os_str().encode_wide() {
+            hash.update(unit.to_le_bytes());
+        }
+        hash.update(id.volume.to_le_bytes());
+        hash.update(id.id);
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = private;
         Err(
             "Stable private production folder identity is not supported on this platform yet."
                 .into(),
@@ -164,13 +184,19 @@ fn private_dir(parent: &Path, part: &str, create: bool) -> R<Option<PathBuf>> {
             return Ok(None);
         }
         compare_path(parent)?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&path) {
+        #[cfg(windows)]
+        let created = windows_profile::create_private(&path);
+        #[cfg(not(windows))]
+        let created = {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&path)
+        };
+        match created {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             _ => return Err(UNSAFE.into()),
@@ -319,15 +345,62 @@ impl Header {
     }
 }
 
+fn normal_codex_home(user: &Path) -> R<PathBuf> {
+    let user = projects::directory(user).map_err(|_| UNSAFE)?;
+    let profile = user.join(".codex");
+    let meta = fs::symlink_metadata(&profile).map_err(|_| {
+        "The ordinary Codex .codex folder is unavailable. Connect your account using your regular CLI first."
+    })?;
+    if !projects::ordinary(&meta) || !meta.is_dir() {
+        return Err(UNSAFE.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(UNSAFE.into());
+        }
+    }
+    seal_path(&profile, false)?;
+    Ok(profile)
+}
+
 impl Store {
     pub(crate) fn native() -> Option<Self> {
         crate::workspace::default_root()
-            .and_then(|p| p.parent().map(|p| Self { data: p.to_owned() }))
+            .and_then(|p| p.parent().map(|p| Self {
+                data: p.to_owned(),
+                #[cfg(test)]
+                test_home: None,
+                #[cfg(test)]
+                test_private_profile: false,
+            }))
     }
 
     #[cfg(test)]
     pub(crate) fn fixture(data: PathBuf) -> Self {
-        Self { data }
+        Self { data, test_home: None, test_private_profile: true }
+    }
+
+    /// The app does not create, import, inspect, or reset account credentials.
+    /// Only Codex reads its standard account/configuration in this existing folder.
+    fn cli_home(&self, _slot: &Path, _create: bool) -> R<(PathBuf, bool)> {
+        #[cfg(test)]
+        {
+            if self.test_private_profile {
+                let profile = private_dir(_slot, "profile", _create)?.ok_or(UNSAFE)?;
+                return Ok((profile, true));
+            }
+            if let Some(user) = &self.test_home {
+                return Ok((normal_codex_home(user)?, false));
+            }
+        }
+        let env_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let user = std::env::var_os(env_key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Cannot locate your ordinary Codex home directory.")?;
+        Ok((normal_codex_home(&user)?, false))
     }
 
     fn slot(&self, owner: &Owner, create: bool) -> R<Option<PathBuf>> {
@@ -339,11 +412,15 @@ impl Store {
             Err(_) => return Err(UNSAFE.into()),
             Ok(_) => (),
         }
-        compare_path(&self.data)?;
-        if projects::reserved_storage(&self.data) {
+        #[cfg(windows)]
+        let data = projects::directory(&self.data).map_err(|_| UNSAFE)?;
+        #[cfg(not(windows))]
+        let data = self.data.clone();
+        compare_path(&data)?;
+        if projects::reserved_storage(&data) {
             return Err(UNSAFE.into());
         }
-        let Some(store) = private_dir(&self.data, STORE, create)? else {
+        let Some(store) = private_dir(&data, STORE, create)? else {
             return Ok(None);
         };
         let Some(project) = private_dir(&store, &owner.project, create)? else {
@@ -375,8 +452,8 @@ impl Store {
             return Err("The saved production session belongs to another project or character.".into());
         }
         let work=private_dir(&slot,"work",false)?.ok_or(UNSAFE)?;
-        let profile=private_dir(&slot,"profile",false)?.ok_or(UNSAFE)?;
-        if seal_path(&work,true)?!=header.work || seal_path(&profile,true)?!=header.profile
+        let (profile,app_owned)=self.cli_home(&slot,false)?;
+        if seal_path(&work,true)?!=header.work || seal_path(&profile,app_owned)?!=header.profile
             || seal_path(&slot,true)?!=identity || Header::read(&slot)?.as_ref()!=Some(&header) {
             return Err(UNSAFE.into());
         }
@@ -414,9 +491,9 @@ impl Store {
             .into());
         }
         let work = private_dir(&slot, "work", create)?.ok_or(UNSAFE)?;
-        let profile = private_dir(&slot, "profile", create)?.ok_or(UNSAFE)?;
+        let (profile,profile_is_app_owned) = self.cli_home(&slot,create)?;
         let work_key = seal_path(&work, true)?;
-        let profile_key = seal_path(&profile, true)?;
+        let profile_key = seal_path(&profile, profile_is_app_owned)?;
         let (exact, idle) = match previous.as_ref() {
             Some(header) => {
                 if header.owner != proof.key
@@ -458,6 +535,7 @@ impl Store {
             slot,
             work,
             profile,
+            profile_is_app_owned,
             previous,
             exact,
             idle,
@@ -475,7 +553,7 @@ impl Checked {
         self.adapter.still_pinned(&self.exact.adapter)?;
         if Header::read(&self.slot)? != self.previous
             || seal_path(&self.work, true)? != self.exact.work
-            || seal_path(&self.profile, true)? != self.exact.profile
+            || seal_path(&self.profile, self.profile_is_app_owned)? != self.exact.profile
         {
             return Err(UNSAFE.into());
         }
@@ -756,18 +834,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the certified stock CLI; uses an empty private profile, not a user account"]
+    #[ignore = "requires the certified stock CLI; uses an empty normal .codex under a disposable test home"]
     fn signed_out_stock_refuses_before_thread_allocation() {
         let path = PathBuf::from(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap());
-        let (_temp,store,owner,_other)=sample();
+        let (temp,mut store,owner,_other)=sample();
+        let user = temp.path().join("normal-codex-user");
+        fs::create_dir(&user).unwrap();
+        assert!(normal_codex_home(&user).is_err());
+        let profile = user.join(".codex");
+        fs::create_dir(&profile).unwrap();
+        let config = profile.join("config.toml");
+        let original = b"# ordinary profile fixture; app must not edit
+";
+        fs::write(&config, original).unwrap();
+        store.test_home=Some(user);
+        store.test_private_profile=false;
         let adapter=Adapter::selected(&Backend::Local(path)).unwrap();
         let err=store.verify(&owner,&adapter,Intent::Start,&AtomicBool::new(false))
             .err().expect("signed-out stock must refuse before thread allocation");
-        assert!(err.contains("Sign in to this private Codex profile first"),"{err}");
+        assert!(err.contains("Sign in using your ordinary Codex CLI first"),"{err}");
         let slot=store.slot(&owner,false).unwrap().unwrap();
         assert!(!slot.join(HEADER).exists());
-        assert!(!slot.join("profile").join("auth.json").exists());
-        assert!(!slot.join("profile").join("sessions").exists());
+        assert!(!slot.join("profile").exists());
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+        assert_eq!(fs::read(config).unwrap(), original);
         assert!(matches!(store.saved(&owner).unwrap(),Saved::Missing));
     }
 
