@@ -194,7 +194,7 @@ mod static_copy_kernel;
 pub(crate) mod static_join;
 pub(crate) mod rigged_join;
 mod character_workbench_brief;
-pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchBrief,prepare_character_workbench_request};
+pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchBrief,prepare_character_workbench_request,save_character_inspection_request};
 #[cfg(test)]
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{

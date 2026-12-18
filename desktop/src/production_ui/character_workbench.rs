@@ -35,6 +35,7 @@ struct Scope {
 
 enum Work {
     Save(PathBuf),
+    PrepareInspection(String),
     Submit(PathBuf),
     Preview(CharacterCorrectionReview),
     Decide(CharacterCorrectionReview, bool),
@@ -42,6 +43,7 @@ enum Work {
 
 enum Done {
     Saved(CharacterWorkingCopy),
+    Inspection(Route, String),
     Preview(CharacterCorrectionReview, Box<glb::Scene>),
     Route(Route, &'static str),
 }
@@ -183,9 +185,12 @@ impl Studio {
         }
         let route = self.production_ui.route.clone();
         match &work {
-            Work::Save(_) | Work::Submit(_) if route.pending_character_correction().is_some() => {
+            Work::Save(_) | Work::Submit(_) | Work::PrepareInspection(_) if route.pending_character_correction().is_some() => {
                 return;
             }
+            Work::PrepareInspection(artifact)
+                if route.character_workbench_source_id() != Some(artifact.as_str())
+                    || self.fresh_character_copy().is_some() => return,
             Work::Preview(key) | Work::Decide(key, _)
                 if route.character_correction_review().as_ref() != Some(key) =>
             {
@@ -206,6 +211,7 @@ impl Studio {
         self.status = Some(
             match &work {
                 Work::Save(_) => "Saving a verified editable Workbench copy…",
+                Work::PrepareInspection(_) => "Checking the exact model and Color references…",
                 Work::Submit(_) => "Auditing the saved Workbench edit with Blender…",
                 Work::Preview(_) => "Loading this exact Workbench correction…",
                 Work::Decide(_, _) => "Checking this exact Workbench decision…",
@@ -220,6 +226,12 @@ impl Studio {
             let dir = &target.owner_folder;
             Ok::<_, String>(match work {
                 Work::Save(destination) => Done::Saved(route.prepare_character_correction(dir, &destination)?),
+                Work::PrepareInspection(artifact) => {
+                    let (next, file) = production::save_character_inspection_request(
+                        &target.project, &target.project_id, &target.card, target.revision, &artifact,
+                    )?;
+                    Done::Inspection(next, file)
+                }
                 Work::Submit(folder) => Done::Route(
                     route.submit_character_correction(dir, &folder)?,
                     "Workbench edit audited. Preview and review the correction separately.",
@@ -245,6 +257,12 @@ impl Studio {
                 s.status = None;
                 if s.character_workbench_scope().as_ref() == Some(&scope) {
                     match result {
+                        Ok(Done::Inspection(next, file)) => {
+                            s.production_ui.route = next;
+                            s.production_ui.note = Some(format!(
+                                "Inspection request saved in the project: {file}. Nothing sent."
+                            ));
+                        }
                         Ok(Done::Saved(copy)) => {
                             s.production_ui.note = Some(format!(
                                 "Editable working.blend saved in {}. Open it in Blender, save your edit, then submit the same folder.",
@@ -424,6 +442,20 @@ impl Studio {
                         cx,
                         |s, cx| s.workbench_folder_entry(true, cx),
                     ));
+                if self.fresh_character_copy().is_none() {
+                    if let Some(artifact) = ui.route.character_workbench_source_id() {
+                        let artifact = artifact.to_owned();
+                        actions = actions.child(button(
+                            "prepare-wb-inspection",
+                            "Save inspection request",
+                            false,
+                            cx,
+                            move |s, cx| s.character_workbench_job(
+                                Work::PrepareInspection(artifact.clone()), cx
+                            ),
+                        ));
+                    }
+                }
                 if self.fresh_character_copy().is_some() {
                     if ui.character_workbench.opening.is_some() {
                         hint = Some("Checking the saved copy and Blender 5.3…");

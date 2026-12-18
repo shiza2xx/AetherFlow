@@ -54,6 +54,32 @@ fn pin(root:&Path,path:&Path,expected:&str,budget:&mut u64)->R<Value>{
 }
 
 pub(crate) fn prepare_character_workbench_request(root:&Path,project:&str,req:Prepare)->R<Value>{
+    Ok(prepare(root,project,req)?.0)
+}
+
+/// Native action returns the exact route committed by the shared authority,
+/// not a second read that could silently pick up a concurrent CLI edit.
+pub(crate) fn save_character_inspection_request(
+    root: &Path,
+    project: &str,
+    character: &str,
+    revision: u64,
+    artifact: &str,
+) -> R<(Route, String)> {
+    let (receipt, route) = prepare(root, project, Prepare {
+        project_id: project.into(),
+        id: character.into(),
+        expected_revision: revision,
+        artifact_id: artifact.into(),
+        purpose: Purpose::Inspection,
+        note: String::new(),
+    })?;
+    let file = receipt["requestFile"].as_str()
+        .ok_or("The exact Workbench request filename is unavailable.")?.to_owned();
+    Ok((route, file))
+}
+
+fn prepare(root:&Path,project:&str,req:Prepare)->R<(Value,Route)>{
     if req.project_id!=project {
         return Err("The requested project does not match this session.".into());
     }
@@ -127,8 +153,8 @@ pub(crate) fn prepare_character_workbench_request(root:&Path,project:&str,req:Pr
     }
     let file=doc.path(&folder).to_str().ok_or("Invalid managed Workbench request filename.")?
         .replace(std::path::MAIN_SEPARATOR,"/");
-    Ok(json!({"context":metadata,"workflowRevision":next.revision,"requestFile":file,
+    Ok((json!({"context":metadata,"workflowRevision":next.revision,"requestFile":file,
         "requestSha256":doc.sha256,"markdown":markdown,"replayed":replay,
         "startsBlender":false,"launchesAgent":false,"stageAdvanced":false,"approved":false,
-        "sourceChanged":false,"mutatesProject":!replay}))
+        "sourceChanged":false,"mutatesProject":!replay}),next))
 }
