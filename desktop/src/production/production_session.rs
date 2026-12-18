@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod source_context;
 mod source_context_skills;
 mod source_drafts;
+#[cfg(windows)]
+mod windows_profile;
 pub(crate) use source_drafts::DraftKey;
 
 
@@ -68,6 +70,10 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
 #[derive(Clone)]
 pub(crate) struct Store {
     data: PathBuf,
+    #[cfg(test)]
+    test_home: Option<PathBuf>,
+    #[cfg(test)]
+    test_private_profile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +113,7 @@ pub(crate) struct Checked {
     slot: PathBuf,
     work: PathBuf,
     profile: PathBuf,
+    profile_is_app_owned: bool,
     previous: Option<Header>,
     exact: Header,
     idle: Idle,
@@ -130,10 +137,10 @@ fn compare_path(path: &Path) -> R<()> {
 
 fn seal_path(path: &Path, private: bool) -> R<String> {
     compare_path(path)?;
-    let m = fs::symlink_metadata(path).map_err(|_| UNSAFE)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let m = fs::symlink_metadata(path).map_err(|_| UNSAFE)?;
         if private && (m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0) {
             return Err(UNSAFE.into());
         }
@@ -144,9 +151,22 @@ fn seal_path(path: &Path, private: bool) -> R<String> {
         hash.update(m.ino().to_le_bytes());
         Ok(format!("{:x}", hash.finalize()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (m, private);
+        use std::os::windows::ffi::OsStrExt;
+        let id = windows_profile::capture(path, private).map_err(|_| UNSAFE)?;
+        let mut hash = Sha256::new();
+        hash.update(b"AetherFlow Windows production directory v1\0");
+        for unit in path.as_os_str().encode_wide() {
+            hash.update(unit.to_le_bytes());
+        }
+        hash.update(id.volume.to_le_bytes());
+        hash.update(id.id);
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = private;
         Err(
             "Stable private production folder identity is not supported on this platform yet."
                 .into(),
@@ -164,13 +184,19 @@ fn private_dir(parent: &Path, part: &str, create: bool) -> R<Option<PathBuf>> {
             return Ok(None);
         }
         compare_path(parent)?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&path) {
+        #[cfg(windows)]
+        let created = windows_profile::create_private(&path);
+        #[cfg(not(windows))]
+        let created = {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&path)
+        };
+        match created {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             _ => return Err(UNSAFE.into()),
@@ -319,15 +345,62 @@ impl Header {
     }
 }
 
+fn normal_codex_home(user: &Path) -> R<PathBuf> {
+    let user = projects::directory(user).map_err(|_| UNSAFE)?;
+    let profile = user.join(".codex");
+    let meta = fs::symlink_metadata(&profile).map_err(|_| {
+        "The ordinary Codex .codex folder is unavailable. Connect your account using your regular CLI first."
+    })?;
+    if !projects::ordinary(&meta) || !meta.is_dir() {
+        return Err(UNSAFE.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(UNSAFE.into());
+        }
+    }
+    seal_path(&profile, false)?;
+    Ok(profile)
+}
+
 impl Store {
     pub(crate) fn native() -> Option<Self> {
         crate::workspace::default_root()
-            .and_then(|p| p.parent().map(|p| Self { data: p.to_owned() }))
+            .and_then(|p| p.parent().map(|p| Self {
+                data: p.to_owned(),
+                #[cfg(test)]
+                test_home: None,
+                #[cfg(test)]
+                test_private_profile: false,
+            }))
     }
 
     #[cfg(test)]
     pub(crate) fn fixture(data: PathBuf) -> Self {
-        Self { data }
+        Self { data, test_home: None, test_private_profile: true }
+    }
+
+    /// The app does not create, import, inspect, or reset account credentials.
+    /// Only Codex reads its standard account/configuration in this existing folder.
+    fn cli_home(&self, _slot: &Path, _create: bool) -> R<(PathBuf, bool)> {
+        #[cfg(test)]
+        {
+            if self.test_private_profile {
+                let profile = private_dir(_slot, "profile", _create)?.ok_or(UNSAFE)?;
+                return Ok((profile, true));
+            }
+            if let Some(user) = &self.test_home {
+                return Ok((normal_codex_home(user)?, false));
+            }
+        }
+        let env_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let user = std::env::var_os(env_key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Cannot locate your ordinary Codex home directory.")?;
+        Ok((normal_codex_home(&user)?, false))
     }
 
     fn slot(&self, owner: &Owner, create: bool) -> R<Option<PathBuf>> {
@@ -339,11 +412,15 @@ impl Store {
             Err(_) => return Err(UNSAFE.into()),
             Ok(_) => (),
         }
-        compare_path(&self.data)?;
-        if projects::reserved_storage(&self.data) {
+        #[cfg(windows)]
+        let data = projects::directory(&self.data).map_err(|_| UNSAFE)?;
+        #[cfg(not(windows))]
+        let data = self.data.clone();
+        compare_path(&data)?;
+        if projects::reserved_storage(&data) {
             return Err(UNSAFE.into());
         }
-        let Some(store) = private_dir(&self.data, STORE, create)? else {
+        let Some(store) = private_dir(&data, STORE, create)? else {
             return Ok(None);
         };
         let Some(project) = private_dir(&store, &owner.project, create)? else {
@@ -375,8 +452,8 @@ impl Store {
             return Err("The saved production session belongs to another project or character.".into());
         }
         let work=private_dir(&slot,"work",false)?.ok_or(UNSAFE)?;
-        let profile=private_dir(&slot,"profile",false)?.ok_or(UNSAFE)?;
-        if seal_path(&work,true)?!=header.work || seal_path(&profile,true)?!=header.profile
+        let (profile,app_owned)=self.cli_home(&slot,false)?;
+        if seal_path(&work,true)?!=header.work || seal_path(&profile,app_owned)?!=header.profile
             || seal_path(&slot,true)?!=identity || Header::read(&slot)?.as_ref()!=Some(&header) {
             return Err(UNSAFE.into());
         }
@@ -414,9 +491,9 @@ impl Store {
             .into());
         }
         let work = private_dir(&slot, "work", create)?.ok_or(UNSAFE)?;
-        let profile = private_dir(&slot, "profile", create)?.ok_or(UNSAFE)?;
+        let (profile,profile_is_app_owned) = self.cli_home(&slot,create)?;
         let work_key = seal_path(&work, true)?;
-        let profile_key = seal_path(&profile, true)?;
+        let profile_key = seal_path(&profile, profile_is_app_owned)?;
         let (exact, idle) = match previous.as_ref() {
             Some(header) => {
                 if header.owner != proof.key
@@ -458,6 +535,7 @@ impl Store {
             slot,
             work,
             profile,
+            profile_is_app_owned,
             previous,
             exact,
             idle,
@@ -475,7 +553,7 @@ impl Checked {
         self.adapter.still_pinned(&self.exact.adapter)?;
         if Header::read(&self.slot)? != self.previous
             || seal_path(&self.work, true)? != self.exact.work
-            || seal_path(&self.profile, true)? != self.exact.profile
+            || seal_path(&self.profile, self.profile_is_app_owned)? != self.exact.profile
         {
             return Err(UNSAFE.into());
         }
@@ -564,6 +642,24 @@ impl Checked {
         let note = packet.depth_note(slot)?;
         let result = self.dispatch_note(&note,Some(&packet),packet.artwork(),
             ||depth.recheck(),cancel,may_dispatch)?;
+        Ok(result.reply)
+    }
+
+    pub(crate) fn suggest_texture_prompt(
+        self, slot: Slot, group: &str, cancel: &AtomicBool, may_dispatch: impl FnOnce(),
+    ) -> R<String> {
+        use super::manual_view_prompts::ViewPromptScope;
+        let Slot::Texture(_, face) = slot else {
+            return Err("Choose one exact texture reference slot.".into());
+        };
+        let owner = &self.proof.owner;
+        let scope = ViewPromptScope{root:owner.root.clone(),project:owner.project.clone(),
+            card:owner.card.clone(),revision:owner.revision,source:owner.sources.clone(),texture_group:Some(group.to_owned())};
+        let texture = scope.texture_turn_context(slot)?;
+        let packet = source_context::prepare_texture(&self,cancel,&texture)?;
+        let note = packet.texture_note(slot,group,face)?;
+        let result = self.dispatch_note(&note,Some(&packet),packet.artwork(),
+            ||texture.recheck(),cancel,may_dispatch)?;
         Ok(result.reply)
     }
 
@@ -738,18 +834,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the certified stock CLI; uses an empty private profile, not a user account"]
+    #[ignore = "requires the certified stock CLI; uses an empty normal .codex under a disposable test home"]
     fn signed_out_stock_refuses_before_thread_allocation() {
         let path = PathBuf::from(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap());
-        let (_temp,store,owner,_other)=sample();
+        let (temp,mut store,owner,_other)=sample();
+        let user = temp.path().join("normal-codex-user");
+        fs::create_dir(&user).unwrap();
+        assert!(normal_codex_home(&user).is_err());
+        let profile = user.join(".codex");
+        fs::create_dir(&profile).unwrap();
+        let config = profile.join("config.toml");
+        let original = b"# ordinary profile fixture; app must not edit
+";
+        fs::write(&config, original).unwrap();
+        store.test_home=Some(user);
+        store.test_private_profile=false;
         let adapter=Adapter::selected(&Backend::Local(path)).unwrap();
         let err=store.verify(&owner,&adapter,Intent::Start,&AtomicBool::new(false))
             .err().expect("signed-out stock must refuse before thread allocation");
-        assert!(err.contains("Sign in to this private Codex profile first"),"{err}");
+        assert!(err.contains("Sign in using your ordinary Codex CLI first"),"{err}");
         let slot=store.slot(&owner,false).unwrap().unwrap();
         assert!(!slot.join(HEADER).exists());
-        assert!(!slot.join("profile").join("auth.json").exists());
-        assert!(!slot.join("profile").join("sessions").exists());
+        assert!(!slot.join("profile").exists());
+        assert!(!profile.join("auth.json").exists());
+        assert!(!profile.join("sessions").exists());
+        assert_eq!(fs::read(config).unwrap(), original);
         assert!(matches!(store.saved(&owner).unwrap(),Saved::Missing));
     }
 
@@ -1294,6 +1403,82 @@ mod tests {
         assert_eq!(count(),1);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);
+    }
+
+    #[test]
+    #[ignore = "uses a strict offline App Server and synthetic native texture group files"]
+    fn exact_texture_note_sends_one_group_side_without_using_another_group() {
+        use super::manual_view_prompts::empty_texture_prompt_fixture;
+        let (temp, mut scope, baseline) = empty_texture_prompt_fixture();
+        let group = "upper_body";
+        let target = Slot::Texture(1,Face::Back);
+        let front = Slot::Texture(1,Face::Front);
+        assert!(baseline.get(front).is_some());
+        assert!(baseline.get(target).is_none());
+        let draft = scope.edit_target(target).unwrap();
+        let route = scope.save_edit(&draft,"Manual prompt for upper body from the back.").unwrap();
+        scope.revision = route.revision;
+        let owner = Owner{root:scope.root.clone(),project:scope.project.clone(),card:scope.card.clone(),
+            revision:scope.revision,sources:scope.source.clone()};
+        let private = tempfile::tempdir().unwrap();
+        let data = private.path().join("private-texture-session");
+        fs::create_dir(&data).unwrap();
+        let store = Store::fixture(data);
+        let executable=temp.path().join("texture-context-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=Adapter::fixture(executable);
+        let cancel=AtomicBool::new(false);
+        let began=store.verify(&owner,&adapter,Intent::Start,&cancel).unwrap();
+        let trace=began.profile.join("fixture-methods.log");
+        let fault=began.profile.join("fixture-fault");
+        let guide_pin=began.profile.join("fixture-texture-guide");
+        let work=began.work.clone();
+        let binding=began.slot.join(HEADER);
+        began.dispatch().unwrap();
+        let check=||store.verify(&owner,&adapter,Intent::Check,&cancel).unwrap();
+        let count=||fs::read_to_string(&trace).unwrap().matches("turn/start").count();
+        let dir=owner.root.join(owner.relative());
+        let index=dir.join(INDEX);
+        let route_before=fs::read(&index).unwrap();
+        let binding_before=fs::read(&binding).unwrap();
+        let run=route.group_run().unwrap();
+        let guide=run.groups[1].back.path(&dir);
+        let guide_bytes=fs::read(&guide).unwrap();
+        for (slot, wrong) in [(target,"lower_body"),(target,"missing"),(front,group),
+            (Slot::Texture(1,Face::Left),group)] {
+            assert!(check().suggest_texture_prompt(slot,wrong,&cancel,||panic!("wrong group, view or occupied slot dispatched")).is_err());
+        }
+        fs::remove_file(&guide).unwrap();
+        let c=check();
+        assert!(c.suggest_texture_prompt(target,group,&cancel,||panic!("missing guide dispatched")).is_err());
+        fs::write(&guide,&guide_bytes).unwrap();
+        let manifest_path=run.manifest.path(&dir);
+        let manifest_bytes=fs::read(&manifest_path).unwrap();
+        let mut damaged=manifest_bytes.clone();
+        *damaged.last_mut().unwrap()^=1;
+        fs::write(&manifest_path,&damaged).unwrap();
+        assert!(check().suggest_texture_prompt(target,group,&cancel,||panic!("tampered manifest dispatched")).is_err());
+        fs::write(&manifest_path,&manifest_bytes).unwrap();
+        assert_eq!(count(),0);
+        assert_eq!(check().suggest_texture_prompt(target,group,&cancel,||()).unwrap(),
+            "One back projection prompt for the exact upper body group.");
+        let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("texture-context-")).unwrap();
+        let request:serde_json::Value=serde_json::from_slice(&fs::read(context.join("request.json")).unwrap()).unwrap();
+        let selected=&request["target"];
+        assert_eq!(selected["partitionManifestSha256"],run.manifest.sha256);
+        assert_eq!(selected["groupGeometrySha256"],run.groups[1].model.sha256);
+        assert_eq!(selected["references"][2]["sha256"],run.groups[1].back.sha256);
+        assert_ne!(selected["references"][2]["sha256"],run.groups[2].back.sha256);
+        assert_eq!(fs::read(context.join(selected["references"][2]["file"].as_str().unwrap())).unwrap(),guide_bytes);
+        fs::write(&guide_pin,guide.to_str().unwrap()).unwrap();
+        fs::write(&fault,"replace-texture-guide-on-resume").unwrap();
+        assert!(check().suggest_texture_prompt(target,group,&cancel,||panic!("replaced guide dispatched")).is_err());
+        assert_eq!(count(),1);
+        assert_eq!(fs::read(&guide).unwrap(),guide_bytes);
+        assert_eq!(fs::read(&index).unwrap(),route_before);
+        assert_eq!(fs::read(&binding).unwrap(),binding_before);
     }
 
 }

@@ -300,18 +300,16 @@ first native adapter targets the exact Linux x86-64 Codex CLI
 adapter yet. CLI upgrades are refused rather than silently taking over
 existing bindings.
 
-**Start metadata-only session** makes a private profile directory if
-needed, then checks the account and workspace before asking for a
-persistent empty thread. It saves the binding only if a fresh App
-Server can find and read the same thread. A signed-out profile, a CLI
-without stable workspace routing, or an empty thread that cannot be
-read back after restart fails closed, without sending a model prompt.
-This does not use or copy your regular Codex profile. For an authorized
-integration test, the profile can be provisioned independently with
-the official CLI login flow using its own `CODEX_HOME`:
-`<native-app-data>/production-sessions/<project-id>/<character-id>/profile`.
-The app keeps only the account/workspace fingerprint in its header and
-does not read credentials or bring the binding into project backups.
+**Start metadata-only session** uses the account already available to your
+regular Codex CLI under `~/.codex` (`%USERPROFILE%\.codex` on Windows once
+the adapter is available there). No AetherFlow login, credential import,
+custom `CODEX_HOME`, or second user profile is supported. Codex, not
+AetherFlow, reads its own configuration and account state. The app
+checks stable account and workspace metadata before asking for a persistent
+empty thread and binds only that exact thread. A signed-out CLI, unstable
+routing, or a thread that cannot be read by a fresh App Server fails closed
+without sending a model prompt. The app's working directory and binding
+header stay in app-owned storage and outside project backups.
 
 **Check saved session** reads metadata only. After checking, explicitly
 write and send a note to continue: the app resumes by the original
@@ -371,6 +369,13 @@ grayscale example second. The example is not a character reference.
 An unverified or replaced parent blocks the send. This is a text-only
 suggestion; saving and reviewing prompts and importing images are
 separate actions.
+
+On **Prepare texture references**, **Ask Codex for prompt** can target one
+empty side of the selected group. The request pins that partition and
+group geometry and attaches the verified originals, both mesh guides
+for that group, and accepted same-part Color views. The result is one
+text suggestion for the chosen side, not a UV unwrap or texture. Changing
+the group or replacing any input does not redirect or save the request.
 
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not

@@ -7,7 +7,7 @@ permissions:
 jobs:
   signed-out-metadata:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -36,4 +36,9 @@ jobs:
           $fixture = Join-Path $env:RUNNER_TEMP 'owned-profile-probe'
           New-Item -ItemType Directory -Path $fixture | Out-Null
           & $program $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check native app sources against the Windows target
+        shell: pwsh
+        run: |
+          cargo +1.100.1 check --manifest-path desktop/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const STOCK_VERSION: &str = "0.172.0-alpha.2";
+#[cfg(not(windows))]
 const STOCK_BINARY: &str = "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0";
+#[cfg(windows)]
+const STOCK_BINARY: &str = "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57";
 const SCHEMA: &str = "032bc2b0976e845c9ed2f309b3e1ff6fe248d86f2657cecd237d4a5f96ed3950";
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
@@ -54,7 +57,8 @@ fn digest(domain: &[u8], value: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, String> {
+fn executable_identity(path: &Path, file: &fs::File) -> Result<String, String> {
+    let metadata = file.metadata().map_err(|_| "Cannot verify the Codex executable.")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -74,7 +78,41 @@ fn executable_identity(path: &Path, metadata: &fs::Metadata) -> Result<String, S
         }
         Ok(format!("{:x}", hash.finalize()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::{ffi::c_void, mem::{size_of, MaybeUninit}, os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, RawHandle}}};
+        #[repr(C)]
+        struct FileId { volume: u64, id: [u8; 16] }
+        #[repr(C)]
+        struct StandardInfo { allocation: i64, length: i64, links: u32, delete_pending: u8, directory: u8 }
+        #[link(name="kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(handle: RawHandle, class: i32, info: *mut c_void, len: u32) -> i32;
+        }
+        let err = "Cannot verify the exact Windows Codex executable.";
+        if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 { return Err(err.into()); }
+        let mut standard = MaybeUninit::<StandardInfo>::zeroed();
+        let mut identity = MaybeUninit::<FileId>::uninit();
+        let handle = file.as_raw_handle();
+        if unsafe { GetFileInformationByHandleEx(handle, 1, standard.as_mut_ptr().cast(), size_of::<StandardInfo>() as u32) } == 0
+            || unsafe { GetFileInformationByHandleEx(handle, 18, identity.as_mut_ptr().cast(), size_of::<FileId>() as u32) } == 0
+        { return Err(err.into()); }
+        let standard = unsafe { standard.assume_init() };
+        let identity = unsafe { identity.assume_init() };
+        if standard.links != 1 || standard.delete_pending != 0 || standard.directory != 0
+            || standard.length < 1 || standard.length as u64 != metadata.len()
+        { return Err(err.into()); }
+        let mut hash = Sha256::new();
+        hash.update(b"AetherFlow Windows production CLI identity v1\0");
+        for unit in path.as_os_str().encode_wide() { hash.update(unit.to_le_bytes()); }
+        hash.update(identity.volume.to_le_bytes());
+        hash.update(identity.id);
+        for value in [metadata.len(), metadata.creation_time(), metadata.last_write_time()] {
+            hash.update(value.to_le_bytes());
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, metadata);
         Err("Stable Codex executable identity is not supported on this platform yet.".into())
@@ -152,12 +190,14 @@ impl Adapter {
         if !(1..=MAX_BINARY).contains(&before.len()) {
             return Err("The Codex executable exceeds the verification limit.".into());
         }
+        let first_identity = executable_identity(executable, &file)?;
         let (_, sha) = projects::stream(file, std::io::sink(), before.len())
             .map_err(|_| "The Codex executable changed during verification.")?;
-        let after = open()?
-            .metadata()
+        let reopened = open()?;
+        let after = reopened.metadata()
             .map_err(|_| "Cannot verify the Codex executable.")?;
-        if !crate::viewer_inspect::same_object(&before, &after) {
+        let exact_identity = executable_identity(executable, &reopened)?;
+        if first_identity != exact_identity || !crate::viewer_inspect::same_object(&before, &after) {
             return Err("The Codex executable changed during verification.".into());
         }
         if !self.is_fixture() && sha != STOCK_BINARY {
@@ -167,7 +207,7 @@ impl Adapter {
         }
         Ok(Pin {
             executable_sha256: sha,
-            executable_identity: executable_identity(executable, &after)?,
+            executable_identity: exact_identity,
             version: STOCK_VERSION.into(),
             schema: if self.is_fixture() {
                 format!("test-{SCHEMA}")
@@ -192,10 +232,9 @@ impl Adapter {
         {
             return Err("The selected Codex executable changed.".into());
         }
-        let meta = projects::open_regular_member(parent, Path::new(name))
-            .and_then(|f| f.metadata().map_err(|e| e.to_string()))
+        let file = projects::open_regular_member(parent, Path::new(name))
             .map_err(|_| "The selected Codex executable changed.")?;
-        if executable_identity(path, &meta)? != pin.executable_identity {
+        if executable_identity(path, &file)? != pin.executable_identity {
             return Err("The selected Codex executable changed.".into());
         }
         Ok(())
@@ -214,6 +253,12 @@ impl Adapter {
                 "The selected Codex executable changed or the metadata check was cancelled.".into(),
             );
         }
+        let home = if profile.file_name().is_some_and(|name| name == ".codex") {
+            profile.parent().ok_or("The ordinary Codex home has no user directory.")?
+        } else {
+            // Synthetic test peer, not reachable by the native store.
+            profile
+        };
         let mut command = Command::new(&self.executable);
         command
             .args([
@@ -227,8 +272,8 @@ impl Adapter {
             ])
             .current_dir(work)
             .env_clear()
-            .env("HOME", profile)
-            .env("USERPROFILE", profile)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("CODEX_HOME", profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -260,7 +305,7 @@ impl Adapter {
                 .as_str()
                 .is_none_or(|path| std::ffi::OsStr::new(path) != profile.as_os_str())
         {
-            return Err("Codex did not attest the pinned version and private profile.".into());
+            return Err("Codex did not attest the pinned version and selected CLI home.".into());
         }
         Ok(Session { server })
     }
@@ -283,7 +328,7 @@ impl Adapter {
         let (thread, _) = parse_thread(&info["thread"], pin, work, None)?;
         verify_read_only_scope(&info, work)?;
         if child.account(cancel)? != account {
-            return Err("The private Codex account or workspace changed during thread creation.".into());
+            return Err("The Codex account or workspace changed during thread creation.".into());
         }
         child.server.finish_stdio(cancel)?;
         drop(child);
@@ -414,10 +459,10 @@ impl Session {
                 RPC_TIMEOUT,
                 cancel,
             )
-            .map_err(|_| "The private Codex profile could not attest its account.")?;
+            .map_err(|_| "The Codex CLI could not attest its account.")?;
         if value["account"]["type"] != "chatgpt" {
             return Err(
-                "Sign in to this private Codex profile first. No model request was sent.".into(),
+                "Sign in using your ordinary Codex CLI first. No model request was sent.".into(),
             );
         }
         let user = value["userId"]
@@ -442,7 +487,7 @@ impl Session {
             .ok_or("This Codex profile does not attest its workspace routing policy.")?;
         Ok(digest(b"AetherFlow production account and workspace v2\0",
                   &serde_json::to_string(&(user, workspace, origin, policy))
-                      .map_err(|_| "Cannot fingerprint the private Codex workspace.")?))
+                      .map_err(|_| "Cannot fingerprint the Codex workspace.")?))
     }
 }
 

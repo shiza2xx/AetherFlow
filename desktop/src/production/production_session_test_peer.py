@@ -104,6 +104,11 @@ for raw in sys.stdin:
             replacement = path.with_suffix(".fixture-replacement")
             replacement.write_bytes(path.read_bytes())
             replacement.replace(path)
+        if fault == "replace-texture-guide-on-resume":
+            path = Path((profile / "fixture-texture-guide").read_text())
+            replacement = path.with_suffix(".fixture-replacement")
+            replacement.write_bytes(path.read_bytes())
+            replacement.replace(path)
         resumed = True
         if fault == "tamper-source-context-on-resume":
             path, = Path(cwd).glob("source-context-*/skills/aetherflow-reference-planning/SKILL.md")
@@ -184,6 +189,29 @@ for raw in sys.stdin:
             assert "pending, not approved" in text and "four-view example for smooth grayscale volume only" in text
             assert "Return text only" in text and "do not generate or submit images" in text
             final_event(turn, "One left-profile Depth prompt with smooth grayscale and a black background.")
+            complete(turn)
+            continue
+        if folder.startswith("texture-context-"):
+            root = Path(cwd) / folder
+            raw_context = (root / "request.json").read_bytes()
+            digest = hashlib.sha256(raw_context).hexdigest()
+            data = json.loads(raw_context)
+            target = data["target"]
+            assert folder == "texture-context-" + digest and "Request SHA-256: " + digest in text
+            assert data["stage"] == "texture-references" and data["kind"] == "character-texture-slot-v1"
+            assert target["slotId"] == "texture-reference-1-back" and target["view"] == "back"
+            assert target["groupId"] == "upper_body" and target["part"] == "body"
+            assert target["savedPrompt"] == "Manual prompt for upper body from the back."
+            assert "texture-reference-1-back (upper_body, back)" in text and "Return text only" in text
+            refs = target["references"]
+            assert len(refs) == 7 and refs[0]["slotId"] is None
+            assert [r["slotId"] for r in refs[1:3]] == ["texture-guide-upper_body-front", "texture-guide-upper_body-back"]
+            assert [r["role"] for r in refs[1:]] == ["mesh-projection-guide"] * 2 + ["accepted-color-reference"] * 4
+            assert {r["slotId"] for r in refs[3:]} == {"reference-body-" + side for side in ("back","front","left","right")}
+            assert images == [{"type":"localImage","path":str(root / r["file"])} for r in refs]
+            for r in refs:
+                assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
+            final_event(turn, "One back projection prompt for the exact upper body group.")
             complete(turn)
             continue
         attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)
