@@ -92,6 +92,24 @@ fn annotation_read_schema(get:bool)->J {
     t
 }
 
+fn annotation_prepare_schema()->J {
+    let asset=["assetId","slot","expectedSha256","noteId","expectedNoteSha256"];
+    let character=["characterId","artifactId","expectedRevision","draftSha256","note"];
+    let excluded=|set:&[&str]|json!({"anyOf":set.iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>()});
+    let mut shape=schema(json!({
+       "projectId":{"type":"string"},"assetId":{"type":"string"},
+       "slot":{"enum":["current","candidate"]},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+       "noteId":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
+       "expectedNoteSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+       "characterId":{"type":"string","maxLength":96},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+       "expectedRevision":{"type":"integer","minimum":0},"draftSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+       "note":{"type":"string","minLength":1,"maxLength":4000}
+    }),&["projectId"]);
+    shape["oneOf"]=json!([{"required":asset,"not":excluded(&character)},
+        {"required":character,"not":excluded(&asset)}]);
+    shape
+}
+
 fn plan_start_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
@@ -813,13 +831,9 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "texture_annotation_prepare_repair",
-            "Save one native Assets pixel-note repair request and its exact original PNG or JPEG into a package. Get noteSha256 from texture_annotation_get for this project, live slot and GLB. No repair, paint mask, provider, arbitrary destination, approval, or Blender.",
+            "Prepare a local repair request for an exact Assets pixel note, or for an exact saved Character brush draft and defect note. For Character, provide the approved BLEND, workflow revision and fresh draftSha256; stores verified original/marked/mask/request/manifest as portable project files after local Blender inspection. No repair, provider, approval or caller destination.",
             false,
-            schema(json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
-                "slot":{"enum":["current","candidate"]},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                "noteId":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
-                "expectedNoteSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &["projectId","assetId","slot","expectedSha256","noteId","expectedNoteSha256"]),
+            annotation_prepare_schema(),
         ),
         tool(
             "asset_job_create",
@@ -3152,6 +3166,12 @@ impl Scope {
                 );
             }
             "texture_annotation_list" | "texture_annotation_get" | "texture_annotation_prepare_repair" => {
+                if name=="texture_annotation_prepare_repair" && args.get("characterId").is_some(){
+                    let q=serde_json::from_value::<crate::production::registered_masked_request::PrepareCharacterMasked>(J::Object(args.clone()))
+                        .map_err(|_|"Use the exact saved Character brush draft, current source and defect note.".to_string())?;
+                    return crate::production::registered_masked_request::prepare_character_masked(&self.root,&self.id,q)
+                        .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+                }
                 if name!="texture_annotation_prepare_repair" && args.get("characterId").is_some(){
                     let q=serde_json::from_value::<crate::production::character_brush_book::CharacterBrushQuery>(J::Object(args.clone()))
                         .map_err(|_|"Pass the exact Character brush draft scope.".to_string())?;

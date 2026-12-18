@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 #[path="character_brush_wire.rs"]
 mod wire;
-pub(crate) use wire::{CharacterBrushQuery,read_drafts};
+pub(crate) use wire::{CharacterBrushQuery,read_drafts,resolve_current_draft};
 
 pub(crate) const INDEX_FILE: &str = "workbench-character-brush.json";
 const LOCK:&str=".workbench-character-brush.lock";
@@ -109,6 +109,8 @@ impl CharacterBrushBook {
         scope.recheck(&refs,&route,&[(artifact,stamp.clone())])?;
         Ok(Self{root:root.into(),project:project.into(),revision,key,source_stamp:stamp,index:Index::load(root)?})
     }
+
+    pub(crate) fn map_request(&self)->&MapRequest {&self.key.map}
 
     pub(crate) fn strokes(&self) -> &[Stroke] {
         self.index.drafts.iter().find(|d|d.key==self.key).map(|d|d.strokes.as_slice()).unwrap_or_default()

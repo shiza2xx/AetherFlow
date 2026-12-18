@@ -198,6 +198,7 @@ mod character_workbench_inspection;
 pub(crate) mod character_texture_package;
 pub(crate) mod character_brush_book;
 pub(crate) mod prepared_character_request;
+pub(crate) mod registered_masked_request;
 pub(crate) use character_workbench_inspection::{CharacterInspection, inspect_character_workbench};
 pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchBrief,prepare_character_workbench_request,save_character_inspection_request};
 #[cfg(test)]
@@ -521,6 +522,8 @@ pub struct Route {
     rigged_join_previews:Vec<rigged_join::CharacterJoinPreview>,
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     workbench_briefs:Vec<character_workbench_brief::Brief>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    masked_requests:Vec<registered_masked_request::MaskedRequest>,
     #[serde(default)]
     delivery: final_export::FinalState,
 }
@@ -555,6 +558,7 @@ impl Default for Route {
             weights: weights::WeightState::default(),
             rigged_join_previews:Vec::new(),
             workbench_briefs:Vec::new(),
+            masked_requests:Vec::new(),
             delivery: final_export::FinalState::default(),
         }
     }
@@ -731,6 +735,11 @@ impl Route {
             || self.workbench_briefs.iter().map(|r|&r.artifact().sha256).collect::<std::collections::BTreeSet<_>>().len()!=self.workbench_briefs.len() {
             return Err("Invalid saved Character Workbench request index.".into());
         }
+        if self.masked_requests.len()>registered_masked_request::MAX_PACKAGES
+            || self.masked_requests.iter().any(|r|!r.valid())
+            || self.masked_requests.iter().map(|r|&r.intent_sha256).collect::<std::collections::BTreeSet<_>>().len()!=self.masked_requests.len() {
+            return Err("Invalid saved Character masked request index.".into());
+        }
         self.validate_final()?;
         let expected = self.stage_slots(8);
         if self
@@ -848,6 +857,7 @@ impl Route {
             || r.weight_artifacts().next().is_some()
             || !r.rigged_join_previews.is_empty()
             || !r.workbench_briefs.is_empty()
+            || !r.masked_requests.is_empty()
             || r.final_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
@@ -866,6 +876,7 @@ impl Route {
             .chain(r.weight_artifacts())
             .chain(r.rigged_join_previews.iter().flat_map(rigged_join::CharacterJoinPreview::artifacts))
             .chain(r.workbench_briefs.iter().map(character_workbench_brief::Brief::artifact))
+            .chain(r.masked_requests.iter().flat_map(registered_masked_request::MaskedRequest::artifacts))
             .chain(r.final_artifacts())
         {
             let p = a.path(dir);

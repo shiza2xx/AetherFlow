@@ -108,3 +108,22 @@ pub(crate) fn read_drafts(root:&Path, project:&str,q:CharacterBrushQuery)->R<Val
         "strokeCoordinatesIncluded":q.draft_sha256.is_some(),"legacyOperationsIncluded":false,"projectFilesWritten":false,"temporaryLocalInspection":!selected.is_empty(),
         "startsAgent":false,"data":data}))
 }
+
+
+pub(crate) fn resolve_current_draft(root:&Path, project:&str, q:&CharacterBrushQuery)->R<CharacterBrushBook>{
+    if q.project_id!=project {
+        return Err("The request belongs to a different project.".into());
+    }
+    let token=q.draft_sha256.as_deref().filter(|s|valid_digest(s))
+        .ok_or("Pass a fresh Character draftSha256 from the exact annotation list.")?;
+    let index=Index::load(root)?;
+    for row in index.drafts.iter().filter(|r|r.key.character==q.character_id&&r.key.model==q.artifact_id) {
+        if receipt(q,row)?!=token {continue;}
+        let book=CharacterBrushBook::load(root,project,&q.character_id,q.expected_revision,&q.artifact_id,&row.key.map)?;
+        if book.index!=index {
+            return Err("The saved Character brush draft changed. Read its exact receipt again.".into());
+        }
+        return Ok(book);
+    }
+    Err("The exact Character brush draft changed or belongs to another source.".into())
+}

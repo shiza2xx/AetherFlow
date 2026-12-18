@@ -818,3 +818,79 @@ fn character_annotation_wire_lists_and_reads_only_the_exact_current_saved_draft(
     assert_eq!(latest.strokes().len(),2);
     assert_eq!(hashes(&s.root),changed);
 }
+
+#[test]
+#[ignore = "requires stock Blender and portable Character Stage14 fixture"]
+fn character_annotation_prepare_stores_exact_portable_package_once_and_replays_only_current_draft() {
+    use crate::{workbench::MapRequest,workbench_brush::{Mode,Pixel,Stroke},projects::Library};
+    use crate::production::character_brush_book::CharacterBrushBook;
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("repair-project");
+    clone_fixture(&seed,&path);
+    let s=read_scope(&path);
+    let dir=s.root.join("characters").join(&cid);
+    let original=Route::open(&dir).unwrap();let aid=original.character_workbench_source_id().unwrap();
+    let source=dir.join("production-files").join(format!("{aid}.blend"));
+    let source_before=fs::read(&source).unwrap();
+    let proof=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,original.revision,aid).unwrap();
+    let req=proof.inspection.materials.iter().enumerate().find_map(|(i,m)|
+        m.bindings.iter().enumerate().find_map(|(j,b)|if b.status==crate::workbench::MapStatus::Verified {
+            MapRequest::from_inspection(&proof.inspection,i,j)
+        } else {None})).unwrap();
+    let book=CharacterBrushBook::load(&s.root,&s.id,&cid,original.revision,aid,&req).unwrap();
+    let (_,_) = book.append(Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:7,y:8}]},(16,16)).unwrap();
+    let scoped=|revision|json!({"projectId":s.id,"characterId":cid,"artifactId":aid,"expectedRevision":revision});
+    let assemble=|revision| {
+        let mut q=scoped(revision);
+        let drafts=call(&s,"texture_annotation_list",q.clone(),None);
+        q["draftSha256"]=drafts["data"]["drafts"][0]["draftSha256"].clone();
+        q["note"]=json!("Repair the selected marks while leaving everything else untouched.");
+        q
+    };
+    let tool="texture_annotation_prepare_repair";
+    let first=assemble(original.revision);
+    let mut mixed=first.clone();mixed["destination"]=json!("/unscoped");
+    let before=hashes(&s.root);
+    assert_eq!(rpc(&s,"tools/call",json!({"name":tool,"arguments":mixed}))["isError"],true);
+    assert_eq!(hashes(&s.root),before);
+    let created=call(&s,tool,first.clone(),None);
+    assert_eq!(created["replayed"],false);
+    assert_eq!(created["stageAdvanced"],false);
+    assert_eq!(created["sendsToProvider"],false);
+    assert_eq!(created["sourceChanged"],false);
+    let reopened=Route::open(&dir).unwrap();
+    assert_eq!(reopened.completed,original.completed);
+    assert_eq!(reopened.revision,original.revision+1);
+    assert_eq!(fs::read(&source).unwrap(),source_before);
+    for key in ["original","marked","mask","manifest","request"] {
+        let rel=created[key]["file"].as_str().unwrap();
+        let data=fs::read(s.root.join(rel)).unwrap();
+        assert!(rel.starts_with(&format!("characters/{cid}/production-files/")));
+        assert_eq!(format!("{:x}",sha2::Sha256::digest(&data)),created[key]["sha256"]);
+    }
+    assert!(fs::read_to_string(s.root.join(created["request"]["file"].as_str().unwrap())).unwrap()
+        .contains("Repair the selected marks"));
+    let after=hashes(&s.root);
+    call(&s,tool,first,Some("revision changed"));
+    assert_eq!(hashes(&s.root),after);
+    let fresh=assemble(reopened.revision);
+    let replay=call(&s,tool,fresh.clone(),None);
+    assert_eq!(replay["replayed"],true);
+    assert_eq!(replay["requestId"],created["requestId"]);
+    assert_eq!(replay["request"],created["request"]);
+    assert_eq!(hashes(&s.root),after);
+    let library=Library::at(tmp.path().join("library"));
+    let project=projects::Project::open(&s.root).unwrap();
+    let backup=library.backup(&project,None).unwrap();
+    let restored=library.restore(&backup).unwrap();
+    for key in ["original","marked","mask","manifest","request"] {
+        let rel=created[key]["file"].as_str().unwrap();
+        assert_eq!(fs::read(restored.root.join(rel)).unwrap(),fs::read(s.root.join(rel)).unwrap());
+    }
+    let mask=s.root.join(created["mask"]["file"].as_str().unwrap());
+    let mut tampered=fs::read(&mask).unwrap();tampered[20]^=1;fs::write(&mask,tampered).unwrap();
+    let bad=hashes(&s.root);
+    call(&s,tool,fresh,Some("request is incomplete or changed"));
+    assert_eq!(hashes(&s.root),bad);
+}
