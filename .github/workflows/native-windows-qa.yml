@@ -25,7 +25,7 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=1'
+          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the previously tested baseline installer
         shell: pwsh
@@ -34,13 +34,13 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'verified-baseline.zip'
           $dir = Join-Path $env:RUNNER_TEMP 'verified-baseline'
-          cmd.exe /d /c "gh api repos/${{ github.repository }}/actions/artifacts/17241946595/zip > `"$zip`""
+          cmd.exe /d /c "gh api repos/${{ github.repository }}/actions/artifacts/17266088793/zip > `"$zip`""
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned baseline.' }
-          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne '4ec9749e374562146657cf37b1e9b7bd1a7a1cf1ebad5576926111355da2b16d') { throw 'Wrong baseline archive digest.' }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne '3137fe3e3ed72fb4efcefe14c6ccaac533841470a42926abcbfdf86faab4439d') { throw 'Wrong baseline archive digest.' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
-          $setup = Join-Path $dir 'AetherFlow-Native-0.1.2-Windows-x64-Setup.exe'
+          $setup = Join-Path $dir 'AetherFlow-Native-0.1.4-Windows-x64-Setup.exe'
           $sums = Get-Content -Raw -LiteralPath (Join-Path $dir 'SHA256SUMS.txt')
-          if ($sums.Trim() -notmatch '^([0-9a-f]{64})  AetherFlow-Native-0\.1\.2-Windows-x64-Setup\.exe$') { throw 'Malformed baseline checksum manifest.' }
+          if ($sums.Trim() -notmatch '^([0-9a-f]{64})  AetherFlow-Native-0\.1\.4-Windows-x64-Setup\.exe$') { throw 'Malformed baseline checksum manifest.' }
           if ((Get-FileHash -Algorithm SHA256 $setup).Hash -ne $Matches[1]) { throw 'Wrong baseline setup digest.' }
       - name: Build and verify per-user installer
         shell: pwsh
@@ -56,10 +56,11 @@ jobs:
           & $iscc "/DPayload=$exe" "/DProductVersion=$version" "/DPackageDir=$out" $spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = Join-Path $out "AetherFlow-Native-$version-Windows-x64-Setup.exe"
-          & desktop/packaging/windows/smoke-installer.ps1 -Baseline (Join-Path $env:RUNNER_TEMP 'verified-baseline/AetherFlow-Native-0.1.2-Windows-x64-Setup.exe') -BaselineVersion '0.1.2' -Candidate $setup -NativeExe $exe -ExpectedVersion $version -Scratch $stage
+          & desktop/packaging/windows/smoke-installer.ps1 -Baseline (Join-Path $env:RUNNER_TEMP 'verified-baseline/AetherFlow-Native-0.1.4-Windows-x64-Setup.exe') -BaselineVersion '0.1.4' -Candidate $setup -NativeExe $exe -ExpectedVersion $version -Scratch $stage
           $sha = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
           "$sha  $(Split-Path -Leaf $setup)" | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS.txt')
-          "Packaging QA: $env:GITHUB_SHA; feature base: f61832421a1a53433c256ea87487890d07a75f9e; preview unsigned; no Codex sign-in or model calls exercised." | Set-Content (Join-Path $out 'BUILD.txt')
+          "Packaging QA: $env:GITHUB_SHA; feature base: 251d1a804d727b5d641c8620f3685896d2be0bac; unsigned Windows Codex preview; no Codex sign-in or model calls exercised." | Set-Content (Join-Path $out 'BUILD.txt')
+          Copy-Item 'desktop/packaging/windows/README-Codex-preview.txt' (Join-Path $out 'README-Codex-preview.txt')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: aetherflow-native-windows-tested-preview
