@@ -152,6 +152,26 @@ fn lock_cli_launch(path: &Path, pin: &Pin) -> Result<(Vec<fs::File>, fs::File), 
     Ok((guards, file))
 }
 
+/// Windows may report a DOS spelling for the same canonical verbatim drive
+/// path. Admit only those two spellings, not junctions, short names or suffixes.
+fn exact_cli_directory(report: &str, expected: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(expected_text) = expected.to_str() else { return false; };
+        let dos = expected_text.strip_prefix(r"\\?\").filter(|p| {
+            let b = p.as_bytes();
+            b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+        (report == expected_text || dos == Some(report))
+            && projects::directory(Path::new(report))
+                .is_ok_and(|dir| dir.as_os_str() == expected.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        std::ffi::OsStr::new(report) == expected.as_os_str()
+    }
+}
+
 impl Thread {
     pub(crate) fn valid(&self) -> bool {
         self.id.get_version_num() == 7
@@ -337,12 +357,11 @@ impl Adapter {
             .filter(|ua| ua.len() <= 512)
             .and_then(|ua| ua.split_whitespace().next())
             .and_then(|ua| ua.split_once('/'));
-        if version.is_none_or(|(_, v)| v != pin.version.as_str())
-            || info["codexHome"]
-                .as_str()
-                .is_none_or(|path| std::ffi::OsStr::new(path) != profile.as_os_str())
-        {
-            return Err("Codex did not attest the pinned version and selected CLI home.".into());
+        if version.is_none_or(|(_, v)| v != pin.version.as_str()) {
+            return Err("Codex did not attest the pinned CLI version.".into());
+        }
+        if info["codexHome"].as_str().is_none_or(|p| !exact_cli_directory(p, profile)) {
+            return Err("Codex did not attest the selected CLI home.".into());
         }
         Ok(Session { server })
     }
@@ -606,6 +625,14 @@ mod windows_tests {
         let home = fs::canonicalize(t.path()).unwrap();
         let profile = home.join(".codex");
         fs::create_dir(&profile).unwrap();
+        let canonical = profile.to_str().unwrap();
+        assert!(exact_cli_directory(canonical, &profile));
+        let dos = canonical.strip_prefix(r"\\?\").unwrap();
+        assert!(exact_cli_directory(dos, &profile));
+        let wrong = home.join("wrong").join(".codex");
+        fs::create_dir_all(&wrong).unwrap();
+        assert!(!exact_cli_directory(wrong.to_str().unwrap(), &profile));
+        assert!(!exact_cli_directory(&format!("{dos}\\\\..\\\\.codex"), &profile));
         let work = home.join("project");
         fs::create_dir(&work).unwrap();
         let cfg = profile.join("config.toml");
