@@ -28,6 +28,7 @@ ttf-parser = { version = "=0.25.1", features = ["variable-fonts"] }
 [dev-dependencies]
 ring = "=0.17.14"
 semver = "=1.0.28"
+url = "=2.5.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["x11"] }

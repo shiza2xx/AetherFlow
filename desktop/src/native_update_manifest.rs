@@ -6,10 +6,43 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::{io::{Read, Seek, Write}, path::Path};
+use url::Url;
 
 const REPO: &str = "shiza2xx/AetherFlow";
 const CHANNEL: &str = "rust-windows-x64";
 const DOMAIN: &[u8] = b"AetherFlow native Windows update v1\n";
+
+// No /latest: Electron and Native are distinct release channels.
+// A future online client must disable transport-level redirects and ask this
+// policy before each hop. The browser or OS never gets an unvalidated URL.
+const FEED: &str = "https://github.com/shiza2xx/AetherFlow/releases/download/native-windows-stable/native-update-manifest.json";
+const MAX_REDIRECTS: usize = 5;
+
+fn exact_release_url(value: &str) -> Result<Url, &'static str> {
+    if value.len() > 16384 || value.contains('\\') || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Malformed release URL");
+    }
+    let url = Url::parse(value).map_err(|_| "Malformed release URL")?;
+    if url.scheme() != "https" || url.host_str().is_none() || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+    {
+        return Err("Release URL must use normal HTTPS without user information");
+    }
+    Ok(url)
+}
+
+fn trusted_release_redirect(start: &Url, previous: &Url, location: &str, hops: usize) -> Result<Url, &'static str> {
+    if hops >= MAX_REDIRECTS { return Err("Release redirect limit exceeded"); }
+    // Require canonical absolute locations. A signed CDN URL carries its
+    // own query, but GitHub repository requests must match the initial path.
+    let url = exact_release_url(location)?;
+    match url.host_str() {
+        Some("github.com") if previous.host_str() == Some("github.com") && url == *start => Ok(url),
+        Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+            if url.path().starts_with("/github-production-release-asset") => Ok(url),
+        _ => Err("Release redirected outside its trusted destination"),
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all="camelCase")]
@@ -79,6 +112,10 @@ fn verify_manifest(bytes: &[u8], installed: &Version, public: &[u8;32]) -> Resul
 }
 
 impl Verified {
+    fn asset_url(&self) -> Result<Url, &'static str> {
+        exact_release_url(&format!("https://github.com/{REPO}/releases/download/native-v{}/{}", self.version, self.name))
+    }
+
     /// Offline staging only. The caller must pass a private app-owned
     /// directory and a source already scoped to the verified release asset.
     /// No install or process execution happens here.
@@ -169,6 +206,33 @@ mod tests {
         payload[0] ^= 1;
         payload.push(0x5a);
         assert!(v.verify_payload(payload.as_slice()).is_err());
+    }
+
+    #[test]
+    fn release_redirect_cannot_select_an_electron_or_external_installer() {
+        let (_, m, key)=sample();
+        let update=verify(&m,&key,"0.1.5").unwrap().unwrap();
+        let feed=exact_release_url(FEED).unwrap();
+        let start=update.asset_url().unwrap();
+        assert_ne!(feed,start);
+        assert!(start.path().ends_with("/native-v0.1.6/AetherFlow-Native-0.1.6-Windows-x64-Setup.exe"));
+        let cdn="https://release-assets.githubusercontent.com/github-production-release-asset/10/20?sig=signed";
+        assert!(trusted_release_redirect(&start,&start,cdn,0).is_ok());
+        assert!(trusted_release_redirect(&start,&start,cdn,MAX_REDIRECTS).is_err());
+        let hop=exact_release_url(cdn).unwrap();
+        assert!(trusted_release_redirect(&start,&hop,start.as_str(),1).is_err());
+        for rejected in [
+            "https://github.com/shiza2xx/AetherFlow/releases/download/v0.1.6/AetherFlow-Setup-0.1.6.exe",
+            "https://github.com/shiza2xx/AetherFlow/releases/latest/download/update-manifest.json",
+            "http://release-assets.githubusercontent.com/github-production-release-asset/fake",
+            "https://release-assets.githubusercontent.com.evil.example/github-production-release-asset/fake",
+            "https://x@release-assets.githubusercontent.com/github-production-release-asset/fake",
+            "https://release-assets.githubusercontent.com:8443/github-production-release-asset/fake",
+            "https://objects.githubusercontent.com/other/file",
+            "file:///C:/Windows/System32/cmd.exe",
+        ] {
+            assert!(trusted_release_redirect(&start,&start,rejected,0).is_err(),"{rejected}");
+        }
     }
 
     #[test]
