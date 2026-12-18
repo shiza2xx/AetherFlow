@@ -1391,6 +1391,19 @@ fn catalog() -> Vec<Tool> {
             },
         ),
         tool(
+            "model_workbench_asset_preview_retry",
+            "Restore only the missing exact registered Shared Prop material proxy. Requires the active approved original GLB and saved preview SHA-256; never overwrites, edits or approves geometry.",
+            false,
+            schema(json!({"source":{"type":"object","additionalProperties":false,
+                "required":["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                "properties":{"projectId":{"type":"string","maxLength":96},"assetJobId":{"type":"string","maxLength":160},
+                    "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","format":"uuid"},"expectedCandidateId":{"type":"string","format":"uuid"},
+                    "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
+                "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["source","expectedPreviewSha256"]),
+        ),
+        tool(
             "model_workbench_asset_preview_status",
             "Verify the exact active accepted Module GLB and check that it decodes as a native preview. Use the Module Workbench context's previewStatus arguments. Does not open a window, write files or start Blender.",
             true,
@@ -2875,6 +2888,13 @@ impl Scope {
                 int_arg(args, "expectedRevision")?.ok_or("expectedRevision is required.")?,
                 required(args, "artifactId")?,
             );
+        }
+        if name == "model_workbench_asset_preview_retry" {
+            let request=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact accepted Shared Prop original and saved preview hash.")?;
+            return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::retry_material_preview_mcp(
+                &self.root,&self.id,request
+            ).map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "model_workbench_asset_preview_status" {
             let request=serde_json::from_value(J::Object(args.clone()))

@@ -18,7 +18,7 @@ pub(crate) use inventory::{
 };
 pub(crate) use inventory::{
     ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
-    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest,
+    InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialPreviewRetryRequest, retry_material_preview_mcp, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest,
     MaterialReviewKey, MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE,
     PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow,
     SharedGeometryReturns, SharedMaterialReturns, SharedMaterialSources, TEXTURE_HANDOFF_STORE,

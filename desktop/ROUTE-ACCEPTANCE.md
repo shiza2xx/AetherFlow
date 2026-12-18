@@ -355,3 +355,13 @@ GLB, базовый и рабочий BLEND и проверку переоткр
 `model_workbench_asset_material_open_blender` показывает Material Workbench
 для одной проверенной копии. Только явный клик «Open in Blender» запускает
 редактор, после повторной проверки файла и текущей версии проекта.
+
+For an active accepted Shared Prop in Geometry, `model_workbench_asset_preview_retry`
+uses the exact row from `asset_job_get.workflow.sharedMaterialReturns`
+(`id`, `sourceId`, `sourceSha256`, `preview.sha256`) and the current job/item
+and revision. An intact registered preview is checked without launching Blender.
+A genuinely missing preview can be reproduced from its original source and
+accepted geometry, but only if every preview byte matches the saved receipt.
+A damaged existing file is left alone. Retrying never creates or approves a
+candidate, changes geometry, or advances the stage. This is not the direct
+Module preview or a substitute for a missing source.

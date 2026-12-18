@@ -188,6 +188,58 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
     assert_eq!(decision_a["status"], "accepted");
     assert_eq!(decision_a["active"], true);
     assert_eq!(decision_a["review"]["reviewedBy"], "human");
+    let retry="model_workbench_asset_preview_retry";
+    let retry_args=json!({"source":{"projectId":scope.id,"assetJobId":job,"assetItemId":zinc,
+        "expectedRevision":now["workflow"]["revision"],"artifactId":src_a,
+        "expectedCandidateId":m_a,"expectedSourceHash":decision_a["sourceSha256"]},
+        "expectedPreviewSha256":decision_a["preview"]["sha256"]});
+    let expected_preview=fs::read(&preview_path).unwrap();
+    let exact_tree=hashes(&scope.root);
+    let ready=call(&scope,retry,retry_args.clone(),None);
+    assert_eq!(ready["restored"],false);
+    assert_eq!(ready["blenderRan"],false);
+    let mut damaged=expected_preview.clone();
+    damaged[20]^=1;
+    fs::write(&preview_path,&damaged).unwrap();
+    let err=|args|{
+        let raw=rpc(&scope,"tools/call",json!({"name":retry,"arguments":args}));
+        assert_eq!(raw["isError"],true,"{raw}");
+    };
+    err(retry_args.clone());
+    assert_eq!(fs::read(&preview_path).unwrap(),damaged);
+    fs::remove_file(&preview_path).unwrap();
+    let missing_tree=hashes(&scope.root);
+    let mut wrong=retry_args.clone();
+    wrong["source"]["expectedCandidateId"]=m_other.clone();err(wrong);
+    let mut wrong=retry_args.clone();
+    wrong["source"]["expectedRevision"]=json!(0);err(wrong);
+    let mut wrong=retry_args.clone();
+    wrong["expectedPreviewSha256"]=json!("b".repeat(64));err(wrong);
+    assert_eq!(hashes(&scope.root),missing_tree);
+    let exact_original=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&src_a).join("source.glb");
+    let hidden_source=tmp.path().join("unavailable-original.glb");
+    fs::rename(&exact_original,&hidden_source).unwrap();
+    let no_source=hashes(&scope.root);
+    err(retry_args.clone());
+    assert_eq!(hashes(&scope.root),no_source);
+    fs::rename(&hidden_source,exact_original).unwrap();
+    let receipt=expected_path.join("receipt.json");
+    let receipt_bytes=fs::read(&receipt).unwrap();
+    let mut corrupt_receipt=receipt_bytes.clone();
+    corrupt_receipt[0]^=1;
+    fs::write(&receipt,&corrupt_receipt).unwrap();
+    let bad_receipt=hashes(&scope.root);
+    err(retry_args.clone());
+    assert_eq!(hashes(&scope.root),bad_receipt);
+    fs::write(&receipt,receipt_bytes).unwrap();
+    let restored=call(&scope,retry,retry_args.clone(),None);
+    assert_eq!(restored["restored"],true);
+    assert_eq!(restored["blenderRan"],true);
+    assert_eq!(restored["approvalChanged"],false);
+    assert_eq!(restored["candidateCreated"],false);
+    assert_eq!(fs::read(&preview_path).unwrap(),expected_preview);
+    assert_eq!(hashes(&scope.root),exact_tree);
+    assert_eq!(call(&scope,retry,retry_args,None)["blenderRan"],false);
     let edit_tool = "model_workbench_asset_material_context";
     let args = json!({
         "projectId":scope.id,"assetJobId":job,"assetItemId":zinc,

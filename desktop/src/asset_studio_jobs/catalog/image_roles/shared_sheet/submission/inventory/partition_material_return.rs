@@ -399,6 +399,11 @@ impl MaterialReturn {
     }
     fn read(&self, root: &Path, path: &Path, draft: &Draft, source: &SourceRecord) -> R<()> {
         exact_files(root, path, &[RECEIPT, PREVIEW])?;
+        self.verify_receipt(root,path,draft,source)?;
+        self.preview.read(root,&path.join(PREVIEW),std::io::sink())
+    }
+
+    fn verify_receipt(&self,root:&Path,path:&Path,draft:&Draft,source:&SourceRecord)->R<()>{
         let mut raw = Vec::new();
         self.receipt.read(root, &path.join(RECEIPT), &mut raw)?;
         let receipt: Receipt =
@@ -423,8 +428,7 @@ impl MaterialReturn {
         {
             return Err("The saved material receipt does not match its exact input, preview and compatibility proof.".into());
         }
-        self.preview
-            .read(root, &path.join(PREVIEW), std::io::sink())
+        Ok(())
     }
 }
 
@@ -775,6 +779,117 @@ fn resolve_material_edit(root: &Path, project: &str, req: &MaterialEditContextRe
         && s.original.bytes == source.bytes).ok_or(CHANGED)?;
     request::check_expected_read(root, project, draft)?;
     Ok(MaterialEditingPins {draft:draft.clone(), row:row.clone(), source:original.clone()})
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct MaterialPreviewRetryRequest {
+    source: MaterialEditContextRequest,
+    expected_preview_sha256: String,
+}
+
+fn current_preview_pins<'a>(
+    root:&Path,project:&str,book:&'a Book,draft:&Draft,req:&MaterialPreviewRetryRequest,
+)->R<(MaterialReturn,&'a SourceRecord,PathBuf)>{
+    let ctx=&req.source;
+    let item=ctx.asset_item_id;
+    let (source,fbx)=scoped(root,project,book,draft,item,ctx.artifact_id)?;
+    let row=draft.shared_material_returns.0.iter().find(|row|row.id==ctx.expected_candidate_id
+        && row.item_id==item && row.active && row.status==ReturnStatus::Accepted
+        && row.matches_source(source)).ok_or("Select the exact active accepted shared-prop material.")?;
+    if req.expected_preview_sha256!=row.preview.sha256 || ctx.expected_source_hash!=row.source_sha256
+        || draft.shared_material_returns.0.iter().any(|m|m.item_id==item && m.lineage_sha256==row.lineage_sha256
+            && m.status==ReturnStatus::Pending)
+        || draft.shared_geometry_returns.0.iter().any(|g|g.item_id==item
+            && g.sheet_artifact_id==source.binding.sheet() && g.status==ReturnStatus::Pending)
+    {
+        return Err("The current material or preview hash changed. Review the active Geometry first.".into());
+    }
+    Ok((row.clone(),source,fbx))
+}
+
+/// Reproduce only a missing registered proxy. This is not a new candidate
+/// and never modifies the accepted model, approval, or workflow snapshot.
+pub(crate) fn retry_material_preview_mcp(root:&Path,project:&str,req:MaterialPreviewRetryRequest)->R<Value>{
+    use std::io::Write;
+    let ctx=&req.source;
+    if ctx.project_id!=project || !valid_digest(&ctx.expected_source_hash)
+        || !valid_digest(&req.expected_preview_sha256) || ctx.asset_item_id.is_nil()
+        || ctx.expected_candidate_id.is_nil() || ctx.artifact_id.is_nil(){
+        return Err("Use exact project, accepted shared prop, original GLB and saved preview hashes.".into());
+    }
+    check_project(root,project)?;
+    let book=Book::load(root)?;
+    let draft=geometry(&book,project,&ctx.asset_job_id,ctx.expected_revision)?;
+    let ((row,source,fbx,present),reads)=projects::capture_project_reads(root,||{
+        let (row,source,fbx)=current_preview_pins(root,project,&book,draft,&req)?;
+        let folder=row.folder(&draft.id);
+        let present=projects::checked(root,&folder.join(PREVIEW))?.is_some();
+        if present {row.read(root,&folder,draft,source)?;}
+        else {
+            exact_files(root,&folder,&[RECEIPT])?;
+            row.verify_receipt(root,&folder,draft,source)?;
+            projects::open_regular_member(root,&fbx)?;
+        }
+        Ok((row,source,fbx,present))
+    })?;
+    let folder=row.folder(&draft.id);
+    let response=|restored,blender| json!({
+        "projectId":project,"assetJobId":draft.id,"assetItemId":row.item_id,
+        "workflowRevision":ctx.expected_revision,"candidateId":row.id,"artifactId":source.id,
+        "sourceHash":source.original.sha256,"previewSha256":row.preview.sha256,
+        "previewBytes":row.preview.bytes,"restored":restored,"blenderRan":blender,
+        "status":if restored {"restoredExactSavedPreview"}else{"verifiedSavedPreview"},
+        "approvalChanged":false,"stageAdvanced":false,"candidateCreated":false,
+    });
+    if present {
+        reads.recheck(root)?;
+        request::check_expected_read(root,project,draft)?;
+        return Ok(response(false,false));
+    }
+    let (_,baseline_size,baseline_sha)=source.binding.baseline();
+    let verified=verify_material_return(source.original.open(root,&source.original())?,
+        source.original.bytes,&source.original.sha256,
+        MaterialBaseline{file:projects::open_regular_member(root,&fbx)?,size:baseline_size,sha256:baseline_sha})
+        .map_err(|_|"Blender could not reproduce the exact saved material preview. No file was replaced.")?;
+    if FilePin::from_bytes(&verified.preview)!=row.preview
+        || verified.audit.summary()!=row.summary
+        || !verified.audit.valid(&row.source_sha256,&row.baseline_sha256,&row.preview.sha256)
+    {
+        return Err("The rebuilt material preview differs from the saved receipt. Nothing was replaced.".into());
+    }
+    let (_lease,latest,selected)=lock_geometry(root,project,&draft.id,ctx.expected_revision)?;
+    if latest!=book || &selected!=draft {return Err(CHANGED.into());}
+    reads.recheck(root)?;
+    let mut temp=tempfile::Builder::new().prefix(".material-preview-")
+        .tempfile_in(root.join(&folder)).map_err(|_|UNSAFE)?;
+    temp.write_all(&verified.preview).and_then(|_|temp.as_file().sync_all()).map_err(|_|UNSAFE)?;
+    let staged=temp.path().strip_prefix(root).map_err(|_|UNSAFE)?.to_path_buf();
+    let staged_name=staged.file_name().and_then(|s|s.to_str()).ok_or(UNSAFE)?;
+    let ((),commit_reads)=projects::capture_project_reads(root,||{
+        let (fresh,saved,_)=current_preview_pins(root,project,&latest,&selected,&req)?;
+        if fresh!=row || saved!=source {return Err(CHANGED.into());}
+        exact_files(root,&folder,&[RECEIPT,staged_name])?;
+        fresh.verify_receipt(root,&folder,&selected,saved)?;
+        row.preview.read(root,&staged,std::io::sink())
+    })?;
+    request::check_expected_read(root,project,draft)?;
+    commit_reads.recheck(root)?;
+    let output=root.join(folder.join(PREVIEW));
+    #[cfg(target_os="linux")]
+    {
+        let stamp=projects::checked(root,&folder)?.filter(|m|m.is_dir()).ok_or(UNSAFE)?;
+        commit_reads.recheck(root)?;
+        crate::production::publish_reference_folder_checked(temp.path(),&output,&stamp)
+            .map_err(|_|"The saved material preview destination changed. Nothing was overwritten.")?;
+    }
+    #[cfg(not(target_os="linux"))]
+    {
+        temp.persist_noclobber(&output).map_err(|_|"The saved material preview destination changed. Nothing was overwritten.")?;
+    }
+    projects::sync_dir(&root.join(&folder));
+    row.read(root,&folder,draft,source)?;
+    Ok(response(true,true))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
