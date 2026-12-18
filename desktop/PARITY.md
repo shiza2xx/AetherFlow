@@ -3431,4 +3431,14 @@ copies never overwrite an existing folder. No provider is started.
 | `storage_migration_apply` | Not yet |
 | `storage_migration_rollback` | Not yet |
 
+For a saved Character rigged join, the Weight cleanup screen can select the
+exact fully drawn joined preview as its input, or switch back to the original
+texture master before making a weight candidate. This is a separate native
+choice from acceptance of either textures or weights. Standard cleanup still
+writes a candidate; Final export remains gated by explicit weight approval.
+The selected join receipt and both masters stay in portable backups. Reopening
+Weight cleanup clears its active input choice; it does not discard either
+model. The original-source MCP weight prepare, manual edit, and transfer calls
+refuse a selected joined input rather than silently using the other file.
+
 The native `guided_handoff_export_directory` reissues the exact saved Rig receipt and FBX, or materializes the active early mesh/segmentation handoff from an explicit exact receipt offered by inspection. It does not overwrite partial or changed directories, register a new Rig receipt, or advance the route. Texture group preparation stays separate.

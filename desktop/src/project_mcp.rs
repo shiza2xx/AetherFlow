@@ -3524,6 +3524,14 @@ impl Scope {
                     }
                     if route.completed == 14 && route.weight_candidate().is_none()
                         && route.check_source(&references).is_ok()
+                        && let Some(id) = route.joined_weight_audit()
+                    {
+                        out["weightInput"] = json!({"kind":"joined-rig","auditSha256":id,
+                            "cleanup":"native-only","byteVerification":"notCheckedUntilPreparation"});
+                    }
+                    if route.completed == 14 && route.weight_candidate().is_none()
+                        && route.joined_weight_audit().is_none()
+                        && route.check_source(&references).is_ok()
                         && let Some(texture) = route.texture_candidate()
                     {
                         out["weightPrepare"] = json!({

@@ -1,6 +1,6 @@
 use super::*;
-// Draft for integration into the private rigged_join module, not exposed as
-// an MCP or UI operation until native Candidate review/custody is attached.
+// Keep the approved Character source current until the separately verified
+// Blender result has been registered as a managed inspection candidate.
 pub(super) struct ScopedRiggedJoin<'a> {
     scope: super::super::rig::RigMcpScope<'a>,
     project_root: &'a Path,
@@ -87,6 +87,20 @@ impl CharacterJoinPreview{
     }
     fn same_source(&self,source:&super::super::polish::TextureCandidate)->bool{
         self.source==source.model && self.texture_audit==source.report
+    }
+    pub(crate) fn audit_id(&self)->&str { &self.report.sha256 }
+    pub(in crate::production) fn editable(&self)->&Artifact { &self.blend }
+    pub(in crate::production) fn verify_registered(&self,dir:&Path)->R<()> {
+        for file in self.artifacts(){check_artifact(dir,file)?;}
+        let facts=super::super::groups::json_read(&self.report.path(dir),2*1024*1024)?;
+        if facts["blendSha256"]!=self.blend.sha256 || facts["glbSha256"]!=self.preview.sha256
+            || facts["sourceHash"]!=self.source.sha256 || facts["boneCount"]!=self.bones
+            || facts["triangles"].as_u64().map(|n|n as usize)!=self.preview.triangles
+            || facts["objects"]!=json!(self.objects) || facts["blenderReopened"]!=true
+            || facts["faceLineageVerified"]!=true || facts["allPositiveCornerWeightsVerified"]!=true {
+            return Err("The rigged join audit no longer proves this exact candidate.".into());
+        }
+        Ok(())
     }
     pub(crate) fn preview_artifact(&self)->&Artifact { &self.preview }
     pub(crate) fn summary(&self)->(usize,usize,usize){

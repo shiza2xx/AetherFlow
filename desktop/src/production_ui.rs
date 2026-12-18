@@ -1,5 +1,5 @@
 use crate::{
-    LINE, Page, PathAction, Studio, button, glb,
+    LINE, PANEL, WHITE, Page, PathAction, Studio, button, glb,
     model_surface::ModelSurface,
     notebook_ui::Editor,
     panel,
@@ -233,6 +233,7 @@ enum Job {
     CleanupWeights(bool),
     PreviewWeights,
     PreviewRiggedJoin(String),
+    UseJoinedWeightInput(Option<String>),
     ExportWeights(PathBuf),
     PrepareFinal,
     PreviewFinal,
@@ -1187,6 +1188,12 @@ impl Studio {
                 }
                 Job::ExportTexture(path) => initial.export_texture_evidence(&root,&path).map(|p|
                     Output::State(initial,format!("Texture BLEND, audit and preview copies saved: {}",p.display()))),
+                Job::UseJoinedWeightInput(key) => initial.select_joined_weight_input(&root,key.as_deref())
+                    .map(|state| Output::State(state, if key.is_some() {
+                        "Joined rig selected for weight cleanup. Approved textures remain unchanged."
+                    } else {
+                        "Weight cleanup will use the original approved texture master."
+                    }.into())),
                 Job::CleanupWeights(cap) => initial.cleanup_weights(&root,cap).map(|state|{
                     let c=state.weight_candidate().unwrap();
                     let note=if cap {format!("{} over-limit vertices were normalized; all other rows matched exactly.",c.changed_vertices)}
@@ -1508,8 +1515,10 @@ impl Studio {
                             s.retired=Some(surface);
                         }
                         let scene:Arc<glb::Scene>=Arc::from(scene);
-                        s.production_ui.rigged_join_view=Some((id,cx.new(|_|ModelSurface::new(scene,guide_view(0.)))));
-                        s.production_ui.note=Some("Joined rig preview. The approved weight source is unchanged.".into());
+                        let settled=std::rc::Rc::new(std::cell::Cell::new(true));
+                        s.production_ui.rigged_join_view=Some((id,cx.new(|_|
+                            ModelSurface::new_character_capture(scene,guide_view(0.),settled))));
+                        s.production_ui.note=Some("Joined rig preview. Opening it does not switch the weight source.".into());
                     }
                     Ok(Output::WeightsPreview(scene)) => {
                         if let Some(surface) = s.production_ui.preview.take() {
@@ -4400,19 +4409,27 @@ impl Studio {
             let choices=ui.route.live_rigged_join_previews().collect::<Vec<_>>();
             if !choices.is_empty(){
                 let mut join=panel().p_2().gap_2().child(title("Rigged join previews"))
-                    .child(small("Inspection only. Weight cleanup still uses the approved texture master."));
+                    .child(small(if ui.route.joined_weight_audit().is_some(){
+                        "Weight cleanup source: the selected joined rig. The approved texture master is kept."
+                    } else {
+                        "Weight cleanup source: the original approved texture master."
+                    }));
                 let mut rows=div().flex().flex_wrap().gap_2();
                 for (index,candidate) in choices.iter().enumerate(){
-                    let key=candidate.preview_artifact().sha256.clone();
+                    let key=candidate.audit_id().to_owned();
                     let (meshes,bones,triangles)=candidate.summary();
                     let current=ui.rigged_join_view.as_ref().is_some_and(|(id,_)|id==&key);
                     rows=rows.child(button(SharedString::from(format!("inspect-joined-rig-{}",index+1)),
                         SharedString::from(format!("Preview {} · {meshes} meshes · {bones} bones · {triangles} tris",index+1)),
                         current,cx,move |s,cx|s.production_job(Job::PreviewRiggedJoin(key.clone()),cx)));
                 }
+                if ui.route.joined_weight_audit().is_some() && ui.route.weight_candidate().is_none() {
+                    rows=rows.child(button("use-original-weight-input","Use original for weights",false,cx,
+                        |s,cx|s.production_job(Job::UseJoinedWeightInput(None),cx)));
+                }
                 join=join.child(rows);
                 if let Some((shown,surface))=&ui.rigged_join_view
-                    && choices.iter().any(|p|&p.preview_artifact().sha256==shown) {
+                    && choices.iter().any(|p|p.audit_id()==shown.as_str()) {
                     let mut angles=div().flex().flex_wrap().gap_2();
                     for (id,name,yaw) in [("join-rig-front","Front",0.),
                         ("join-rig-side","Side",std::f32::consts::FRAC_PI_2),
@@ -4423,7 +4440,24 @@ impl Studio {
                             }
                         }));
                     }
-                    join=join.child(angles).child(div().id("rigged-join-viewport").h(px(232.)).bg(rgb(0x171717)).child(surface.clone()));
+                    if ui.route.weight_candidate().is_none() && ui.route.joined_weight_audit()!=Some(shown.as_str()) {
+                        let key=shown.clone();
+                        angles=angles.child(div().id("use-reviewed-joined-weight-input").px_2().py_1()
+                            .border_1().border_color(rgb(LINE)).bg(rgb(PANEL)).text_color(rgb(WHITE))
+                            .text_size(px(12.)).cursor_pointer().hover(|d|d.bg(rgb(0x272727)))
+                            .child("Use this joined rig for weights")
+                            .on_click(cx.listener(move |s,_,window,cx|{
+                                let ui=&s.production_ui;
+                                if s.page!=Page::Production || ui.chosen!=14 || ui.route.completed!=14 || !ui.rigged_join_view
+                                    .as_ref().is_some_and(|(id,surface)|id==&key && surface.read(cx).capture_frame(window).is_some()) {
+                                    s.production_ui.note=Some("Wait for the matching rig preview to finish drawing fully before selecting it.".into());
+                                    cx.notify();
+                                    return;
+                                }
+                                s.production_job(Job::UseJoinedWeightInput(Some(key.clone())),cx);
+                            })));
+                    }
+                    join=join.child(angles).child(div().id("rigged-join-viewport").h(px(192.)).bg(rgb(0x171717)).child(surface.clone()));
                 }
                 view=view.child(join);
             }

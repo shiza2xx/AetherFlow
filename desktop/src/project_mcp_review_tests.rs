@@ -3474,3 +3474,91 @@ fn rigged_character_inspection_join_keeps_approved_route_and_restores_both_outpu
     assert_eq!(hashes(&scope.root),protected);
     assert!(l.backup(&project,None).is_err());
 }
+
+#[test]
+#[ignore="requires stock Blender 5.3.1 and a verified portable weighted-character backup"]
+fn joined_weight_input_flows_to_final_without_replacing_original_textures(){
+    use crate::production::Route;
+    let t=tempfile::tempdir().unwrap();
+    let l=projects::Library::at(t.path().join("library"));
+    let backup=PathBuf::from(std::env::var_os("AETHERFLOW_QA_STAGE15_APPROVED_BACKUP").unwrap());
+    let project=l.restore(&backup).unwrap();
+    let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let ch=characters::Catalog::open(&scope.root).unwrap().entries.into_iter().next().unwrap();
+    let dir=ch.path(&scope.root);
+    let refs=ch.references.iter().map(|r|r.digest().to_owned()).collect::<Vec<_>>();
+    let before=Route::open(&dir).unwrap().reopen(&dir,14).unwrap();
+    let approved=before.texture_model().unwrap().clone();
+    let orig=fs::read(approved.path(&dir)).unwrap();
+    let info=call(&scope,"guided_rigged_join_prepare",json!({
+        "projectId":scope.id,"id":ch.id,"expectedRevision":before.revision,
+        "expectedTextureSha256":approved.sha256,
+        "objects":["Atelier_upper_body","Atelier_trim","Atelier_head","Atelier_lower_body"]
+    }),None);
+    let review=Route::open(&dir).unwrap();
+    let audit=info["joinAuditSha256"].as_str().unwrap();
+    let wrong=info["candidatePreviewSha256"].as_str().unwrap();
+    let before_negative=hashes(&scope.root);
+    assert!(review.verify_rigged_join_preview(&dir,wrong).is_err());
+    assert!(review.select_joined_weight_input(&dir,Some(wrong)).is_err());
+    assert_eq!(hashes(&scope.root),before_negative);
+    let view=review.verify_rigged_join_preview(&dir,audit).unwrap();
+    assert_eq!((view.nodes.len(),view.bones,view.triangles),(1,6,4));
+    let joined=review.select_joined_weight_input(&dir,Some(audit)).unwrap();
+    assert_eq!(joined.completed,14);
+    assert_eq!(joined.joined_weight_audit(),Some(audit));
+    assert_eq!(joined.texture_model(),Some(&approved));
+    assert_eq!(joined,joined.select_joined_weight_input(&dir,Some(audit)).unwrap());
+    let original=joined.select_joined_weight_input(&dir,None).unwrap();
+    assert_eq!(original.joined_weight_audit(),None);
+    assert!(joined.select_joined_weight_input(&dir,Some(audit)).is_err());
+    let joined=original.select_joined_weight_input(&dir,Some(audit)).unwrap();
+    assert!(joined.weight_candidate().is_none());
+    let guarded=hashes(&scope.root);
+    call(&scope,"guided_weight_prepare",json!({"projectId":scope.id,"id":ch.id,
+        "expectedRevision":joined.revision,"expectedTextureMasterSha256":approved.sha256,"choice":"cap"}),
+        Some("requires the original weight source"));
+    assert_eq!(hashes(&scope.root),guarded);
+    let status=call(&scope,"guided_workflow_get",json!({"id":ch.id}),None);
+    assert_eq!(status["riggedJoinPreviews"][0]["usedByWeightCleanup"],true);
+    assert_eq!(status["weightInput"]["auditSha256"],audit);
+    for key in ["weightPrepare","weightRepairPrepare","weightTransferPrepare"] {
+        assert!(status.get(key).is_none(),"{key} cannot use the original master after selection");
+    }
+    let weights=joined.cleanup_weights(&dir,true).unwrap();
+    let c=weights.weight_candidate().unwrap();
+    assert_eq!((c.before_max,c.after_max,c.changed_vertices,c.vertices),(6,4,4,12));
+    let row:serde_json::Value=serde_json::from_slice(&fs::read(c.report.path(&dir)).unwrap()).unwrap();
+    assert_eq!(row["sourceHash"],info["editableBlendSha256"]);
+    assert_eq!(row["inputJoinAuditSha256"],audit);
+    assert_eq!(row["inputTextureAuditSha256"].as_str().unwrap().len(),64);
+    assert_eq!(row["deformationQualityVerified"],false);
+    assert!(weights.select_joined_weight_input(&dir,None).is_err());
+    let approved_weights=weights.advance(&dir,&refs).unwrap();
+    assert_eq!(approved_weights.completed,15);
+    let final_preview=approved_weights.prepare_final(&dir).unwrap();
+    let f=final_preview.final_candidate().unwrap();
+    assert_eq!((f.triangles,f.bones),(4,6));
+    let asset=crate::glb::parse_staged_bytes("joined-final.glb".into(),fs::read(f.glb.path(&dir)).unwrap()).unwrap();
+    assert_eq!((asset.nodes.len(),asset.bones,asset.triangles),(1,6,4));
+    let final_approved=final_preview.advance(&dir,&refs).unwrap();
+    assert_eq!(final_approved.completed,16);
+    assert_eq!(fs::read(approved.path(&dir)).unwrap(),orig);
+    let saved=l.backup(&project,None).unwrap();
+    let restored=l.restore(&saved).unwrap();
+    let folder=ch.path(&restored.root);
+    let again=Route::open(&folder).unwrap();
+    assert_eq!(again,final_approved);
+    for (a,path) in [
+        (&approved,approved.path(&folder)),
+        (&c.model,c.model.path(&folder)),
+        (&f.glb,f.glb.path(&folder)),
+    ] {
+        assert_eq!(fs::read(path).unwrap(),fs::read(a.path(&dir)).unwrap());
+    }
+    let new_cycle=again.reopen(&folder,14).unwrap();
+    assert_eq!(new_cycle.joined_weight_audit(),None);
+    assert!(new_cycle.weight_candidate().is_none());
+    assert_eq!(new_cycle.texture_model(),Some(&approved));
+    assert_eq!(new_cycle.verify_rigged_join_preview(&folder,audit).unwrap().nodes.len(),1);
+}

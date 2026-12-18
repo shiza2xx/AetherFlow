@@ -796,11 +796,9 @@ impl Route {
         if Self::open(dir)?!=*self{
             return Err("The production route changed. Reopen this saved Character.".into());
         }
-        let candidate=self.live_rigged_join_previews().find(|p|p.preview_artifact().sha256==sha)
+        let candidate=self.live_rigged_join_previews().find(|p|p.audit_id()==sha)
             .ok_or("That rigged join no longer matches the approved texture master.")?;
-        for f in candidate.artifacts(){
-            check_artifact(dir,f)?;
-        }
+        candidate.verify_registered(dir)?;
         let src=candidate.preview_artifact();
         let data=glb::load_sized_verified_stream(PathBuf::from(&src.original),marked(&src.path(dir))?,src.bytes,&src.sha256)?;
         if Self::open(dir)?!=*self{
@@ -813,7 +811,12 @@ impl Route {
             let mut data=record.information();
             let active=self.completed==14 && self.texture_candidate().is_some_and(|t|record.applies_to(t));
             data["matchesActiveTextureMaster"]=serde_json::json!(active);
-            if !active{data["status"]=serde_json::json!("earlier-inspection");}
+            if self.joined_weight_audit()==Some(record.audit_id()) {
+                data["usedByWeightCleanup"]=serde_json::json!(true);
+                data["status"]=serde_json::json!("selected-weight-input");
+            } else if !active {
+                data["status"]=serde_json::json!("earlier-inspection");
+            }
             data
         }).collect()
     }
@@ -1099,6 +1102,8 @@ impl Route {
             self.verify_returned(dir)?;
         } else if phase == 13 {
             self.verify_texture(dir)?;
+        } else if phase == 14 && self.joined_weight_audit().is_some() {
+            self.verify_weights(dir)?;
         }
         let mut next = self.clone();
         if phase == 0 {

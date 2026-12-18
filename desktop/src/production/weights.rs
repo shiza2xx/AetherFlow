@@ -16,6 +16,8 @@ const MAX_REVISIONS: usize = 12;
 pub(super) struct WeightState {
     versions: Vec<WeightCandidate>,
     current: Option<usize>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    joined_input: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +31,8 @@ pub struct WeightCandidate {
     pub after_max: usize,
     source: String,
     texture_audit: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    join_audit: Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     transfer_donor: Option<String>,
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
@@ -44,6 +48,8 @@ impl WeightCandidate {
             && self.preview.valid(Slot::Return(0))
             && valid_digest(&self.source)
             && valid_digest(&self.texture_audit)
+            && self.join_audit.as_deref().is_none_or(|a|valid_digest(a)
+                && !self.local_edit && self.transfer_donor.is_none())
             && (1..=4).contains(&self.after_max)
             && self.vertices > 0
             && self.changed_vertices <= self.vertices
@@ -98,6 +104,7 @@ pub(crate) fn prepare_weight_candidate(
     }
     let initial = super::rig::RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
     let (source, before) = initial.load()?;
+    before.require_unjoined_weight_input()?;
     let texture = before.texture_candidate()
         .filter(|_| before.completed == 14 && before.weight_candidate().is_none())
         .ok_or("Use active Weight cleanup after approving textures and before preparing a candidate.")?;
@@ -133,6 +140,7 @@ pub(crate) fn prepare_weight_transfer(
     super::weight_transfer_worker::contract::validate(&req).map_err(str::to_owned)?;
     let initial=super::rig::RigMcpScope::new(root,session,&req.character_id,req.expected_revision)?;
     let (source,before)=initial.load()?;
+    before.require_unjoined_weight_input()?;
     if before.completed!=14 || before.weight_candidate().is_some() || before.weights.versions.len()>=MAX_REVISIONS {
         return Err("Use active Weight cleanup with no existing candidate and available history.".into());
     }
@@ -176,6 +184,7 @@ pub(crate) fn prepare_weight_transfer(
     let candidate=WeightCandidate{
         model,preview,report,changed_vertices:changed,vertices:donor.weighted_vertices,before_max,after_max,
         source:texture.model.sha256.clone(),texture_audit:texture.report.sha256.clone(),
+        join_audit:None,
         transfer_donor:Some(donor.model.sha256.clone()),
         local_edit:false,
     };
@@ -200,6 +209,7 @@ pub(crate) fn prepare_local_weight_edit(root:&Path, session:&str, req:super::Wei
     req.validate()?;
     let initial=super::rig::RigMcpScope::new(root,session,&req.character_id,req.expected_revision)?;
     let (refs,before)=initial.load()?;
+    before.require_unjoined_weight_input()?;
     if before.completed!=14 || before.weight_candidate().is_some() || before.weights.versions.len()>=MAX_REVISIONS {
         return Err("Use active Weight cleanup with no existing candidate and available history.".into());
     }
@@ -235,7 +245,7 @@ pub(crate) fn prepare_local_weight_edit(root:&Path, session:&str, req:super::Wei
     let report=store_json(&scope.folder,"local-weights-audit.json",&audit)?;
     let candidate=WeightCandidate{model,preview,report,changed_vertices:changed,vertices:rig.weighted_vertices,
         before_max:rig.max_influences,after_max,source:tex.model.sha256.clone(),texture_audit:tex.report.sha256.clone(),
-        transfer_donor:None,local_edit:true};
+        join_audit:None,transfer_donor:None,local_edit:true};
     if !candidate.valid(){return Err("Invalid scoped local weight receipt.".into());}
     let mut next=before.clone();
     next.weights.current=Some(next.weights.versions.len());
@@ -250,6 +260,36 @@ pub(crate) fn prepare_local_weight_edit(root:&Path, session:&str, req:super::Wei
 }
 
 impl Route {
+    pub(crate) fn joined_weight_audit(&self)->Option<&str> {
+        self.weights.joined_input.as_deref()
+    }
+    fn require_unjoined_weight_input(&self)->R<()> {
+        if self.joined_weight_audit().is_some() {
+            return Err("This action requires the original weight source. Use native Weight cleanup for the selected joined rig.".into());
+        }
+        Ok(())
+    }
+    fn bound_join(&self,id:&str)->Option<&super::rigged_join::CharacterJoinPreview> {
+        self.texture_candidate().and_then(|t|self.rigged_join_previews.iter()
+            .find(|r|r.audit_id()==id && r.applies_to(t)))
+    }
+    pub(crate) fn select_joined_weight_input(&self,dir:&Path,key:Option<&str>)->R<Self> {
+        if self.completed!=14 || self.weight_candidate().is_some() {
+            return Err("Choose the weight source before preparing a candidate in Weight cleanup.".into());
+        }
+        let _lock=self.guard(dir)?;
+        self.verify_texture(dir)?;
+        if let Some(id)=key {
+            let selected=self.bound_join(id)
+                .ok_or("The reviewed join no longer matches the current Character and texture approval.")?;
+            selected.verify_registered(dir)?;
+        }
+        if key==self.joined_weight_audit() {return Ok(self.clone());}
+        let mut next=self.clone();
+        next.weights.joined_input=key.map(str::to_owned);
+        next.save(dir)?;
+        Ok(next)
+    }
     pub fn weight_candidate(&self) -> Option<&WeightCandidate> {
         self.weights
             .current
@@ -264,6 +304,7 @@ impl Route {
     pub(super) fn reopen_weights(&mut self, phase: usize) {
         if phase <= 14 {
             self.weights.current = None;
+            self.weights.joined_input = None;
         }
     }
     pub(super) fn validate_weights(&self) -> R<()> {
@@ -276,9 +317,20 @@ impl Route {
         {
             return Err("Invalid weight-cleanup history or approval.".into());
         }
+        if self.rigged_join_previews.iter().map(|r|r.audit_id()).collect::<std::collections::BTreeSet<_>>().len()
+            !=self.rigged_join_previews.len() {
+            return Err("Ambiguous rigged join approval history.".into());
+        }
+        if let Some(id)=self.joined_weight_audit()
+            && (self.completed<14 || self.bound_join(id).is_none()) {
+            return Err("The selected joined input is not tied to the approved texture master.".into());
+        }
         if let Some(c) = self.weight_candidate()
             && self.texture_candidate().is_none_or(|t| {
-                t.model.sha256 != c.source
+                let expected_model=self.joined_weight_audit().and_then(|id|self.bound_join(id))
+                    .map_or(&t.model,|r|r.editable());
+                expected_model.sha256 != c.source
+                    || c.join_audit.as_deref()!=self.joined_weight_audit()
                     || t.report.sha256 != c.texture_audit
                     || t.preview.triangles != c.preview.triangles
             })
@@ -306,6 +358,10 @@ impl Route {
             .texture_candidate()
             .ok_or("Missing the approved texture candidate.")?;
         let rig = self.returned_rig().ok_or("Missing the approved rig.")?;
+        let join=self.joined_weight_audit().map(|id|self.bound_join(id)
+            .ok_or("The selected join was detached from the texture master.")).transpose()?;
+        if let Some(r)=join { r.verify_registered(dir)?; }
+        let source=join.map_or(&texture.model, |r|r.editable());
         let temp = tempfile::Builder::new()
             .prefix("aetherflow-weights-")
             .tempdir()
@@ -314,8 +370,8 @@ impl Route {
         setup_polish(&work)?;
         fs::write(work.join(SCRIPT), TOOL).map_err(err)?;
         let input = work.join("approved-textures.blend");
-        copy_checked(&texture.model.path(dir), &input, &texture.model)?;
-        let mut req = json!({"input":input,"inputHash":texture.model.sha256,"cap":LIMIT,
+        copy_checked(&source.path(dir), &input, source)?;
+        let mut req = json!({"input":input,"inputHash":source.sha256,"cap":LIMIT,
             "choice":if cap {"cap"}else{"keep"}});
         let mut output = None;
         let mut applied_count = 0usize;
@@ -330,14 +386,14 @@ impl Route {
                 rig.weighted_vertices,
                 "Invalid weight edit count.",
             )?;
-            if !valid_digest(digest) || digest == texture.model.sha256 || applied_count == 0 {
+            if !valid_digest(digest) || digest == source.sha256 || applied_count == 0 {
                 return Err("Weight operation did not create an actual edited candidate.".into());
             }
             output = Some(json!({"path":path,"hash":digest}));
             req["outputHash"] = json!(digest);
         } else {
             req["output"] = json!(input);
-            req["outputHash"] = json!(texture.model.sha256);
+            req["outputHash"] = json!(source.sha256);
         }
         let preview_path = work.join("outputs").join("weights-preview.glb");
         req["preview"] = json!(preview_path);
@@ -360,7 +416,7 @@ impl Route {
             LIMIT,
             "Weight cleanup exceeds four influences.",
         )?;
-        if audit["outputHash"] != req["outputHash"]
+        if audit["sourceHash"] != source.sha256 || audit["outputHash"] != req["outputHash"]
             || audit["choice"] != req["choice"]
             || audit["cap"] != LIMIT
             || audit["vertices"] != rig.weighted_vertices
@@ -415,18 +471,22 @@ impl Route {
         };
         let _lock = lock_for_commit()?;
         self.verify_texture(dir)?;
-        for a in [&texture.model, &texture.report, &rig.proof] {
+        if let Some(r)=join { r.verify_registered(dir)?; }
+        for a in [source, &texture.report, &rig.proof] {
             check_artifact(dir, a)?;
         }
         let model = if let Some(row) = &output {
             store_output(dir, &work, row, "blend")?
         } else {
-            texture.model.clone()
+            source.clone()
         };
         store_bytes(dir, &preview, &scene.bytes)?;
         let mut final_proof = audit;
         final_proof["inputTextureAuditSha256"] = json!(texture.report.sha256);
         final_proof["inputRigAuditSha256"] = json!(rig.proof.sha256);
+        if let Some(key)=self.joined_weight_audit() {
+            final_proof["inputJoinAuditSha256"]=json!(key);
+        }
         let report = store_json(dir, "weight-audit.json", &final_proof)?;
         let mut next = self.clone();
         let candidate = WeightCandidate {
@@ -437,8 +497,9 @@ impl Route {
             vertices: rig.weighted_vertices,
             before_max,
             after_max,
-            source: texture.model.sha256.clone(),
+            source: source.sha256.clone(),
             texture_audit: texture.report.sha256.clone(),
+            join_audit:self.joined_weight_audit().map(str::to_owned),
             transfer_donor: None,
             local_edit: false,
         };
@@ -455,6 +516,22 @@ impl Route {
             .ok_or("Create or audit a four-influence weight candidate before approval.")?;
         for a in w.artifacts() {
             check_artifact(dir, a)?;
+        }
+        if let Some(key)=&w.join_audit {
+            let join=self.bound_join(key).ok_or("The weight candidate lost its exact joined rig receipt.")?;
+            join.verify_registered(dir)?;
+            let rig=self.returned_rig().ok_or("The join lost its original rig audit.")?;
+            check_artifact(dir,&rig.proof)?;
+            let audit=json_read(&w.report.path(dir),2*1024*1024)?;
+            if audit["inputJoinAuditSha256"]!=*key || audit["sourceHash"]!=w.source
+                || audit["inputTextureAuditSha256"]!=w.texture_audit || audit["inputRigAuditSha256"]!=rig.proof.sha256
+                || audit["outputHash"]!=w.model.sha256 || audit["previewHash"]!=w.preview.sha256
+                || audit["beforeMax"]!=w.before_max || audit["afterMax"]!=w.after_max
+                || audit["changedVertices"]!=w.changed_vertices || audit["vertices"]!=w.vertices
+                || audit["previewIsRestPose"]!=true || audit["exactWeightRowsVerified"]!=true
+                || audit["nonWeightStatePreserved"]!=true || audit["deformationQualityVerified"]!=false {
+                return Err("The weight audit does not match the selected joined rig and candidate.".into());
+            }
         }
         if w.local_edit {
             let rig=self.returned_rig().ok_or("The local edit lost its approved source rig.")?;
