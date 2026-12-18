@@ -603,3 +603,76 @@ fn early_depth_archives_keep_directional_inputs_separate_and_refuse_overwrite() 
     assert_eq!(fs::read(zip).unwrap(),changed);
     assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),index);
 }
+
+#[test]
+fn segmentation_archive_replays_the_two_distinct_accepted_glbs_without_blender() {
+    use async_zip::base::read::mem::ZipFileReader;
+    use futures_lite::{future::block_on,io::AsyncReadExt};
+    let f=fixture_with_source(true);
+    let ready=all_pairs(&f);
+    let checking=live_scope(&f,&ready).advance_scoped_views(&ready).unwrap();
+    let depth=live_scope(&f,&checking).advance_scoped_views(&checking).unwrap();
+    let (mesh,_)=depth.handoff(&f.folder,&f.outside).unwrap();
+    let path=f._tmp.path().join("head.glb");
+    let body=f._tmp.path().join("body.glb");
+    fs::write(&path,crate::production::tests::triangles(2)).unwrap();
+    fs::write(&body,crate::production::tests::triangles(3)).unwrap();
+    let route=mesh.ingest(&f.folder,Slot::Mesh(Part::Head,false),&path).unwrap()
+        .ingest(&f.folder,Slot::Mesh(Part::Body,false),&body).unwrap()
+        .advance(&f.folder,&f.scope.source).unwrap();
+    assert_eq!(route.completed,5);
+    let inspected=inspect_handoff(&f.root,&f.scope.project,serde_json::from_value(json!({
+        "projectId":f.scope.project,"id":f.scope.card,"expectedRevision":route.revision})).unwrap()).unwrap();
+    assert_eq!(inspected["segmentationArchivePrepare"]["tool"],"guided_handoff_archive_prepare");
+    let call=|mut args:Value|->R<Value>{
+        if let Some(bin)=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY"){
+            use std::process::{Command,Stdio};
+            let mut client=Command::new(bin).arg("--project-mcp").arg(&f.root)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(err)?;
+            let mut in_pipe=client.stdin.take().ok_or("No stdio input pipe.")?;
+            for frame in [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guided_handoff_archive_prepare","arguments":args}})
+            ]{writeln!(in_pipe,"{frame}").map_err(err)?;}
+            drop(in_pipe);
+            let out=client.wait_with_output().map_err(err)?;
+            if !out.status.success(){return Err("Native project stdio did not exit cleanly.".into());}
+            let frame:Value=serde_json::from_slice(out.stdout.split(|b|*b==b'\n').rfind(|r|!r.is_empty()).unwrap()).map_err(err)?;
+            let result:Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).map_err(err)?;
+            return if result["ok"]==true {Ok(result["data"].clone())}else{Err(result["error"]["message"].as_str().unwrap().into())};
+        }
+        args.as_object_mut().unwrap().remove("mode");
+        let req=serde_json::from_value(args).map_err(err)?;
+        super::early_handoff_directory::prepare_segmentation_archive(&f.root,&f.scope.project,req)
+    };
+    let args=inspected["segmentationArchivePrepare"]["arguments"].clone();
+    let production_before=fs::read(f.folder.join(INDEX)).unwrap();
+    let mut stale=args.clone();stale["expectedRevision"]=json!(route.revision-1);
+    assert!(call(stale).is_err());
+    let mut bad=args.clone();bad["expectedReceiptSha256"]=json!("a".repeat(64));assert!(call(bad).is_err());
+    assert!(!f.folder.join("segmentation-archives").exists());
+    let result=call(args.clone()).unwrap();
+    assert_eq!(result["startsBlender"],false);
+    assert_eq!(result["uploaded"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let zip=f.root.join(result["packageDirectory"].as_str().unwrap()).join(result["archive"]["name"].as_str().unwrap());
+    let actual=fs::read(&zip).unwrap();assert_eq!(digest(&actual),result["archive"]["sha256"]);
+    let reader=block_on(ZipFileReader::new(actual.clone())).unwrap();
+    assert_eq!(reader.file().entries().len(),2);
+    for (i,(name,part)) in [("head.glb",Part::Head),("body.glb",Part::Body)].into_iter().enumerate(){
+        assert_eq!(reader.file().entries()[i].filename().as_bytes(),name.as_bytes());
+        let contents=block_on(async{
+            let mut entry=reader.reader_with_entry(i).await.unwrap();
+            let mut data=Vec::new();entry.read_to_end(&mut data).await.unwrap();data
+        });
+        let pinned=route.get(Slot::Mesh(part,false)).unwrap();
+        assert_eq!(digest(&contents),pinned.sha256);
+        assert_eq!(contents,fs::read(pinned.path(&f.folder)).unwrap());
+    }
+    assert_eq!(call(args.clone()).unwrap()["status"],"already-intact");
+    let mut changed=actual;changed[12]^=1;fs::write(&zip,&changed).unwrap();
+    assert!(call(args).unwrap_err().contains("no files were overwritten"));
+    assert_eq!(fs::read(&zip).unwrap(),changed);
+    assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),production_before);
+}

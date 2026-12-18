@@ -255,6 +255,10 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
                 let mut zip=args;
                 zip["mode"]=json!("depth-archives");
                 result["depthArchivePrepare"]=json!({"tool":"guided_handoff_archive_prepare","arguments":zip});
+            } else if route.completed==5 {
+                let mut zip=args;
+                zip["mode"]=json!("segmentation-archive");
+                result["segmentationArchivePrepare"]=json!({"tool":"guided_handoff_archive_prepare","arguments":zip});
             }
         }
         return Ok(result);

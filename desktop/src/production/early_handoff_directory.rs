@@ -238,3 +238,129 @@ pub(crate) fn prepare_depth_archives(root:&Path,session:&str,req:Request)->R<Val
         "status":if existed{"already-intact"}else{"materialized-exact"},"stageAdvanced":false,
         "startsBlender":false,"uploaded":false}))
 }
+
+// async_zip needs asynchronous I/O traits. This adapter is only used by the
+// synchronous local package worker on ordinary private files.
+struct LocalArchiveFile(fs::File);
+impl futures_lite::io::AsyncRead for LocalArchiveFile{
+    fn poll_read(mut self:std::pin::Pin<&mut Self>,_:&mut std::task::Context<'_>,b:&mut [u8])
+        ->std::task::Poll<io::Result<usize>>{std::task::Poll::Ready(io::Read::read(&mut self.0,b))}
+}
+impl futures_lite::io::AsyncWrite for LocalArchiveFile{
+    fn poll_write(mut self:std::pin::Pin<&mut Self>,_:&mut std::task::Context<'_>,b:&[u8])
+        ->std::task::Poll<io::Result<usize>>{std::task::Poll::Ready(self.0.write(b))}
+    fn poll_flush(mut self:std::pin::Pin<&mut Self>,_:&mut std::task::Context<'_>)
+        ->std::task::Poll<io::Result<()>>{std::task::Poll::Ready(self.0.flush())}
+    fn poll_close(mut self:std::pin::Pin<&mut Self>,_:&mut std::task::Context<'_>)
+        ->std::task::Poll<io::Result<()>>{std::task::Poll::Ready(self.0.flush())}
+}
+impl futures_lite::io::AsyncSeek for LocalArchiveFile{
+    fn poll_seek(mut self:std::pin::Pin<&mut Self>,_:&mut std::task::Context<'_>,pos:io::SeekFrom)
+        ->std::task::Poll<io::Result<u64>>{std::task::Poll::Ready(io::Seek::seek(&mut self.0,pos))}
+}
+
+pub(crate) fn prepare_segmentation_archive(root:&Path,session:&str,req:Request)->R<Value>{
+    use async_zip::{base::{read::seek::ZipFileReader,write::ZipFileWriter},Compression,ZipEntryBuilder};
+    use futures_lite::{future::block_on,io::{AsyncReadExt,BufReader}};
+    use sha2::{Digest,Sha256};
+    const LEAF:&str="segmentation.zip";
+    const MODEL_MAX:u64=384*1024*1024;
+    if req.project_id!=session || !valid_digest(&req.expected_receipt_sha256) {
+        return Err("Use this project and its exact prepared segmentation handoff receipt.".into());
+    }
+    let scope=RigMcpScope::new(root,session,&req.id,req.expected_revision)?;
+    let (refs,route)=scope.load()?;
+    if route.completed!=5{return Err("The segmentation ZIP requires the active Segment mesh handoff.".into());}
+    let spec=Spec::new(&route,&refs)?;
+    if spec.sha256!=req.expected_receipt_sha256{return Err("The active segmentation handoff receipt changed.".into());}
+    let models=[super::Part::Head,super::Part::Body].into_iter().map(|part|{
+        let a=route.get(super::Slot::Mesh(part,false)).ok_or("Missing accepted group mesh.")?;
+        if a.extension!="glb" || !(1..=MODEL_MAX).contains(&a.bytes) {
+            return Err("The exact accepted mesh must be a bounded native GLB.".into());
+        }
+        Ok((format!("{}.glb",part.key()),a))
+    }).collect::<R<Vec<_>>>()?;
+    let stamps=models.iter().map(|(name,a)|Ok((*a,scope.verify(a,io::sink(),name)?))).collect::<R<Vec<_>>>()?;
+    let local=Scope::new(root,session,&req.project_id,&req.id,req.expected_revision,&refs)?;
+    let _guards=local.lock_for_commit(&route)?;
+    scope.recheck(&refs,&route,&stamps)?;
+    let parent=local.folder.join("segmentation-archives");
+    owned_dir(&parent,true)?;
+    let work=tempfile::Builder::new().prefix(".segmentation-archive-").tempdir_in(&parent).map_err(err)?;
+    let parent_stamp=fs::symlink_metadata(&parent).map_err(err)?;
+    let work_rel=work.path().strip_prefix(root).map_err(err)?;
+    let file=fs::OpenOptions::new().create_new(true).write(true).open(work.path().join(LEAF)).map_err(err)?;
+    let mut writer=ZipFileWriter::new(LocalArchiveFile(file)).force_no_zip64();
+    for (name,a) in &models {
+        let mut bytes=Vec::with_capacity(a.bytes as usize);
+        scope.verify(a,&mut bytes,name)?;
+        if bytes.get(..4)!=Some(b"glTF"){return Err("The accepted native GLB header is invalid.".into());}
+        block_on(writer.write_entry_whole(ZipEntryBuilder::new(name.as_str().into(),Compression::Stored),&bytes))
+            .map_err(|_|"Could not write the exact segmentation archive member.")?;
+    }
+    block_on(writer.close()).map_err(|_|"Could not finish the exact segmentation archive.")?.0.sync_all().map_err(err)?;
+    let reopen=projects::open_regular_member(root,&work_rel.join(LEAF))?;
+    let bytes=reopen.metadata().map_err(err)?.len();
+    let mut zip=block_on(ZipFileReader::new(BufReader::new(LocalArchiveFile(reopen)))).map_err(|_|"Cannot reopen the segmentation ZIP.")?;
+    if zip.file().zip64()||zip.file().entries().len()!=models.len(){return Err("The reopened archive does not contain exactly Head and Body.".into());}
+    for (index,(name,a)) in models.iter().enumerate(){
+        let entry=&zip.file().entries()[index];
+        if entry.filename().as_bytes()!=name.as_bytes() || entry.uncompressed_size()!=a.bytes
+            || entry.compressed_size()!=a.bytes || entry.compression()!=Compression::Stored {
+            return Err("The reopened segmentation archive has the wrong file names or sizes.".into());
+        }
+        let (size,hash,crc)=block_on(async{
+            let mut rd=zip.reader_with_entry(index).await.map_err(|_|"Cannot open the verified GLB.")?;
+            let expected=rd.entry().crc32();
+            let mut sha=Sha256::new();
+            let mut total=0u64;
+            let mut buf=vec![0u8;128*1024];
+            loop{
+                let n=rd.read(&mut buf).await.map_err(|_|"Cannot read the verified GLB.")?;
+                if n==0{break;}
+                total+=n as u64;
+                if total>a.bytes{return Err("A reopened segmentation ZIP member exceeded its size.");}
+                sha.update(&buf[..n]);
+            }
+            Ok::<_,&str>((total,format!("{:x}",sha.finalize()),rd.compute_hash()==expected))
+        })?;
+        if size!=a.bytes||!crc||hash!=a.sha256{return Err("The reopened segmentation ZIP did not preserve the exact approved GLB.".into());}
+    }
+    drop(zip);
+    let (_,sha)=projects::stream(projects::open_regular_member(root,&work_rel.join(LEAF))?,io::sink(),bytes)?;
+    let files=models.iter().map(|(name,a)|json!({"name":name,"bytes":a.bytes,"sha256":a.sha256})).collect::<Vec<_>>();
+    let manifest=serde_json::to_vec_pretty(&json!({"format":1,"kind":"character-segmentation-zip",
+        "sourceReceiptSha256":spec.sha256,"archive":{"name":LEAF,"bytes":bytes,"sha256":sha},"members":files})).map_err(err)?;
+    let receipt=digest(&manifest);
+    let directory=parent.join(&receipt);
+    let relative=directory.strip_prefix(root).map_err(err)?;
+    let verify=|folder:&Path|->R<()>{
+        let rel=folder.strip_prefix(root).map_err(err)?;
+        if projects::directory(folder)?!=folder || fs::read_dir(folder).map_err(err)?.count()!=2 {
+            return Err("The existing segmentation archive folder is not exact; no files were overwritten.".into());
+        }
+        for (name,count,expected) in [(LEAF,bytes,sha.as_str()),("handoff.json",manifest.len() as u64,receipt.as_str())]{
+            let (len,hash)=projects::stream(projects::open_regular_member(root,&rel.join(name))?,io::sink(),count)?;
+            if len!=count||hash!=expected{return Err("The existing segmentation archive changed; no files were overwritten.".into());}
+        }
+        Ok(())
+    };
+    let existed=projects::checked(root,relative)?.is_some();
+    if !existed{
+        fs::OpenOptions::new().create_new(true).write(true).open(work.path().join("handoff.json"))
+            .and_then(|mut f|{f.write_all(&manifest)?;f.sync_all()}).map_err(err)?;
+        verify(work.path())?;
+        scope.recheck(&refs,&route,&stamps)?;
+        owned_dir(&parent,false)?;
+        super::manual_view_prompts::publish_reference_folder_checked(work.path(),&directory,&parent_stamp).map_err(err)?;
+        sync_dir(&parent);
+    }
+    verify(&directory)?;
+    scope.recheck(&refs,&route,&stamps)?;
+    let path=relative.to_str().ok_or("Invalid managed segmentation archive path.")?.replace(std::path::MAIN_SEPARATOR,"/");
+    Ok(json!({"projectId":session,"characterId":req.id,"workflowRevision":route.revision,
+        "receiptSha256":receipt,"sourceReceiptSha256":spec.sha256,"packageDirectory":path,
+        "archive":{"name":LEAF,"bytes":bytes,"sha256":sha,"members":files},
+        "status":if existed{"already-intact"}else{"materialized-exact"},"stageAdvanced":false,
+        "startsBlender":false,"uploaded":false}))
+}

@@ -1290,7 +1290,7 @@ fn catalog() -> Vec<Tool> {
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["depth-archives"]},
+                    "mode":{"enum":["depth-archives","segmentation-archive"]},
                     "expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","id","expectedRevision","mode","expectedReceiptSha256"],
             ),
@@ -2679,6 +2679,7 @@ impl Scope {
             let request=serde_json::from_value(J::Object(body)).map_err(|_|"Use the exact current archive handoff receipt.")?;
             return match mode{
                 "depth-archives"=>crate::production::early_handoff_directory::prepare_depth_archives(&self.root,&self.id,request),
+                    "segmentation-archive"=>crate::production::early_handoff_directory::prepare_segmentation_archive(&self.root,&self.id,request),
                 _=>Err("Choose an exact supported archive handoff mode.".into()),
             }.map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
