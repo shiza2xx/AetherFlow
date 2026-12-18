@@ -1447,6 +1447,34 @@ fn catalog() -> Vec<Tool> {
                 &["mode","action","projectId","id","expectedRevision","operationId"]),
         ),
         tool(
+            "model_workbench_asset_material_submit",
+            "Audit one managed Base Color or Normal edit and stage its exact shared-prop material patch as Pending for native manual review. Requires the active accepted parent, exact operation, manifest and saved working BLEND hashes. Does not accept, replace the active material, change geometry or advance the workflow.",
+            false,
+            schema(json!({
+                "source":{"type":"object","additionalProperties":false,"required":["projectId","assetJobId","assetItemId",
+                    "expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                    "properties":{"projectId":{"type":"string"},"assetJobId":{"type":"string"},"assetItemId":{"type":"string","format":"uuid"},
+                        "expectedRevision":{"type":"integer","minimum":0},"artifactId":{"type":"string","format":"uuid"},
+                        "expectedCandidateId":{"type":"string","format":"uuid"},"expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
+                "operationId":{"type":"string","format":"uuid"},"manifestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"channel":{"enum":["base-color","normal"]}
+            }), &["source","operationId","manifestSha256","workingSha256","channel"]),
+        ),
+        tool(
+            "model_workbench_asset_material_audit",
+            "Audit one Base Color or Normal change in a managed Asset Studio material working BLEND. Requires the active accepted source and exact operation, manifest and saved working BLEND hashes. Runs Blender on private snapshots and verifies a protected GLB patch in memory; it does not stage a candidate or change approval.",
+            false,
+            schema(json!({
+                "source":{"type":"object","additionalProperties":false,"required":["projectId","assetJobId","assetItemId",
+                    "expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                    "properties":{"projectId":{"type":"string"},"assetJobId":{"type":"string"},"assetItemId":{"type":"string","format":"uuid"},
+                        "expectedRevision":{"type":"integer","minimum":0},"artifactId":{"type":"string","format":"uuid"},
+                        "expectedCandidateId":{"type":"string","format":"uuid"},"expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
+                "operationId":{"type":"string","format":"uuid"},"manifestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"channel":{"enum":["base-color","normal"]}
+            }), &["source","operationId","manifestSha256","workingSha256","channel"]),
+        ),
+        tool(
             "model_workbench_asset_material_begin",
             "Prepare a managed Asset Studio material working BLEND from the exact active approved shared-prop GLB and a named material on the checked meshes. Read model_workbench_asset_material_context. Starts only a local background Blender baseline check; no arbitrary path, editor launch or candidate approval.",
             false,
@@ -2884,6 +2912,20 @@ impl Scope {
                 crate::production::submit_character_workbench(&self.root,&self.id,request)
             };
             return result.map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+        }
+        if name == "model_workbench_asset_material_submit" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet;
+            let request:shared_sheet::MaterialEditAuditRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact accepted material, managed operation and working BLEND hash.")?;
+            return shared_sheet::submit_material_edit_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "model_workbench_asset_material_audit" {
+            use crate::asset_studio_jobs::catalog::image_roles::shared_sheet;
+            let request:shared_sheet::MaterialEditAuditRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact accepted material, managed operation and working BLEND hash.")?;
+            return shared_sheet::audit_material_edit_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "model_workbench_asset_material_begin" {
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet;

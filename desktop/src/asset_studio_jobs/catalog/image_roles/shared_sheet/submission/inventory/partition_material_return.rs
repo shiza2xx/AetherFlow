@@ -270,6 +270,30 @@ pub(crate) struct SharedMaterialReturns(Vec<MaterialReturn>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextureCorrection {
+    parent_candidate_id: Uuid,
+    parent_source_sha256: String,
+    operation_id: Uuid,
+    manifest_sha256: String,
+    working_sha256: String,
+    channel: crate::workbench::MapRole,
+    original_map_sha256: String,
+    edited_map_sha256: String,
+    changed_decoded_rgb_pixels: usize,
+}
+
+impl TextureCorrection {
+    fn valid(&self) -> bool {
+        !self.parent_candidate_id.is_nil() && !self.operation_id.is_nil()
+            && (1..=16_777_216).contains(&self.changed_decoded_rgb_pixels)
+            && self.original_map_sha256 != self.edited_map_sha256
+            && [&self.parent_source_sha256,&self.manifest_sha256,&self.working_sha256,
+                &self.original_map_sha256,&self.edited_map_sha256].iter().all(|hash| valid_digest(hash))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MaterialReturn {
     id: Uuid,
     role: MaterialRole,
@@ -287,6 +311,8 @@ struct MaterialReturn {
     receipt: FilePin,
     preview: FilePin,
     summary: MaterialSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    correction: Option<TextureCorrection>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -302,6 +328,8 @@ struct Receipt {
     original: FilePin,
     preview: FilePin,
     proof: MaterialAudit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    correction: Option<TextureCorrection>,
 }
 
 impl SharedMaterialReturns {
@@ -315,13 +343,29 @@ impl SharedMaterialReturns {
     fn valid_review_state(&self) -> bool {
         let (mut current_lineages, mut active, mut accepted) =
             (HashSet::new(), HashSet::new(), HashSet::new());
-        self.0.iter().all(|r| {
+        let mut correction_pending = HashSet::new();
+        self.0.iter().enumerate().all(|(i,r)| {
+            if let Some(proof) = &r.correction {
+                let parent = self.0[..i].iter().find(|p| p.id == proof.parent_candidate_id);
+                if !proof.valid() || r.source_sha256 == proof.parent_source_sha256 || !parent.is_some_and(|p|
+                    p.item_id==r.item_id && p.status==ReturnStatus::Accepted && p.lineage_sha256==r.lineage_sha256
+                    && p.source_sha256==proof.parent_source_sha256
+                    && p.baseline_candidate_id==r.baseline_candidate_id && p.baseline_sha256==r.baseline_sha256
+                    )
+                {
+                    return false;
+                }
+            }
             let human = r.review.as_ref().is_some_and(|d| d.reviewed_at_unix_ms > 0);
             match r.status {
                 ReturnStatus::Pending => {
                     !r.active
                         && r.review.is_none()
-                        && current_lineages.insert((r.item_id, &r.lineage_sha256))
+                        && if r.correction.is_some() {
+                            correction_pending.insert((r.item_id,&r.lineage_sha256))
+                        } else {
+                            current_lineages.insert((r.item_id, &r.lineage_sha256))
+                        }
                 }
                 ReturnStatus::Rejected => !r.active && human,
                 ReturnStatus::Accepted => {
@@ -369,6 +413,7 @@ impl MaterialReturn {
             || receipt.original != source.original
             || receipt.preview != self.preview
             || !self.matches_source(source)
+            || receipt.correction != self.correction
             || receipt.proof.summary() != self.summary
             || !receipt.proof.valid(
                 &self.source_sha256,
@@ -830,6 +875,14 @@ pub(crate) struct MaterialEditBeginRequest {
     note: String,
 }
 
+fn editing_binding(pins:&MaterialEditingPins) -> Value {
+    json!({
+        "sourceSha256":pins.source.original.sha256,"geometryBaselineSha256":pins.row.baseline_sha256,
+        "materialCandidateId":pins.row.id,"materialArtifactId":pins.source.id,
+        "materialReceiptSha256":pins.row.receipt.sha256,"lineageSha256":pins.source.lineage_sha256,
+    })
+}
+
 pub(crate) fn begin_material_edit_mcp(root: &Path, project: &str, req: MaterialEditBeginRequest) -> R<Value> {
     let note=crate::production::module_work_note(&req.note)?;
     let ((pins,input), reads)=projects::capture_project_reads(root,||{
@@ -850,11 +903,7 @@ pub(crate) fn begin_material_edit_mcp(root: &Path, project: &str, req: MaterialE
     }
     let id=Uuid::new_v4();
     let proof=serde_json::to_vec_pretty(&baseline.proof).map_err(|_|"Cannot build baseline proof.")?;
-    let pins_json=json!({
-        "sourceSha256":pins.source.original.sha256,"geometryBaselineSha256":pins.row.baseline_sha256,
-        "materialCandidateId":pins.row.id,"materialArtifactId":pins.source.id,
-        "materialReceiptSha256":pins.row.receipt.sha256,"lineageSha256":pins.source.lineage_sha256,
-    });
+    let pins_json=editing_binding(&pins);
     let manifest=serde_json::to_vec_pretty(&json!({
         "format":"aetherflow-material-working-copy-v1","id":id,"projectId":project,
         "jobId":pins.draft.id,"workflowId":pins.draft.workflow_id,"workflowRevision":req.source.expected_revision,
@@ -879,7 +928,253 @@ pub(crate) fn begin_material_edit_mcp(root: &Path, project: &str, req: MaterialE
         "workflowRevision":req.source.expected_revision,"status":"editing","role":"material","operationId":id,
         "packageDirectory":directory,"workingRelativePath":format!("{directory}/working.blend"),
         "workingSha256":baseline.output_hash,"manifestSha256":FilePin::from_bytes(&manifest).sha256,
+        "audit":{"tool":"model_workbench_asset_material_audit","arguments":{"source":{"projectId":project,"assetJobId":pins.draft.id,
+            "assetItemId":pins.row.item_id,"expectedRevision":req.source.expected_revision,"artifactId":pins.source.id,
+            "expectedCandidateId":pins.row.id,"expectedSourceHash":pins.source.original.sha256},
+            "operationId":id,"manifestSha256":FilePin::from_bytes(&manifest).sha256},
+            "additionalRequired":["workingSha256","channel"]},
+        "submit":{"tool":"model_workbench_asset_material_submit","arguments":{"source":{"projectId":project,"assetJobId":pins.draft.id,
+            "assetItemId":pins.row.item_id,"expectedRevision":req.source.expected_revision,"artifactId":pins.source.id,
+            "expectedCandidateId":pins.row.id,"expectedSourceHash":pins.source.original.sha256},
+            "operationId":id,"manifestSha256":FilePin::from_bytes(&manifest).sha256},
+            "additionalRequired":["workingSha256","channel"]},
         "binding":pins_json,"openedEditor":false,"candidateStaged":false,"stageAdvanced":false,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct MaterialEditAuditRequest {
+    source: MaterialEditContextRequest,
+    operation_id: Uuid,
+    manifest_sha256: String,
+    working_sha256: String,
+    channel: crate::workbench::MapRole,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MaterialOpManifest {
+    format: String,
+    id: Uuid,
+    project_id: String,
+    job_id: String,
+    workflow_id: String,
+    workflow_revision: u64,
+    item_id: Uuid,
+    target: MaterialTarget,
+    note: String,
+    binding: Value,
+    files: std::collections::BTreeMap<String,FilePin>,
+}
+
+fn material_package_members(root:&Path, package:&Path) -> R<()> {
+    let mut names=vec!["source.glb","baseline.blend","working.blend","verification.json","manifest.json"];
+    if let Some(backup)=projects::checked(root,&package.join("working.blend1"))? {
+        if !backup.is_file() || backup.len()>glb::MAX_FILE {
+            return Err("The managed Blender backup is not a bounded regular file.".into());
+        }
+        names.push("working.blend1");
+    }
+    exact_files(root,package,&names)
+}
+
+struct VerifiedTextureEdit {
+    pins: MaterialEditingPins,
+    reads: projects::DeliveryReads,
+    package: PathBuf,
+    correction: TextureCorrection,
+    bytes: Vec<u8>,
+    response: Value,
+}
+
+fn audit_material_edit(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<VerifiedTextureEdit>{
+    use crate::production::{audit_packed_texture_files,replace_verified_glb_texture,PackedTextureScope};
+    use crate::workbench::managed_maps_for_glb;
+    if req.operation_id.is_nil() || !valid_digest(&req.manifest_sha256) || !valid_digest(&req.working_sha256) {
+        return Err("Use the exact managed operation, manifest and edited BLEND SHA-256.".into());
+    }
+    let work=tempfile::Builder::new().prefix("aetherflow-managed-material-audit-").tempdir()
+        .map_err(|_|"Cannot prepare private material audit storage.")?;
+    let ((pins,manifest,input,scene_sha,package),reads)=projects::capture_project_reads(root,||{
+        let pins=resolve_material_edit(root,project,&req.source)?;
+        let package=folder("asset-material-workbench",&pins.draft.id,pins.row.item_id,req.operation_id);
+        material_package_members(root,&package)?;
+        let mut manifest=Vec::new();
+        let (manifest_file,size)=projects::checked_file(root,&package.join("manifest.json"))?;
+        if size==0 || size>16*1024 {return Err("Managed material operation manifest is over its size limit.".into());}
+        let (_,sha)=projects::stream(manifest_file,&mut manifest,size)?;
+        if sha!=req.manifest_sha256 {return Err("The exact managed material operation manifest changed.".into());}
+        let manifest:MaterialOpManifest=serde_json::from_slice(&manifest).map_err(|_|"Invalid managed material operation manifest.")?;
+        if manifest.format!="aetherflow-material-working-copy-v1" || manifest.id!=req.operation_id
+            || manifest.project_id!=project || manifest.job_id!=pins.draft.id || manifest.workflow_id!=pins.draft.workflow_id
+            || manifest.workflow_revision!=req.source.expected_revision || manifest.item_id!=pins.row.item_id
+            || manifest.binding!=editing_binding(&pins)
+            || crate::production::module_work_note(&manifest.note)!=Ok(manifest.note.as_str())
+            || manifest.files.len()!=4 || !["source.glb","baseline.blend","working.blend","verification.json"]
+                .iter().all(|name|manifest.files.contains_key(*name))
+            || manifest.files["source.glb"]!=pins.source.original
+            || manifest.files["baseline.blend"]!=manifest.files["working.blend"]
+            || !edit_targets(root,&pins.source)?.contains(&manifest.target)
+        {
+            return Err("The managed working copy does not belong to the exact accepted material.".into());
+        }
+        let baseline=&manifest.files["baseline.blend"];
+        let working=projects::open_regular_member(root,&package.join("working.blend"))?;
+        let size=working.metadata().map_err(|_|"Cannot inspect working.blend.")?.len();
+        let working_file=fs::OpenOptions::new().create_new(true).write(true).open(work.path().join("working.blend"))
+            .map_err(|_|"Cannot stage the edited BLEND privately.")?;
+        if !(16..=glb::MAX_FILE).contains(&size) || projects::stream(working,working_file,size)?.1!=req.working_sha256 {
+            return Err("The working BLEND did not match its requested bytes.".into());
+        }
+        if req.working_sha256==baseline.sha256 {return Err("Working BLEND is unchanged. Save the texture edit first.".into());}
+        let baseline_file=fs::OpenOptions::new().create_new(true).write(true).open(work.path().join("baseline.blend"))
+            .map_err(|_|"Cannot stage the original BLEND privately.")?;
+        baseline.read(root,&package.join("baseline.blend"),baseline_file)?;
+        let mut input=vec![];
+        pins.source.original.read(root,&package.join("source.glb"),&mut input)?;
+        let mut verified=vec![];
+        if !manifest.files["verification.json"].valid(MAX_RECEIPT) {
+            return Err("The material baseline proof exceeds its byte limit.".into());
+        }
+        manifest.files["verification.json"].read(root,&package.join("verification.json"),&mut verified)?;
+        let verified:Value=serde_json::from_slice(&verified).map_err(|_|"Invalid material baseline proof.")?;
+        let scene_sha=verified["sourceSceneSha256"].as_str().filter(|v| valid_digest(v))
+            .ok_or("Missing managed material source scene fingerprint.")?.to_owned();
+        if verified["sourceHash"]!=pins.source.original.sha256 || verified["outputHash"]!=baseline.sha256
+            || verified["blenderReopened"]!=true || verified["geometryUvNormalsMaterialNamesVerified"]!=true {
+            return Err("The managed material baseline proof does not match its original.".into());
+        }
+        Ok((pins,manifest,input,scene_sha,package))
+    })?;
+    reads.recheck(root)?;
+    let map=managed_maps_for_glb(&input,&pins.source.original.sha256)?.into_iter()
+        .find(|row|row.material_index==manifest.target.index && row.request.material==manifest.target.name
+            && row.request.channel==req.channel)
+        .ok_or("The selected material has no supported exact packed map for this channel.")?;
+    let change=audit_packed_texture_files(work.path(),&input,&map,PackedTextureScope {
+        source_sha:&pins.source.original.sha256,baseline_sha:&manifest.files["baseline.blend"].sha256,
+        working_sha:&req.working_sha256,scene_sha:&scene_sha,
+    })?;
+    let expected:std::collections::BTreeSet<_>=manifest.target.objects.iter().map(String::as_str).collect();
+    let seen:std::collections::BTreeSet<_>=change.report["affectedObjects"].as_array()
+        .ok_or("Missing exact material affected-object evidence.")?.iter().filter_map(Value::as_str).collect();
+    if expected!=seen || seen.len()!=change.affected_objects {
+        return Err("The edited image affected a different set of material objects.".into());
+    }
+    let patched=replace_verified_glb_texture(&input,&pins.source.original.sha256,&map,&change.edited)?;
+    reads.recheck(root)?;
+    material_package_members(root,&package)?;
+    request::check_expected_read(root,project,&pins.draft)?;
+    let response=json!({"projectId":project,"assetJobId":pins.draft.id,"assetItemId":pins.row.item_id,
+        "workflowRevision":manifest.workflow_revision,"operationId":req.operation_id,
+        "workingSha256":req.working_sha256,"channel":req.channel,"target":manifest.target,
+        "originalMapSha256":map.request.payload_sha256,"editedMapSha256":change.edited_sha,
+        "changedDecodedRgbPixels":change.changed_pixels,"protectedAlphaUnchanged":true,
+        "protectedGeometryAndBindingsUnchanged":true,"candidateGlbSha256":FilePin::from_bytes(&patched).sha256,
+        "candidateStaged":false,"stageAdvanced":false,"status":"audited-not-submitted",
+    });
+    let correction=TextureCorrection {
+        parent_candidate_id:pins.row.id,parent_source_sha256:pins.source.original.sha256.clone(),
+        operation_id:req.operation_id,manifest_sha256:req.manifest_sha256,
+        working_sha256:req.working_sha256,channel:req.channel,original_map_sha256:map.request.payload_sha256,
+        edited_map_sha256:change.edited_sha,changed_decoded_rgb_pixels:change.changed_pixels,
+    };
+    Ok(VerifiedTextureEdit {pins,reads,package,correction,bytes:patched,response})
+}
+
+pub(crate) fn audit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<Value>{
+    Ok(audit_material_edit(root,project,req)?.response)
+}
+
+/// Form a separate Pending record from the exact audited packed-image patch.
+/// Original material source/approval are unchanged until native review.
+pub(crate) fn submit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditAuditRequest)->R<Value>{
+    let editor=audit_material_edit(root,project,req)?;
+    let pins=&editor.pins;
+    let item=pins.row.item_id;
+    let rev=revision(&pins.draft,project,b"workflow");
+    let snapshot=Book::load(root)?;
+    let draft=geometry(&snapshot,project,&pins.draft.id,rev)?;
+    if draft!=&pins.draft {return Err(CHANGED.into());}
+    let (parent_original,fbx)=scoped(root,project,&snapshot,draft,item,pins.source.id)?;
+    if parent_original!=&pins.source {return Err(CHANGED.into());}
+    let candidate_original=FilePin::from_bytes(&editor.bytes);
+    let matching=snapshot.shared_material_sources.0.iter().find(|s|
+        s.job_id==draft.id && s.item_id==item && s.binding==pins.source.binding
+        && s.original==candidate_original);
+    let source=matching.cloned().unwrap_or_else(||SourceRecord{
+        id:Uuid::new_v4(),job_id:draft.id.clone(),item_id:item,original_name:"material-correction.glb".into(),
+        original:candidate_original.clone(),lineage_sha256:pins.source.lineage_sha256.clone(),
+        binding:pins.source.binding.clone(),
+    });
+    let create_source=matching.is_none();
+    if !create_source {source.check(root)?;}
+    let (baseline_id,baseline_size,baseline_sha)=source.binding.baseline();
+    let private=tempfile::Builder::new().prefix("aetherflow-material-pending-").tempdir().map_err(|_|UNSAFE)?;
+    let glb=private.path().join("candidate.glb");
+    fs::write(&glb,&editor.bytes).map_err(|_|"Cannot prepare the audited material GLB privately.")?;
+    let verified=verify_material_return(
+        fs::File::open(&glb).map_err(|_|UNSAFE)?,source.original.bytes,&source.original.sha256,
+        MaterialBaseline {file:projects::open_regular_member(root,&fbx).map_err(|_|UNSAFE)?,size:baseline_size,sha256:baseline_sha},
+    )?;
+    let (_lease,mut latest,selected)=lock_geometry(root,project,&draft.id,rev)?;
+    if latest!=snapshot || &selected!=draft {return Err(CHANGED.into());}
+    let preview=FilePin{bytes:verified.preview.len() as u64,sha256:verified.audit.preview_sha256().to_owned()};
+    let summary=verified.audit.summary();
+    let new_id=Uuid::new_v4();
+    let correction=Some(editor.correction.clone());
+    let receipt=Receipt {
+        schema_version:1,job_id:draft.id.clone(),workflow_id:draft.workflow_id.clone(),role:MaterialRole::Material,
+        candidate_id:new_id,source_id:source.id,binding:source.binding.clone(),original:source.original.clone(),
+        preview:preview.clone(),proof:verified.audit,correction:correction.clone(),
+    };
+    let raw=serde_json::to_vec(&receipt).map_err(|_|"Cannot encode the checked correction receipt.")?;
+    let record=MaterialReturn {
+        id:new_id,role:MaterialRole::Material,item_id:item,source_id:source.id,source_sha256:source.original.sha256.clone(),
+        baseline_candidate_id:baseline_id,baseline_sha256:baseline_sha.to_owned(),lineage_sha256:source.lineage_sha256.clone(),
+        status:ReturnStatus::Pending,active:false,review:None,receipt:FilePin::from_bytes(&raw),preview,summary,correction,
+    };
+    let persisted=latest.drafts.iter_mut().find(|d|d.id==draft.id).ok_or(CHANGED)?;
+    persisted.shared_material_returns.0.push(record.clone());
+    let next_revision=revision(persisted,project,b"workflow");
+    if create_source {latest.shared_material_sources.0.push(source.clone());}
+    if !latest.shared_material_sources.valid(&latest) {
+        return Err("The material correction does not match its exact accepted parent and saved proof.".into());
+    }
+    latest.check_size()?;
+    let recheck=|| -> R<()> {
+        editor.reads.recheck(root)?;
+        material_package_members(root,&editor.package)?;
+        check_project(root,project)?;
+        let current=Book::load(root)?;
+        if current!=snapshot {return Err(CHANGED.into());}
+        let live=geometry(&current,project,&draft.id,rev)?;
+        let (old,_) = scoped(root,project,&current,live,item,pins.source.id)?;
+        if old!=&pins.source {return Err(CHANGED.into());}
+        Ok(())
+    };
+    let return_folder=record.folder(&draft.id);
+    let save=|| publish(
+        root,&return_folder,&[(RECEIPT,&raw),(PREVIEW,verified.preview.as_slice())],
+        |staging|{
+            recheck()?;
+            source.check(root)?;
+            record.read(root,staging,draft,&source)
+        },||{recheck()?;latest.save(root)},
+    );
+    if create_source {
+        publish(root,&source.folder(),&[(SOURCE,editor.bytes.as_slice())],|staging|{
+            recheck()?;
+            source.original.read(root,&staging.join(SOURCE),std::io::sink())
+        },save)?;
+    } else {
+        save()?;
+    }
+    Ok(json!({"projectId":project,"assetJobId":draft.id,"assetItemId":item,"workflowRevision":next_revision,
+        "operationId":editor.correction.operation_id,"parentCandidateId":pins.row.id,
+        "artifactId":source.id,"candidateId":new_id,"sourceSha256":source.original.sha256,
+        "candidateStaged":true,"stageAdvanced":false,"approved":false,"status":"pending-review",
     }))
 }
 
@@ -992,6 +1287,7 @@ fn submit_bound_material(
         original: source.original.clone(),
         preview: preview.clone(),
         proof: verified.audit,
+        correction: None,
     };
     let raw = serde_json::to_vec(&receipt)
         .map_err(|_| "Cannot save the material verification receipt.")?;
@@ -1010,6 +1306,7 @@ fn submit_bound_material(
         receipt: FilePin::from_bytes(&raw),
         preview,
         summary,
+        correction: None,
     };
     if !record.receipt.valid(MAX_RECEIPT) {
         return Err("The material receipt exceeds its byte limit.".into());

@@ -194,6 +194,14 @@ fn bound<'a>(
     if candidate.key(key.revision) != *key {
         return Err(REOPEN.into());
     }
+    if candidate.status == ReturnStatus::Pending
+        && let Some(correction) = &candidate.correction
+        && !draft.shared_material_returns.0.iter().any(|parent| parent.id == correction.parent_candidate_id
+            && parent.item_id == candidate.item_id && parent.active && parent.status == ReturnStatus::Accepted
+            && parent.lineage_sha256 == candidate.lineage_sha256 && parent.source_sha256 == correction.parent_source_sha256)
+    {
+        return Err(REOPEN.into());
+    }
     // Same native custody used for submission, including the original GLB
     // and exact live partition+current color. The recorded proxy is distinct.
     let (source, _) =

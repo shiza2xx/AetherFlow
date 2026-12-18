@@ -242,6 +242,76 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
 
 
     assert_eq!(record(&scope, job, &m_other), unchanged_other);
+    let audit_tool = begun["audit"]["tool"].as_str().unwrap();
+    let mut audit = begun["audit"]["arguments"].clone();
+    audit["channel"] = json!("base-color");
+    audit["workingSha256"] = begun["workingSha256"].clone();
+    call(&scope,audit_tool,audit.clone(),Some("unchanged"));
+    let info = crate::workbench::managed_maps_for_glb(&glb,decision_a["sourceSha256"].as_str().unwrap())
+        .unwrap().into_iter().find(|m|m.request.channel==crate::workbench::MapRole::BaseColor
+            && m.request.material==observed["editTargets"][0]["name"]).unwrap();
+    let raw = gltf::binary::Glb::from_slice(&glb).unwrap();
+    let doc = gltf::Gltf::from_slice(&raw.json).unwrap();
+    let image = doc.images().nth(info.image_index).unwrap();
+    let gltf::image::Source::View {view,..} = image.source() else {panic!("packed QA source")};
+    let raw = raw.bin.as_deref().unwrap();
+    let encoded = &raw[view.offset()..view.offset()+view.length()];
+    let format=image::guess_format(encoded).unwrap();
+    assert_eq!(format,image::ImageFormat::Png);
+    let mut pixels=image::load_from_memory_with_format(encoded,format).unwrap().to_rgba8();
+    pixels.get_pixel_mut(0,0).0[0]^=0x58;
+    let mut rgba=std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(pixels).write_to(&mut rgba,format).unwrap();
+    let png=tmp.path().join("one-pixel-material-edit.png");
+    fs::write(&png,rgba.into_inner()).unwrap();
+    let py=tmp.path().join("material-workbench-test-edit.py");
+    fs::write(&py,r#"
+import bpy, hashlib, pathlib, sys
+before, after, name = sys.argv[sys.argv.index('--')+1:]
+images = [i for i in bpy.data.images if i.packed_file and hashlib.sha256(i.packed_file.data).hexdigest() == before]
+assert len(images) == 1
+data = pathlib.Path(after).read_bytes()
+images[0].pack(data=data, data_len=len(data))
+bpy.context.preferences.filepaths.save_version = 1
+bpy.ops.wm.save_as_mainfile(filepath=name)
+"#).unwrap();
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let work=managed.join("working.blend");
+    let run=std::process::Command::new(blender).args(["--background","--factory-startup","--disable-autoexec","--threads","1"])
+        .arg(&work).args(["--python-exit-code","2","--python"]).arg(&py)
+        .arg("--").arg(&info.request.payload_sha256).arg(&png).arg(&work).output().unwrap();
+    assert!(run.status.success(),"{}",String::from_utf8_lossy(&run.stderr));
+    let before_audit=hashes(&scope.root);
+    call(&scope,audit_tool,audit.clone(),Some("working BLEND did not match"));
+    let working=fs::read(&work).unwrap();
+    audit["workingSha256"]=json!(format!("{:x}",Sha256::digest(&working)));
+    let verified=call(&scope,audit_tool,audit,None);
+    assert_eq!(verified["status"],"audited-not-submitted");
+    assert_eq!(verified["changedDecodedRgbPixels"],1);
+    assert_eq!(verified["protectedGeometryAndBindingsUnchanged"],true);
+    assert_eq!(verified["protectedAlphaUnchanged"],true);
+    assert_eq!(verified["candidateStaged"],false);
+    assert_eq!(hashes(&scope.root),before_audit);
+    assert_eq!(job_get(&scope,job),now);
+    // Run the existing standalone Asset edit through the extracted kernel too.
+    let journal = projects::Library::at(tmp.path().join("standalone")).create("Packed map kernel regression").unwrap();
+    let (catalog, rv) = crate::assets_catalog::Catalog::default()
+        .add(&journal.root,"Exact shared prop.glb",crate::assets_catalog::Kind::Prop,&glb).unwrap();
+    let card = &catalog.entries[0];
+    let rev = rv.current.as_ref().unwrap().id().to_owned();
+    catalog.approve(&journal.root,&card.id,&rev).unwrap();
+    let opened=crate::workbench_asset::Request {
+        root:journal.root.clone(),asset:card.id.clone(),slot:crate::workspace::Slot::Current,digest:rev.clone(),
+    }.open().unwrap().0;
+    let outside=tmp.path().join("outside-asset-edit");fs::create_dir(&outside).unwrap();
+    let old_copy=crate::production::export_asset_working_copy(&opened,&outside).unwrap();
+    fs::copy(&work,old_copy.join("working.blend")).unwrap();
+    let map=crate::workbench::managed_maps(&opened).unwrap().into_iter().find(|m|m==&info).unwrap();
+    let old_audit=crate::production::audit_asset_copy_texture(&opened,&map,&old_copy).unwrap();
+    let (rv,candidate)=crate::production::submit_texture_candidate(&opened,&map,&old_audit).unwrap();
+    assert_eq!(rv.current.as_ref().unwrap().id(),rev);
+    assert_eq!(format!("{:x}",Sha256::digest(candidate.bytes.as_ref())),verified["candidateGlbSha256"]);
+
     let read_only = first_key(&scope, job, &zinc, false);
     assert_eq!(read_only.status, ReturnStatus::Accepted);
     assert!(
@@ -363,4 +433,57 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
             .join(shared_sheet::TEXTURE_HANDOFF_STORE)
             .exists()
     );
+    let current=job_get(&scope,job);
+    let parent=record(&scope,job,c);
+    let material=call(&scope,edit_tool,json!({
+        "projectId":scope.id,"assetJobId":job,"assetItemId":zinc,"expectedRevision":current["workflow"]["revision"],
+        "artifactId":src_b,"expectedCandidateId":c,"expectedSourceHash":parent["sourceSha256"],
+    }),None);
+    let mut next_begin=material["managedBegin"]["arguments"].clone();
+    next_begin["target"]=material["editTargets"][0].clone();
+    next_begin["note"]=json!("Return the verified one-pixel edit for human review.");
+    let next_op=call(&scope,begin_tool,next_begin,None);
+    let next_path=scope.root.join(next_op["workingRelativePath"].as_str().unwrap());
+    fs::copy(&work,&next_path).unwrap();
+    let mut send=next_op["submit"]["arguments"].clone();
+    send["workingSha256"]=json!(format!("{:x}",Sha256::digest(fs::read(&next_path).unwrap())));
+    send["channel"]=json!("base-color");
+    let submit_edit="model_workbench_asset_material_submit";
+    let staged=call(&scope,submit_edit,send.clone(),None);
+    assert_eq!(staged["status"],"pending-review");
+    assert_eq!(staged["approved"],false);
+    assert_eq!(staged["candidateStaged"],true);
+    assert_eq!(staged["stageAdvanced"],false);
+    assert_eq!(staged["parentCandidateId"],*c);
+    assert_eq!(staged["sourceSha256"],verified["candidateGlbSha256"]);
+    assert_eq!(record(&scope,job,c),parent);
+    let new_id=&staged["candidateId"];
+    let waiting=record(&scope,job,new_id);
+    assert_eq!(waiting["status"],"pending");
+    assert_eq!(waiting["correction"]["parentCandidateId"],*c);
+    assert_eq!(waiting["correction"]["changedDecodedRgbPixels"],1);
+    let new_source=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&staged["artifactId"]).join("source.glb");
+    assert_eq!(format!("{:x}",Sha256::digest(fs::read(&new_source).unwrap())),staged["sourceSha256"]);
+    let hashes_before=hashes(&scope.root);
+    let retry=rpc(&scope,"tools/call",json!({"name":submit_edit,"arguments":send}));
+    assert_eq!(retry["isError"],true);
+    assert_eq!(hashes(&scope.root),hashes_before);
+    let next_key=first_key(&scope,job,&zinc,true);
+    assert_eq!(json!(next_key.id),*new_id);
+    preview_prop_material(&scope.root,&scope.id,&live(&scope,job),&next_key).unwrap();
+    review_prop_material(&scope.root,&scope.id,&live(&scope,job),&next_key,Decision::Accept).unwrap();
+    assert_eq!(record(&scope,job,new_id)["active"],true);
+    assert_eq!(record(&scope,job,c)["status"],"accepted");
+    assert!(record(&scope,job,c).get("active").is_none());
+    assert_eq!(record(&scope,job,&m_other),unchanged_other);
+    assert_eq!(live(&scope,job).stage,Stage::Geometry);
+    let save_edit=tmp.path().join("backup-after-material-correction");
+    fs::create_dir(&save_edit).unwrap();
+    let saved=project.backup(&save_edit).unwrap();
+    let restored=projects::Library::at(tmp.path().join("restore-corrected-material")).restore(&saved).unwrap();
+    let restored_scope=Scope{root:restored.root,id:restored.info.id};
+    assert_eq!(record(&restored_scope,job,new_id),record(&scope,job,new_id));
+    let old_root_rel=new_source.strip_prefix(&scope.root).unwrap();
+    assert_eq!(fs::read(restored_scope.root.join(old_root_rel)).unwrap(),fs::read(new_source).unwrap());
+
 }

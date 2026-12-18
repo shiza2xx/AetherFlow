@@ -646,7 +646,18 @@ fn channel_texture<'a>(
 }
 
 pub(crate) fn managed_maps(origin: &crate::workbench_asset::Opened) -> R<Vec<ManagedMap>> {
-    let raw = gltf::binary::Glb::from_slice(origin.encoded()).map_err(err)?;
+    managed_maps_checked(origin.encoded(), &origin.request.digest)
+}
+
+pub(crate) fn managed_maps_for_glb(encoded:&[u8], source_sha256:&str) -> R<Vec<ManagedMap>> {
+    if format!("{:x}", Sha256::digest(encoded)) != source_sha256 {
+        return Err("The original GLB bytes changed.".into());
+    }
+    managed_maps_checked(encoded,source_sha256)
+}
+
+fn managed_maps_checked(encoded:&[u8], source_sha256:&str) -> R<Vec<ManagedMap>> {
+    let raw = gltf::binary::Glb::from_slice(encoded).map_err(err)?;
     let gltf = gltf::Gltf::from_slice(&raw.json).map_err(err)?;
     let bin = raw.bin.as_deref().ok_or("Missing GLB image buffer.")?;
     let safe_label = |name: Option<&str>, fallback: String| {
@@ -683,7 +694,7 @@ pub(crate) fn managed_maps(origin: &crate::workbench_asset::Opened) -> R<Vec<Man
                 continue;
             };
             let request = MapRequest {
-                source_sha256: origin.request.digest.clone(),
+                source_sha256: source_sha256.into(),
                 material: safe_label(mat.name(), format!("Material {}", material_index + 1)),
                 channel,
                 node: format!("glTF texture {}", image_index + 1),

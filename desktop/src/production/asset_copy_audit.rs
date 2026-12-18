@@ -302,8 +302,63 @@ fn audit_with_hook(
     map.verify_encoded(source.encoded())?;
     let (manifest, pins) = pinned_inputs(source, &package, &work)?;
     let working_pin = pins.last().ok_or("Captured working copy disappeared.")?;
-    setup_polish(&work)?;
-    fs::write(work.join("approved.glb"), source.encoded()).map_err(err)?;
+    let PackedTextureChange {edited,edited_sha,changed_pixels,affected_objects,report} =
+        audit_packed_texture_files(&work,source.encoded(),map,PackedTextureScope{
+            source_sha:&source.request.digest,baseline_sha:&manifest.baseline_sha256,
+            working_sha:&working_pin.sha256,scene_sha:&manifest.source_scene_sha256,
+        })?;
+    after_verify()?;
+    recheck(source, &package, &pins)?;
+    let working_sha = working_pin.sha256.clone();
+    Ok(Audit {
+        package,
+        pins,
+        project: source.project_id().into(),
+        asset: source.request.asset.clone(),
+        source_sha: source.request.digest.clone(),
+        material: map.material_index,
+        channel: map.request.channel,
+        image_sha: map.request.payload_sha256.clone(),
+        image_index: map.image_index,
+        tex_coord: map.tex_coord,
+        edited,
+        edited_sha,
+        working_sha,
+        changed_pixels,
+        affected_objects,
+        report: json!({"schemaVersion":1,"type":"aetherflow-working-copy-texture-audit",
+            "projectId":source.project_id(),"assetId":source.request.asset,"glbSha256":source.request.digest,
+            "materialIndex":map.material_index,"imageIndex":map.image_index,"texCoord":map.tex_coord,
+            "changedDecodedRgbPixels":changed_pixels,"alphaUnchanged":true,
+            "modelSubmitted":false,"blenderEvidence":report}),
+    })
+}
+
+/// The same audited, project-agnostic kernel for private, captured BLEND inputs.
+pub(crate) struct PackedTextureScope<'a> {
+    pub source_sha: &'a str,
+    pub baseline_sha: &'a str,
+    pub working_sha: &'a str,
+    pub scene_sha: &'a str,
+}
+pub(crate) struct PackedTextureChange {
+    pub edited: Vec<u8>,
+    pub edited_sha: String,
+    pub changed_pixels: usize,
+    pub affected_objects: usize,
+    pub report: Value,
+}
+pub(crate) fn audit_packed_texture_files(
+    work:&Path, encoded:&[u8], map:&ManagedMap, scope:PackedTextureScope<'_>,
+) -> R<PackedTextureChange> {
+    if !map.bounded(scope.source_sha) || digest(encoded)!=scope.source_sha
+        || [scope.baseline_sha,scope.working_sha,scope.scene_sha].iter().any(|value| !valid_digest(value))
+    {
+        return Err("Audit requires exact original, baseline, working BLEND and selected packed map.".into());
+    }
+    map.verify_encoded(encoded)?;
+    setup_polish(work)?;
+    fs::write(work.join("approved.glb"), encoded).map_err(err)?;
     for (name, script) in [
         (SCRIPT, include_str!("asset_copy_texture_audit.py")),
         (
@@ -319,12 +374,12 @@ fn audit_with_hook(
         MapRole::Normal => "normal",
     };
     let report = polish_request(
-        &work,
+        work,
         SCRIPT,
         "audit-texture-edit",
         &json!({
-            "inputHash":source.request.digest,"baselineHash":manifest.baseline_sha256,
-            "workingHash":working_pin.sha256,"sourceSceneSha256":manifest.source_scene_sha256,
+            "inputHash":scope.source_sha,"baselineHash":scope.baseline_sha,
+            "workingHash":scope.working_sha,"sourceSceneSha256":scope.scene_sha,
             "material":map.request.material,"channel":channel,"imageHash":map.request.payload_sha256,
             "texCoord":map.tex_coord,
         }),
@@ -334,9 +389,9 @@ fn audit_with_hook(
         .as_array()
         .filter(|v| !v.is_empty() && v.len() <= 2048)
         .ok_or("Missing affected object scope.")?;
-    if report["baselineHash"] != manifest.baseline_sha256
-        || report["workingHash"] != working_pin.sha256
-        || report["sourceSceneSha256"] != manifest.source_scene_sha256
+    if report["baselineHash"] != scope.baseline_sha
+        || report["workingHash"] != scope.working_sha
+        || report["sourceSceneSha256"] != scope.scene_sha
         || report["material"] != map.request.material
         || report["channel"] != channel
         || report["originalImageHash"] != map.request.payload_sha256
@@ -347,8 +402,8 @@ fn audit_with_hook(
     }
     let mut before = Vec::new();
     let mut after = Vec::new();
-    let before_pin = capture(&work, "audit-before.image", IMAGE_LIMIT, &mut before)?;
-    let after_pin = capture(&work, "audit-after.image", IMAGE_LIMIT, &mut after)?;
+    let before_pin = capture(work, "audit-before.image", IMAGE_LIMIT, &mut before)?;
+    let after_pin = capture(work, "audit-after.image", IMAGE_LIMIT, &mut after)?;
     if before_pin.sha256 != map.request.payload_sha256
         || report["changedImageHash"] != after_pin.sha256
         || before_pin.sha256 == after_pin.sha256
@@ -356,31 +411,8 @@ fn audit_with_hook(
         return Err("Audit texture samples did not match their pinned hashes.".into());
     }
     let changed_pixels = pixel_difference(&before, &after, size)?;
-    after_verify()?;
-    recheck(source, &package, &pins)?;
-    let affected_objects = objects.len();
-    let working_sha = working_pin.sha256.clone();
-    Ok(Audit {
-        package,
-        pins,
-        project: source.project_id().into(),
-        asset: source.request.asset.clone(),
-        source_sha: source.request.digest.clone(),
-        material: map.material_index,
-        channel: map.request.channel,
-        image_sha: map.request.payload_sha256.clone(),
-        image_index: map.image_index,
-        tex_coord: map.tex_coord,
-        edited: after,
-        edited_sha: after_pin.sha256,
-        working_sha,
-        changed_pixels,
-        affected_objects,
-        report: json!({"schemaVersion":1,"type":"aetherflow-working-copy-texture-audit",
-            "projectId":source.project_id(),"assetId":source.request.asset,"glbSha256":source.request.digest,
-            "materialIndex":map.material_index,"imageIndex":map.image_index,"texCoord":map.tex_coord,
-            "changedDecodedRgbPixels":changed_pixels,"alphaUnchanged":true,
-            "modelSubmitted":false,"blenderEvidence":report}),
+    Ok(PackedTextureChange {
+        edited:after,edited_sha:after_pin.sha256,changed_pixels,affected_objects:objects.len(),report,
     })
 }
 

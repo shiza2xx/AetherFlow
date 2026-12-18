@@ -149,10 +149,11 @@ pub(crate) use asset_shared_partition::{
 pub(crate) use asset_shared_verify::MaterialBaseline;
 pub(crate) use asset_shared_verify::{MAX_INVENTORY_BYTES, SharedModelAudit, verify_shared_model};
 mod asset_texture_candidate;
-pub(crate) use asset_texture_candidate::submit_texture_candidate;
+pub(crate) use asset_texture_candidate::{submit_texture_candidate,replace_verified_glb_texture};
 mod asset_fbx;
 mod asset_working_copy;
 pub(crate) use asset_copy_audit::{
+    PackedTextureScope, audit_packed_texture_files,
     Audit as AssetCopyTextureAudit, GeometryAudit, audit_asset_copy_geometry,
     audit_asset_copy_texture,
 };

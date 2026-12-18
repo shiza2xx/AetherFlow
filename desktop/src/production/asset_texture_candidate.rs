@@ -92,12 +92,18 @@ pub(super) fn extension_bindings(v: &Value) -> bool {
 }
 
 fn replaced_glb(source: &Opened, map: &ManagedMap, replacement: &[u8]) -> R<Vec<u8>> {
-    if !map.bounded(&source.request.digest) {
+    replace_verified_glb_texture(source.encoded(), &source.request.digest, map, replacement)
+}
+
+pub(crate) fn replace_verified_glb_texture(
+    encoded:&[u8], source_sha256:&str, map: &ManagedMap, replacement: &[u8],
+) -> R<Vec<u8>> {
+    if !map.bounded(source_sha256) || digest(encoded) != source_sha256 {
         return Err("This map is not from the exact approved GLB.".into());
     }
-    map.verify_encoded(source.encoded())?;
-    let original = Glb::from_slice(source.encoded()).map_err(err)?;
-    if original.header.length as usize != source.encoded().len() {
+    map.verify_encoded(encoded)?;
+    let original = Glb::from_slice(encoded).map_err(err)?;
+    if original.header.length as usize != encoded.len() {
         return Err("The source GLB has bytes outside its declared container.".into());
     }
     let original_doc = gltf::Gltf::from_slice(&original.json).map_err(err)?;
