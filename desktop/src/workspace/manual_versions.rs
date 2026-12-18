@@ -3,7 +3,7 @@ use super::*;
 use crate::{assets_catalog, characters, glb, projects, viewer_inspect};
 use serde_json::{Value, json};
 
-const MAX_RETURN: u64 = 64 * 1024 * 1024;
+
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -78,8 +78,8 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let source = read(member)?;
     let stamp = source.metadata().map_err(|e|e.to_string())?;
     let size = stamp.len();
-    if size==0 || size>MAX_RETURN {
-        return Err("Use a nonempty inbox GLB no larger than 64 MiB.".into());
+    if size==0 || size>glb::ASSET_INBOX_FILE {
+        return Err("Use a nonempty inbox GLB no larger than 128 MiB.".into());
     }
     let bytes = glb::sized_verified_bytes(source,size,&req.expected_sha256)?;
     let scene = glb::parse_staged_bytes(PathBuf::from("Returned model.glb"),bytes.clone())?;

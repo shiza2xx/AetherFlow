@@ -3334,3 +3334,64 @@ fn static_join_scoped_mcp_adopts_candidate_and_restores_verified_editable_bundle
     call(&scope,TOOL,args,Some("editable output or proof changed"));
     assert_eq!(hashes(&scope.root),tampered);
 }
+
+#[test]
+#[ignore="requires the representative 87 MiB embedded-texture GLB fixture"]
+fn representative_inbox_import_replays_and_stages_exact_heavy_glb() {
+    let input=PathBuf::from(std::env::var_os("AETHERFLOW_QA_REPRESENTATIVE_GLB").unwrap());
+    let t=tempfile::tempdir().unwrap();
+    let lib=projects::Library::at(t.path().join("library"));
+    let project=lib.create("Representative heavy Asset").unwrap();
+    let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let bytes=fs::read(&input).unwrap();
+    assert!((64*1024*1024+1..=crate::glb::ASSET_INBOX_FILE as usize).contains(&bytes.len()));
+    let sha=format!("{:x}",Sha256::digest(&bytes));
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("source.glb"),&bytes).unwrap();
+    let reg=json!({"projectId":scope.id,"relativePath":"production-model-inbox/source.glb",
+        "expectedSha256":sha,"kind":"modular","name":"Representative asset",
+        "idempotencyKey":"representative-heavy-1"});
+    let big=inbox.join("oversized.glb");
+    fs::File::create(&big).unwrap().set_len(crate::glb::ASSET_INBOX_FILE+1).unwrap();
+    let mut too_big=reg.clone();
+    too_big["relativePath"]=json!("production-model-inbox/oversized.glb");
+    call(&scope,"asset_register",too_big,Some("128 MiB"));
+    assert!(!scope.root.join("assets.json").exists());
+    fs::remove_file(big).unwrap();
+    let reply=call(&scope,"asset_register",reg.clone(),None);
+    assert_eq!(reply["created"],true);
+    assert_eq!(reply["selectionChanged"],false);
+    let id=reply["assetId"].as_str().unwrap();
+    let folder=scope.root.join("assets").join(id);
+    let review=Review::open(&folder).unwrap();
+    let saved=review.current.as_ref().unwrap();
+    assert_eq!(saved.id(),sha);
+    assert_eq!(projects::stream(fs::File::open(saved.path(&folder)).unwrap(),std::io::sink(),
+        bytes.len() as u64).unwrap().1,sha);
+    let request=|slot:&str,digest:&str|json!({"projectId":scope.id,"id":id,"slot":slot,"artifactId":digest});
+    assert_eq!(call(&scope,"artifact_get_manifest",request("current",&sha),None)["object"]["byteVerification"],"sha256Matched");
+    assert_eq!(call(&scope,"asset_register",reg,None)["replayed"],true);
+    let mut envelope=gltf::binary::Glb::from_slice(&bytes).unwrap();
+    let mut info:J=serde_json::from_slice(&envelope.json).unwrap();
+    info["asset"]["generator"]=json!("Native representative metadata-only review witness");
+    let mut encoded=serde_json::to_vec(&info).unwrap();
+    encoded.resize(encoded.len().next_multiple_of(4),b' ');
+    envelope.json=encoded.into();
+    let candidate=envelope.to_vec().unwrap();
+    drop(envelope);
+    drop(bytes);
+    let candidate_sha=format!("{:x}",Sha256::digest(&candidate));
+    fs::write(inbox.join("return.glb"),&candidate).unwrap();
+    drop(candidate);
+    let args=json!({"projectId":scope.id,"id":id,"parentArtifactId":sha,
+        "relativePath":"production-model-inbox/return.glb","expectedSha256":candidate_sha});
+    let out=call(&scope,"artifact_register_version",args.clone(),None);
+    assert_eq!(out["approved"],false);
+    assert_eq!(out["artifactId"],candidate_sha);
+    let now=Review::open(&folder).unwrap();
+    assert_eq!(now.current.as_ref().unwrap(),saved);
+    assert_eq!(now.candidate.as_ref().unwrap().id(),candidate_sha);
+    assert_eq!(call(&scope,"artifact_register_version",args,None)["idempotent"],true);
+    assert_eq!(call(&scope,"artifact_get_manifest",request("candidate",&candidate_sha),None)["object"]["byteVerification"],"sha256Matched");
+}

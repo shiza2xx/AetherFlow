@@ -10,6 +10,9 @@ use std::{
 };
 
 pub(crate) const MAX_FILE: u64 = 384 * 1024 * 1024;
+// One explicitly supplied local inbox GLB. Keep the independent native
+// decoded geometry/texture budgets and the lower comparison budget.
+pub(crate) const ASSET_INBOX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_VERTICES: usize = 1_500_000;
 const MAX_TRIANGLES: usize = 750_000;
 const MAX_TEXELS: u64 = 430_000_000;

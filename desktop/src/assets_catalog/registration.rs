@@ -3,7 +3,7 @@ use super::*;
 use crate::{production, projects, viewer_inspect, workspace::Slot};
 use serde_json::{Value, json};
 
-const MAX_INBOX_BYTES: u64 = 64 * 1024 * 1024;
+
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +66,7 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
         let member=folder.strip_prefix(root).map_err(|_|"The registered Asset is outside this project.")?;
         let file=projects::open_regular_member(root,&exact.path(member))?;
         let len=file.metadata().map_err(|e|e.to_string())?.len();
-        if len==0 || len>MAX_INBOX_BYTES
+        if len==0 || len>glb::ASSET_INBOX_FILE
             || projects::stream(file,std::io::sink(),len)?.1!=receipt.original_sha256
             || scope()?!=catalog || viewer_inspect::review(root,&folder)?!=saved {
             return Err("The registered Asset, its model or saved Review changed. Nothing was recreated.".into());
@@ -78,8 +78,8 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     }
     let file=projects::open_regular_member(root,relative)?;
     let size=file.metadata().map_err(|e|e.to_string())?.len();
-    if size==0 || size>MAX_INBOX_BYTES {
-        return Err("Use a nonempty inbox GLB no larger than 64 MiB.".into());
+    if size==0 || size>glb::ASSET_INBOX_FILE {
+        return Err("Use a nonempty inbox GLB no larger than 128 MiB.".into());
     }
     let bytes=glb::sized_verified_bytes(file,size,&req.expected_sha256)?;
     let scene=glb::parse_staged_bytes(pending.path.clone(),bytes)?;

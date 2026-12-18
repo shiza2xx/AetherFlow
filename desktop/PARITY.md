@@ -2843,6 +2843,14 @@ No FBX real-time playback/frame sampling, Windows run, OBJ MTL
 loading, legacy UV paint/masks, automated texture repair, or new
 MCP tools are claimed.
 
+### Representative heavy Asset intake
+
+Native local MCP `asset_register` and `artifact_register_version` accept a
+single checksum-bound inbox GLB up to 128 MiB. The native parser's decoded
+geometry and texture budgets still apply. This does not expand simultaneous
+two-model comparison or optional editing/Blender worker budgets. Original
+bytes are retained, not downsampled on import.
+
 ## What still gates retiring Electron
 
 Use end-to-end workflows, not the number of MCP tool names. A native helper
