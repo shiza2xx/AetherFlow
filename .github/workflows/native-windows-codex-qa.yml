@@ -25,3 +25,15 @@ jobs:
           if ($exe.Count -ne 1) { throw 'Expected exactly one native Windows CLI.' }
           python -B desktop/packaging/windows/probe_codex.py $exe[0].FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify owner ACL and stable folder identity on Windows
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $program = Join-Path $env:RUNNER_TEMP 'production-profile-probe.exe'
+          rustc +1.100.1 --edition 2024 desktop/packaging/windows/production_profile_probe.rs -o $program
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = Join-Path $env:RUNNER_TEMP 'owned-profile-probe'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          & $program $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
