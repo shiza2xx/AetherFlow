@@ -3550,6 +3550,7 @@ impl Studio {
                             cx,
                             move |s, cx| s.open_view_prompt_editor(slot, cx),
                         ))
+                        .children(self.texture_codex_button(slot, cx))
                         .children(self.local_reference_toggle(slot, cx))
                         .children(
                             active_scope

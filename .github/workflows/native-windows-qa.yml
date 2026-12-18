@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: aetherflow-native-windows-preview-${{ github.ref }}
@@ -26,6 +27,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the previously tested baseline installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'verified-baseline.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'verified-baseline'
+          cmd.exe /d /c "gh api repos/${{ github.repository }}/actions/artifacts/17234768058/zip > `"$zip`""
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned baseline.' }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne '1c0814b5772f71f80ce846c5c90442542ec4d8a545f29f378d74a8195b97b000') { throw 'Wrong baseline archive digest.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $setup = Join-Path $dir 'AetherFlow-Native-0.1.1-Windows-x64-Setup.exe'
+          if ((Get-FileHash -Algorithm SHA256 $setup).Hash -ne 'a9f8fa0c2b2223fe6660c1e4e52722680afcd6525c0f5e8e84338a6cd98d6797') { throw 'Wrong baseline setup digest.' }
       - name: Build and verify per-user installer
         shell: pwsh
         run: |
@@ -37,12 +51,10 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'native-installer-artifact'
           New-Item -Type Directory -Force $stage,$out | Out-Null
           $version = "0.1.${{ github.run_number }}"
-          & $iscc "/DPayload=$exe" '/DProductVersion=0.0.1' "/DPackageDir=$stage" $spec
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $iscc "/DPayload=$exe" "/DProductVersion=$version" "/DPackageDir=$out" $spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = Join-Path $out "AetherFlow-Native-$version-Windows-x64-Setup.exe"
-          & desktop/packaging/windows/smoke-installer.ps1 -Baseline (Join-Path $stage 'AetherFlow-Native-0.0.1-Windows-x64-Setup.exe') -Candidate $setup -NativeExe $exe -ExpectedVersion $version -Scratch $stage
+          & desktop/packaging/windows/smoke-installer.ps1 -Baseline (Join-Path $env:RUNNER_TEMP 'verified-baseline/AetherFlow-Native-0.1.1-Windows-x64-Setup.exe') -Candidate $setup -NativeExe $exe -ExpectedVersion $version -Scratch $stage
           $sha = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
           "$sha  $(Split-Path -Leaf $setup)" | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS.txt')
           "Source: $env:GITHUB_SHA; preview unsigned; no Codex sign-in or model calls exercised." | Set-Content (Join-Path $out 'BUILD.txt')

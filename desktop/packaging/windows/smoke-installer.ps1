@@ -41,7 +41,16 @@ New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Set-Content -LiteralPath $sentinel -Value 'user-project-fixture' -NoNewline
 try {
     Invoke-Setup $Baseline (Join-Path $Scratch 'clean-install.log') $true
-    Assert-Installed '0.0.1'
+    Assert-Installed '0.1.1'
+    $baselineHash = (Get-FileHash -Algorithm SHA256 $exe).Hash
+    if ($baselineHash -eq (Get-FileHash -Algorithm SHA256 $NativeExe).Hash) {
+        throw 'Both installers contain the same native executable.'
+    }
+    $project = Join-Path $Scratch 'Saved Character Project'
+    $witness = Join-Path $Scratch 'upgrade-witness.json'
+    $projectProbe = Join-Path $PSScriptRoot 'verify_saved_project_ab.py'
+    & python -B $projectProbe create $exe $project $witness
+    if ($LASTEXITCODE -ne 0) { throw 'The installed baseline could not save the test character.' }
     # No /DIR on upgrade: the same AppId must recover the custom location.
     Invoke-Setup $Candidate (Join-Path $Scratch 'upgrade.log') $false
     Assert-Installed $ExpectedVersion
@@ -51,6 +60,9 @@ try {
     if ((Get-Content -Raw -LiteralPath $sentinel) -ne 'user-project-fixture') {
         throw 'Upgrade changed project data.'
     }
+
+    & python -B $projectProbe reopen $exe $project $witness
+    if ($LASTEXITCODE -ne 0) { throw 'The installed candidate could not reopen the exact baseline project.' }
 
     $p = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
     try {
@@ -80,7 +92,7 @@ try {
     if ((Get-Content -Raw -LiteralPath $sentinel) -ne 'user-project-fixture') {
         throw 'Uninstall changed project data.'
     }
-    Write-Output 'Fresh install, upgrade in place, Start Menu link, application window and project preservation passed.'
+    Write-Output 'Fresh install, distinct-binary upgrade, exact saved character reopen, Start Menu link, application window and project preservation passed.'
 } finally {
     Remove-Item -LiteralPath $sentinel -Force -ErrorAction SilentlyContinue
 }

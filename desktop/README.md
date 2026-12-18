@@ -372,6 +372,13 @@ An unverified or replaced parent blocks the send. This is a text-only
 suggestion; saving and reviewing prompts and importing images are
 separate actions.
 
+On **Prepare texture references**, **Ask Codex for prompt** can target one
+empty side of the selected group. The request pins that partition and
+group geometry and attaches the verified originals, both mesh guides
+for that group, and accepted same-part Color views. The result is one
+text suggestion for the chosen side, not a UV unwrap or texture. Changing
+the group or replacing any input does not redirect or save the request.
+
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
 prove that the pinned CLI can persist an empty thread or resume a real
