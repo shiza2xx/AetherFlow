@@ -42,6 +42,7 @@ pub struct ProductionUi {
     character_plan: character_reference_plan::State,
     source_refresh: source_refresh::State,
     weights_view: bool,
+    rigged_join_view: Option<(String,Entity<ModelSurface>)>,
     final_view: bool,
     pub card_final: Option<PathBuf>,
     pub(crate) card_continue: Option<(PathBuf, CardContinue)>,
@@ -231,6 +232,7 @@ enum Job {
     ExportTexture(PathBuf),
     CleanupWeights(bool),
     PreviewWeights,
+    PreviewRiggedJoin(String),
     ExportWeights(PathBuf),
     PrepareFinal,
     PreviewFinal,
@@ -260,6 +262,7 @@ enum Output {
     RigPreview(Box<glb::Scene>),
     TexturePreview(bool, Box<glb::Scene>),
     WeightsPreview(Box<glb::Scene>),
+    RiggedJoinPreview(String,Box<glb::Scene>),
     FinalPreview(Box<glb::Scene>),
 }
 
@@ -363,6 +366,9 @@ impl Studio {
     }
 
     fn refresh_production(&mut self, cx: &mut Context<Self>) {
+        if let Some((_,surface))=self.production_ui.rigged_join_view.take(){
+            self.retired=Some(surface);
+        }
         if !self.can_leave_prompt_editor(cx) {
             return;
         }
@@ -1187,6 +1193,8 @@ impl Studio {
                        else {"Existing weights passed the independent four-influence audit. No rows were edited.".into()};
                     Output::State(state,note)
                 }),
+                Job::PreviewRiggedJoin(id) => initial.verify_rigged_join_preview(&root,&id)
+                    .map(|scene|Output::RiggedJoinPreview(id,Box::new(scene))),
                 Job::PreviewWeights => {
                     let file=&initial.weight_candidate().ok_or("No audited weight candidate.")?.preview;
                     let scene=glb::load_reusing(&file.path(&root),None)?;
@@ -1351,6 +1359,9 @@ impl Studio {
                             s.production_ui.texture_view = None;
                             s.production_ui.clear_character_workbench();
                             s.production_ui.weights_view = false;
+                            if let Some((_,surface))=s.production_ui.rigged_join_view.take(){
+                                s.retired=Some(surface);
+                            }
                             s.production_ui.final_view = false;
                             if let Some(surface) = s.production_ui.preview.take() {
                                 s.retired = Some(surface);
@@ -1490,6 +1501,15 @@ impl Studio {
                         s.production_ui.final_view = true;
                         s.production_ui.preview =
                             Some(cx.new(|_| ModelSurface::new(scene, guide_view(0.))));
+                    }
+                    Ok(Output::RiggedJoinPreview(id,scene)) => {
+                        if s.page!=Page::Production || s.production_ui.chosen!=14 {return;}
+                        if let Some((_,surface))=s.production_ui.rigged_join_view.take(){
+                            s.retired=Some(surface);
+                        }
+                        let scene:Arc<glb::Scene>=Arc::from(scene);
+                        s.production_ui.rigged_join_view=Some((id,cx.new(|_|ModelSurface::new(scene,guide_view(0.)))));
+                        s.production_ui.note=Some("Joined rig preview. The approved weight source is unchanged.".into());
                     }
                     Ok(Output::WeightsPreview(scene)) => {
                         if let Some(surface) = s.production_ui.preview.take() {
@@ -4375,8 +4395,40 @@ impl Studio {
 
     fn weight_cleanup_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
-        let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
-            .child(small("Four-influence target. Keep the highest weights only on over-limit vertices, normalize those rows, and verify all other vertices, materials, UVs and bones remained unchanged."));
+        let mut view=div().flex().flex_col().gap_2().flex_shrink_0();
+        if active {
+            let choices=ui.route.live_rigged_join_previews().collect::<Vec<_>>();
+            if !choices.is_empty(){
+                let mut join=panel().p_2().gap_2().child(title("Rigged join previews"))
+                    .child(small("Inspection only. Weight cleanup still uses the approved texture master."));
+                let mut rows=div().flex().flex_wrap().gap_2();
+                for (index,candidate) in choices.iter().enumerate(){
+                    let key=candidate.preview_artifact().sha256.clone();
+                    let (meshes,bones,triangles)=candidate.summary();
+                    let current=ui.rigged_join_view.as_ref().is_some_and(|(id,_)|id==&key);
+                    rows=rows.child(button(SharedString::from(format!("inspect-joined-rig-{}",index+1)),
+                        SharedString::from(format!("Preview {} · {meshes} meshes · {bones} bones · {triangles} tris",index+1)),
+                        current,cx,move |s,cx|s.production_job(Job::PreviewRiggedJoin(key.clone()),cx)));
+                }
+                join=join.child(rows);
+                if let Some((shown,surface))=&ui.rigged_join_view
+                    && choices.iter().any(|p|&p.preview_artifact().sha256==shown) {
+                    let mut angles=div().flex().flex_wrap().gap_2();
+                    for (id,name,yaw) in [("join-rig-front","Front",0.),
+                        ("join-rig-side","Side",std::f32::consts::FRAC_PI_2),
+                        ("join-rig-back","Back",std::f32::consts::PI)]{
+                        angles=angles.child(button(id,name,false,cx,move |s,cx|{
+                            if let Some((_,surface))=&s.production_ui.rigged_join_view {
+                                surface.update(cx,|render,cx| render.set_view(guide_view(yaw),false,cx));
+                            }
+                        }));
+                    }
+                    join=join.child(angles).child(div().id("rigged-join-viewport").h(px(232.)).bg(rgb(0x171717)).child(surface.clone()));
+                }
+                view=view.child(join);
+            }
+        }
+        view=view.child(small("Four-influence target. Keep the highest weights only on over-limit vertices, normalize those rows, and verify all other vertices, materials, UVs and bones remained unchanged."));
         if let Some(original) = ui.route.returned_rig() {
             view = view.child(small(format!(
                 "Input maximum: {} bone influences · {} bound vertices",

@@ -3395,3 +3395,82 @@ fn representative_inbox_import_replays_and_stages_exact_heavy_glb() {
     assert_eq!(call(&scope,"artifact_register_version",args,None)["idempotent"],true);
     assert_eq!(call(&scope,"artifact_get_manifest",request("candidate",&candidate_sha),None)["object"]["byteVerification"],"sha256Matched");
 }
+
+#[test]
+#[ignore="requires stock Blender 5.3.1 and the real native six-influence Character portable backup"]
+fn rigged_character_inspection_join_keeps_approved_route_and_restores_both_outputs(){
+    use crate::production::Route;
+    let t=tempfile::tempdir().unwrap();
+    let l=projects::Library::at(t.path().join("library"));
+    let backup=PathBuf::from(std::env::var_os("AETHERFLOW_QA_STAGE15_APPROVED_BACKUP").unwrap());
+    let project=l.restore(&backup).unwrap();
+    let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let ch=characters::Catalog::open(&scope.root).unwrap().entries.into_iter().next().unwrap();
+    let dir=ch.path(&scope.root);
+    assert_eq!(Route::open(&dir).unwrap().completed,16);
+    let before=Route::open(&dir).unwrap().reopen(&dir,14).unwrap();
+    let approved=before.texture_model().unwrap().clone();
+    let sha=approved.sha256.clone();
+    let orig=fs::read(approved.path(&dir)).unwrap();
+    assert_eq!(orig.len() as u64,approved.bytes);
+    let args=json!({"projectId":scope.id,"id":ch.id,"expectedRevision":before.revision,
+        "expectedTextureSha256":sha,"objects":["Atelier_upper_body","Atelier_trim","Atelier_head","Atelier_lower_body"]});
+    const TOOL:&str="guided_rigged_join_prepare";
+    let snapshot=hashes(&scope.root);
+    for (field,value,why) in [
+        ("projectId",json!("wrong-scope"),"does not match"),("expectedRevision",json!(before.revision-1),"revision changed"),
+        ("objects",json!(["Atelier_upper_body","Atelier_upper_body"]),"distinct full mesh"),
+        ("expectedTextureSha256",json!("a".repeat(64)),"master changed"),
+        ("destination",json!("/never/write"),"Unknown argument"),
+    ] {
+        let mut b=args.clone(); b[field]=value;
+        call(&scope,TOOL,b,Some(why));
+        assert_eq!(hashes(&scope.root),snapshot);
+    }
+    let ok=call(&scope,TOOL,args.clone(),None);
+    assert_eq!(ok["status"],"pending-inspection");
+    assert_eq!(ok["stageAdvanced"],false);
+    assert_eq!(ok["weightMasterChanged"],false);
+    assert_eq!(ok["approved"],false);
+    assert_eq!(ok["triangles"],4);
+    assert_eq!(ok["bones"],6);
+    let next=Route::open(&dir).unwrap();
+    assert_eq!(next.completed,14);
+    assert_eq!(next.revision,before.revision+1);
+    assert_eq!(next.texture_model(),Some(&approved));
+    assert!(next.weight_candidate().is_none());
+    assert_eq!(fs::read(approved.path(&dir)).unwrap(),orig);
+    let root_files=["blend","glb","audit"].map(|k|PathBuf::from(ok[k].as_str().unwrap()));
+    let hashes_before=root_files.iter().map(|p| {
+        let full=scope.root.join(p);
+        assert!(full.starts_with(&dir)); fs::read(full).unwrap()
+    }).collect::<Vec<_>>();
+    let get=call(&scope,"guided_workflow_get",json!({"id":ch.id}),None);
+    assert_eq!(get["riggedJoinPreviews"][0]["candidatePreviewSha256"],ok["candidatePreviewSha256"]);
+    assert_eq!(get["riggedJoinPreviews"][0]["matchesActiveTextureMaster"],true);
+    let mut repeat=args;
+    repeat["expectedRevision"]=json!(next.revision);
+    let after=hashes(&scope.root);
+    assert_eq!(call(&scope,TOOL,repeat.clone(),None)["replayed"],true);
+    assert_eq!(hashes(&scope.root),after);
+    let saved=l.backup(&project,None).unwrap();
+    let restored=l.restore(&saved).unwrap();
+    let reopened=Route::open(&ch.path(&restored.root)).unwrap();
+    assert_eq!(next,reopened);
+    for (p,want) in root_files.iter().zip(hashes_before){
+        assert_eq!(fs::read(restored.root.join(p)).unwrap(),want);
+    }
+    let restored_scope=Scope{root:restored.root.clone(),id:restored.info.id.clone()};
+    let earlier=reopened.reopen(&ch.path(&restored.root),13).unwrap();
+    assert_eq!(earlier.live_rigged_join_previews().count(),0);
+    let archived=call(&restored_scope,"guided_workflow_get",json!({"id":ch.id}),None);
+    assert_eq!(archived["riggedJoinPreviews"][0]["status"],"earlier-inspection");
+    assert_eq!(archived["riggedJoinPreviews"][0]["matchesActiveTextureMaster"],false);
+    assert_eq!(archived["riggedJoinPreviews"][0]["candidatePreviewSha256"],ok["candidatePreviewSha256"]);
+    let badfile=scope.root.join(&root_files[2]);
+    let mut bad=fs::read(&badfile).unwrap();bad[32]^=1;fs::write(&badfile,bad).unwrap();
+    let protected=hashes(&scope.root);
+    call(&scope,TOOL,repeat,Some("failed its SHA-256 check"));
+    assert_eq!(hashes(&scope.root),protected);
+    assert!(l.backup(&project,None).is_err());
+}

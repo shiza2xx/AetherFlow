@@ -192,6 +192,7 @@ mod polish;
 pub(crate) use polish::{AuditTextureKeepMcp, audit_texture_keep_mcp};
 mod static_copy_kernel;
 pub(crate) mod static_join;
+pub(crate) mod rigged_join;
 #[cfg(test)]
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{
@@ -509,6 +510,8 @@ pub struct Route {
     polish: polish::PolishState,
     #[serde(default)]
     weights: weights::WeightState,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    rigged_join_previews:Vec<rigged_join::CharacterJoinPreview>,
     #[serde(default)]
     delivery: final_export::FinalState,
 }
@@ -541,6 +544,7 @@ impl Default for Route {
             rig: rig::RigState::default(),
             polish: polish::PolishState::default(),
             weights: weights::WeightState::default(),
+            rigged_join_previews:Vec::new(),
             delivery: final_export::FinalState::default(),
         }
     }
@@ -710,6 +714,9 @@ impl Route {
         self.validate_rig(rig_return_revision)?;
         self.validate_polish()?;
         self.validate_weights()?;
+        if self.rigged_join_previews.len()>8 || self.rigged_join_previews.iter().any(|r|!r.valid()){
+            return Err("Invalid saved Character rigged join preview.".into());
+        }
         self.validate_final()?;
         let expected = self.stage_slots(8);
         if self
@@ -781,6 +788,35 @@ impl Route {
         }
         Ok(())
     }
+    pub(crate) fn live_rigged_join_previews(&self)->impl Iterator<Item=&rigged_join::CharacterJoinPreview>{
+        self.rigged_join_previews.iter().filter(move |preview|self.completed==14 &&
+            self.texture_candidate().is_some_and(|t|preview.applies_to(t)))
+    }
+    pub(crate) fn verify_rigged_join_preview(&self,dir:&Path,sha:&str)->R<glb::Scene>{
+        if Self::open(dir)?!=*self{
+            return Err("The production route changed. Reopen this saved Character.".into());
+        }
+        let candidate=self.live_rigged_join_previews().find(|p|p.preview_artifact().sha256==sha)
+            .ok_or("That rigged join no longer matches the approved texture master.")?;
+        for f in candidate.artifacts(){
+            check_artifact(dir,f)?;
+        }
+        let src=candidate.preview_artifact();
+        let data=glb::load_sized_verified_stream(PathBuf::from(&src.original),marked(&src.path(dir))?,src.bytes,&src.sha256)?;
+        if Self::open(dir)?!=*self{
+            return Err("The production route changed before proving the rigged preview.".into());
+        }
+        Ok(data)
+    }
+    pub(crate) fn rigged_join_previews(&self)->Vec<serde_json::Value>{
+        self.rigged_join_previews.iter().map(|record|{
+            let mut data=record.information();
+            let active=self.completed==14 && self.texture_candidate().is_some_and(|t|record.applies_to(t));
+            data["matchesActiveTextureMaster"]=serde_json::json!(active);
+            if !active{data["status"]=serde_json::json!("earlier-inspection");}
+            data
+        }).collect()
+    }
     pub fn backup_paths(dir: &Path) -> R<Vec<PathBuf>> {
         let r = Self::open(dir)?;
         if !dir.join(INDEX).is_file() {
@@ -793,6 +829,7 @@ impl Route {
             || r.rig_artifacts().next().is_some()
             || r.polish_artifacts().next().is_some()
             || r.weight_artifacts().next().is_some()
+            || !r.rigged_join_previews.is_empty()
             || r.final_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
@@ -809,6 +846,7 @@ impl Route {
             .chain(r.rig_artifacts())
             .chain(r.polish_artifacts())
             .chain(r.weight_artifacts())
+            .chain(r.rigged_join_previews.iter().flat_map(rigged_join::CharacterJoinPreview::artifacts))
             .chain(r.final_artifacts())
         {
             let p = a.path(dir);
