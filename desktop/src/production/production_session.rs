@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     characters,
-    codex_bridge::production_metadata::{Adapter, Idle, NoteCompletion, Pin, Thread},
+    codex_bridge::production_metadata::{Adapter, FirstNote, Idle, NoteCompletion, Pin, Thread},
     projects,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,7 @@ pub(crate) use source_drafts::DraftKey;
 const STORE: &str = "production-sessions";
 const HEADER: &str = "header.json";
 const LOCK: &str = ".owner.lock";
+const FIRST_ATTEMPT: &str = "first-attempt.json";
 const MAX_HEADER: u64 = 8 * 1024;
 const MAX_SOURCE_PART: u64 = 32 * 1024 * 1024;
 const MAX_SOURCE_TOTAL: u64 = 256 * 1024 * 1024;
@@ -89,9 +90,23 @@ struct Header {
     thread: Thread,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstAttempt {
+    identity: Header,
+    note_sha256: String,
+}
+
+#[allow(dead_code)]
+pub(crate) enum FirstSend {
+    Bound(NoteCompletion),
+    Unlinked(Option<NoteCompletion>),
+}
+
 pub(crate) enum Saved {
     Missing,
     Present,
+    FirstSendPending,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,41 +322,41 @@ impl Proof {
     }
 }
 
+fn read_session_file<T: serde::de::DeserializeOwned>(slot: &Path, name: &str) -> R<Option<T>> {
+    if projects::checked(slot, Path::new(name)).map_err(|_| UNSAFE)?.is_none() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    projects::open_regular_member(slot, Path::new(name)).map_err(|_| UNSAFE)?
+        .take(MAX_HEADER + 1).read_to_end(&mut bytes).map_err(|_| UNSAFE)?;
+    if bytes.len() as u64 > MAX_HEADER {
+        return Err(UNSAFE.into());
+    }
+    Ok(Some(serde_json::from_slice(&bytes).map_err(|_| UNSAFE)?))
+}
+
 impl Header {
+    fn valid(&self) -> bool {
+        self.format == 1 && self.thread.valid() && [
+            &self.owner, &self.work, &self.profile, &self.origin, &self.account,
+            &self.adapter.executable_sha256, &self.adapter.executable_identity,
+        ].into_iter().all(|sha| valid_digest(sha))
+    }
+
     fn read(slot: &Path) -> R<Option<Self>> {
-        if projects::checked(slot, Path::new(HEADER))
-            .map_err(|_| UNSAFE)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let mut bytes = Vec::new();
-        projects::open_regular_member(slot, Path::new(HEADER))
-            .map_err(|_| UNSAFE)?
-            .take(MAX_HEADER + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| UNSAFE)?;
-        if bytes.len() as u64 > MAX_HEADER {
+        let header: Option<Self> = read_session_file(slot, HEADER)?;
+        if header.as_ref().is_some_and(|h| !h.valid()) { return Err(UNSAFE.into()); }
+        Ok(header)
+    }
+}
+
+impl FirstAttempt {
+    fn read(slot: &Path) -> R<Option<Self>> {
+        let receipt: Option<Self> = read_session_file(slot, FIRST_ATTEMPT)?;
+        if receipt.as_ref().is_some_and(|r| !r.identity.valid() || !valid_digest(&r.note_sha256)) {
             return Err(UNSAFE.into());
         }
-        let h: Self = serde_json::from_slice(&bytes).map_err(|_| UNSAFE)?;
-        if h.format != 1
-            || !h.thread.valid()
-            || [
-                &h.owner,
-                &h.work,
-                &h.profile,
-                &h.origin,
-                &h.account,
-                &h.adapter.executable_sha256,
-                &h.adapter.executable_identity,
-            ]
-            .into_iter()
-            .any(|digest| !valid_digest(digest))
-        {
-            return Err(UNSAFE.into());
-        }
-        Ok(Some(h))
+        Ok(receipt)
     }
 }
 
@@ -436,6 +451,7 @@ impl Store {
             return Ok(Saved::Missing);
         };
         match Header::read(&slot)? {
+            None if FirstAttempt::read(&slot)?.is_some() => Ok(Saved::FirstSendPending),
             None => Ok(Saved::Missing),
             Some(header) if header.owner == owner.key()? => Ok(Saved::Present),
             Some(_) => {
@@ -460,6 +476,125 @@ impl Store {
         Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
     }
 
+    /// Called only by an explicit first Send. Remains unhooked from native
+    /// UI pending recovery, display and Windows acceptance. A separate
+    /// no-clobber receipt survives restart even if Codex times out.
+    #[allow(dead_code)]
+    pub(crate) fn send_first_note(
+        &self, owner: &Owner, adapter: &Adapter, note: &str,
+        cancel: &AtomicBool,
+    ) -> R<FirstSend> {
+        if !adapter.supported_platform() || cancel.load(Ordering::Acquire) {
+            return Err("Production first send is unavailable or cancelled.".into());
+        }
+        let proof = owner.live()?;
+        let pin = adapter.pin()?;
+        let slot = self.slot(owner, true)?.ok_or(UNSAFE)?;
+        let _lease = projects::lease(&slot, LOCK)
+            .map_err(|_| "This production session is already being checked.")?;
+        let slot_key = seal_path(&slot, true)?;
+        if Header::read(&slot)?.is_some() {
+            return Err("This character already has a saved session. Check that exact session.".into());
+        }
+        if projects::checked(&slot, Path::new(FIRST_ATTEMPT)).map_err(|_| UNSAFE)?.is_some() {
+            return Err("An earlier first send may have reached Codex. It won't be repeated automatically.".into());
+        }
+        let work = private_dir(&slot, "work", true)?.ok_or(UNSAFE)?;
+        let (profile, owned_profile) = self.cli_home(&slot, true)?;
+        let work_key = seal_path(&work, true)?;
+        let profile_key = seal_path(&profile, owned_profile)?;
+        let recheck = || -> R<()> {
+            proof.recheck()?;
+            adapter.still_pinned(&pin)?;
+            if seal_path(&slot, true)? != slot_key
+                || seal_path(&work, true)? != work_key
+                || seal_path(&profile, owned_profile)? != profile_key
+                || Header::read(&slot)?.is_some()
+            {
+                return Err(UNSAFE.into());
+            }
+            Ok(())
+        };
+
+        let mut reserved = None;
+        let result = adapter.send_first_note(
+            &pin, &work, &profile, note, cancel,
+            |account, thread| {
+                recheck()?;
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Production message cancelled.".into());
+                }
+                let identity = Header {
+                    format: 1, owner: proof.key.clone(), work: work_key.clone(),
+                    profile: profile_key.clone(), origin: proof.origin(),
+                    adapter: pin.clone(), account: account.into(), thread: thread.clone(),
+                };
+                let receipt = FirstAttempt {
+                    identity: identity.clone(),
+                    note_sha256: format!("{:x}", Sha256::digest(note.trim().as_bytes())),
+                };
+                projects::write_json(&slot, FIRST_ATTEMPT, &receipt, true)
+                    .map_err(|_| "An exact first-send receipt could not be saved. Nothing was sent.")?;
+                reserved = Some(identity);
+                Ok(())
+            },
+        )?;
+        let FirstNote::Completed { thread, reply, membership } = result else {
+            return Ok(FirstSend::Unlinked(None));
+        };
+        let Some(identity) = reserved.filter(|saved| saved.thread == thread) else {
+            return Ok(FirstSend::Unlinked(Some(reply)));
+        };
+        if membership.is_none() || cancel.load(Ordering::Acquire) || recheck().is_err()
+            || projects::write_json(&slot, HEADER, &identity, true).is_err()
+        {
+            return Ok(FirstSend::Unlinked(Some(reply)));
+        }
+        Ok(FirstSend::Bound(reply))
+    }
+
+    /// Verify only. Reattach that exact account-owned thread when it is
+    /// discoverable and unarchived. This does not confirm delivery of the
+    /// earlier note and does not send anything.
+    #[allow(dead_code)]
+    pub(crate) fn recover_first_note(
+        &self, owner: &Owner, adapter: &Adapter, cancel: &AtomicBool,
+    ) -> R<Idle> {
+        if !adapter.supported_platform() || cancel.load(Ordering::Acquire) {
+            return Err("Production recovery is unavailable or cancelled.".into());
+        }
+        let proof = owner.live()?;
+        let pin = adapter.pin()?;
+        let slot = self.slot(owner, false)?.ok_or(UNSAFE)?;
+        let _lease = projects::lease(&slot, LOCK)
+            .map_err(|_| "This production session is already being checked.")?;
+        let slot_key = seal_path(&slot, true)?;
+        let receipt = FirstAttempt::read(&slot)?.ok_or("No first-send receipt is saved.")?;
+        let saved = &receipt.identity;
+        let work = private_dir(&slot, "work", false)?.ok_or(UNSAFE)?;
+        let (profile, owned_profile) = self.cli_home(&slot, false)?;
+        let recheck = || -> R<()> {
+            proof.recheck()?;
+            adapter.still_pinned(&pin)?;
+            if cancel.load(Ordering::Acquire) || Header::read(&slot)?.is_some()
+                || seal_path(&slot, true)? != slot_key || saved.owner != proof.key
+                || saved.origin != proof.origin() || saved.adapter != pin
+                || saved.work != seal_path(&work, true)?
+                || saved.profile != seal_path(&profile, owned_profile)?
+                || FirstAttempt::read(&slot)?.as_ref() != Some(&receipt)
+            {
+                return Err(UNSAFE.into());
+            }
+            Ok(())
+        };
+        recheck()?;
+        let idle = adapter.check(&pin, &work, &profile, &saved.account, &saved.thread, cancel)?;
+        recheck()?;
+        projects::write_json(&slot, HEADER, saved, true)
+            .map_err(|_| "The verified production session could not be saved safely.")?;
+        Ok(idle)
+    }
+
     pub(crate) fn verify(
         &self,
         owner: &Owner,
@@ -481,6 +616,9 @@ impl Store {
             .ok_or("There is no saved production session for this character.")?;
         let lease = projects::lease(&slot, LOCK)
             .map_err(|_| "This production session is already being checked.")?;
+        if create && projects::checked(&slot, Path::new(FIRST_ATTEMPT)).map_err(|_| UNSAFE)?.is_some() {
+            return Err("An earlier first send is recorded. Do not start a replacement session.".into());
+        }
         let previous = Header::read(&slot)?;
         if create == previous.is_some() {
             return Err(if create {
@@ -965,6 +1103,59 @@ mod tests {
         assert_eq!(trace().matches("thread/start").count(), 1);
         assert!(!trace().contains("turn/") && !trace().contains("thread/resume"));
     }
+    #[test]
+    #[ignore = "uses a synthetic fixture only; no external model or account"]
+    fn first_explicit_fixture_note_uses_one_process_and_one_durable_attempt() {
+        let (temp, store, bound, unlinked) = sample();
+        let executable = temp.path().join("first-note-peer");
+        fs::write(&executable, include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter = Adapter::fixture(executable);
+        let cancel = AtomicBool::new(false);
+        for (owner, indexed) in [(&bound, true), (&unlinked, false)] {
+            let slot = store.slot(owner, true).unwrap().unwrap();
+            let profile = store.cli_home(&slot, true).unwrap().0;
+            if !indexed {
+                fs::write(profile.join("fixture-fault"), "archived").unwrap();
+            }
+            let note = "One explicit fixture note.";
+            let result = store.send_first_note(owner, &adapter, note, &cancel).unwrap();
+            let reply = match result {
+                FirstSend::Bound(reply) if indexed => reply,
+                FirstSend::Unlinked(Some(reply)) if !indexed => reply,
+                _ => panic!("unexpected first-send outcome"),
+            };
+            assert_eq!(reply.reply, "Fixture answer.");
+            assert_eq!(Header::read(&slot).unwrap().is_some(), indexed);
+            let receipt = fs::read_to_string(slot.join(FIRST_ATTEMPT)).unwrap();
+            assert!(!receipt.contains(note), "receipt must not store the draft text");
+            let trace = profile.join("fixture-methods.log");
+            let log = fs::read_to_string(&trace).unwrap();
+            let started = log.lines().find(|line| line.ends_with(" thread/start")).unwrap();
+            let sent = log.lines().find(|line| line.ends_with(" turn/start")).unwrap();
+            assert_eq!(started.split_whitespace().next(), sent.split_whitespace().next());
+            assert!(!log.contains("thread/resume"));
+            let reopened = Store::fixture(store.data.clone());
+            assert!(reopened.send_first_note(owner, &adapter, note, &cancel).is_err());
+            assert!(reopened.verify(owner, &adapter, Intent::Start, &cancel).is_err());
+            assert_eq!(fs::read_to_string(&trace).unwrap(), log, "no resend or new thread");
+            if !indexed {
+                assert!(matches!(reopened.saved(owner).unwrap(), Saved::FirstSendPending));
+                assert!(reopened.recover_first_note(owner, &adapter, &cancel).is_err());
+                fs::write(profile.join("fixture-fault"), "other-account").unwrap();
+                assert!(reopened.recover_first_note(owner, &adapter, &cancel).is_err());
+                assert!(Header::read(&slot).unwrap().is_none());
+                fs::remove_file(profile.join("fixture-fault")).unwrap();
+                assert_eq!(reopened.recover_first_note(owner, &adapter, &cancel).unwrap(), Idle::Verified);
+                assert!(matches!(reopened.saved(owner).unwrap(), Saved::Present));
+                let recovered_log = fs::read_to_string(trace).unwrap();
+                assert_eq!(recovered_log.matches("thread/start").count(), 1);
+                assert_eq!(recovered_log.matches("turn/start").count(), 1);
+                assert!(!recovered_log.contains("thread/resume"));
+            }
+        }
+    }
+
     #[test]
     #[ignore = "runs only a synthetic read-only production chat fixture in isolated subprocesses"]
     fn explicit_fixture_note_uses_only_the_same_verified_cold_production_thread() {

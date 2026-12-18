@@ -408,6 +408,63 @@ impl Adapter {
         child.verify_exact_idle(pin,work,account,thread,cancel)
     }
 
+    /// Start and send in one process; an empty thread is not yet a binding.
+    /// The caller must commit a no-overwrite attempt receipt in its held
+    /// owner lease. The callback runs after verification but before the only
+    /// model dispatch; neither this method nor the caller should retry after
+    /// the receipt is written.
+    #[allow(dead_code)]
+    pub(crate) fn send_first_note(
+        &self, pin: &Pin, work: &Path, profile: &Path, text: &str,
+        cancel: &AtomicBool,
+        reserve_attempt: impl FnOnce(&str, &Thread) -> Result<(), String>,
+    ) -> Result<FirstNote, String> {
+        checked_prompt(text)?;
+        verify_cancel(cancel)?;
+        let mut child = self.connect(pin, work, profile, cancel, true)?;
+        let account = child.account(cancel)?;
+        let started = child.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, cancel,
+        ).map_err(|_| "Codex could not prepare a new production chat. Nothing was sent.")?;
+        verify_read_only_scope(&started, work)?;
+        let (thread, idle) = parse_thread(&started["thread"], pin, work, None)?;
+        if idle != Idle::Verified || child.account(cancel)? != account {
+            return Err("The production account or new thread changed. Nothing was sent.".into());
+        }
+        verify_cancel(cancel)?;
+        reserve_attempt(&account, &thread)?;
+
+        let mut reply = String::new();
+        let completion = receive_typed_turn(&mut child.server, &thread.id.to_string(), json!({
+            "threadId":thread.id,"cwd":work,"approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+            "input":[{"type":"text","text":text.trim(),"text_elements":[]}]
+        }), cancel, &mut |event| match event {
+            SessionEvent::Delta(text) => reply.push_str(&text),
+            SessionEvent::FinalText(text) => reply = text,
+        });
+        let Ok(completion) = completion else {
+            return Ok(FirstNote::Unconfirmed { thread });
+        };
+        if child.account(cancel).ok().as_deref() != Some(account.as_str()) || reply.trim().is_empty() {
+            return Ok(FirstNote::Unconfirmed { thread });
+        }
+        let closed_cleanly = child.server.finish_stdio(cancel).is_ok();
+        drop(child);
+        let membership = if closed_cleanly {
+            self.check(pin, work, profile, &account, &thread, cancel).ok()
+        } else {
+            None
+        };
+        Ok(FirstNote::Completed {
+            thread,
+            reply: NoteCompletion { reply, turn_id: completion.id, final_text: completion.final_text },
+            membership,
+        })
+    }
+
     /// Reopen only a previously attested thread. An unloaded thread is
     /// eligible for resume, but only the exact live idle response allows a turn.
     pub(crate) fn send_note(
@@ -458,6 +515,15 @@ impl Adapter {
         }
         Ok(NoteCompletion {reply,turn_id:completion.id,final_text:completion.final_text})
     }
+}
+
+/// No implicit retry: only an error outside this enum means no turn dispatch
+/// was attempted. Until the UI has a durable receipt and explicit Send, this
+/// private adapter path has no production caller.
+#[allow(dead_code)]
+pub(crate) enum FirstNote {
+    Unconfirmed { thread: Thread },
+    Completed { thread: Thread, reply: NoteCompletion, membership: Option<Idle> },
 }
 
 struct Session {
@@ -560,6 +626,19 @@ fn verify_read_only_scope(value: &Json, work: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// The exact native Windows CLI identifies App Server starts as vscode.
+// This is not an ownership proof: the caller still checks account, exact
+// thread/session ID, work folder and unarchived membership before dispatch.
+fn verified_thread_source(source: Option<&str>, pin: &Pin) -> bool {
+    if cfg!(windows) && pin.schema == SCHEMA && pin.executable_sha256 == STOCK_BINARY
+        && pin.version == STOCK_VERSION
+    {
+        source == Some("vscode")
+    } else {
+        source == Some("appServer")
+    }
+}
+
 fn parse_thread(
     value: &Json,
     pin: &Pin,
@@ -585,7 +664,7 @@ fn parse_thread(
             .as_str()
             .is_none_or(|cwd| !exact_cli_directory(cwd, work))
         || value["ephemeral"] != false
-        || value["source"] != "appServer"
+        || !verified_thread_source(value["source"].as_str(), pin)
         || value["cliVersion"] != pin.version
         || value["modelProvider"] != "openai"
         || value["turns"]
@@ -680,5 +759,127 @@ mod windows_tests {
         session.server.finish_stdio(&cancel).unwrap();
         assert!(!profile.join("auth.json").exists());
         assert!(!profile.join("sessions").exists());
+    }
+
+    /// Probe durable exact-thread metadata on the real transport without
+    /// pretending a signed-out CLI can pass the product's account check.
+    #[test]
+    #[ignore = "requires stock Windows CLI; only metadata in a disposable home"]
+    fn exact_windows_cli_can_cold_open_the_same_empty_saved_thread() {
+        let exe = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(exe)).unwrap();
+        let pin = native.pin().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let work = home.join("character work");
+        let profile = home.join(".codex");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut first = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let metadata = first.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        verify_read_only_scope(&metadata, &work).unwrap();
+        let wire = &metadata["thread"];
+        let id = Uuid::parse_str(wire["id"].as_str().expect("thread id")).unwrap();
+        // Disposable CLI response only. Report which proof fields differ
+        // without dumping paths, identifiers, session content or config.
+        eprintln!(
+            "windows durable start: uuid_version={} session_id={} created_at_positive={} cwd={} ephemeral={} source={} cli_version={} provider={} no_turns={} status={}",
+            id.get_version_num(), wire["sessionId"].as_str().is_some_and(opaque),
+            wire["createdAt"].as_i64().is_some_and(|x| x > 0),
+            wire["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)),
+            wire["ephemeral"], wire["source"], wire["cliVersion"], wire["modelProvider"],
+            wire["turns"].as_array().is_some_and(|x| x.is_empty()), wire["status"]["type"],
+        );
+        let initial = parse_thread(wire, &pin, &work, None);
+        // Official metadata RPC; see if an explicitly named test session
+        // survives a clean restart before any model input. No adoption by name.
+        let named = first.server.request(
+            "thread/name/set",
+            json!({"threadId":id,"name":"AetherFlow disposable metadata QA"}),
+            RPC_TIMEOUT, &cancel,
+        );
+        let live_read = first.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        );
+        eprintln!("windows durable explicit name: set={} live_read={}",
+            named.is_ok(), live_read.is_ok());
+        first.server.finish_stdio(&cancel).unwrap();
+        drop(first);
+
+        let mut cold = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        for (state_only, account_only, scoped_cwd) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            // Diagnostics only: this disposable profile has no account. Never
+            // relax the production account or exact work-folder checks.
+            let mut query = json!({
+                "includedThreadIds":[id], "limit":1, "archived":false,
+                "currentAccountOnly":account_only, "useStateDbOnly":state_only
+            });
+            if scoped_cwd {
+                query["cwd"] = json!(work);
+            }
+            let listed = cold.server.request("thread/list", query, RPC_TIMEOUT, &cancel);
+            let rows = listed.as_ref().ok().and_then(|v| v["data"].as_array());
+            let exact = rows.is_some_and(|entries| {
+                entries.len() == 1 && entries[0]["id"] == wire["id"]
+                    && entries[0]["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work))
+            });
+            eprintln!(
+                "windows durable list: state_only={state_only} account_only={account_only} scoped_cwd={scoped_cwd} rows={:?} exact={exact}",
+                rows.map(Vec::len)
+            );
+        }
+        let received = cold.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        let resumed = cold.server.request(
+            "thread/resume",
+            json!({"threadId":id,"cwd":work,"excludeTurns":true,
+                   "sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        for found in [&received["thread"], &resumed["thread"]] {
+            for field in ["id", "sessionId", "createdAt", "source", "cliVersion", "modelProvider"] {
+                assert_eq!(found[field], wire[field], "Cold thread changed {field}");
+            }
+            assert!(found["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
+            assert_eq!(found["ephemeral"], false);
+            assert!(found["turns"].as_array().is_some_and(Vec::is_empty));
+        }
+        assert!(wire["sessionId"].as_str().is_some_and(opaque));
+        assert!(wire["createdAt"].as_i64().is_some_and(|x| x > 0));
+        assert_eq!(id.get_version_num(), 7);
+        assert!(matches!(wire["source"].as_str(), Some("vscode" | "appServer")));
+        assert!(named.is_ok() && live_read.is_ok());
+        verify_read_only_scope(&resumed, &work).unwrap();
+        let (thread, _) = initial.expect("Verified start using the certified Windows source");
+        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
+        assert_eq!(
+            parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1,
+            Idle::Verified
+        );
+        let mut wrong_source = resumed["thread"].clone();
+        wrong_source["source"] = json!("cli");
+        assert!(parse_thread(&wrong_source, &pin, &work, Some(&thread)).is_err());
+        let mut wrong_thread = thread.clone();
+        wrong_thread.created_at += 1;
+        assert!(parse_thread(&resumed["thread"], &pin, &work, Some(&wrong_thread)).is_err());
+        eprintln!("windows durable restart: exact_read=true exact_resume=true and both pass the production parser");
+        cold.server.finish_stdio(&cancel).unwrap();
+        assert!(native.send_first_note(
+            &pin, &work, &profile, "This disposable profile is signed out.",
+            &cancel, |_, _| panic!("A signed-out process must not reserve a send"),
+        ).err().is_some_and(|error| error.contains("Sign in using your ordinary Codex CLI")));
+        assert!(!profile.join("auth.json").exists());
     }
 }

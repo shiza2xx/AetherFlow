@@ -10,12 +10,14 @@ This is a migration checkpoint, not a claim that the Windows production chat is 
 
 Direct read is not proof that a session is unarchived, belongs to the right account, or may accept a turn. Do not remove the production checks to make the probe green. The official CLI returned source `vscode` on Windows; that field is not ownership evidence. Keep platform gating while testing the first-message path and support for the CLI build the user actually runs.
 
-## Proposed first-message path (not implemented)
+## First-message path and acceptance
+
+The Linux [offline integration run](https://github.com/shiza2xx/AetherFlow/actions/runs/50385949737/job/155450952251) exercised the first send and verify-only recovery against the synthetic peer. It proved one initial turn, no duplicate on reopening, rejection of a wrong account, and exact-session recovery when membership becomes visible. The same run compiles the Production controls; it is not a GUI click-through or an authenticated provider run.
 
 1. Compose without calling the model. On explicit Send, take the existing per-character lease, verify the local project, character, working directory, pinned CLI and ordinary profile, and attest the actual CLI account/workspace. An existing binding still follows the exact reopen path.
 2. With no existing binding, start the new thread in the same process, attest the returned ID/tree, working directory, provider and read-only sandbox, and recheck the account and app-owned files. Do not adopt a thread by title, recent activity, or a nearby path.
 3. Before dispatch, persist an exact one-attempt receipt scoped to character, verified account/workspace, thread and draft. A first turn must come only from the explicit Send. Never replay a turn on cancellation, timeout, restart, or ambiguous failure.
-4. Save the normal binding only after checking the exact resulting session and unarchived membership from a fresh process. Preserve the draft or received reply when that check fails; expose an explicit verify-only action instead of retrying.
+4. Save the normal binding only after checking the exact resulting session and unarchived membership from a fresh process. Keep the draft/reply in the open editor when the check fails and expose an explicit verify-only action instead of retrying. The no-resend receipt survives app restart; the editor draft itself is not journaled.
 5. Check the flow first against an offline protocol fixture, including wrong thread/account/path, duplicate Send, interruption, app restart, and unknown delivery. Then verify it on Windows with the user's already-authenticated CLI, with no second profile and no unattended quota use.
 
 The clean Windows install, update over the same folder and Character reopening are separate from live Codex, Unity Editor → report → next task, and the final redesign.
