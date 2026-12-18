@@ -51,6 +51,8 @@ mod unity_ui;
 mod native_update_manifest;
 #[cfg(windows)]
 mod native_update_windows;
+#[cfg(windows)]
+mod native_update_ui;
 mod ui_context_live;
 mod viewer_capture;
 mod viewer_capture_request;
@@ -230,6 +232,10 @@ struct Studio {
     compare_frame: Option<(glam::Vec3, glam::Vec3)>,
     cache: Vec<(String, Arc<glb::Scene>)>,
     chat: chat::Chat,
+    #[cfg(windows)]
+    native_updates: native_update_ui::State,
+    #[cfg(windows)]
+    updates_only: bool,
     mcp_status: Option<String>,
     project_library: Option<projects::Library>,
     project_listing: Option<projects::Listing>,
@@ -373,6 +379,10 @@ impl Studio {
             compare_frame: None,
             cache: Vec::new(),
             chat: chat::Chat::new(backend, cx),
+            #[cfg(windows)]
+            native_updates: Default::default(),
+            #[cfg(windows)]
+            updates_only: false,
             mcp_status: None,
             project_library: None,
             project_listing: None,
@@ -1784,6 +1794,8 @@ impl Studio {
             .size_full()
             .gap_3()
             .child(title(self.page.title()));
+        #[cfg(windows)]
+        let d = if self.page == Page::Settings { d.child(self.update_controls(cx)) } else { d };
         match self.page {
             Page::Settings => d
                 .child(small(
@@ -2786,6 +2798,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    let mut updates_only = false;
     let mut backend = codex_bridge::Backend::Local(PathBuf::from("codex"));
     let mut probe = false;
     let mut animate = true;
@@ -2823,6 +2837,9 @@ fn main() {
                 return;
             }
             workspace = Some(root);
+        } else if cfg!(windows) && arg == "--updates-only" {
+            #[cfg(windows)]
+            { updates_only = true; }
         } else if arg == "--review" {
             page = Some((Page::Review, Tab::Review));
         } else if arg == "--tools" {
@@ -2841,7 +2858,14 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if updates_only && (workspace.is_some() || path.is_some() || page.is_some()) {
+        eprintln!("The updates-only window cannot open a workspace.");
+        return;
+    }
     let library = projects::Library::default_location();
+    #[cfg(windows)]
+    let library = if updates_only { None } else { library };
     let mut startup_warning = None;
     let mut project = None;
     if let Some(root) = workspace.as_deref() {
@@ -2889,6 +2913,16 @@ fn main() {
                 cx.new(|cx| {
                     let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
+                    #[cfg(windows)]
+                    {
+                        studio.updates_only = updates_only;
+                        if updates_only {
+                            studio.page = Page::Settings;
+                        }
+                        if native_update_windows::installed_version().is_some() {
+                            studio.check_native_update(cx);
+                        }
+                    }
                     studio
                 })
             },
