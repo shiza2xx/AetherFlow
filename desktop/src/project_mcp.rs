@@ -1431,7 +1431,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "model_workbench_begin_correction",
-            "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve.",
+            "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve. Optionally pin an exact saved masked request; the resulting operation requires decoded protected-pixel and alpha checks before review.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1439,6 +1439,7 @@ fn catalog() -> Vec<Tool> {
                     "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "purpose":{"enum":["textures"]},"note":{"type":"string","minLength":1,"maxLength":4000},
+                    "maskedRequestId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "targetObjects":{"type":"array","minItems":1,"maxItems":128,"uniqueItems":true,
                                      "items":{"type":"string","minLength":1,"maxLength":255}}}),
                 &[

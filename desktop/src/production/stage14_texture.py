@@ -189,6 +189,25 @@ def run(cfg):
             raise ValueError("A map other than the selected image or a material link changed.")
     elif output != source or cfg["inputHash"] != cfg["outputHash"]:
         raise ValueError("An audited keep-current decision cannot substitute another model.")
+    if cfg.get("maskedPayloadEvidence") is True:
+        if not scoped or not 1 <= len(changes) <= 8:
+            raise ValueError("Export packed audit evidence only for a bounded scoped return.")
+        total = 0
+        for i, change in enumerate(changes):
+            row = change["after"]
+            mat = materials[row["material"]]
+            node = mat.node_tree.nodes.get(row["node"])
+            image = node.image if node else None
+            if not image or not image.packed_file:
+                raise ValueError("A returned map has no exact packed bytes.")
+            payload = bytes(image.packed_file.data)
+            total += len(payload)
+            if total > 100 * 1024 * 1024 or len(payload) > 64 * 1024 * 1024 or hashlib.sha256(payload).hexdigest() != row["payloadSha256"]:
+                raise ValueError("Returned packed texture bytes changed or exceed the audit limit.")
+            leaf = "masked-return-%02d.bin" % i
+            with (output.parent / leaf).open("xb") as stream:
+                stream.write(payload)
+            change["packedBytes"] = {"file": leaf, "bytes": len(payload), "sha256": row["payloadSha256"]}
     preview = Path(cfg["preview"]).resolve()
     if preview.exists() or preview in (output, source):
         raise ValueError("Preview path must be a new independent file.")

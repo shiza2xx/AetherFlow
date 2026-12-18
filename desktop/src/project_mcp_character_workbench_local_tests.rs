@@ -48,6 +48,15 @@ if mode == 'edit':
     replacement.pack()
     assert replacement.packed_file and bytes(replacement.packed_file.data) == path.read_bytes()
     node.image = replacement
+elif mode == 'pack-mask-candidate':
+    path = model.parent / "verified-return-pixels.png"
+    assert path.is_file()
+    replacement = bpy.data.images.load(str(path), check_existing=False)
+    replacement.colorspace_settings.name = src.colorspace_settings.name
+    replacement.name = "Local_QA_Masked_Return"
+    replacement.pack()
+    assert replacement.packed_file and bytes(replacement.packed_file.data) == path.read_bytes()
+    node.image = replacement
 elif mode == 'geometry':
     mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
     mesh.data.vertices[0].co.x += 1.125
@@ -1019,4 +1028,98 @@ fn character_annotation_multi_map_request_is_exact_atomic_and_portable() {
         assert_eq!(bytes,fs::read(restored.root.join(rel)).unwrap());
         assert_eq!(format!("{:x}",sha2::Sha256::digest(&bytes)),row["sha256"]);
     }
+}
+
+#[test]
+#[ignore = "requires stock Blender and portable Character Stage14 fixture"]
+fn masked_character_return_checks_reopened_packed_pixels_before_manual_review() {
+    use crate::{production::character_brush_book::CharacterBrushBook,workbench::{MapRequest,MapStatus,MapRole},
+        workbench_brush::{Mode,Pixel,Stroke}};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("masked-return");
+    clone_fixture(&seed,&path);
+    let s=read_scope(&path);
+    let dir=s.root.join("characters").join(&cid);
+    let initial=Route::open(&dir).unwrap();let aid=initial.character_workbench_source_id().unwrap();
+    let source=dir.join("production-files").join(format!("{aid}.blend"));
+    let baseline=fs::read(&source).unwrap();
+    let proof=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,initial.revision,aid).unwrap();
+    let (i,m)=proof.inspection.materials.iter().enumerate().find(|(_,m)|m.name=="OfflineTexture_head").unwrap();
+    let (j,_)=m.bindings.iter().enumerate().find(|(_,b)|b.channel==MapRole::BaseColor&&b.status==MapStatus::Verified).unwrap();
+    let req=MapRequest::from_inspection(&proof.inspection,i,j).unwrap();
+    CharacterBrushBook::load(&s.root,&s.id,&cid,initial.revision,aid,&req).unwrap()
+        .append(Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:7,y:8}]},(16,16)).unwrap();
+    let args=json!({"projectId":s.id,"characterId":cid,"artifactId":aid,"expectedRevision":initial.revision});
+    let list=call(&s,"texture_annotation_list",args.clone(),None);
+    let mut staged=args.clone();
+    staged["draftSha256"]=list["data"]["drafts"][0]["draftSha256"].clone();
+    staged["note"]=json!("Return only this saved marked area.");
+    let receipt=call(&s,"texture_annotation_prepare_repair",staged,None);
+    let revision=receipt["workflowRevision"].as_u64().unwrap();
+    let begin="model_workbench_begin_correction";
+    let mut begin_args=json!({"projectId":s.id,"id":cid,"expectedRevision":revision,
+        "artifactId":aid,"expectedSourceHash":aid,"purpose":"textures",
+        "note":"Keep alpha and pixels outside the selected mask.","targetObjects":["Atelier_head"],
+        "maskedRequestId":receipt["requestId"]});
+    let valid=begin_args["maskedRequestId"].clone();begin_args["maskedRequestId"]=json!("f".repeat(64));
+    let before=hashes(&s.root);
+    call(&s,begin,begin_args.clone(),Some("Select a saved masked request"));
+    assert_eq!(hashes(&s.root),before);
+    begin_args["maskedRequestId"]=valid;
+    let op=call(&s,begin,begin_args,None);
+    assert_eq!(op["maskedRequestId"],receipt["requestId"]);
+    let working=s.root.join(op["workingCopy"]["relativePath"].as_str().unwrap());
+    let old=fs::read(s.root.join(receipt["original"]["file"].as_str().unwrap())).unwrap();
+    let pixels=working.parent().unwrap().join("verified-return-pixels.png");
+    let mut too_large=image::load_from_memory(&old).unwrap().into_rgba8();
+    too_large.get_pixel_mut(7,8).0[0]^=0x64;
+    too_large.get_pixel_mut(0,0).0[0]^=0x64;
+    too_large.save(&pixels).unwrap();
+    stock_edit("pack-mask-candidate",&working,tmp.path(),0);
+    let task=json!({"projectId":s.id,"id":cid,"expectedRevision":revision,"operationId":op["operationId"]});
+    let submit="model_workbench_submit_correction";
+    let before=hashes(&s.root);
+    call(&s,submit,task.clone(),Some("outside the saved mask"));
+    assert_eq!(hashes(&s.root),before);
+    assert!(Route::open(&dir).unwrap().pending_character_correction().is_none());
+
+    let mut corrected=image::load_from_memory(&old).unwrap().into_rgba8();
+    corrected.get_pixel_mut(7,8).0[0]^=0x64;
+    corrected.save(&pixels).unwrap();
+    fs::write(&working,&baseline).unwrap();
+    stock_edit("pack-mask-candidate",&working,tmp.path(),0);
+    let result=call(&s,submit,task.clone(),None);
+    assert_eq!(result["maskedRequestId"],receipt["requestId"]);
+    assert_eq!(result["outsideMaskPixelsPreserved"],true);
+    assert_eq!(result["alphaPreserved"],true);
+    assert_eq!(result["reviewApproved"],false);
+    let candidate=dir.join("production-files").join(format!("{}.blend",result["candidateArtifactId"].as_str().unwrap()));
+    assert_eq!(stock_edit("read",&candidate,tmp.path(),0).unwrap(),fs::read(&pixels).unwrap());
+    let report=dir.join("production-files").join(format!("{}.json",result["auditSha256"].as_str().unwrap()));
+    let audit:serde_json::Value=serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(audit["maskedReturn"]["maps"][0]["selectedPixels"],5);
+    assert_eq!(audit["maskedReturn"]["maps"][0]["changedPixels"],1);
+    assert_eq!(audit["maskedReturn"]["visualQualityVerified"],false);
+    assert!(audit["changedMaps"][0].get("packedBytes").is_none());
+    let pending=Route::open(&dir).unwrap();
+    assert_eq!(pending.completed,initial.completed);
+    assert_eq!(pending.character_workbench_source_id(),Some(aid));
+    assert_eq!(fs::read(&source).unwrap(),baseline);
+    let again=call(&s,submit,task.clone(),None);
+    assert_eq!(again["candidateArtifactId"],result["candidateArtifactId"]);
+    assert_eq!(again["idempotent"],true);
+    let saved=fs::read(&candidate).unwrap();
+    let mut damaged=saved.clone();damaged[40]^=1;fs::write(&candidate,&damaged).unwrap();
+    let before=hashes(&s.root);
+    let refused=rpc(&s,"tools/call",json!({"name":submit,"arguments":task.clone()}));
+    assert_eq!(refused["isError"],true);
+    assert_eq!(hashes(&s.root),before);
+    fs::write(&candidate,saved).unwrap();
+    let mask=s.root.join(receipt["mask"]["file"].as_str().unwrap());
+    let mut damaged=fs::read(&mask).unwrap();damaged[30]^=1;fs::write(mask,damaged).unwrap();
+    let before=hashes(&s.root);
+    let refused=rpc(&s,"tools/call",json!({"name":submit,"arguments":task}));
+    assert_eq!(refused["isError"],true);
+    assert_eq!(hashes(&s.root),before);
 }

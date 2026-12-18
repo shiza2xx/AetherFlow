@@ -19,6 +19,8 @@ struct Recipe {
     purpose: String,
     note: String,
     targets: Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    masked_request_id:Option<String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub(crate) struct BeginCharacterCorrection {
     purpose: String,
     note: String,
     target_objects: Vec<String>,
+    #[serde(default)]
+    masked_request_id:Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,7 +232,7 @@ fn operation_result(operation: &Operation, relative: &Path, reused: bool, edited
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/");
-    json!({
+    let mut result=json!({
         "operationId":operation.operation_id,"status":"editing","purpose":"textures",
         "projectId":pin.project,"characterId":pin.character,"sourceId":pin.source,
         "sourceHash":pin.source,"workflowRevision":pin.revision,"targetObjects":recipe.targets,
@@ -236,7 +240,9 @@ fn operation_result(operation: &Operation, relative: &Path, reused: bool, edited
         "checkpoint":{"relativePath":format!("{directory}/{CHECKPOINT}"),"sha256":pin.source},
         "workingCopy":{"relativePath":format!("{directory}/{COPY}"),"edited":edited},
         "idempotent":reused,"submitted":false,"reviewApproved":false,
-    })
+    });
+    if let Some(id)=&recipe.masked_request_id {result["maskedRequestId"]=json!(id);}
+    result
 }
 
 pub(crate) fn begin_character_correction(
@@ -253,6 +259,7 @@ pub(crate) fn begin_character_correction(
         purpose,
         note,
         target_objects,
+        masked_request_id,
     } = req;
     if requested != project_id {
         return Err("The requested project does not match this session.".into());
@@ -298,7 +305,11 @@ pub(crate) fn begin_character_correction(
     let lock = route.guard(&dir)?;
     scope.recheck(&references, &route, &[])?;
     let pin = route.workbench_binding(&dir)?;
+    if let Some(request_id)=masked_request_id.as_deref(){
+        super::super::super::masked_return::MaskedReturn::open(root,&id,&model.sha256,&route,request_id)?;
+    }
     let recipe = Recipe {
+        masked_request_id,
         format: 1,
         binding: pin,
         preview: preview.sha256.clone(),
@@ -463,11 +474,17 @@ fn submit_managed(
     }
 
     let response = |candidate: &Correction, saved_revision, replay| {
-        json!({
+        let mut result=json!({
             "operationId": operation_id, "candidateArtifactId": candidate.model.sha256,
             "auditSha256": candidate.proof.sha256, "status":"pending-review",
             "workflowRevision": saved_revision, "idempotent": replay, "reviewApproved":false
-        })
+        });
+        if let Some(id)=&recipe.masked_request_id {
+            result["maskedRequestId"]=json!(id);
+            result["outsideMaskPixelsPreserved"]=json!(true);
+            result["alphaPreserved"]=json!(true);
+        }
+        result
     };
     let (references, route) = match scope.load() {
         Ok(pair) => pair,
@@ -494,8 +511,18 @@ fn submit_managed(
             {
                 return Err("A different Workbench correction is pending.".into());
             }
+            let mut pins=vec![(&pending.proof,stamp)];
+            if let Some(id)=&recipe.masked_request_id {
+                let mask=super::super::super::masked_return::MaskedReturn::open(root,&recipe.binding.character,&source.sha256,&route,id)?;
+                if !mask.matches_receipt(&proof){
+                    return Err("The pending candidate is missing its exact saved mask audit.".into());
+                }
+                let model=retry_scope.verify(&pending.model,io::sink(),"Pending masked Character candidate")?;
+                pins.push((&pending.model,model));
+                mask.recheck(root)?;
+            }
             verify_checkpoint(root, &relative, source)?;
-            retry_scope.recheck(&references, &route, &[(&pending.proof, stamp)])?;
+            retry_scope.recheck(&references, &route, &pins)?;
             return Ok(response(pending, retry, true));
         }
     };
@@ -510,6 +537,8 @@ fn submit_managed(
     }
 
     character_workbench_context(root, project, id, revision, &source.sha256)?;
+    let mask=recipe.masked_request_id.as_deref().map(|id|
+        super::super::super::masked_return::MaskedReturn::open(root,&recipe.binding.character,&source.sha256,&route,id)).transpose()?;
     verify_checkpoint(root, &relative, source)?;
     let scratch = tempfile::Builder::new()
         .prefix("aetherflow-workbench-managed-")
@@ -543,9 +572,10 @@ fn submit_managed(
     let preview = outputs.join("corrected.glb");
     let request = json!({
         "input":input, "inputHash":pin.source, "output":output,
-        "outputHash":candidate, "preview":preview, "operationId":operation_id, "targetObjects":recipe.targets
+        "outputHash":candidate, "preview":preview, "operationId":operation_id, "targetObjects":recipe.targets,
+        "maskedPayloadEvidence":mask.is_some()
     });
-    let proof = polish_request(
+    let mut proof = polish_request(
         &work,
         "stage14_texture.py",
         "workbench-scoped-audit",
@@ -560,8 +590,17 @@ fn submit_managed(
     {
         return Err("Scoped audit failed to prove this exact Workbench correction.".into());
     }
+    if let Some(mask)=&mask {
+        proof["maskedReturn"]=mask.verify_changed_maps(root,&outputs,&proof)?;
+        // The report records hashes and checked pixel counts, not names of
+        // scratch files that no longer exist after the operation returns.
+        for row in proof["changedMaps"].as_array_mut().into_iter().flatten() {
+            if let Some(change)=row.as_object_mut(){change.remove("packedBytes");}
+        }
+    }
     let (preview_file, scene) = checked_preview(preview, &proof, rig.triangles, rig.bones)?;
     let _lock = route.guard(&dir)?;
+    if let Some(mask)=&mask {mask.recheck(root)?;}
     character_workbench_context(root, project, id, revision, &source.sha256)?;
     if route.workbench_binding(&dir)? != pin
         || read_operation(root, &relative)? != operation
@@ -586,6 +625,7 @@ mod submit_tests {
 
     fn recipe() -> Recipe {
         Recipe {
+            masked_request_id:None,
             format: 1,
             binding: Binding {
                 format: 1,
@@ -668,6 +708,7 @@ mod submit_tests {
                 purpose: "textures".into(),
                 note: "Scoped correction fixture.".into(),
                 target_objects: vec!["Atelier_head".into(), "Atelier_hair".into()],
+                masked_request_id:None,
             },
         )
         .unwrap();

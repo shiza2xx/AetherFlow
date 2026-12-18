@@ -59,6 +59,10 @@ impl MaskedRequest {
             && self.artifacts().try_fold(0u64,|sum,a|sum.checked_add(a.bytes))
                 .is_some_and(|bytes|bytes<=MAX_TOTAL)
     }
+    pub(super) fn map_files(&self)->impl Iterator<Item=(&Artifact,&Artifact)> {
+        std::iter::once((&self.original,&self.mask))
+            .chain(self.extra_maps.iter().map(|m|(&m.original,&m.mask)))
+    }
     pub(super) fn artifacts(&self)->impl Iterator<Item=&Artifact> {
         [&self.original,&self.marked,&self.mask].into_iter()
             .chain(self.extra_maps.iter().flat_map(PackageMap::artifacts))
