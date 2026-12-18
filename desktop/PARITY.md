@@ -3454,3 +3454,35 @@ never resizes the model or textures, and the Candidate wire is still a
 geometry comparison, not a preview of its colors. For high-resolution
 models, open one saved revision first. Review the two versions separately
 if the new texture data still exceeds the overlay's allocation budget.
+
+The GLB final-delivery audit classifies triangles from Blender's reopened
+armature bindings. A mesh with corrective shapes can acquire its mesh-data
+label on reimport, so its display name alone is not a skinning test. Exact
+raw GLB node/skin binding, triangulation, per-corner and material checks
+still run independently. An importer-normal failure is distinguished from
+a failure of the raw GLB normal accessor; neither is accepted.
+
+## Remaining acceptance before the browser-tabs redesign
+
+The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
+Electron version usable until the following scenarios are proved; legacy
+project migration is not part of this cutover.
+
+- **Windows desktop.** Run the real native UI and check assets, keyboard input,
+  persistent projects and reopening a bound Character. Production-session
+  directory identity currently fails closed on non-Unix platforms; it needs
+  a verified Windows implementation before resume/binding can be accepted.
+  A successful Linux build does not certify Windows.
+- **Unity round trip.** In an isolated Unity project, import a verified model,
+  check available animation and materials, then verify that the actual
+  captured report attaches to its Planner task and preserves its evidence.
+  A locally created report fixture is not this test.
+- **Real production session.** Check owned-thread reopening and continuation
+  against an authorized provider. An offline test peer validates scoping and
+  re-opening mechanics, not an authenticated account, active provider thread,
+  or provider-side context acknowledgement.
+- **Representative rig delivery.** Run the whole Character route, including
+  an interruption/restore, on a representative rig. GLB playback matches
+  the deformation encoded in the same GLB; it does not reproduce Blender-only
+  Preserve Volume. Do not use a passing preview as approval of a delivery
+  or remove corrective forms to make a join or validation pass.

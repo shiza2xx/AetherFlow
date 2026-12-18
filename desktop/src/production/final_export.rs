@@ -420,3 +420,62 @@ fn write_final_package(
     sync_dir(bundle);
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+#[ignore="requires stock Blender 5.3 and a generated final morph-alias proof folder"]
+fn final_glb_uses_actual_skin_binding_for_morph_mesh_aliases() {
+    let input=PathBuf::from(std::env::var_os("AETHERFLOW_QA_FINAL_MORPH_ALIAS").unwrap());
+    for altered in [false,true] {
+        let temp=tempfile::tempdir().unwrap();
+        let work=temp.path().canonicalize().unwrap();
+        setup_polish(&work).unwrap();
+        for (name,code) in [
+            (SCRIPT,include_str!("stage16_final.py")),
+            ("gltf_weight_export.py",include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/gltf_weight_export.py")),
+            ("export_candidate.py",include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_candidate.py")),
+            ("export_selection.py",include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_selection.py")),
+            ("export_validation.py",include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_validation.py")),
+            ("validate_workflow.py",include_str!("../../../app/docs/skills/aetherflow-character-pipeline/scripts/validate_workflow.py")),
+        ] {
+            fs::write(work.join(name),code).unwrap();
+        }
+        let source=work.join("source.blend");
+        let output=work.join("outputs/alias-morph.glb");
+        let approved=fs::read(input.join("approved-rig.blend")).unwrap();
+        let source_hash=digest(&approved);
+        fs::write(&source,&approved).unwrap();
+        let bytes=fs::read(input.join("outputs/alias-morph.glb")).unwrap();
+        let expected=digest(&bytes);
+        let mut evidence:Value=serde_json::from_slice(&fs::read(input.join("export-evidence.json")).unwrap()).unwrap();
+        assert_eq!(evidence["inputHashes"],json!([source_hash]));
+        assert_eq!(evidence["outputHash"],expected);
+        let candidate=if altered {
+            let mut raw=gltf::binary::Glb::from_slice(&bytes).unwrap();
+            let mut doc:Value=serde_json::from_slice(&raw.json).unwrap();
+            let ni=doc["nodes"].as_array().unwrap().iter().position(|n|n["name"]=="Rigged Body Part").unwrap();
+            assert!(doc["nodes"][ni].as_object_mut().unwrap().remove("skin").is_some());
+            raw.json=serde_json::to_vec(&doc).unwrap().into();
+            raw.to_vec().unwrap()
+        } else { bytes };
+        let hash=digest(&candidate);
+        evidence["outputHash"]=json!(hash);
+        fs::write(work.join("export-evidence.json"),serde_json::to_vec(&evidence).unwrap()).unwrap();
+        fs::write(&output,candidate).unwrap();
+        let result=polish_request(&work,SCRIPT,"verify-final",
+            &json!({"input":source,"inputHash":source_hash,"output":output,"outputHash":hash}));
+        if altered {
+            assert!(result.unwrap_err().contains("skin"),"the detached joint binding must not qualify");
+        } else {
+            let proof=result.unwrap();
+            let audit=&proof["audit"];
+            assert_eq!(audit["ok"],true);
+            assert_eq!(audit["details"]["deliveryDecision"],"accepted");
+            assert_eq!(audit["details"]["triangleCorrespondence"],24);
+            assert_eq!(audit["details"]["skinBindingVerification"]["verifiedSkinCount"],2);
+            assert_eq!(audit["details"]["animationVerification"]["sampledActions"],1);
+        }
+        assert_eq!(fs::read(&source).unwrap(),approved);
+        assert_eq!(digest(&fs::read(output).unwrap()),hash);
+    }
+}

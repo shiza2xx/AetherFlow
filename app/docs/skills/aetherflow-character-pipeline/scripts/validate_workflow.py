@@ -984,7 +984,7 @@ def triangle_correspondence(source_triangles,export_triangles,normal_tolerance=0
             for source_index,actual in zip(corner_indices,triangle['corners']):
                 expected=poly['corners'][source_index];source_normal=source_normal_resolver(poly,source_index,expected['normal']) if source_normal_resolver else expected['normal'];target_normal=actual['normal'];delta=max(abs(float(x)-float(y)) for x,y in zip(source_normal,target_normal))
                 source_length=math.sqrt(sum(float(x)*float(x) for x in source_normal));target_length=math.sqrt(sum(float(x)*float(x) for x in target_normal))
-                if source_length<0.9999 or source_length>1.0001 or target_length<0.9999 or target_length>1.0001:raise ValueError('Raw GLB/source normal is not unit length within the measured 1e-4 representation bound (triangle '+str(ti)+', source corner '+str(source_index)+', lengths '+repr((source_length,target_length))+').')
+                if source_length<0.9999 or source_length>1.0001 or target_length<0.9999 or target_length>1.0001:raise ValueError(('Raw GLB accessor/source' if compare_normals else 'Evaluated Blender reimport/source')+' normal is not unit length within the measured 1e-4 representation bound (triangle '+str(ti)+', source corner '+str(source_index)+', lengths '+repr((source_length,target_length))+').')
                 cosine=sum(float(x)*float(y) for x,y in zip(source_normal,target_normal))/(source_length*target_length);angle=math.acos(max(-1.0,min(1.0,cosine)))
                 normal_stats['cornerCount']=normal_stats.get('cornerCount',0)+1
                 normal_stats['maxAngularErrorRadians']=max(normal_stats.get('maxAngularErrorRadians',0.0),angle)
@@ -1411,7 +1411,14 @@ def validate_final(cfg,report,source,output):
                 target_identity={key:binding.get(key) for key in ('action','sourceSlot','frame','basis')}
                 if source_binding is None or source_identity['basis']!='armature-rest' or target_identity['basis']!='armature-rest' or (source_identity.get('action'),source_identity.get('slot'),source_identity.get('frame'))!=(target_identity.get('action'),target_identity.get('sourceSlot'),target_identity.get('frame')):raise ValueError('GLB raw-normal comparison requires matching serialized armature-rest action/slot/frame bindings (action may be null for a valid rest-only source): '+repr({'source':source_identity,'candidate':target_identity}))
             source_bind_normal_resolver=evaluated_bind_normal_resolver(source)
-            imported_skin=[triangle for triangle in output['triangles'] if triangle.get('mesh') in skinned_names]
+            # Blender can name imported morph-target objects after mesh
+            # data instead of their GLB node. The original GLB node/joint
+            # identity was verified above; classify reopened triangles
+            # using actual armature bindings, not those display labels.
+            imported_skin_names={name for name,row in output['meshes'].items() if row.get('skinned')}
+            if any(not output['meshes'][name].get('armatureObjects') for name in imported_skin_names):
+                raise ValueError('An imported skinned mesh has no reopened armature binding.')
+            imported_skin=[triangle for triangle in output['triangles'] if triangle.get('mesh') in imported_skin_names]
             skin_source=[polygon for polygon in source['polygons'] if polygon['mesh'] in skinned_names]
             expected_skin_triangles=sum(len(polygon['corners'])-2 for polygon in skin_source)
             if len(imported_skin)!=expected_skin_triangles:raise ValueError('Blender GLB reimport changed the evaluated skinned triangle count.')
