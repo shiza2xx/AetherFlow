@@ -219,7 +219,25 @@ fn matches_acl(handle: RawHandle) -> io::Result<()> {
     }
     Ok(())
 }
+fn checked_path(path: &Path) -> io::Result<()> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path.components().any(|part| match part {
+            Component::CurDir | Component::ParentDir => true,
+            Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                text.ends_with(['.', ' ']) || text.contains([':', '/'])
+            }
+            _ => false,
+        })
+    {
+        return Err(unsafe_folder());
+    }
+    Ok(())
+}
+
 fn capture(path: &Path, private: bool) -> io::Result<FileId> {
+    checked_path(path)?;
     let mut open = OpenOptions::new();
     open.read(true)
         .access_mode(if private {
@@ -265,6 +283,7 @@ fn file_id(path: &Path, file: &File, private: bool) -> io::Result<FileId> {
     Ok(unsafe { id.assume_init() })
 }
 fn create_private(path: &Path) -> io::Result<()> {
+    checked_path(path)?;
     let owned = descriptor()?;
     let name = wide(path.as_os_str())?;
     let attrs = SecurityAttributes {
