@@ -681,4 +681,57 @@ mod windows_tests {
         assert!(!profile.join("auth.json").exists());
         assert!(!profile.join("sessions").exists());
     }
+
+    /// Probe durable exact-thread metadata on the real transport without
+    /// pretending a signed-out CLI can pass the product's account check.
+    #[test]
+    #[ignore = "requires stock Windows CLI; only metadata in a disposable home"]
+    fn exact_windows_cli_can_cold_open_the_same_empty_saved_thread() {
+        let exe = fs::canonicalize(std::env::var_os("AETHERFLOW_STOCK_CODEX").unwrap()).unwrap();
+        let native = Adapter::selected(&Backend::Local(exe)).unwrap();
+        let pin = native.pin().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(t.path()).unwrap();
+        let work = home.join("character work");
+        let profile = home.join(".codex");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut first = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let metadata = first.server.request(
+            "thread/start",
+            json!({"cwd":work,"ephemeral":false,"sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        verify_read_only_scope(&metadata, &work).unwrap();
+        let (thread, _) = parse_thread(&metadata["thread"], &pin, &work, None).unwrap();
+        first.server.finish_stdio(&cancel).unwrap();
+        drop(first);
+
+        let mut cold = native.connect(&pin, &work, &profile, &cancel, false).unwrap();
+        let listed = cold.server.request(
+            "thread/list",
+            json!({"includedThreadIds":[thread.id],"cwd":work,"limit":1,"archived":false,
+                   "currentAccountOnly":true,"useStateDbOnly":true}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        let rows = listed["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "Saved empty thread was not indexed on restart.");
+        assert!(listed["nextCursor"].is_null());
+        parse_thread(&rows[0], &pin, &work, Some(&thread)).unwrap();
+        let received = cold.server.request(
+            "thread/read", json!({"threadId":thread.id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
+        let resumed = cold.server.request(
+            "thread/resume",
+            json!({"threadId":thread.id,"cwd":work,"excludeTurns":true,
+                   "sandbox":"read-only","approvalPolicy":"never"}),
+            RPC_TIMEOUT, &cancel,
+        ).unwrap();
+        assert_eq!(parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1, Idle::Verified);
+        verify_read_only_scope(&resumed, &work).unwrap();
+        cold.server.finish_stdio(&cancel).unwrap();
+        assert!(!profile.join("auth.json").exists());
+    }
 }
