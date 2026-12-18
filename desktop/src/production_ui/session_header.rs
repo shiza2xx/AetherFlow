@@ -11,6 +11,7 @@ pub(super) struct State {
     owner: Option<Owner>,
     saved: bool,
     first_pending: bool,
+    hold_first_draft: bool,
     available: bool,
     label: Option<String>,
     detail: Option<String>,
@@ -214,6 +215,7 @@ impl Studio {
         let editor = editor.read(cx);
         if editor.is_composing() || editor.text.trim().is_empty() { return; }
         let text = editor.text.to_string();
+        let sent_text = text.clone();
         let live = Arc::new(AtomicBool::new(false));
         let worker = live.clone();
         let expected = owner.clone();
@@ -237,10 +239,13 @@ impl Studio {
                 state.job = None;
                 state.saved = matches!(observed, Ok(Saved::Present));
                 state.first_pending = !state.saved && !matches!(observed, Ok(Saved::Missing));
+                state.hold_first_draft = state.first_pending;
                 match result {
                     Ok(FirstSend::Bound(reply)) if state.saved => {
                         state.note_reply = Some(reply.reply);
-                        state.note_draft = None;
+                        if state.note_draft.as_ref().is_some_and(|draft| draft.read(cx).text.as_ref() == sent_text.as_str()) {
+                            state.note_draft = None;
+                        }
                         state.note_checked = true;
                         state.label = Some("Saved · ready for another message".into());
                         state.detail = Some("First reply received and exact session verified.".into());
@@ -249,12 +254,14 @@ impl Studio {
                         state.note_reply = Some(reply.reply);
                         state.note_checked = false;
                         state.first_pending = true;
+                        state.hold_first_draft = true;
                         state.label = Some("Reply received · binding not verified".into());
                         state.detail = Some("Draft kept. Verify the exact session without resending.".into());
                     }
                     Ok(FirstSend::Unlinked(None)) => {
                         state.note_checked = false;
                         state.first_pending = true;
+                        state.hold_first_draft = true;
                         state.label = Some("Delivery not confirmed".into());
                         state.detail = Some("Draft kept. There will be no automatic resend.".into());
                     }
@@ -339,7 +346,7 @@ impl Studio {
         let (Some(store),Some(adapter))=self.session_options() else{return};
         let offline=adapter.is_fixture();
         let state=&mut self.production_ui.session_header;
-        if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
+        if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.hold_first_draft || state.job.is_some() {
             return;
         }
         let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)|NoteKind::Depth(_)|NoteKind::Texture(_)) {
@@ -495,12 +502,22 @@ impl Studio {
             let focus=draft.read(cx).focus.clone();
             let draft_ready=state.job.is_none() && !draft.read(cx).is_composing()
                 && !draft.read(cx).text.trim().is_empty();
-            let can_send=state.note_checked && draft_ready;
+            let can_send=state.note_checked && !state.hold_first_draft && draft_ready;
             let can_send_first=Self::can_compose_first(state) && draft_ready;
             row=row.child(div().id("guided-fixture-note-input").w_full().h(px(34.))
                 .overflow_hidden().border_1().border_color(rgb(LINE))
                 .on_mouse_down(gpui::MouseButton::Left,move |_,w,_|w.focus(&focus))
                 .child(draft.clone()))
+                .children((state.hold_first_draft && state.saved && state.job.is_none()).then(||button(
+                    "guided-first-note-clear","Discard retained draft",false,cx,
+                    |s,cx|{
+                        let state=&mut s.production_ui.session_header;
+                        if state.hold_first_draft && state.saved && state.job.is_none() {
+                            state.hold_first_draft=false;
+                            state.note_draft=None;
+                            cx.notify();
+                        }
+                    })))
                 .children(can_send_first.then(||button("guided-first-note-send","Send first note",true,cx,
                     |s,cx|s.send_first_production_note(cx))))
                 .children(can_send.then(||button("guided-fixture-note-send",if offline {"Send test note"} else {"Send to saved Codex chat"},true,cx,
