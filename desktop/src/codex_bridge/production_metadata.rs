@@ -717,6 +717,18 @@ mod windows_tests {
             wire["turns"].as_array().is_some_and(|x| x.is_empty()), wire["status"]["type"],
         );
         let initial = parse_thread(wire, &pin, &work, None);
+        // Official metadata RPC; see if an explicitly named test session
+        // survives a clean restart before any model input. No adoption by name.
+        let named = first.server.request(
+            "thread/name/set",
+            json!({"threadId":id,"name":"AetherFlow disposable metadata QA"}),
+            RPC_TIMEOUT, &cancel,
+        );
+        let live_read = first.server.request(
+            "thread/read", json!({"threadId":id,"includeTurns":false}), RPC_TIMEOUT, &cancel,
+        );
+        eprintln!("windows durable explicit name: set={} live_read={}",
+            named.is_ok(), live_read.is_ok());
         first.server.finish_stdio(&cancel).unwrap();
         drop(first);
 
