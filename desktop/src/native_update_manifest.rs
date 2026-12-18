@@ -15,10 +15,10 @@ const DOMAIN: &[u8] = b"AetherFlow native Windows update v1\n";
 // No /latest: Electron and Native are distinct release channels.
 // A future online client must disable transport-level redirects and ask this
 // policy before each hop. The browser or OS never gets an unvalidated URL.
-const FEED: &str = "https://github.com/shiza2xx/AetherFlow/releases/download/native-windows-stable/native-update-manifest.json";
-const MAX_REDIRECTS: usize = 5;
+pub(crate) const FEED: &str = "https://github.com/shiza2xx/AetherFlow/releases/download/native-windows-stable/native-update-manifest.json";
+pub(crate) const MAX_REDIRECTS: usize = 5;
 
-fn exact_release_url(value: &str) -> Result<Url, &'static str> {
+pub(crate) fn exact_release_url(value: &str) -> Result<Url, &'static str> {
     if value.len() > 16384 || value.contains('\\') || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("Malformed release URL");
     }
@@ -31,7 +31,7 @@ fn exact_release_url(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-fn trusted_release_redirect(start: &Url, previous: &Url, location: &str, hops: usize) -> Result<Url, &'static str> {
+pub(crate) fn trusted_release_redirect(start: &Url, previous: &Url, location: &str, hops: usize) -> Result<Url, &'static str> {
     if hops >= MAX_REDIRECTS { return Err("Release redirect limit exceeded"); }
     // Require canonical absolute locations. A signed CDN URL carries its
     // own query, but GitHub repository requests must match the initial path.
@@ -79,15 +79,15 @@ fn signed_bytes(m: &Manifest) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
-#[derive(Debug)]
-struct Verified {
-    version: Version,
-    name: String,
-    size: u64,
+#[derive(Clone, Debug)]
+pub(crate) struct Verified {
+    pub(crate) version: Version,
+    pub(crate) name: String,
+    pub(crate) size: u64,
     sha512: String,
 }
 
-fn verify_manifest(bytes: &[u8], installed: &Version, public: &[u8;32]) -> Result<Option<Verified>, &'static str> {
+pub(crate) fn verify_manifest(bytes: &[u8], installed: &Version, public: &[u8;32]) -> Result<Option<Verified>, &'static str> {
     if bytes.len() > 8192 { return Err("Update manifest exceeds limit"); }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|_| "Update manifest shape is invalid")?;
     if m.schema_version != 1 || m.repository != REPO || m.channel != CHANNEL {
@@ -112,14 +112,14 @@ fn verify_manifest(bytes: &[u8], installed: &Version, public: &[u8;32]) -> Resul
 }
 
 impl Verified {
-    fn asset_url(&self) -> Result<Url, &'static str> {
+    pub(crate) fn asset_url(&self) -> Result<Url, &'static str> {
         exact_release_url(&format!("https://github.com/{REPO}/releases/download/native-v{}/{}", self.version, self.name))
     }
 
     /// Offline staging only. The caller must pass a private app-owned
     /// directory and a source already scoped to the verified release asset.
     /// No install or process execution happens here.
-    fn stage_payload(&self, directory: &Path, source: impl Read) -> Result<(), String> {
+    pub(crate) fn stage_payload(&self, directory: &Path, source: impl Read) -> Result<(), String> {
         let directory = crate::projects::directory(directory)?;
         let name = Path::new(&self.name);
         if crate::projects::checked(&directory, name)?.is_some() {
@@ -145,7 +145,7 @@ impl Verified {
     /// Check the exact file again after staging/reopen. This deliberately does
     /// not return a runnable path: a later Windows launch handoff must hold an
     /// exact no-write/no-delete handle through execution and confirm app save.
-    fn recheck_staged(&self, dir: &Path) -> Result<(), String> {
+    pub(crate) fn recheck_staged(&self, dir: &Path) -> Result<(), String> {
         let dir = crate::projects::directory(dir)?;
         let name = Path::new(&self.name);
         #[cfg(windows)]
@@ -155,7 +155,7 @@ impl Verified {
         self.verify_payload(file).map_err(str::to_owned)
     }
 
-    fn verify_payload(&self, source: impl Read) -> Result<(), &'static str> {
+    pub(crate) fn verify_payload(&self, source: impl Read) -> Result<(), &'static str> {
         let mut reader = source.take(self.size + 1);
         let mut sha = Sha512::new();
         let size = std::io::copy(&mut reader, &mut sha).map_err(|_| "Cannot read update installer")?;
@@ -164,6 +164,20 @@ impl Verified {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn test_offer(payload: &[u8]) -> Verified {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let key = Ed25519KeyPair::from_seed_unchecked(&[0x55;32]).unwrap();
+    let mut m = Manifest {
+        schema_version: 1, repository: REPO.into(), channel: CHANNEL.into(),
+        version: "0.1.6".into(), asset_name: "AetherFlow-Native-0.1.6-Windows-x64-Setup.exe".into(),
+        size: payload.len() as u64, sha512: format!("{:x}",Sha512::digest(payload)), signature: String::new(),
+    };
+    m.signature=STANDARD.encode(key.sign(&signed_bytes(&m).unwrap()).as_ref());
+    verify_manifest(&serde_json::to_vec(&m).unwrap(),&Version::parse("0.1.5").unwrap(),
+                    key.public_key().as_ref().try_into().unwrap()).unwrap().unwrap()
 }
 
 #[cfg(test)]
@@ -206,6 +220,18 @@ mod tests {
         payload[0] ^= 1;
         payload.push(0x5a);
         assert!(v.verify_payload(payload.as_slice()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires an ephemeral Node signer fixture generated by CI"]
+    fn accepts_manifest_generated_by_native_release_tool() {
+        let root = std::path::PathBuf::from(std::env::var_os("AETHERFLOW_NATIVE_RELEASE_FIXTURE").unwrap());
+        let public: [u8;32] = std::fs::read(root.join("public-key.bin")).unwrap().try_into().unwrap();
+        let manifest = std::fs::read(root.join("native-update-manifest.json")).unwrap();
+        let update = verify_manifest(&manifest, &Version::parse("0.1.5").unwrap(), &public).unwrap().unwrap();
+        assert_eq!(update.version, Version::parse("0.1.6").unwrap());
+        let file = std::fs::File::open(root.join(&update.name)).unwrap();
+        assert_eq!(update.verify_payload(file),Ok(()));
     }
 
     #[test]
