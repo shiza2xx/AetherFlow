@@ -90,7 +90,8 @@ struct Header {
     thread: Thread,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FirstAttempt {
     identity: Header,
     note_sha256: String,
@@ -105,6 +106,7 @@ pub(crate) enum FirstSend {
 pub(crate) enum Saved {
     Missing,
     Present,
+    FirstSendPending,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,41 +322,41 @@ impl Proof {
     }
 }
 
+fn read_session_file<T: serde::de::DeserializeOwned>(slot: &Path, name: &str) -> R<Option<T>> {
+    if projects::checked(slot, Path::new(name)).map_err(|_| UNSAFE)?.is_none() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    projects::open_regular_member(slot, Path::new(name)).map_err(|_| UNSAFE)?
+        .take(MAX_HEADER + 1).read_to_end(&mut bytes).map_err(|_| UNSAFE)?;
+    if bytes.len() as u64 > MAX_HEADER {
+        return Err(UNSAFE.into());
+    }
+    Ok(Some(serde_json::from_slice(&bytes).map_err(|_| UNSAFE)?))
+}
+
 impl Header {
+    fn valid(&self) -> bool {
+        self.format == 1 && self.thread.valid() && [
+            &self.owner, &self.work, &self.profile, &self.origin, &self.account,
+            &self.adapter.executable_sha256, &self.adapter.executable_identity,
+        ].into_iter().all(|sha| valid_digest(sha))
+    }
+
     fn read(slot: &Path) -> R<Option<Self>> {
-        if projects::checked(slot, Path::new(HEADER))
-            .map_err(|_| UNSAFE)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let mut bytes = Vec::new();
-        projects::open_regular_member(slot, Path::new(HEADER))
-            .map_err(|_| UNSAFE)?
-            .take(MAX_HEADER + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| UNSAFE)?;
-        if bytes.len() as u64 > MAX_HEADER {
+        let header: Option<Self> = read_session_file(slot, HEADER)?;
+        if header.as_ref().is_some_and(|h| !h.valid()) { return Err(UNSAFE.into()); }
+        Ok(header)
+    }
+}
+
+impl FirstAttempt {
+    fn read(slot: &Path) -> R<Option<Self>> {
+        let receipt: Option<Self> = read_session_file(slot, FIRST_ATTEMPT)?;
+        if receipt.as_ref().is_some_and(|r| !r.identity.valid() || !valid_digest(&r.note_sha256)) {
             return Err(UNSAFE.into());
         }
-        let h: Self = serde_json::from_slice(&bytes).map_err(|_| UNSAFE)?;
-        if h.format != 1
-            || !h.thread.valid()
-            || [
-                &h.owner,
-                &h.work,
-                &h.profile,
-                &h.origin,
-                &h.account,
-                &h.adapter.executable_sha256,
-                &h.adapter.executable_identity,
-            ]
-            .into_iter()
-            .any(|digest| !valid_digest(digest))
-        {
-            return Err(UNSAFE.into());
-        }
-        Ok(Some(h))
+        Ok(receipt)
     }
 }
 
@@ -449,6 +451,7 @@ impl Store {
             return Ok(Saved::Missing);
         };
         match Header::read(&slot)? {
+            None if FirstAttempt::read(&slot)?.is_some() => Ok(Saved::FirstSendPending),
             None => Ok(Saved::Missing),
             Some(header) if header.owner == owner.key()? => Ok(Saved::Present),
             Some(_) => {
@@ -548,6 +551,48 @@ impl Store {
             return Ok(FirstSend::Unlinked(Some(reply)));
         }
         Ok(FirstSend::Bound(reply))
+    }
+
+    /// Verify only. Reattach that exact account-owned thread when it is
+    /// discoverable and unarchived. This does not confirm delivery of the
+    /// earlier note and does not send anything.
+    #[allow(dead_code)]
+    pub(crate) fn recover_first_note(
+        &self, owner: &Owner, adapter: &Adapter, cancel: &AtomicBool,
+    ) -> R<Idle> {
+        if !adapter.supported_platform() || cancel.load(Ordering::Acquire) {
+            return Err("Production recovery is unavailable or cancelled.".into());
+        }
+        let proof = owner.live()?;
+        let pin = adapter.pin()?;
+        let slot = self.slot(owner, false)?.ok_or(UNSAFE)?;
+        let _lease = projects::lease(&slot, LOCK)
+            .map_err(|_| "This production session is already being checked.")?;
+        let slot_key = seal_path(&slot, true)?;
+        let receipt = FirstAttempt::read(&slot)?.ok_or("No first-send receipt is saved.")?;
+        let saved = &receipt.identity;
+        let work = private_dir(&slot, "work", false)?.ok_or(UNSAFE)?;
+        let (profile, owned_profile) = self.cli_home(&slot, false)?;
+        let recheck = || -> R<()> {
+            proof.recheck()?;
+            adapter.still_pinned(&pin)?;
+            if cancel.load(Ordering::Acquire) || Header::read(&slot)?.is_some()
+                || seal_path(&slot, true)? != slot_key || saved.owner != proof.key
+                || saved.origin != proof.origin() || saved.adapter != pin
+                || saved.work != seal_path(&work, true)?
+                || saved.profile != seal_path(&profile, owned_profile)?
+                || FirstAttempt::read(&slot)?.as_ref() != Some(&receipt)
+            {
+                return Err(UNSAFE.into());
+            }
+            Ok(())
+        };
+        recheck()?;
+        let idle = adapter.check(&pin, &work, &profile, &saved.account, &saved.thread, cancel)?;
+        recheck()?;
+        projects::write_json(&slot, HEADER, saved, true)
+            .map_err(|_| "The verified production session could not be saved safely.")?;
+        Ok(idle)
     }
 
     pub(crate) fn verify(
@@ -1093,7 +1138,21 @@ mod tests {
             let reopened = Store::fixture(store.data.clone());
             assert!(reopened.send_first_note(owner, &adapter, note, &cancel).is_err());
             assert!(reopened.verify(owner, &adapter, Intent::Start, &cancel).is_err());
-            assert_eq!(fs::read_to_string(trace).unwrap(), log, "no resend or new thread");
+            assert_eq!(fs::read_to_string(&trace).unwrap(), log, "no resend or new thread");
+            if !indexed {
+                assert!(matches!(reopened.saved(owner).unwrap(), Saved::FirstSendPending));
+                assert!(reopened.recover_first_note(owner, &adapter, &cancel).is_err());
+                fs::write(profile.join("fixture-fault"), "other-account").unwrap();
+                assert!(reopened.recover_first_note(owner, &adapter, &cancel).is_err());
+                assert!(Header::read(&slot).unwrap().is_none());
+                fs::remove_file(profile.join("fixture-fault")).unwrap();
+                assert_eq!(reopened.recover_first_note(owner, &adapter, &cancel).unwrap(), Idle::Verified);
+                assert!(matches!(reopened.saved(owner).unwrap(), Saved::Present));
+                let recovered_log = fs::read_to_string(trace).unwrap();
+                assert_eq!(recovered_log.matches("thread/start").count(), 1);
+                assert_eq!(recovered_log.matches("turn/start").count(), 1);
+                assert!(!recovered_log.contains("thread/resume"));
+            }
         }
     }
 
