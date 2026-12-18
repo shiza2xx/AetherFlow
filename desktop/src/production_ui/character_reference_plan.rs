@@ -1,6 +1,7 @@
 //! The existing Character Source screen's local plan panel; no tool or agent launch.
 use super::*;
-use production::character_reference_plan::{self as plan, PlanStatus, SourceScope};
+use production::{character_reference_plan::{self as plan, PlanStatus, SourceScope},
+    production_session::{DraftKey,Owner,Store}};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -36,7 +37,7 @@ pub(super) enum Job {
     Art(usize),
     History(usize),
     Edit,
-    Returned(String),
+    Returned(Store,Owner,DraftKey),
     Enable(bool),
     Save(String),
 }
@@ -104,7 +105,7 @@ impl Studio {
         if self.import_busy || self.chat.busy() || ui.character_plan.action.is_some() {
             return;
         }
-        if matches!(&job,Job::Returned(_)) && ui.character_plan.draft.is_some() {
+        if matches!(&job,Job::Returned(..)) && ui.character_plan.draft.is_some() {
             ui.character_plan.note=Some("Finish or cancel the open edit before reviewing the returned draft.".into());
             cx.notify();
             return;
@@ -122,7 +123,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        if matches!(&job, Job::Art(_) | Job::History(_) | Job::Edit | Job::Returned(_)) {
+        if matches!(&job, Job::Art(_) | Job::History(_) | Job::Edit | Job::Returned(..)) {
             ui.close_character_plan_preview();
         }
         let state = &mut ui.character_plan;
@@ -143,7 +144,8 @@ impl Studio {
                 Job::Art(i) => work.artwork(i).map(|image| ResultRow::Art(i, image)),
                 Job::History(i) => work.history(i).map(|text| ResultRow::History(i, text)),
                 Job::Edit => work.edit().map(|text|ResultRow::Editor{draft:text.clone(),original:text}),
-                Job::Returned(markdown) => work.review_returned(&markdown)
+                Job::Returned(store,owner,key) => store.open_source_draft(&owner,&key)
+                    .and_then(|markdown|work.review_returned(&markdown))
                     .map(|(draft,original)|ResultRow::Editor{draft,original}),
                 Job::Enable(enabled) => work.set_enabled(enabled, live).map(|route| {
                     ResultRow::Saved(route, if enabled {

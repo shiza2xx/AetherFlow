@@ -9,6 +9,8 @@ use crate::{
 use std::sync::atomic::{AtomicBool, Ordering};
 mod source_context;
 mod source_context_skills;
+mod source_drafts;
+pub(crate) use source_drafts::DraftKey;
 
 
 const STORE: &str = "production-sessions";
@@ -116,7 +118,7 @@ pub(crate) struct Checked {
 pub(crate) struct SourceReply {
     pub(crate) text:String,
     pub(crate) acknowledged:bool,
-    pub(crate) reference_plan:Option<R<String>>,
+    pub(crate) reference_plan:Option<R<DraftKey>>,
 }
 
 fn compare_path(path: &Path) -> R<()> {
@@ -515,8 +517,18 @@ impl Checked {
         let result=self.dispatch_note(&envelope,Some(&context),artwork,cancel,may_dispatch)?;
         if let Some(body)=result.final_text.as_deref().and_then(|reply|context.acknowledgment_body(attempt,reply)) {
             if cancel.load(Ordering::Acquire) {return Err("Source context acknowledgment cancelled.".into());}
-            let reference_plan=draft_plan.then(||crate::production::character_reference_plan::validate_returned_plan(body));
-            context.save_ack(&self,attempt,&result.turn_id,text)?;
+            let reference_plan=if draft_plan {
+                Some(match crate::production::character_reference_plan::validate_returned_plan(body) {
+                    Ok(markdown)=>Ok(source_drafts::save(&self,&context,attempt,&result.turn_id,&markdown,cancel)?),
+                    Err(error)=>{
+                        context.save_ack(&self,attempt,&result.turn_id,text)?;
+                        Err(error)
+                    },
+                })
+            } else {
+                context.save_ack(&self,attempt,&result.turn_id,text)?;
+                None
+            };
             return Ok(SourceReply{text:crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY),
                 acknowledged:true,reference_plan});
         }
@@ -998,7 +1010,7 @@ mod tests {
     #[ignore = "uses a separate strict no-network App Server for the native reference plan draft"]
     fn source_reference_plan_reply_is_reviewable_but_never_saved_or_advanced_by_codex() {
         use crate::production::character_reference_plan::SourceScope;
-        let (t,store,a,_)=sample();
+        let (t,store,a,b)=sample();
         let executable=t.path().join("reference-plan-peer");
         fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
         fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
@@ -1035,7 +1047,10 @@ mod tests {
         fs::remove_file(&fault).unwrap();
         let valid=check().draft_reference_plan(&cancel,||()).unwrap();
         assert!(valid.acknowledged);
-        let markdown=valid.reference_plan.unwrap().unwrap();
+        let key=valid.reference_plan.unwrap().unwrap();
+        let cold=Store::fixture(store.data.clone());
+        assert_eq!(cold.list_source_drafts(&active).unwrap(),vec![key.clone()]);
+        let markdown=cold.open_source_draft(&active,&key).unwrap();
         assert!(markdown.contains("## Validation landmarks"));
         let (draft,old)=scope.review_returned(&markdown).unwrap();
         assert_eq!(draft,markdown);
@@ -1047,12 +1062,56 @@ mod tests {
         let packs:Vec<_>=fs::read_dir(work).unwrap().map(|e|e.unwrap().path())
             .filter(|p|p.file_name().unwrap().to_string_lossy().starts_with("source-context-")).collect();
         assert_eq!(packs.len(),1,"same reference plan request should reuse sealed evidence");
-        assert!(fs::read_dir(slot).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("source-ack-")));
+        assert!(fs::read_dir(&slot).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("source-ack-")));
+
+        assert!(cold.open_source_draft(&b,&key).is_err(),"an unrelated Character cannot open the result");
+        let wrong=DraftKey{attempt:uuid::Uuid::new_v4(),sha256:key.sha256.clone()};
+        assert!(cold.open_source_draft(&active,&wrong).is_err(),"there is no latest fallback");
+        let modified=DraftKey{attempt:key.attempt,sha256:"0".repeat(64)};
+        assert!(cold.open_source_draft(&active,&modified).is_err());
+        let record=slot.join(format!("source-draft-{}.json",key.attempt));
+        let raw=fs::read(&record).unwrap();
+        let mut row:serde_json::Value=serde_json::from_slice(&raw).unwrap();
+        row["markdown"]=serde_json::json!(markdown.replace("indigo","orange"));
+        fs::write(&record,serde_json::to_vec_pretty(&row).unwrap()).unwrap();
+        assert!(cold.open_source_draft(&active,&key).is_err());
+        assert!(cold.list_source_drafts(&active).is_err());
+        fs::write(&record,&raw).unwrap();
+        let skill=packs[0].join("skills/aetherflow-reference-planning/SKILL.md");
+        let source_skill=fs::read(&skill).unwrap();
+        let mut bad=source_skill.clone();
+        bad[0]^=1;
+        fs::write(&skill,&bad).unwrap();
+        assert!(cold.open_source_draft(&active,&key).is_err(),"a damaged request is not recoverable");
+        fs::write(&skill,&source_skill).unwrap();
+        assert_eq!(cold.open_source_draft(&active,&key).unwrap(),markdown);
+        assert_eq!(fs::read(&index).unwrap(),original);
+        assert_eq!(count(),2,"recovering or reviewing a draft never calls Codex");
+
+        let mut wrong_source=active.clone();
+        wrong_source.sources=vec!["f".repeat(64)];
+        assert!(cold.open_source_draft(&wrong_source,&key).is_err());
+        fs::write(&fault,"second-valid-reference-plan").unwrap();
+        let other=check().draft_reference_plan(&cancel,||()).unwrap().reference_plan.unwrap().unwrap();
+        fs::remove_file(&fault).unwrap();
+        assert_ne!(other.attempt,key.attempt);
+        let trace_before_restore=fs::read(&trace).unwrap();
+        let reopened=Store::fixture(store.data.clone());
+        let keys=reopened.list_source_drafts(&active).unwrap();
+        assert_eq!(keys.len(),2);
+        assert!(keys.contains(&key)&&keys.contains(&other));
+        assert_eq!(reopened.open_source_draft(&active,&key).unwrap(),markdown);
+        assert!(reopened.open_source_draft(&active,&other).unwrap().contains("second returned note"));
+        assert_eq!(fs::read(&trace).unwrap(),trace_before_restore);
+        assert_eq!(fs::read(&index).unwrap(),original);
 
         let saved=scope.save(&draft,||true).unwrap();
         assert_eq!(saved.completed,0,"manual Save does not advance");
         assert_eq!(saved.character_plan_versions(),1);
         assert!(scope.review_returned(&markdown).is_err(),"past revision cannot reopen as current");
+        let current=Owner{revision:saved.revision,..active.clone()};
+        assert!(reopened.list_source_drafts(&current).unwrap().is_empty());
+        assert!(reopened.open_source_draft(&current,&key).is_err());
         let next=apply_scope(saved.revision).advance(&saved).unwrap();
         assert_eq!(next.completed,1,"only the manual Continue advances");
     }

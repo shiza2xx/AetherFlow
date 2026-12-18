@@ -174,6 +174,8 @@ for raw in sys.stdin:
 - Verify the same width and placement of visible panels at matching camera crop."""
             if fault == "invalid-reference-plan":
                 body = "# Character reference plan\n\nIncomplete and not eligible for review."
+            elif fault == "second-valid-reference-plan":
+                body += "\n- Compare the second returned note to the unmodified source."
         acknowledgment = body + "\nAETHERFLOW_SOURCE_ACK " + " ".join(
             [attempt, folder.removeprefix("source-context-"), pipeline, planning])
         previous_file = profile / "fixture-previous-source-response.json"

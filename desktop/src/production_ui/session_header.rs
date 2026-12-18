@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     codex_bridge::production_metadata::{Adapter, Idle},
-    production::{character_reference_plan::SourceScope,production_session::{Intent, Owner, Saved, Store}},
+    production::{production_session::{DraftKey, Intent, Owner, Saved, Store}},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,7 +17,7 @@ pub(super) struct State {
     note_checked: bool,
     note_draft: Option<Entity<Editor>>,
     note_reply: Option<String>,
-    returned_plan: Option<(SourceScope,String)>,
+    saved_plans: Vec<DraftKey>,
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -266,9 +266,9 @@ impl Studio {
                         state.note_draft=None;
                         state.detail=Some(match returned {
                             Some(Ok(plan)) if plan_scope.is_some() && current_plan==plan_scope => {
-                                state.returned_plan=plan_scope.zip(Some(plan));
+                                if !state.saved_plans.contains(&plan) {state.saved_plans.push(plan);}
                                 state.note_reply=None;
-                                "Reference plan draft ready for review. Nothing was saved or advanced.".into()
+                                "Draft retained for review. No plan version or stage changed.".into()
                             }
                             Some(Ok(_)) => "The active Source editor changed. No draft was opened.".into(),
                             Some(Err(error)) => format!("Codex returned an invalid reference plan. Nothing was saved. {error}"),
@@ -322,19 +322,72 @@ impl Studio {
             row=row.child(button("guided-production-draft-reference-plan","Draft reference plan with Codex",false,cx,
                 |s,cx|s.send_production_note(NoteKind::DraftPlan,cx)));
         }
-        if state.job.is_none() && state.returned_plan.as_ref().is_some_and(|(scope,_)|
-            self.character_plan_scope().as_ref()==Some(scope))
-        {
-            row=row.child(button("guided-production-review-reference-plan","Review returned plan",false,cx,
-                |s,cx|s.review_returned_session_plan(cx)));
-        }
         Some(row)
     }
 
-    fn review_returned_session_plan(&mut self,cx:&mut Context<Self>) {
-        let Some((scope,plan))=self.production_ui.session_header.returned_plan.clone() else{return;};
-        if self.character_plan_scope().as_ref()!=Some(&scope) {return;}
-        self.character_plan_job(super::character_reference_plan::Job::Returned(plan),cx);
+    fn find_saved_source_plans(&mut self,cx:&mut Context<Self>) {
+        if self.import_busy || self.chat.busy() || !self.can_review_source_plans(){return;}
+        let (Some(owner),Some(scope))=(self.session_owner(),self.character_plan_scope()) else{return;};
+        let (Some(store),_)=self.session_options() else{return;};
+        let state=&mut self.production_ui.session_header;
+        if state.owner.as_ref()!=Some(&owner) || state.job.is_some(){return;}
+        let cancel=Arc::new(AtomicBool::new(false));
+        state.job=Some(Job(cancel.clone()));
+        let target=owner.clone();
+        let task=cx.background_executor().spawn(async move{store.list_source_drafts(&target)});
+        cx.notify();
+        cx.spawn(async move|entity,cx|{
+            let outcome=task.await;
+            let _=entity.update(cx,|s,cx|{
+                let live=s.session_owner().as_ref()==Some(&owner)
+                    && s.character_plan_scope().as_ref()==Some(&scope);
+                let state=&mut s.production_ui.session_header;
+                if !state.job.as_ref().is_some_and(|job|Arc::ptr_eq(&job.0,&cancel)){return;}
+                state.job=None;
+                if !live {state.saved_plans.clear();cx.notify();return;}
+                match outcome {
+                    Ok(keys)=>{
+                        state.saved_plans=keys;
+                        state.detail=Some(if state.saved_plans.is_empty()
+                            {"No saved Codex draft matches this version of Source."}
+                            else {"Select one saved Codex draft to open for review. No message sent."}.into());
+                    }
+                    Err(error)=>{state.saved_plans.clear();state.detail=Some(error);}
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn can_review_source_plans(&self)->bool {
+        self.production_ui.chosen==0 && self.production_ui.route.completed==0
+            && self.production_ui.route.character_plan_enabled()
+    }
+
+    fn review_saved_source_plan(&mut self,key:DraftKey,cx:&mut Context<Self>) {
+        if !self.can_review_source_plans()
+            || !self.production_ui.session_header.saved_plans.contains(&key) {return;}
+        let (Some(owner),(Some(store),_))=(self.session_owner(),self.session_options()) else{return;};
+        self.character_plan_job(super::character_reference_plan::Job::Returned(store,owner,key),cx);
+    }
+
+    fn saved_source_plan_controls(&self,cx:&mut Context<Self>)->Option<Div> {
+        let state=&self.production_ui.session_header;
+        if !self.can_review_source_plans() || !state.saved || state.job.is_some(){return None;}
+        let mut row=div().flex().flex_col().gap_1().child(button(
+            "guided-production-find-saved-source-plans","Find returned reference plans",false,cx,
+            |s,cx|s.find_saved_source_plans(cx)));
+        if !state.saved_plans.is_empty() {
+            let mut list=div().id("guided-production-saved-source-list").max_h(px(138.)).overflow_y_scroll();
+            for key in &state.saved_plans {
+                let key=key.clone();
+                let id=key.attempt.to_string();
+                list=list.child(div().child(button(SharedString::from(format!("guided-source-draft-{id}")),
+                    format!("Review draft · {}",&id[..8]),false,cx,move|s,cx|s.review_saved_source_plan(key.clone(),cx))));
+            }
+            row=row.child(list);
+        }
+        Some(row)
     }
 
     pub(super) fn production_session_header(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -366,6 +419,7 @@ impl Studio {
             None
         };
         let notes=self.production_note_controls(cx);
+        let plans=self.saved_source_plan_controls(cx);
         Some(
             div().child(
                 div()
@@ -389,7 +443,8 @@ impl Studio {
                             .children(action),
                     )
                     .children(state.detail.as_ref().map(|detail| small(detail.clone())))
-                    .children(notes),
+                    .children(notes)
+                    .children(plans),
             ),
         )
     }

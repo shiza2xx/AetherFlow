@@ -44,6 +44,9 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub(super) fn artwork(&self)->&[PathBuf] {&self.artwork}
+    pub(super) fn request_sha(&self)->&str {&self.request_sha}
+    pub(super) fn skill_hashes(&self)->&BTreeMap<String,String> {&self.skill_hashes}
+
 
     pub(super) fn note(&self, user: &str, attempt:uuid::Uuid) -> R<String> {
         let id=self.directory.file_name().and_then(|v|v.to_str()).ok_or(CANNOT)?;
@@ -120,12 +123,12 @@ fn members(root: &Path,expected: &BTreeMap<String,(u64,String)>) -> R<BTreeSet<S
     Ok(files)
 }
 
-fn plan(checked:&Checked, draft_plan:bool) -> R<Plan<'_>> {
+fn plan<'a>(proof:&'a Proof,binding:&Header,draft_plan:bool) -> R<Plan<'a>> {
     use serde_json::json;
-    let owner=&checked.proof.owner;
+    let owner=&proof.owner;
     let root=&owner.root;
     let route=Route::read_owned_review_route(root,&owner.card)?;
-    if route.completed!=0 || route.revision!=owner.revision || checked.previous.is_none() {
+    if route.completed!=0 || route.revision!=owner.revision {
         return Err(WRONG_STAGE.into());
     }
     let folder=root.join(owner.relative());
@@ -173,7 +176,7 @@ fn plan(checked:&Checked, draft_plan:bool) -> R<Plan<'_>> {
         skill_hashes.insert(id.to_owned(),digest.clone());
         skills.insert(id,json!({"entry":format!("skills/{id}/SKILL.md"),"closureSha256":digest,"files":closure}));
     }
-    let binding=sha(&serde_json::to_vec(&checked.exact).map_err(err)?);
+    let binding=binding_hash(binding)?;
     let json=serde_json::to_vec_pretty(&json!({
         "kind":VARIANT,"projectId":owner.project,"characterId":owner.card,
         "workflowRevision":owner.revision,"stage":"source","sessionBindingSha256":binding,
@@ -187,7 +190,7 @@ fn plan(checked:&Checked, draft_plan:bool) -> R<Plan<'_>> {
     if json.len()>256*1024 || source.iter().map(|s|s.bytes).sum::<u64>()>MAX_SOURCE_TOTAL {
         return Err("The Source context exceeds its local capture budget.".into());
     }
-    checked.recheck()?;
+    proof.recheck()?;
     Ok(Plan{root,source,static_files,json,skill_hashes,guidance})
 }
 
@@ -204,14 +207,11 @@ fn put(root:&Path,name:&str,bytes:&[u8])->R<()> {
 
 pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<Snapshot> {
     checked.recheck()?;
-    let plan=plan(checked,draft_plan)?;
+    if checked.previous.is_none() {return Err(WRONG_STAGE.into());}
+    let plan=plan(&checked.proof,&checked.exact,draft_plan)?;
     let request_sha=sha(&plan.json);
     let name=format!("source-context-{request_sha}");
     let directory=checked.work.join(&name);
-    let mut hashes:BTreeMap<_,_>=plan.static_files.iter().map(|(name,bytes)|
-        (name.clone(),(bytes.len() as u64,sha(bytes)))).collect();
-    hashes.insert(REQUEST.into(),(plan.json.len() as u64,request_sha.clone()));
-    for f in &plan.source {hashes.insert(f.target.clone(),(f.bytes,f.sha.clone()));}
     let recheck_origin=||{
         checked.recheck()?;
         if let Some(g)=&plan.guidance {g.recheck(plan.root)?;}
@@ -253,6 +253,39 @@ pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<
             .map_err(|_|"Cannot publish the Source context without replacing an existing folder.")?;
         projects::sync_dir(&checked.work);
     }
+    recheck_origin()?;
+    let out=read_snapshot(plan,directory,request_sha)?;
+    recheck_origin_check(checked,cancel)?;
+    Ok(out)
+}
+
+fn recheck_origin_check(checked:&Checked,cancel:&AtomicBool)->R<()> {
+    checked.recheck()?;
+    if cancel.load(Ordering::Acquire) {return Err("Source context preparation cancelled.".to_owned());}
+    Ok(())
+}
+
+pub(super) fn binding_hash(binding:&Header)->R<String>{
+    Ok(sha(&serde_json::to_vec(binding).map_err(err)?))
+}
+
+pub(super) fn expected_draft_request(proof:&Proof,binding:&Header)->R<String>{
+    Ok(sha(&plan(proof,binding,true)?.json))
+}
+
+pub(super) fn restore_draft_snapshot(proof:&Proof,binding:&Header,work:&Path,request:&str)
+    ->R<Snapshot>{
+    let plan=plan(proof,binding,true)?;
+    let digest=sha(&plan.json);
+    if digest!=request {return Err("This returned plan belongs to earlier Source artwork or stage.".into());}
+    read_snapshot(plan,work.join(format!("source-context-{digest}")),digest)
+}
+
+fn read_snapshot(plan:Plan<'_>,directory:PathBuf,request_sha:String)->R<Snapshot>{
+    let mut hashes:BTreeMap<_,_>=plan.static_files.iter().map(|(name,bytes)|
+        (name.clone(),(bytes.len() as u64,sha(bytes)))).collect();
+    hashes.insert(REQUEST.into(),(plan.json.len() as u64,request_sha.clone()));
+    for f in &plan.source {hashes.insert(f.target.clone(),(f.bytes,f.sha.clone()));}
     let directory_seal=seal_path(&directory,true)?;
     let (_,reads)=projects::capture_delivery_reads(&directory,||{
         if !members(&directory,&hashes)?.iter().eq(hashes.keys()) {return Err(CANNOT.into());}
@@ -263,7 +296,6 @@ pub(super) fn prepare(checked:&Checked,cancel:&AtomicBool,draft_plan:bool) -> R<
         }
         Ok(())
     })?;
-    recheck_origin()?;
     let artwork=plan.source.iter().map(|row|directory.join(&row.target)).collect();
     let out=Snapshot {directory,directory_seal,hashes,reads,request_sha,skill_hashes:plan.skill_hashes,
         artwork,project:plan.root.to_owned(),guidance:plan.guidance};

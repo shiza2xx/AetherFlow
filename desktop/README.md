@@ -349,8 +349,11 @@ offered only after its exact turn acknowledges the request and its nine
 sections pass the native plan validator. **Review returned plan** opens
 it as an unsaved edit without replacing an open manual draft. The
 existing **Save new version** and separate **Continue** are still the
-only actions that save and advance. Returned draft text is held in the
-current UI session until reviewed; close/restart does not restore it.
+only actions that save and advance. An acknowledged, validated draft is
+retained with the exact request, thread, turn and content hashes in app
+private storage. After a restart use **Find returned reference plans**
+and select the exact draft; it does not start Codex. Stale, foreign or
+damaged drafts do not replace the active plan or an open manual edit.
 
 Test status: the production path has a protocol-fixture proof, not a
 signed-in stock acceptance run. The signed-out stock check does not
