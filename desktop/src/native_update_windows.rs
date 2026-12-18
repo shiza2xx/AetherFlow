@@ -69,7 +69,7 @@ impl Read for Body<'_> {
     }
 }
 
-fn get(start: &Url, duration: Duration, cancel: &AtomicBool) -> Result<Option<Body<'_>>, String> {
+fn get<'a>(start: &Url, duration: Duration, cancel: &'a AtomicBool) -> Result<Option<Body<'a>>, String> {
     let deadline = Instant::now() + duration;
     let mut current = start.clone();
     for hops in 0..=manifest::MAX_REDIRECTS {
@@ -154,4 +154,54 @@ pub(crate) fn stage_root() -> Result<PathBuf, String> {
         Some(_) => return Err("Update staging is not a directory.".into()),
     }
     crate::projects::directory(&root.join(name))
+}
+
+/// The UI may call this only after explicit confirmation in the
+/// workspace-free maintenance window. Never kills another app or self-updates
+/// silently. Inno Setup handles its own interactive confirmation.
+pub(crate) fn launch(update: &Verified, stage: &Path) -> Result<(), String> {
+    use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
+    let installed = installed_version().ok_or("This build cannot install updates.")?;
+    if update.version <= installed { return Err("The verified update is not newer.".into()); }
+    let stage = crate::projects::directory(stage)?;
+    let running = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app_dir = crate::projects::directory(running.parent().ok_or("Missing installation folder.")?)?;
+    if running.file_name().and_then(|n|n.to_str()) != Some("aetherflow-desktop.exe")
+        || !crate::projects::checked(&app_dir,Path::new("unins000.exe"))?.is_some_and(|m| m.is_file())
+    {
+        return Err("Apply updates only from the installed AetherFlow Native app.".into());
+    }
+    // Do not allow rename of a parent or write/delete sharing on the
+    // verified installer between checksum validation and process creation.
+    let mut chain: Vec<_> = stage.ancestors().filter(|p| p.has_root() && p.file_name().is_some()).collect();
+    chain.reverse();
+    let mut parents = Vec::new();
+    for dir in chain {
+        let open = std::fs::OpenOptions::new().access_mode(0x80).share_mode(3)
+            .custom_flags(0x0220_0000).open(dir).map_err(|_| "Cannot hold the update staging directory.")?;
+        let info = open.metadata().map_err(|_| "Cannot verify the update staging directory.")?;
+        if !crate::projects::ordinary(&info) || !info.is_dir() {
+            return Err("The update staging directory changed.".into());
+        }
+        parents.push(open);
+    }
+    if crate::projects::directory(&stage)? != stage {
+        return Err("The update staging directory changed.".into());
+    }
+    let name = Path::new(&update.name);
+    let file = crate::projects::lock_windows_executable(&stage,name)?;
+    update.verify_payload(&file)?;
+    let display = app_dir.to_str().ok_or("Installation folder is not a Unicode path.")?;
+    let local = display.strip_prefix(r"\\?\").unwrap_or(display);
+    let path = local.as_bytes();
+    if !(path.len()>3 && path[0].is_ascii_alphabetic() && path[1]==b':' && path[2]==b'\\') {
+        return Err("Apply updates only in a local Windows drive folder.".into());
+    }
+    std::process::Command::new(stage.join(name)).current_dir(&app_dir)
+        .arg(format!("/DIR={local}"))
+        .args(["/NOCLOSEAPPLICATIONS","/NORESTART"])
+        .creation_flags(0x0800_0000)
+        .spawn().map_err(|_| "Could not start the verified installer.")?;
+    drop((file,parents));
+    Ok(())
 }
