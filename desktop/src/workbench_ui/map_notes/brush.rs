@@ -221,6 +221,10 @@ impl Studio {
     ) -> Option<Div> {
         let n = &v.notes;
         if let Some(drafts)=&n.character_book {
+            let req=&v.selection.request;
+            if !crate::workbench_markup_export::character_mask_size_supported(req.width, req.height) {
+                return Some(div().child(small(crate::workbench_markup_export::CHARACTER_MASK_LIMIT)));
+            }
             return (!drafts.strokes().is_empty() && n.brush.overlay.is_some()
                 && !n.writing && !self.import_busy && !self.chat.busy()
                 && self.entry.is_none()).then(|| div().flex().child(button(

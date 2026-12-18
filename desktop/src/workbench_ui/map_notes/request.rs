@@ -9,6 +9,16 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let n = &v.notes;
+        if let Some(book)=&n.character_book {
+            let req=&v.selection.request;
+            if !workbench_markup_export::character_mask_size_supported(req.width,req.height) {
+                return None;
+            }
+            return (!n.writing && !self.import_busy && !self.chat.busy()
+                && self.entry.is_none() && !book.strokes().is_empty() && n.brush.overlay.is_some()).then(||
+                div().flex().child(button("prepare-character-texture-request","Prepare texture request",false,cx,
+                    |s,cx|s.open_texture_issue(cx))));
+        }
         let origin = &v.selection.managed.as_ref()?.0;
         let book = n.managed_book.as_ref()?;
         if n.writing || self.import_busy || self.chat.busy() || self.entry.is_some() {
@@ -48,18 +58,13 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
-        let Some((origin, _)) = &v.selection.managed else {
-            return;
-        };
         let n = &mut v.notes;
-        if n.writing
-            || n.brush.path().is_some()
-            || n.managed_book
-                .as_ref()
-                .is_none_or(|book| book.marked_map_count(origin) == 0)
-        {
-            return;
-        }
+        let ready=match (&v.selection.managed,&n.managed_book,&n.character_book) {
+            (Some((origin,_)),Some(book),_)=>book.marked_map_count(origin)>0,
+            (_,_,Some(book)) if v.selection.character.is_some()=>!book.strokes().is_empty() && n.brush.overlay.is_some(),
+            _=>false,
+        };
+        if n.writing || n.brush.path().is_some() || !ready {return;}
         let prior = n.repair_issue.clone();
         self.show_path(PathAction::WorkbenchTextureIssue, cx);
         if let Some(entry) = &mut self.entry {
@@ -73,7 +78,8 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
-        if v.notes.writing || v.selection.managed.is_none() || v.notes.managed_book.is_none() {
+        if v.notes.writing || (v.notes.character_book.is_none()
+            && (v.selection.managed.is_none() || v.notes.managed_book.is_none())) {
             return;
         }
         if !workbench_markup_export::valid_description(text) {
@@ -98,6 +104,38 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
+        if let (Some(origin),Some(book))=(v.selection.character.clone(),v.notes.character_book.clone()) {
+            if v.notes.writing || v.notes.brush.path().is_some() || book.strokes().is_empty()
+                || !workbench_markup_export::valid_description(&v.notes.repair_issue) {
+                return;
+            }
+            let note=v.notes.repair_issue.clone();
+            let req=v.selection.request.clone();
+            self.import_busy=true;
+            self.status=Some("Checking the exact map mask and Color references…".into());
+            cx.notify();
+            let job=cx.background_executor().spawn(async move {
+                crate::production::character_texture_package::save_character_marked_request(
+                    &origin.root,&origin.project,&origin.card,origin.revision,&origin.artifact,
+                    &req.material,req.channel,&req.payload_sha256,&book,&note,&destination
+                ).map(|package|package.folder().to_path_buf())
+            });
+            cx.spawn(async move|owner,cx|{
+                let result=job.await;
+                let _=owner.update(cx,|s,cx|{
+                    s.import_busy=false;
+                    s.status=Some(match result {
+                        Ok(path)=>{
+                            let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("the selected folder");
+                            format!("Saved request.md in {name}. Nothing sent.")
+                        }
+                        Err(why)=>format!("Texture request not saved: {why}"),
+                    });
+                    cx.notify();
+                });
+            }).detach();
+            return;
+        }
         let (Some((origin, map)), Some(book)) =
             (v.selection.managed.clone(), v.notes.managed_book.clone())
         else {

@@ -79,20 +79,9 @@ pub(crate) fn save_character_inspection_request(
     Ok((route, file))
 }
 
-fn prepare(root:&Path,project:&str,req:Prepare)->R<(Value,Route)>{
-    if req.project_id!=project {
-        return Err("The requested project does not match this session.".into());
-    }
-    if req.note.len()>4000 || req.note.chars().any(|c|c.is_control() && !matches!(c,'\r'|'\n'|'\t'))
-        || req.purpose==Purpose::Textures && req.note.trim().is_empty() {
-        return Err("Enter a valid texture or inspection note of at most 4,000 UTF-8 bytes.".into());
-    }
-    let pin_scope=RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
-    let (sources,route)=pin_scope.load()?;
+fn capture_context(root:&Path,project:&str,req:&Prepare,route:&Route)->R<(Value,projects::DeliveryReads)>{
     let folder=Path::new("characters").join(&req.id);
-    let abs=root.join(&folder);
-    let scope=super::staged_return::Scope::new(root,project,&req.project_id,&req.id,route.revision,&sources)?;
-    let (metadata,reads)=projects::capture_project_reads(root,||{
+    projects::capture_project_reads(root,||{
         let verified=super::character_workbench_context(root,project,&req.id,route.revision,&req.artifact_id)?;
         if route.pending_character_correction().is_some() && req.purpose==Purpose::Textures{
             return Err("Review the pending Workbench candidate before preparing another texture request.".into());
@@ -123,7 +112,40 @@ fn prepare(root:&Path,project:&str,req:Prepare)->R<(Value,Route)>{
             "sourceKind":verified["sourceKind"],"rigAudit":verified["returnedRig"],
             "originalColorReferences":original,"currentColorViews":color_views,
             "acceptedTextureReferences":texture_views,"userNote":req.note.trim()}))
-    })?;
+    })
+}
+
+/// Read the same exact Color sources as a normal texture request, without
+/// writing a production file, editing a route or authorizing any agent.
+pub(crate) fn masked_texture_context(
+    root:&Path, project:&str, character:&str, revision:u64, artifact:&str, note:&str,
+)->R<(Value,projects::DeliveryReads)> {
+    if note.trim().is_empty() || note.len()>4000
+        || note.chars().any(|ch|ch.is_control()&&!matches!(ch,'\t'|'\r'|'\n')) {
+        return Err("Describe the texture defect in at most 4,000 UTF-8 bytes.".into());
+    }
+    let scope=RigMcpScope::new(root,project,character,revision)?;
+    let (_,route)=scope.load()?;
+    capture_context(root,project,&Prepare {
+        project_id:project.into(), id:character.into(), expected_revision:revision, artifact_id:artifact.into(),
+        purpose:Purpose::Textures, note:note.into(),
+    },&route)
+}
+
+fn prepare(root:&Path,project:&str,req:Prepare)->R<(Value,Route)>{
+    if req.project_id!=project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.note.len()>4000 || req.note.chars().any(|c|c.is_control() && !matches!(c,'\r'|'\n'|'\t'))
+        || req.purpose==Purpose::Textures && req.note.trim().is_empty() {
+        return Err("Enter a valid texture or inspection note of at most 4,000 UTF-8 bytes.".into());
+    }
+    let pin_scope=RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (sources,route)=pin_scope.load()?;
+    let folder=Path::new("characters").join(&req.id);
+    let abs=root.join(&folder);
+    let scope=super::staged_return::Scope::new(root,project,&req.project_id,&req.id,route.revision,&sources)?;
+    let (metadata,reads)=capture_context(root,project,&req,&route)?;
     let manifest=serde_json::to_string_pretty(&metadata).map_err(err)?;
     let goal=match req.purpose {
         Purpose::Inspection=>"Inspect only. Do not create a changed candidate.",

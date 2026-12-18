@@ -17,6 +17,11 @@ use std::{
 };
 
 const MAX_MAP_PIXELS: u64 = 16_777_216;
+pub(crate) const CHARACTER_MASK_LIMIT: &str = "Mask export is limited to 16,777,216 pixels. Your saved strokes are kept.";
+
+pub(crate) fn character_mask_size_supported(width:u32,height:u32)->bool {
+    (1..=MAX_MAP_PIXELS).contains(&(u64::from(width)*u64::from(height)))
+}
 const MAX_BATCH_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_OUTPUT: u64 = 100 * 1024 * 1024;
 const MAX_MAPS: usize = 16;
@@ -231,6 +236,9 @@ pub(crate) fn render_character_matte(
     req: &crate::workbench::MapRequest,
     strokes: &[Stroke],
 ) -> R<ExactTextureMatte> {
+    if !character_mask_size_supported(req.width,req.height) {
+        return Err(CHARACTER_MASK_LIMIT.into());
+    }
     let mut raster_budget = 128_000_000;
     let mut output_budget = MAX_OUTPUT;
     let mut mask=workbench_brush::original_mask((req.width, req.height), strokes, &mut raster_budget)?;
@@ -572,6 +580,26 @@ mod tests {
     fn texture_markup_tint_preserves_alpha_even_at_opaque_red_limit() {
         assert_eq!(tint([255, 255, 255, 7]), [255, 82, 82, 7]);
         assert_eq!(tint([0, 0, 0, 0]), [173, 0, 0, 0]);
+    }
+
+    #[test]
+    fn character_mask_cap_is_4k_area_and_refuses_larger_viewable_map_before_reading() {
+        assert!(character_mask_size_supported(4096,4096));
+        assert!(!character_mask_size_supported(6144,4096));
+        assert!(!character_mask_size_supported(8192,8192));
+        let req=|w,h|serde_json::from_value::<crate::workbench::MapRequest>(json!({
+            "sourceSha256":"a".repeat(64),"material":"Fixture","channel":"base-color",
+            "node":"base","image":"packed","width":w,"height":h,
+            "colorSpace":"sRGB","payloadSha256":"b".repeat(64),
+        })).unwrap();
+        let bigger=req(6144,4096);
+        assert!(bigger.bounded(),"this map can enter the inspector");
+        assert!(!req(8192,8192).bounded(),"8K exceeds the inspector cap");
+        let dir=tempfile::tempdir().unwrap();
+        assert_eq!(render_character_matte(
+            dir.path(),&dir.path().join("source-must-not-be-opened.blend"),&bigger,&[]
+        ).err().as_deref(),Some(CHARACTER_MASK_LIMIT));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
     }
 
     fn with_exact_jpeg(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {

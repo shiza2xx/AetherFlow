@@ -706,3 +706,51 @@ fn exact_character_brush_book_reopens_and_restores_only_the_pinned_draft() {
     assert!(saved.append(brush,(16,16)).is_err());
     assert_eq!(fs::read(s.root.join(INDEX_FILE)).unwrap(),frozen);
 }
+
+#[test]
+#[ignore = "requires stock Blender and a saved Stage14 Character fixture with accepted Color views"]
+fn prepared_character_matte_request_pins_color_and_mask_and_never_sends() {
+    use crate::{workbench::{MapRole,MapStatus,MapRequest},workbench_brush::{Mode,Pixel,Stroke}};
+    use crate::production::{character_brush_book::CharacterBrushBook,character_texture_package::save_character_marked_request};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let temp=tempfile::tempdir().unwrap(); let fixture=temp.path().join("project");
+    clone_fixture(&seed,&fixture);
+    let s=read_scope(&fixture);
+    let folder=s.root.join("characters").join(&cid);
+    let route=Route::open(&folder).unwrap(); let source=route.character_workbench_source_id().unwrap();
+    let inspected=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,route.revision,source).unwrap();
+    let (m,row)=inspected.inspection.materials.iter().enumerate().find(|(_,m)|m.name=="OfflineTexture_head").unwrap();
+    let (i,_) =row.bindings.iter().enumerate().find(|(_,b)|b.channel==MapRole::BaseColor&&b.status==MapStatus::Verified).unwrap();
+    let req=MapRequest::from_inspection(&inspected.inspection,m,i).unwrap();
+    let book=CharacterBrushBook::load(&s.root,&s.id,&cid,route.revision,source,&req).unwrap();
+    let (saved,_)=book.append(Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:7,y:7}]},(16,16)).unwrap();
+    let baseline=hashes(&s.root);
+    let dest=temp.path().join("deliver");fs::create_dir(&dest).unwrap();
+    let run=|note:&str|save_character_marked_request(
+        &s.root,&s.id,&cid,route.revision,source,&req.material,req.channel,&req.payload_sha256,&saved,note,&dest);
+    assert!(run(" ").is_err());assert_eq!(fs::read_dir(&dest).unwrap().count(),0);
+    let package=run("Clean just the marked paint near the border.").unwrap();
+    let bytes=fs::read(package.folder().join("request.md")).unwrap();
+    let text=std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("Clean just the marked paint near the border."));
+    assert!(text.contains("White mask pixels") && text.contains("Nothing was authorized or sent"));
+    assert!(!text.contains(s.root.to_str().unwrap()));
+    assert_eq!(format!("{:x}",sha2::Sha256::digest(&bytes)),package.manifest["repairRequest"]["sha256"]);
+    let json_text=text.split_once("```json\n").unwrap().1.split_once("\n```").unwrap().0;
+    let record:serde_json::Value=serde_json::from_str(json_text).unwrap();
+    let ctx=&record["referenceContext"];
+    assert_eq!(ctx["currentColorViews"].as_array().unwrap().len(),8);
+    assert!(ctx["currentColorViews"].as_array().unwrap().iter().all(|r|
+        r["slot"].as_str().unwrap().starts_with("reference-")));
+    assert_eq!(record["repairTarget"]["selectedPixels"],5);
+    assert_eq!(record["repairTarget"]["source"]["artifactId"],source);
+    assert_eq!(record["repairTarget"]["startsAgent"],false);
+    assert_eq!(hashes(&s.root),baseline);
+    let path=s.root.join(ctx["currentColorViews"][0]["image"]["file"].as_str().unwrap());
+    let mut data=fs::read(&path).unwrap();data[32]^=1;fs::write(&path,data).unwrap();
+    let captured=hashes(&s.root);
+    assert!(run("The old Color reference must not be rebound.").is_err());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(),1);
+    assert_eq!(hashes(&s.root),captured);
+}
