@@ -4053,6 +4053,8 @@ impl Scope {
                         .filter(|r| r.matches_query(&q))
                         .skip(o)
                         .take(l)
+                        .cloned()
+                        .map(|report| self.unity_mcp_report(report))
                         .collect::<Vec<_>>(),
                 );
             }
@@ -4390,6 +4392,22 @@ impl Scope {
         Ok(reply)
     }
 
+    // Native reports store local Planner keys, while all MCP Planner routes
+    // require project-scoped IDs. Convert only on the way out; keep native
+    // storage and the UI's report links unchanged.
+    fn unity_mcp_report(&self, mut report: crate::unity_report::Report) -> crate::unity_report::Report {
+        report.task_ids = report.task_ids.iter().filter_map(|stored| {
+            let native = stored.parse::<plan::Id>().ok()?;
+            (native.to_string() == *stored).then(|| self.id("task", native))
+        }).collect();
+        report
+    }
+
+    fn unity_mcp_receipt(&self, mut receipt: crate::unity_report::Receipt) -> R<J> {
+        receipt.report = self.unity_mcp_report(receipt.report);
+        as_json(receipt)
+    }
+
     fn unity_draft(&self, name: &str, args: &Map<String, J>) -> R<J> {
         use crate::unity_report as report;
         if str_arg(args, "projectId")?.is_some_and(|id| id != self.id) {
@@ -4409,11 +4427,11 @@ impl Scope {
                 .iter()
                 .map(|task| task.id.to_string())
                 .collect::<Vec<_>>();
-            as_json(report::create_mcp_draft(&self.root, input, &allowed)?)
+            self.unity_mcp_receipt(report::create_mcp_draft(&self.root, input, &allowed)?)
         } else {
             let input: report::DraftAttachment =
                 serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
-            as_json(report::attach_mcp_draft(&self.root, input)?)
+            self.unity_mcp_receipt(report::attach_mcp_draft(&self.root, input)?)
         }
     }
 
@@ -4467,12 +4485,12 @@ impl Scope {
                     }
                 }
             }
-            as_json(crate::unity_report::publish(&self.root, input, &allowed)?)
+            self.unity_mcp_receipt(crate::unity_report::publish(&self.root, input, &allowed)?)
         } else {
             let mut input: crate::unity_report::Replacement =
                 serde_json::from_value(J::Object(args.clone())).map_err(|e| e.to_string())?;
             input.path = self.evidence(&input.path)?;
-            as_json(crate::unity_report::replace(&self.root, input)?)
+            self.unity_mcp_receipt(crate::unity_report::replace(&self.root, input)?)
         }
     }
 
