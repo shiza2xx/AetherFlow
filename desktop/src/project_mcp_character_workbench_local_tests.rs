@@ -769,3 +769,52 @@ fn prepared_character_matte_request_pins_color_and_mask_and_never_sends() {
     assert_eq!(fs::read_dir(&dest).unwrap().count(),1);
     assert_eq!(hashes(&s.root),captured);
 }
+
+#[test]
+#[ignore = "requires stock Blender and a Character Stage14 fixture"]
+fn character_annotation_wire_lists_and_reads_only_the_exact_current_saved_draft() {
+    use crate::production::character_brush_book::CharacterBrushBook;
+    use crate::{workbench::MapRequest,workbench_brush::{Mode,Pixel,Stroke}};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let temp=tempfile::tempdir().unwrap();let folder=temp.path().join("character");
+    clone_fixture(&seed,&folder);
+    let s=read_scope(&folder);
+    let route_dir=s.root.join("characters").join(&cid);
+    let route=Route::open(&route_dir).unwrap(); let aid=route.character_workbench_source_id().unwrap();
+    let args=json!({"projectId":s.id,"characterId":cid,"artifactId":aid,"expectedRevision":route.revision});
+    let tag="texture_annotation_list";
+    let query=|tool,req|call(&s,tool,req,None);
+    let before=hashes(&s.root);
+    let empty=query(tag,args.clone());
+    assert_eq!(empty["data"]["drafts"],json!([]));
+    assert_eq!(empty["temporaryLocalInspection"],false);
+    assert_eq!(hashes(&s.root),before);
+    let proof=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,route.revision,aid).unwrap();
+    let map=proof.inspection.materials.iter().enumerate().find_map(|(i,m)|m.bindings.iter().enumerate()
+        .find_map(|(j,b)|if b.status==crate::workbench::MapStatus::Verified {
+            MapRequest::from_inspection(&proof.inspection,i,j)
+        } else {None})).unwrap();
+    let book=CharacterBrushBook::load(&s.root,&s.id,&cid,route.revision,aid,&map).unwrap();
+    let mark=Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:5,y:6}]};
+    let (saved,_)=book.append(mark.clone(),(16,16)).unwrap();
+    let clean=hashes(&s.root);
+    let listing=query(tag,args.clone());
+    assert_eq!(listing["data"]["pagination"]["total"],1);
+    assert_eq!(listing["data"]["drafts"][0]["mapSha256"],map.payload_sha256);
+    assert_eq!(listing["strokeCoordinatesIncluded"],false);
+    let mut read=args.clone();read["draftSha256"]=listing["data"]["drafts"][0]["draftSha256"].clone();
+    let row=query("texture_annotation_get",read.clone());
+    assert_eq!(row["data"]["strokeSummaries"][0]["radius"],1);
+    assert_eq!(row["data"]["strokes"][0]["points"][0],json!({"x":5,"y":6}));
+    assert_eq!(row["data"]["draft"],listing["data"]["drafts"][0]);
+    assert_eq!(hashes(&s.root),clean);
+    let mut mixed=read.clone();mixed["assetId"]=json!("asset-Foreign");mixed["noteId"]=json!(1);
+    let envelope=rpc(&s,"tools/call",json!({"name":"texture_annotation_get","arguments":mixed}));
+    assert_eq!(envelope["isError"],true);
+    let (latest,_)=saved.append(mark,(16,16)).unwrap();
+    let changed=hashes(&s.root);
+    call(&s,"texture_annotation_get",read,Some("draft changed"));
+    assert_eq!(latest.strokes().len(),2);
+    assert_eq!(hashes(&s.root),changed);
+}

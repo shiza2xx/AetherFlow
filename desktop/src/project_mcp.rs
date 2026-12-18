@@ -62,6 +62,36 @@ fn scoped_artifact_read_schema(verify:bool)->J{
     shape
 }
 
+fn annotation_read_schema(get:bool)->J {
+    let mut properties=json!({
+        "projectId":{"type":"string"},"assetId":{"type":"string"},
+        "slot":{"enum":["current","candidate"]},
+        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "characterId":{"type":"string","maxLength":96},
+        "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "expectedRevision":{"type":"integer","minimum":0}
+    });
+    let mut asset=vec!["assetId","slot","expectedSha256"];
+    let mut character=vec!["characterId","artifactId","expectedRevision"];
+    if get {
+        properties["noteId"]=json!({"type":"integer","minimum":1,"maximum":9007199254740991u64});
+        properties["draftSha256"]=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        properties["strokeOffset"]=json!({"type":"integer","minimum":0,"maximum":128});
+        properties["strokeLimit"]=json!({"type":"integer","minimum":1,"maximum":8});
+        asset.push("noteId");character.push("draftSha256");
+    } else {
+        properties["offset"]=json!({"type":"integer","minimum":0,"maximum":512});
+        properties["limit"]=json!({"type":"integer","minimum":1,"maximum":64});
+    }
+    let excluded=|set:&[&str]|json!({"anyOf":set.iter().map(|k|json!({"required":[k]})).collect::<Vec<_>>()});
+    let mut t=schema(properties,&["projectId"]);
+    let mut not_asset=character.clone();
+    if get {not_asset.extend(["strokeOffset","strokeLimit"]);}
+    t["oneOf"]=json!([{"required":asset,"not":excluded(&not_asset)},
+                      {"required":character,"not":excluded(&asset)}]);
+    t
+}
+
 fn plan_start_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
@@ -771,28 +801,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "texture_annotation_list",
-            "List saved native pixel notes on an exact Assets Current or Candidate GLB. Get the card, slot and SHA-256 from asset_get or review_list_versions. Read only; does not include brush drafts, legacy operation IDs, exported masks, or repair packages.",
+            "List saved Assets pixel notes on an exact Current/Candidate GLB, or native brush drafts on an exact approved Character Texture repair BLEND and workflow revision. Character map bindings are checked with a temporary local Blender inspection. No project writes, agent or mask publication.",
             true,
-            schema(
-                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
-                    "slot":{"enum":["current","candidate"]},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                    "offset":{"type":"integer","minimum":0,"maximum":512},
-                    "limit":{"type":"integer","minimum":1,"maximum":64}}),
-                &["projectId", "assetId", "slot", "expectedSha256"],
-            ),
+            annotation_read_schema(false),
         ),
         tool(
             "texture_annotation_get",
-            "Read one native saved pixel note by noteId from texture_annotation_list, pinned to the same project, asset, live slot and GLB SHA-256. Read only; does not open a repair operation or expose brush drafts.",
+            "Read one exact Assets noteId from texture_annotation_list or a Character's exact fresh draftSha256 with the same Character, workflow revision and approved BLEND. Bounded metadata and pages of original-image brush strokes; may verify with local Blender. No writes or mask exports.",
             true,
-            schema(
-                json!({"projectId":{"type":"string"},"assetId":{"type":"string"},
-                    "slot":{"enum":["current","candidate"]},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                    "noteId":{"type":"integer","minimum":1,"maximum":9007199254740991u64}}),
-                &["projectId", "assetId", "slot", "expectedSha256", "noteId"],
-            ),
+            annotation_read_schema(true),
         ),
         tool(
             "texture_annotation_prepare_repair",
@@ -3135,6 +3152,15 @@ impl Scope {
                 );
             }
             "texture_annotation_list" | "texture_annotation_get" | "texture_annotation_prepare_repair" => {
+                if name!="texture_annotation_prepare_repair" && args.get("characterId").is_some(){
+                    let q=serde_json::from_value::<crate::production::character_brush_book::CharacterBrushQuery>(J::Object(args.clone()))
+                        .map_err(|_|"Pass the exact Character brush draft scope.".to_string())?;
+                    if (name=="texture_annotation_get")!=q.draft_sha256.is_some(){
+                        return Err("Read one Character brush draft using its exact draftSha256 from the list.".into());
+                    }
+                    return crate::production::character_brush_book::read_drafts(&self.root,&self.id,q)
+                        .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+                }
                 if required(args, "projectId")? != self.id {
                     return Err("The requested project does not match this session.".into());
                 }

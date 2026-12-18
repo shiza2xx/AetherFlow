@@ -4,6 +4,10 @@ use super::{rig::RigMcpScope, *};
 use crate::{characters, projects, workbench::{self,MapRequest}, workbench_brush::{self,Stroke}};
 use std::collections::HashSet;
 
+#[path="character_brush_wire.rs"]
+mod wire;
+pub(crate) use wire::{CharacterBrushQuery,read_drafts};
+
 pub(crate) const INDEX_FILE: &str = "workbench-character-brush.json";
 const LOCK:&str=".workbench-character-brush.lock";
 const MAX_BOOK_BYTES:usize=8*1024*1024;
