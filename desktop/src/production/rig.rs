@@ -240,10 +240,10 @@ pub(crate) struct PrepareRigHandoffMcp {
     expected_fbx_sha256: String,
 }
 
-fn verify_local_rig_handoff(
+fn verify_local_rig_handoff<const N: usize>(
     root: &Path,
     directory: &Path,
-    files: [(&str, u64, &str); 3],
+    files: [(&str, u64, &str); N],
 ) -> R<()> {
     let relative = directory.strip_prefix(root).map_err(err)?;
     if crate::projects::checked(root, relative)?.is_none()
@@ -335,6 +335,74 @@ pub(crate) fn export_saved_rig_handoff(
         "files":files.into_iter().map(|(name,bytes,sha)|json!({"name":name,"bytes":bytes,"sha256":sha})).collect::<Vec<_>>(),
         "status":if existed{"already-intact"}else{"reissued-exact"},
         "stageAdvanced":false,"newReceiptRegistered":false,"startsBlender":false}))
+}
+
+/// Restore the legacy manual-rig ZIP without changing the saved package or stage.
+pub(crate) fn prepare_manual_rig_archive(
+    root: &Path,
+    session: &str,
+    req: ExportSavedHandoff,
+) -> R<Value> {
+    const LEAF: &str = "rig-studio-handoff.zip";
+    if req.project_id != session || !valid_digest(&req.expected_receipt_sha256) {
+        return Err("Use the exact project and saved manual-rig receipt.".into());
+    }
+    let scope = RigMcpScope::new(root, session, &req.id, req.expected_revision)?;
+    let (refs, route) = scope.load()?;
+    let source = route.rig_source().filter(|_| route.completed == 11)
+        .ok_or("Open the exact active manual Rig handoff first.")?;
+    let receipt = route.rig_handoff_receipt().filter(|r| r.sha256 == req.expected_receipt_sha256)
+        .ok_or("Prepare the exact local manual rig receipt first.")?;
+    if source.mesh.extension != "fbx" || source.baseline.extension != "blend" {
+        return Err("The verified manual rig source must be an FBX and editable Blender baseline.".into());
+    }
+    let binding = super::staged_return::Scope::new(root, session, &req.project_id,
+        &req.id, req.expected_revision, &refs)?;
+    let _guard = binding.lock_for_commit(&route)?;
+    route.verify_package_source(&binding.folder, source)?;
+    let members = [
+        ("character-mesh-only.fbx".to_owned(), &source.mesh),
+        ("geometry-baseline.blend".to_owned(), &source.baseline),
+    ];
+    let stamps = [
+        (receipt, scope.receipt(receipt, source)?),
+        (&source.mesh, scope.verify(&source.mesh, io::sink(), "mesh-only FBX")?),
+        (&source.baseline, scope.verify(&source.baseline, io::sink(), "geometry baseline BLEND")?),
+    ];
+    let parent = binding.folder.join("rig-studio-archives");
+    owned_dir(&parent, true)?;
+    let work = tempfile::Builder::new().prefix(".rig-studio-archive-").tempdir_in(&parent).map_err(err)?;
+    let parent_stamp = fs::symlink_metadata(&parent).map_err(err)?;
+    let (size, sha) = super::early_handoff_directory::write_exact_archive(root, &scope, work.path(), LEAF, &members)?;
+    let files = members.iter().map(|(name,a)| json!({"name":name,"bytes":a.bytes,"sha256":a.sha256})).collect::<Vec<_>>();
+    let manifest = serde_json::to_vec_pretty(&json!({
+        "format":1,"kind":"character-manual-rig-zip","sourceReceiptSha256":receipt.sha256,
+        "archive":{"name":LEAF,"bytes":size,"sha256":sha},"members":files,
+    })).map_err(err)?;
+    let digest = digest(&manifest);
+    let directory = parent.join(&digest);
+    let relative = directory.strip_prefix(root).map_err(err)?;
+    let verify = |dir: &Path| verify_local_rig_handoff(root, dir, [
+        (LEAF, size, sha.as_str()), ("handoff.json", manifest.len() as u64, digest.as_str()),
+    ]).map_err(|_| "The manual rig ZIP folder is not exact; no files were overwritten.".to_owned());
+    let existed = crate::projects::checked(root, relative)?.is_some();
+    if !existed {
+        OpenOptions::new().create_new(true).write(true).open(work.path().join("handoff.json"))
+            .and_then(|mut f| { f.write_all(&manifest)?; f.sync_all() }).map_err(err)?;
+        verify(work.path())?;
+        scope.recheck(&refs, &route, &stamps)?;
+        super::manual_view_prompts::publish_reference_folder_checked(work.path(), &directory, &parent_stamp).map_err(err)?;
+        sync_dir(&parent);
+    }
+    verify(&directory)?;
+    scope.recheck(&refs, &route, &stamps)?;
+    let package = relative.to_str().ok_or("Invalid manual rig archive path.")?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    Ok(json!({"projectId":session,"characterId":req.id,"workflowRevision":route.revision,
+        "receiptSha256":digest,"sourceReceiptSha256":receipt.sha256,"packageDirectory":package,
+        "archive":{"name":LEAF,"bytes":size,"sha256":sha,"members":files},
+        "status":if existed{"already-intact"}else{"materialized-exact"},
+        "stageAdvanced":false,"startsBlender":false,"uploaded":false}))
 }
 
 pub(crate) fn prepare_local_rig_handoff(

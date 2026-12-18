@@ -3614,3 +3614,72 @@ fn exact_texture_archive_preserves_approved_group_fbx_and_both_original_images()
     assert_eq!(fs::read(path).unwrap(),changed);
     assert_eq!(p::Route::open(&card).unwrap(),route);
 }
+
+#[test]
+#[ignore = "requires genuine stock Blender-derived manual rig source in the approved portable fixture"]
+fn manual_rig_archive_keeps_exact_fbx_and_blender_baseline() {
+    use crate::{characters, production::Route, projects};
+    use async_zip::base::read::mem::ZipFileReader;
+    use futures_lite::{future::block_on, io::AsyncReadExt};
+
+    let seed = PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_APPROVED_BACKUP").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let project = projects::Library::at(temp.path().join("library")).restore(&seed).unwrap();
+    let roster = characters::Catalog::open(&project.root).unwrap();
+    let ch = roster.selected().or_else(||roster.entries.first()).unwrap();
+    let folder = ch.path(&project.root);
+    let s = Scope { root:project.root.clone(),id:project.info.id.clone() };
+    let rest = Route::open(&folder).unwrap().reopen(&folder, 11).unwrap();
+    assert!(rest.rig_handoff_receipt().is_none());
+    let context = call(&s,"guided_workflow_get",json!({"id":ch.id}),None);
+    assert!(context.get("rigHandoffArchivePrepare").is_none());
+    let prepare = &context["rigHandoffPrepare"];
+    call(&s,prepare["tool"].as_str().unwrap(),prepare["commonArguments"].clone(),None);
+    let before = Route::open(&folder).unwrap();
+    let rig = before.rig_source().unwrap();
+    let mesh = fs::read(rig.mesh.path(&folder)).unwrap();
+    let blend = fs::read(rig.baseline.path(&folder)).unwrap();
+    assert!(mesh.starts_with(b"Kaydara FBX Binary"));
+    let context = call(&s,"guided_workflow_get",json!({"id":ch.id}),None);
+    let action = &context["rigHandoffArchivePrepare"];
+    let name = action["tool"].as_str().unwrap();
+    assert_eq!(name,"guided_handoff_archive_prepare");
+    let args = action["arguments"].clone();
+    let mut stale = args.clone();
+    stale["expectedReceiptSha256"] = json!("0".repeat(64));
+    call(&s,name,stale,Some("exact local manual rig receipt"));
+    assert!(!folder.join("rig-studio-archives").exists());
+    let mut damaged_baseline=blend.clone();
+    let last=damaged_baseline.len()-1;
+    damaged_baseline[last]^=1;
+    fs::write(rig.baseline.path(&folder),&damaged_baseline).unwrap();
+    call(&s,name,args.clone(),Some("its SHA-256 check"));
+    assert!(!folder.join("rig-studio-archives").exists());
+    fs::write(rig.baseline.path(&folder),&blend).unwrap();
+    let created = call(&s,name,args.clone(),None);
+    assert_eq!(created["startsBlender"],false);
+    assert_eq!(created["stageAdvanced"],false);
+    assert_eq!(created["uploaded"],false);
+    let archive=s.root.join(created["packageDirectory"].as_str().unwrap())
+        .join(created["archive"]["name"].as_str().unwrap());
+    let mut bytes=fs::read(&archive).unwrap();
+    let zip=block_on(ZipFileReader::new(bytes.clone())).unwrap();
+    assert_eq!(zip.file().entries().len(),2);
+    for (i,(leaf,original)) in [("character-mesh-only.fbx",&mesh),("geometry-baseline.blend",&blend)].into_iter().enumerate() {
+        assert_eq!(zip.file().entries()[i].filename().as_bytes(),leaf.as_bytes());
+        let unzipped=block_on(async{
+            let mut entry=zip.reader_with_entry(i).await.unwrap();
+            let mut unzipped=Vec::new();
+            entry.read_to_end(&mut unzipped).await.unwrap();
+            unzipped
+        });
+        assert_eq!(&unzipped,original);
+    }
+    assert_eq!(call(&s,name,args.clone(),None)["status"], "already-intact");
+    bytes[9]^=1;fs::write(&archive,&bytes).unwrap();
+    call(&s,name,args,Some("no files were overwritten"));
+    assert_eq!(fs::read(&archive).unwrap(),bytes);
+    assert_eq!(Route::open(&folder).unwrap(),before);
+    assert_eq!(fs::read(rig.mesh.path(&folder)).unwrap(),mesh);
+    assert_eq!(fs::read(rig.baseline.path(&folder)).unwrap(),blend);
+}

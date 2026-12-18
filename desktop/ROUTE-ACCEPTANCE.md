@@ -265,3 +265,13 @@ handoff и не заменяет другой ранее принятый фай
   archived draft with no assets. It retains the description and exact creation
   receipt without restoring selection authority for an archived card.
 - No Planner/Gallery attachments, provider calls, exports or other edits.
+
+## ZIP для ручного рига
+
+На этапе ручного рига подготовьте локальный пакет через
+`rigHandoffPrepare` из `guided_workflow_get`, затем заново прочитайте
+`guided_workflow_get` и вызовите `rigHandoffArchivePrepare.tool` с указанными
+аргументами. В `rig-studio-handoff.zip` ровно два файла:
+`character-mesh-only.fbx` и `geometry-baseline.blend`, побайтно сохранённые
+из одной проверенной ревизии. Отдельная папка для ручного рига не меняется.
+Архив не отправляется в Tripo, не запускает Blender и не меняет этап.

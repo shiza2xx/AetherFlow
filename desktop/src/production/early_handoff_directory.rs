@@ -259,7 +259,7 @@ impl futures_lite::io::AsyncSeek for LocalArchiveFile{
         ->std::task::Poll<io::Result<u64>>{std::task::Poll::Ready(io::Seek::seek(&mut self.0,pos))}
 }
 
-pub(crate) fn write_exact_archive(
+pub(super) fn write_exact_archive(
     root:&Path,scope:&RigMcpScope<'_>,work:&Path,leaf:&str,models:&[(String,&Artifact)],
 )->R<(u64,String)>{
     use async_zip::{base::{read::seek::ZipFileReader,write::ZipFileWriter},Compression,ZipEntryBuilder};

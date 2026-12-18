@@ -1285,18 +1285,18 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_archive_prepare",
-            "Create or reverify the exact accepted Character handoff ZIP package from guided_handoff_inspect. No input path, Blender, upload or workflow change.",
+            "Create or reverify the exact accepted Character handoff ZIP package from guided_handoff_inspect or guided_workflow_get. No input path, Blender, upload or workflow change.",
             false,
             {let mut shape=schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "mode":{"enum":["depth-archives","segmentation-archive","texture-archive"]},
+                    "mode":{"enum":["depth-archives","segmentation-archive","texture-archive","manual-rig-archive"]},
                     "group":{"type":"string","maxLength":48},"expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","id","expectedRevision","mode","expectedReceiptSha256"],
             );
             shape["oneOf"]=json!([
-                {"properties":{"mode":{"enum":["depth-archives","segmentation-archive"]}},"not":{"anyOf":[{"required":["group"]},{"required":["expectedPartitionSha256"]}]}},
+                {"properties":{"mode":{"enum":["depth-archives","segmentation-archive","manual-rig-archive"]}},"not":{"anyOf":[{"required":["group"]},{"required":["expectedPartitionSha256"]}]}},
                 {"properties":{"mode":{"const":"texture-archive"}},"required":["group","expectedPartitionSha256"]}
             ]);shape },
         ),
@@ -2687,6 +2687,12 @@ impl Scope {
                 return crate::production::prepare_texture_archive(&self.root,&self.id,req)
                     .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
             }
+            if mode=="manual-rig-archive" {
+                let req:crate::production::ExportSavedHandoff=serde_json::from_value(J::Object(body))
+                    .map_err(|_|"Use the exact active saved manual rig receipt.")?;
+                return crate::production::prepare_manual_rig_archive(&self.root,&self.id,req)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+            }
             let request=serde_json::from_value(J::Object(body)).map_err(|_|"Use the exact current archive handoff receipt.")?;
             return match mode{
                 "depth-archives"=>crate::production::early_handoff_directory::prepare_depth_archives(&self.root,&self.id,request),
@@ -3552,6 +3558,16 @@ impl Scope {
                             "tool":"guided_rig_handoff_prepare",
                             "commonArguments":{"projectId":self.id,"id":ch.id,
                                 "expectedRevision":route.revision,"expectedFbxSha256":source.mesh.sha256},
+                            "byteVerification":"notCheckedUntilPreparation",
+                        });
+                    }
+                    if route.completed == 11 && route.check_source(&references).is_ok()
+                        && let Some(receipt) = route.rig_handoff_receipt()
+                    {
+                        out["rigHandoffArchivePrepare"] = json!({
+                            "tool":"guided_handoff_archive_prepare",
+                            "arguments":{"mode":"manual-rig-archive","projectId":self.id,"id":ch.id,
+                                "expectedRevision":route.revision,"expectedReceiptSha256":receipt.sha256},
                             "byteVerification":"notCheckedUntilPreparation",
                         });
                     }
