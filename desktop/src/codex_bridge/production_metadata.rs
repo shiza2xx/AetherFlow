@@ -4,11 +4,14 @@ use super::*;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[cfg(not(windows))]
 const STOCK_VERSION: &str = "0.172.0-alpha.2";
+#[cfg(windows)]
+const STOCK_VERSION: &str = "0.173.0";
 #[cfg(not(windows))]
 const STOCK_BINARY: &str = "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0";
 #[cfg(windows)]
-const STOCK_BINARY: &str = "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57";
+const STOCK_BINARY: &str = "ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7";
 const SCHEMA: &str = "032bc2b0976e845c9ed2f309b3e1ff6fe248d86f2657cecd237d4a5f96ed3950";
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 

@@ -17,9 +17,9 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'codex-stock.zip'
           $dir = Join-Path $env:RUNNER_TEMP 'codex-stock'
-          curl.exe --fail --location --silent --show-error --max-time 120 --output $zip 'https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-x86_64-pc-windows-msvc.exe.zip'
+          curl.exe --fail --location --silent --show-error --max-time 120 --output $zip 'https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-pc-windows-msvc.exe.zip'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne '8cd27a1a3c08ab1854a75dd69e2e2ce3784aaf108ea1ce6cce87bc7490fb9c17') { throw 'Stock Codex archive digest mismatch.' }
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'ed468a3dd2e32167bfe9b15908bd7d1ca1644ea6ba75dea033cd0aafc535b664') { throw 'Stock Codex archive digest mismatch.' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $exe = @(Get-ChildItem -LiteralPath $dir -File -Recurse -Filter 'codex-x86_64-pc-windows-msvc.exe')
           if ($exe.Count -ne 1) { throw 'Expected exactly one native Windows CLI.' }

@@ -8,10 +8,10 @@ import sys
 import tempfile
 
 EXPECTED = {
-    "win32": "9b5bd2a251f407b539e5b9b7b00939cb7653ee425c360e0d4abee878dfc4da57",
+    "win32": "ca2ad541683b3743e62bc3fb8b4d226bb4b88b555314e902a9851b45dd5fcaf7",
     "linux": "b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0",
 }
-VERSION = "0.172.0-alpha.2"
+VERSION = "0.173.0" if sys.platform == "win32" else "0.172.0-alpha.2"
 
 def verify(binary):
     with binary.open("rb") as f:
