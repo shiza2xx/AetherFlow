@@ -21,7 +21,7 @@ pub(super) struct State {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum NoteKind { Plain, Source, DraftPlan, Color(Slot), Depth(Slot) }
+enum NoteKind { Plain, Source, DraftPlan, Color(Slot), Depth(Slot), Texture(Slot) }
 
 struct Job(Arc<AtomicBool>);
 
@@ -197,6 +197,10 @@ impl Studio {
     fn send_production_note(&mut self,kind:NoteKind,cx:&mut Context<Self>) {
         let Some(owner)=self.session_owner() else{return};
         let ui=&self.production_ui;
+        let texture_group = match kind {
+            NoteKind::Texture(slot) => self.texture_codex_scope(slot).and_then(|scope| scope.texture_group),
+            _ => None,
+        };
         let allowed=match kind {
             NoteKind::Plain=>true,
             NoteKind::Source|NoteKind::DraftPlan=>ui.chosen==0 && ui.route.completed==0,
@@ -204,6 +208,7 @@ impl Studio {
                 && matches!(slot,Slot::View(..,false)) && ui.route.get(slot).is_none()
                 && ui.view_prompt_draft.is_none() && ui.color_correction.is_none(),
             NoteKind::Depth(slot)=>self.depth_codex_available(slot),
+            NoteKind::Texture(_)=>texture_group.is_some(),
         };
         if !allowed || self.import_busy || self.chat.busy() {return;}
         let plan_scope=if kind==NoteKind::DraftPlan {
@@ -217,7 +222,7 @@ impl Studio {
         if state.owner.as_ref()!=Some(&owner) || !state.note_checked || state.job.is_some() {
             return;
         }
-        let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)|NoteKind::Depth(_)) {
+        let text=if matches!(kind,NoteKind::DraftPlan|NoteKind::Color(_)|NoteKind::Depth(_)|NoteKind::Texture(_)) {
             if state.note_draft.is_some() {return;}
             String::new()
         } else {
@@ -247,6 +252,8 @@ impl Studio {
                             .map(|r|(r.text,Some(r.acknowledged),r.reference_plan)),
                         NoteKind::Color(slot) => checked.suggest_color_prompt(slot,&worker,mark).map(|text|(text,None,None)),
                         NoteKind::Depth(slot) => checked.suggest_depth_prompt(slot,&worker,mark).map(|text|(text,None,None)),
+                        NoteKind::Texture(slot) => checked.suggest_texture_prompt(slot,texture_group.as_deref().expect("checked texture group"),&worker,mark)
+                            .map(|text|(text,None,None)),
                         NoteKind::Plain => checked.send_note(&text,&worker,mark).map(|text|(text,None,None)),
                     };
                     result.map_err(|e|(attempted,e))
@@ -282,8 +289,8 @@ impl Studio {
                             Some(Ok(_)) => "The active Source editor changed. No draft was opened.".into(),
                             Some(Err(error)) => format!("Codex returned an invalid reference plan. Nothing was saved. {error}"),
                             None if ack==Some(true) => "Source context acknowledged for this request. No stage changed.".into(),
-                            None if matches!(kind,NoteKind::Color(_)|NoteKind::Depth(_)) => {
-                                let (NoteKind::Color(slot)|NoteKind::Depth(slot))=kind else{unreachable!()};
+                            None if matches!(kind,NoteKind::Color(_)|NoteKind::Depth(_)|NoteKind::Texture(_)) => {
+                                let (NoteKind::Color(slot)|NoteKind::Depth(slot)|NoteKind::Texture(slot))=kind else{unreachable!()};
                                 format!("Codex suggestion for {}. No prompt or image was saved.",slot.key())
                             }
                             None if offline => "Offline reply received. No asset or route changed.".into(),
@@ -327,6 +334,33 @@ impl Studio {
             && state.note_draft.is_none() && state.owner.as_ref()==self.session_owner().as_ref())
             .then(||button(SharedString::from(format!("guided-codex-depth-{}",slot.key())),
             "Ask Codex for prompt",false,cx,move|s,cx|s.send_production_note(NoteKind::Depth(slot),cx)))
+    }
+
+    fn texture_codex_scope(&self, slot: Slot) -> Option<ViewPromptScope> {
+        let Slot::Texture(index, production::Face::Front | production::Face::Back) = slot else {
+            return None;
+        };
+        let ui = &self.production_ui;
+        if ui.chosen!=8 || ui.route.completed!=8 || ui.route.get(slot).is_some()
+            || ui.view_prompt_draft.is_some() || ui.color_correction.is_some() {
+            return None;
+        }
+        let scope = self.active_view_prompt_scope()?;
+        let group = ui.route.group_run()?.groups.get(index as usize)?;
+        (scope.texture_group.as_deref()==Some(group.id.as_str())).then_some(scope)
+    }
+
+    pub(super) fn texture_codex_button(&self, slot: Slot, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let scope = self.texture_codex_scope(slot)?;
+        let state = &self.production_ui.session_header;
+        (state.job.is_none() && state.note_checked && state.note_draft.is_none()
+            && state.owner.as_ref()==self.session_owner().as_ref())
+            .then(|| button(SharedString::from(format!("guided-codex-texture-{}",slot.key())),
+            "Ask Codex for prompt",false,cx,move|s,cx|{
+                if s.texture_codex_scope(slot).as_ref()==Some(&scope) {
+                    s.send_production_note(NoteKind::Texture(slot),cx);
+                }
+            }))
     }
 
     fn production_note_controls(&self,cx:&mut Context<Self>)->Option<Div> {

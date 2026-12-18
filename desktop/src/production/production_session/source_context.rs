@@ -3,7 +3,7 @@
 //! a production result. No requester can supply a file path or a skill name.
 use super::*;
 use super::source_context_skills::{COLOR_SKILL,SOURCE_SKILLS};
-use super::super::manual_view_prompts::{ColorTurnContext, DepthTurnContext};
+use super::super::manual_view_prompts::{ColorTurnContext, DepthTurnContext, TextureTurnContext};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VARIANT: &str = "character-source-v1";
@@ -60,6 +60,12 @@ impl Snapshot {
         let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
         Ok(format!("Suggest one plain image prompt for Depth slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Image 1 is the exact current paired Color candidate (pending, not approved); preserve its identity, geometry, hairstyle, silhouette, angle, pose, crop, and occlusion. Image 2 is a four-view example for smooth grayscale volume only: do not copy its character, shapes, crop, or layout. Describe one standalone view with near surfaces lighter, far surfaces darker and a uniform black background; no collage, filter or calibrated Z-buffer. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow.",
             slot.key(), self.request_sha))
+    }
+
+    pub(super) fn texture_note(&self, slot: Slot, group: &str, face: Face) -> R<String> {
+        let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
+        Ok(format!("Suggest one plain projection-image prompt for texture reference slot {} ({}, {}) only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. The actual front/back mesh guides of this exact group control boundaries, parts, scale and baseline. Original art and the accepted same-part Color views provide color, markings and style only. Preserve every visible component of the selected mesh, use a transparent background, and describe only the requested direction in one standalone PNG. This is not a UV atlas or finished material map. Return text only; do not generate or submit images, alter geometry, unwrap, save a prompt, or approve or advance the workflow.",
+            slot.key(), group, face.key(), self.request_sha))
     }
 
     pub(super) fn note(&self, user: &str, attempt:uuid::Uuid) -> R<String> {
@@ -267,6 +273,31 @@ pub(super) fn prepare_depth(
     publish_plan(checked,cancel,plan,"depth-context",||depth.recheck())
 }
 
+pub(super) fn prepare_texture(
+    checked: &Checked, cancel: &AtomicBool, texture: &TextureTurnContext,
+) -> R<Snapshot> {
+    use serde_json::json;
+    checked.recheck()?;
+    if checked.previous.is_none() {
+        return Err("Check the verified conversation before sending texture context.".into());
+    }
+    texture.recheck()?;
+    let owner = &checked.proof.owner;
+    let source = texture.files.iter().map(|f| OriginFile {
+        source:f.member.clone(),target:f.target.clone(),bytes:f.bytes,sha:f.sha256.clone(),
+    }).collect();
+    let json = serde_json::to_vec_pretty(&json!({
+        "kind":"character-texture-slot-v1","stage":"texture-references","projectId":owner.project,
+        "characterId":owner.card,"workflowRevision":owner.revision,"sourceSha256s":owner.sources,
+        "sessionBindingSha256":binding_hash(&checked.exact)?,"target":texture.description,
+        "resultScope":"Text suggestion only; no provider dispatch, asset intake, prompt save, acceptance or stage advance."
+    })).map_err(err)?;
+    if json.len()>256*1024 {return Err("The texture context exceeds its local capture budget.".into());}
+    let plan = Plan{root:&owner.root,source,static_files:BTreeMap::new(),embedded_artwork:Vec::new(),
+        json,skill_hashes:BTreeMap::new(),guidance:None};
+    publish_plan(checked,cancel,plan,"texture-context",||texture.recheck())
+}
+
 fn output(root:&Path, name:&str)-> R<File> {
     let path=root.join(name);
     fs::create_dir_all(path.parent().ok_or(CANNOT)?).map_err(err)?;
@@ -294,12 +325,12 @@ fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
         checked.recheck()?;
         if let Some(g)=&plan.guidance {g.recheck(plan.root)?;}
         verify()?;
-        if cancel.load(Ordering::Acquire) {return Err("Source context preparation cancelled.".to_owned());}
+        if cancel.load(Ordering::Acquire) {return Err("Conversation context preparation cancelled.".to_owned());}
         Ok(())
     };
     if projects::checked(&checked.work,Path::new(&name))?.is_none() {
         let mut existing=0;
-        let retention=if matches!(prefix,"color-context"|"depth-context"){32}else{8};
+        let retention=if matches!(prefix,"color-context"|"depth-context"|"texture-context"){32}else{8};
         let starts=format!("{prefix}-");
         for entry in fs::read_dir(&checked.work).map_err(err)? {
             if entry.map_err(err)?.file_name().to_string_lossy().starts_with(&starts) {
@@ -320,7 +351,7 @@ fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
         seal_path(staged.path(),true)?;
         for (name,bytes) in &plan.static_files {put(staged.path(),name,bytes)?;}
         for row in &plan.source {
-            if cancel.load(Ordering::Acquire) {return Err("Source context preparation cancelled.".into());}
+            if cancel.load(Ordering::Acquire) {return Err("Conversation context preparation cancelled.".into());}
             let src=projects::open_regular_member(plan.root,&row.source)?;
             let mut fp=output(staged.path(),&row.target)?;
             let (n,digest)=projects::stream(src,&mut fp,row.bytes)?;
@@ -331,7 +362,7 @@ fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
         let stamp=fs::symlink_metadata(&checked.work).map_err(err)?;
         recheck_origin()?;
         super::super::manual_view_prompts::publish_reference_folder_checked(staged.path(),&directory,&stamp)
-            .map_err(|_|"Cannot publish the Source context without replacing an existing folder.")?;
+            .map_err(|_|"Cannot publish the conversation context without replacing an existing folder.")?;
         projects::sync_dir(&checked.work);
     }
     recheck_origin()?;
@@ -343,7 +374,7 @@ fn publish_plan(checked:&Checked,cancel:&AtomicBool,plan:Plan<'_>,prefix:&str,
 
 fn recheck_origin_check(checked:&Checked,cancel:&AtomicBool)->R<()> {
     checked.recheck()?;
-    if cancel.load(Ordering::Acquire) {return Err("Source context preparation cancelled.".to_owned());}
+    if cancel.load(Ordering::Acquire) {return Err("Conversation context preparation cancelled.".to_owned());}
     Ok(())
 }
 

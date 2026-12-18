@@ -911,6 +911,20 @@ impl DepthTurnContext {
     }
 }
 
+pub(super) struct TextureTurnContext {
+    pub(super) description: Value,
+    pub(super) files: Vec<ColorTurnFile>,
+    root: PathBuf,
+    reads: projects::DeliveryReads,
+}
+
+impl TextureTurnContext {
+    pub(super) fn recheck(&self) -> R<()> {
+        self.reads.recheck(&self.root)
+            .map_err(|_| "The selected texture group, route or references changed.".to_owned())
+    }
+}
+
 impl ViewPromptScope {
     pub(super) fn scope(&self) -> R<Scope<'_>> {
         Scope::new(
@@ -1137,6 +1151,47 @@ impl ViewPromptScope {
         })?;
         reads.recheck(scope.root)?;
         Ok(DepthTurnContext{scope:self.clone(),slot,description,parent,style:DEPTH_STYLE,reads})
+    }
+
+    pub(super) fn texture_turn_context(&self, slot: Slot) -> R<TextureTurnContext> {
+        let Slot::Texture(_, face @ (Face::Front | Face::Back)) = slot else {
+            return Err("Choose one exact front or back texture reference slot.".into());
+        };
+        let group = self.texture_group.as_deref().ok_or("Choose an exact current texture group.")?;
+        let scope = self.scope()?;
+        let ((description, files), reads) = projects::capture_delivery_reads(scope.root, || {
+            let route = scope.load()?;
+            let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group)?;
+            let (recipe, lineage) = inputs.recipe(&self.project, &self.card, slot)?;
+            if route.get(slot).is_some() {
+                return Err("Choose an empty texture reference slot. Existing images use separate review.".into());
+            }
+            let mut files = Vec::new();
+            let mut rows = Vec::new();
+            for row in local_attachments(inputs.references.iter())? {
+                let r = row.reference;
+                let file = format!("artwork/{}", row.name);
+                let member = r.local_path.strip_prefix(scope.root)
+                    .map_err(|_| "Invalid texture reference scope.")?;
+                let mut item = serde_json::to_value(r).map_err(err)?;
+                item["file"] = json!(file);
+                rows.push(item);
+                files.push(ColorTurnFile {member:member.to_owned(),target:file,sha256:r.sha256.clone(),bytes:r.bytes});
+            }
+            let description = json!({
+                "slotId":slot.key(),"groupId":inputs.group_id,"part":inputs.part.key(),"view":face.key(),
+                "purpose":"texture-reference","state":"empty","recipeSha256":recipe,"lineageHash":lineage,
+                "partitionManifestSha256":inputs.manifest_sha,"groupGeometrySha256":inputs.model_sha,
+                "savedPrompt":existing(&route,slot,&recipe),"references":rows
+            });
+            if scope.load()? != route {
+                return Err("The production revision changed during texture context preparation.".into());
+            }
+            Ok((description,files))
+        })?;
+        let context = TextureTurnContext{description,files,root:self.root.clone(),reads};
+        context.recheck()?;
+        Ok(context)
     }
 
     pub(super) fn color_turn_context(&self, slot: Slot) -> R<ColorTurnContext> {
@@ -2156,7 +2211,7 @@ pub(crate) fn save_manual_view_prompts(
 }
 
 #[cfg(test)]
-pub(crate) use tests::{texture_handoff_fixture, textured_triangle};
+pub(crate) use tests::{empty_texture_prompt_fixture, texture_handoff_fixture, textured_triangle};
 
 #[cfg(test)]
 mod tests {
@@ -2394,6 +2449,15 @@ mod tests {
         view.revision = route.revision;
         view.texture_group = Some("head".into());
         (temp, view, dir, route)
+    }
+
+    pub(crate) fn empty_texture_prompt_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {
+        let (temp, mut view, dir, mut route) = texture_group_fixture();
+        route.items.remove(&Slot::Texture(1, Face::Back).key());
+        route.save(&dir).unwrap();
+        view.revision = route.revision;
+        view.texture_group = Some("upper_body".into());
+        (temp, view, route)
     }
 
     /// Saved native metadata and byte fixtures, not the output of a Blender run.
