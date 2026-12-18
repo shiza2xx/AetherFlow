@@ -1,4 +1,13 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=AETHERFLOW_NATIVE_RELEASE_VERSION");
+    if let Ok(version) = std::env::var("AETHERFLOW_NATIVE_RELEASE_VERSION") {
+        let fields = version.split('.').collect::<Vec<_>>();
+        assert!(version.len() <= 32 && fields.len() == 3 && fields.iter().all(|s| {
+            !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) &&
+                (*s == "0" || !s.starts_with('0')) && s.parse::<u16>().is_ok()
+        }), "Invalid native installed release version");
+        println!("cargo:rustc-env=AETHERFLOW_NATIVE_INSTALLED_VERSION={version}");
+    }
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=assets/aetherflow.rc");
