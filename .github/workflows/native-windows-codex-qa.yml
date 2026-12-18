@@ -53,3 +53,29 @@ jobs:
           $env:RUST_MIN_STACK = '33554432'
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --config 'profile.dev.package.aetherflow-desktop.opt-level=0' exact_windows_cli_ -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  linux-first-send-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUST_MIN_STACK: '33554432'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev pkg-config libfontconfig1-dev libfreetype-dev \
+            libasound2-dev libudev-dev libdbus-1-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxcb-xinput-dev libvulkan-dev libssl-dev libzstd-dev
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Verify the explicit first send with a network-denied synthetic peer
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            first_explicit_fixture_note_uses_one_process_and_one_durable_attempt -- --ignored --nocapture
