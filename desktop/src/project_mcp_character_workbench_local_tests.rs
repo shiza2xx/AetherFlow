@@ -475,3 +475,78 @@ fn typed_operation_places_verified_texture_candidate_without_changing_approved_m
     assert_eq!(replay["idempotent"],true);
     assert_eq!(hashes(&s.root),files);
 }
+
+#[test]
+#[ignore="requires the exact genuinely approved native Texture repair fixture"]
+fn prepare_character_workbench_request_keeps_the_source_and_all_color_pins_portable(){
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let tmp=tempfile::tempdir().unwrap();
+    let folder=tmp.path().join("native-brief");
+    clone_fixture(&seed,&folder);
+    let s=read_scope(&folder);
+    let dir=s.root.join("characters").join(&cid);
+    let start=Route::open(&dir).unwrap();
+    assert_eq!(start.completed,13);
+    let source=start.character_workbench_source_id().unwrap().to_owned();
+    let original=dir.join("production-files").join(format!("{source}.blend"));
+    let baseline=fs::read(&original).unwrap();
+    const TOOL:&str="model_workbench_prepare_request";
+    let requested=json!({"projectId":s.id,"id":cid,"expectedRevision":start.revision,
+        "artifactId":source,"purpose":"textures","note":"Mark the left edge but keep the source untouched."});
+    let before=hashes(&s.root);
+    for (field,value,message) in [
+        ("artifactId",json!("1".repeat(64)),"active rigged-model"),
+        ("expectedRevision",json!(start.revision+1),"revision changed"),
+        ("purpose",json!("weights"),"schema"),
+        ("assetJobId",json!("job-Extra"),"schema"),
+    ]{
+        let mut bad=requested.clone();
+        bad[field]=value;
+        let envelope=rpc(&s,"tools/call",json!({"name":TOOL,"arguments":bad}));
+        assert_eq!(envelope["isError"],true,"{message}: {envelope:?}");
+        assert_eq!(hashes(&s.root),before);
+    }
+    let prepared=call(&s,TOOL,requested.clone(),None);
+    assert_eq!(prepared["sourceChanged"],false);
+    assert_eq!(prepared["launchesAgent"],false);
+    assert_eq!(prepared["startsBlender"],false);
+    assert_eq!(prepared["stageAdvanced"],false);
+    assert_eq!(prepared["approved"],false);
+    let doc=PathBuf::from(prepared["requestFile"].as_str().unwrap());
+    assert!(s.root.join(&doc).starts_with(&dir));
+    let note=fs::read(s.root.join(&doc)).unwrap();
+    assert_eq!(note,prepared["markdown"].as_str().unwrap().as_bytes());
+    assert_eq!(format!("{:x}",sha2::Sha256::digest(&note)),prepared["requestSha256"]);
+    let ctx=&prepared["context"];
+    assert_eq!(ctx["source"]["artifactId"],source);
+    assert!(!ctx["originalColorReferences"].as_array().unwrap().is_empty());
+    assert_eq!(ctx["currentColorViews"].as_array().unwrap().len(),8);
+    assert!(ctx["currentColorViews"].as_array().unwrap().iter().all(|row|row["slot"].as_str().unwrap().starts_with("reference-")));
+    assert!(ctx["acceptedTextureReferences"].is_array());
+    assert!(!prepared["markdown"].as_str().unwrap().contains(s.root.to_str().unwrap()));
+    let current=Route::open(&dir).unwrap();
+    assert_eq!(current.completed,13);
+    assert_eq!(current.character_workbench_source_id(),Some(source.as_str()));
+    assert_eq!(fs::read(&original).unwrap(),baseline);
+    assert!(Route::backup_paths(&dir).unwrap().iter().any(|p|p==&s.root.join(&doc)));
+    let repeat_at=hashes(&s.root);
+    let mut replay=requested;
+    replay["expectedRevision"]=json!(current.revision);
+    assert_eq!(call(&s,TOOL,replay.clone(),None)["replayed"],true);
+    assert_eq!(hashes(&s.root),repeat_at);
+    let project=projects::Project::open(&s.root).unwrap();
+    let library=projects::Library::at(tmp.path().join("backup-library"));
+    let snapshot=library.backup(&project,None).unwrap();
+    let restored=library.restore(&snapshot).unwrap();
+    assert_eq!(fs::read(restored.root.join(&doc)).unwrap(),note);
+    assert_eq!(Route::open(&restored.root.join("characters").join(&cid)).unwrap(),current);
+    let selected=ctx["currentColorViews"][0]["image"]["file"].as_str().unwrap();
+    let ref_file=s.root.join(selected);
+    let mut tampered=fs::read(&ref_file).unwrap();
+    tampered[32]^=1;fs::write(&ref_file,tampered).unwrap();
+    let damaged=hashes(&s.root);
+    call(&s,TOOL,replay,Some("SHA-256 check"));
+    assert_eq!(hashes(&s.root),damaged);
+    assert_eq!(fs::read(s.root.join(doc)).unwrap(),note);
+}

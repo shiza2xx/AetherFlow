@@ -193,6 +193,8 @@ pub(crate) use polish::{AuditTextureKeepMcp, audit_texture_keep_mcp};
 mod static_copy_kernel;
 pub(crate) mod static_join;
 pub(crate) mod rigged_join;
+mod character_workbench_brief;
+pub(crate) use character_workbench_brief::{Prepare as PrepareCharacterWorkbenchBrief,prepare_character_workbench_request};
 #[cfg(test)]
 pub(crate) use polish::TestEditorRequest;
 pub(crate) use polish::{
@@ -512,6 +514,8 @@ pub struct Route {
     weights: weights::WeightState,
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     rigged_join_previews:Vec<rigged_join::CharacterJoinPreview>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    workbench_briefs:Vec<character_workbench_brief::Brief>,
     #[serde(default)]
     delivery: final_export::FinalState,
 }
@@ -545,6 +549,7 @@ impl Default for Route {
             polish: polish::PolishState::default(),
             weights: weights::WeightState::default(),
             rigged_join_previews:Vec::new(),
+            workbench_briefs:Vec::new(),
             delivery: final_export::FinalState::default(),
         }
     }
@@ -717,6 +722,10 @@ impl Route {
         if self.rigged_join_previews.len()>8 || self.rigged_join_previews.iter().any(|r|!r.valid()){
             return Err("Invalid saved Character rigged join preview.".into());
         }
+        if self.workbench_briefs.len()>8 || self.workbench_briefs.iter().any(|r|!r.valid())
+            || self.workbench_briefs.iter().map(|r|&r.artifact().sha256).collect::<std::collections::BTreeSet<_>>().len()!=self.workbench_briefs.len() {
+            return Err("Invalid saved Character Workbench request index.".into());
+        }
         self.validate_final()?;
         let expected = self.stage_slots(8);
         if self
@@ -833,6 +842,7 @@ impl Route {
             || r.polish_artifacts().next().is_some()
             || r.weight_artifacts().next().is_some()
             || !r.rigged_join_previews.is_empty()
+            || !r.workbench_briefs.is_empty()
             || r.final_artifacts().next().is_some()
         {
             owned_dir(&dir.join(FILES), false)?;
@@ -850,6 +860,7 @@ impl Route {
             .chain(r.polish_artifacts())
             .chain(r.weight_artifacts())
             .chain(r.rigged_join_previews.iter().flat_map(rigged_join::CharacterJoinPreview::artifacts))
+            .chain(r.workbench_briefs.iter().map(character_workbench_brief::Brief::artifact))
             .chain(r.final_artifacts())
         {
             let p = a.path(dir);

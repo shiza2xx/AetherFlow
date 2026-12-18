@@ -1348,17 +1348,27 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "model_workbench_prepare_request",
-            "Prepare an ephemeral inspection or geometry correction brief for one exact approved Asset Studio Module. Verifies the pinned GLB, original, and current accepted color references. No depth maps as color references, project writes, working copy, Blender or approval.",
-            true,
-            schema(json!({
-                "projectId":{"type":"string","maxLength":96},
-                "assetJobId":{"type":"string","maxLength":160},
-                "assetItemId":{"type":"string","format":"uuid"},
-                "expectedRevision":{"type":"integer","minimum":0},
-                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                "purpose":{"enum":["geometry","inspection"]},
-                "note":{"type":"string","maxLength":2000}
-            }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","purpose"]),
+            "For a Character in Texture repair, save one exact local inspection or texture brief with pinned source and color references (projectId, id, expectedRevision, artifactId). For an approved Asset Studio Module use assetJobId and assetItemId for an ephemeral inspection/geometry brief. Neither starts Blender, sends an agent request or approves a model.",
+            false,
+            {
+                let mut shape=schema(json!({
+                    "projectId":{"type":"string","maxLength":96},
+                    "id":{"type":"string","maxLength":96},
+                    "assetJobId":{"type":"string","maxLength":160},
+                    "assetItemId":{"type":"string","format":"uuid"},
+                    "expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "purpose":{"enum":["geometry","inspection","textures"]},
+                    "note":{"type":"string","maxLength":4000}
+                }), &["projectId","expectedRevision","artifactId","purpose"]);
+                shape["oneOf"]=json!([
+                    {"required":["id"],"properties":{"purpose":{"enum":["inspection","textures"]}},
+                        "not":{"anyOf":[{"required":["assetJobId"]},{"required":["assetItemId"]}]}},
+                    {"required":["assetJobId","assetItemId"],"properties":{"purpose":{"enum":["geometry","inspection"]},
+                        "note":{"maxLength":2000}},"not":{"required":["id"]}}
+                ]);
+                shape
+            },
         ),
         tool(
             "operation_begin",
@@ -2658,6 +2668,12 @@ impl Scope {
             ).map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "model_workbench_prepare_request" {
+            if args.contains_key("id") {
+                let request=serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_|"Supply the exact Character texture source, revision and inspection or textures purpose.")?;
+                return crate::production::prepare_character_workbench_request(&self.root,&self.id,request)
+                    .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+            }
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply the exact Module source, job, item, revision and supported purpose.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::prepare_mcp(
