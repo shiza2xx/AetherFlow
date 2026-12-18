@@ -186,7 +186,7 @@ mod module_workbench;
 pub(crate) use module_workbench::{
     MODULE_NOTE_BYTES, ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination,
     ModuleWorkTarget, ModuleWorkingCopy, audit_module_working_copy, module_work_note,
-    module_work_targets, select_module_working_copy, stage_module_working_copy,
+    module_work_targets, select_managed_module_working_copy, select_module_working_copy, stage_module_working_copy,
 };
 mod polish;
 pub(crate) use polish::{AuditTextureKeepMcp, audit_texture_keep_mcp};

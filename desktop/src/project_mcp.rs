@@ -1460,6 +1460,19 @@ fn catalog() -> Vec<Tool> {
             }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","target","note"]),
         ),
         tool(
+            "model_workbench_asset_submit",
+            "Audit working.blend for a managed position-only Module operation created by model_workbench_asset_begin. Supply exact accepted source pins, saved manifest and SHA-256 of the edited BLEND. A verified result is staged for manual review only; no path, approval or stage change.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string"},"assetJobId":{"type":"string"},"assetItemId":{"type":"string","format":"uuid"},
+                "expectedRevision":{"type":"integer","minimum":0},"artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedCandidateId":{"type":"string","format":"uuid"},"operationId":{"type":"string","format":"uuid"},
+                "manifestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "workingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+            }), &["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId",
+                "operationId","manifestSha256","workingSha256"]),
+        ),
+        tool(
             "model_workbench_begin_correction",
             "Prepare a separate local BLEND checkpoint and working copy for exact character texture targets. Use model_workbench_get_context for the active model. Files are relative to this project. Does not run Blender, submit, replace, or approve. Optionally pin an exact saved masked request; the resulting operation requires decoded protected-pixel and alpha checks before review.",
             false,
@@ -2830,6 +2843,13 @@ impl Scope {
             let request:workbench::BeginManagedRequest = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Use the exact approved Module candidate, mesh and editing note.")?;
             return workbench::begin_managed_mcp(&self.root, &self.id, request)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "model_workbench_asset_submit" {
+            use crate::asset_studio_jobs::catalog::image_roles::module_return::workbench;
+            let request:workbench::SubmitManagedRequest = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact approved Module, prepared operation and edited BLEND hash.")?;
+            return workbench::submit_managed_mcp(&self.root, &self.id, request)
                 .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "model_workbench_begin_correction" {

@@ -4,7 +4,7 @@ use super::*;
 use crate::production::{
     ModuleEditor, ModulePositionProof, ModuleWorkBinding, ModuleWorkDestination, ModuleWorkTarget,
     ModuleWorkingCopy, audit_module_working_copy, module_work_note, module_work_targets,
-    select_module_working_copy, stage_module_working_copy,
+    select_managed_module_working_copy, select_module_working_copy, stage_module_working_copy,
 };
 
 const CHANGED: &str = "The exact Module or its approved inputs changed. Reopen Geometry.";
@@ -396,10 +396,65 @@ pub(crate) fn begin_managed_mcp(
     result["assetItemId"] = serde_json::json!(scope.binding.item);
     result["workflowRevision"] = serde_json::json!(scope.binding.revision);
     result["status"] = serde_json::json!("editing");
+    result["submit"] = serde_json::json!({
+        "tool":"model_workbench_asset_submit",
+        "arguments":{"projectId":project,"assetJobId":scope.binding.job,"assetItemId":scope.binding.item,
+            "expectedRevision":scope.binding.revision,"artifactId":scope.binding.source_sha256,
+            "expectedCandidateId":scope.binding.parent,"operationId":result["operationId"],
+            "manifestSha256":result["manifestSha256"]},
+        "additionalRequired":["workingSha256"],
+    });
     result["openedEditor"] = serde_json::json!(false);
     result["candidateStaged"] = serde_json::json!(false);
     result["stageAdvanced"] = serde_json::json!(false);
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct SubmitManagedRequest {
+    pub project_id: String,
+    pub asset_job_id: String,
+    pub asset_item_id: Uuid,
+    pub expected_revision: u64,
+    pub artifact_id: String,
+    pub expected_candidate_id: Uuid,
+    pub operation_id: Uuid,
+    pub manifest_sha256: String,
+    pub working_sha256: String,
+}
+
+pub(crate) fn submit_managed_mcp(
+    root: &Path,
+    project: &str,
+    req: SubmitManagedRequest,
+) -> R<serde_json::Value> {
+    let (draft, key) = resolve_context_key(root, project, ReadContext {
+        project_id: req.project_id,
+        asset_job_id: req.asset_job_id,
+        asset_item_id: req.asset_item_id,
+        expected_revision: req.expected_revision,
+        artifact_id: Some(req.artifact_id),
+        _mode: ContextMode::AssetModule,
+    })?;
+    let scope = inspect(root, project, &draft, &key)?;
+    if scope.binding.parent != req.expected_candidate_id {
+        return Err("Use the exact active accepted Module candidate for this operation.".into());
+    }
+    let copy = select_managed_module_working_copy(
+        root, &scope.binding, &scope.targets, req.operation_id, &req.manifest_sha256, &req.working_sha256,
+    )?;
+    let updated = scope.submit(&copy, || Ok(()))?;
+    let candidate = updated.module_returns.0.iter().find(|r| r.item_id == scope.binding.item
+        && r.lineage_sha256 == scope.binding.lineage && r.status == Status::Pending
+        && r.correction.as_ref().is_some_and(|c| c.parent == scope.binding.parent))
+        .ok_or("The exact Module correction was not found in the review queue.")?;
+    Ok(serde_json::json!({
+        "projectId":project,"assetJobId":scope.binding.job,"assetItemId":scope.binding.item,
+        "workflowRevision":revision(&updated,project,b"workflow"),"operationId":req.operation_id,
+        "candidateId":candidate.id,"artifactId":candidate.sha256,"parentCandidateId":scope.binding.parent,
+        "status":"pending-review","stageAdvanced":false,"approved":false,
+    }))
 }
 
 #[derive(Deserialize)]

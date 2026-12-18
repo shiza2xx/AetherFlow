@@ -194,6 +194,18 @@ enum ModuleCustody {
     Managed { parent: PathBuf },
 }
 
+fn managed_parent(root: &Path, binding: &ModuleWorkBinding) -> R<PathBuf> {
+    let suffix = binding.job.strip_prefix("asset-studio-job-")
+        .filter(|_| crate::asset_studio_jobs::valid_id(&binding.job))
+        .ok_or("The saved Module job ID is invalid.")?;
+    if binding.workflow.strip_prefix("asset-studio-workflow-") != Some(suffix)
+        || binding.item.is_nil() || binding.parent.is_nil()
+    {
+        return Err("The saved Module scope is invalid.".into());
+    }
+    Ok(root.join("asset-module-workbench").join(&binding.job).join(binding.item.to_string()))
+}
+
 impl ModuleCustody {
     fn directory(&self, root: &Path, path: &Path) -> R<PathBuf> {
         match self {
@@ -467,17 +479,10 @@ impl ModuleWorkDestination {
 
     /// App-owned directory under one validated job and item. No caller path.
     pub(crate) fn managed(root: &Path, binding: &ModuleWorkBinding) -> R<Self> {
-        let suffix = binding.job.strip_prefix("asset-studio-job-")
-            .filter(|_| crate::asset_studio_jobs::valid_id(&binding.job))
-            .ok_or("The saved Module job ID is invalid.")?;
-        if binding.workflow.strip_prefix("asset-studio-workflow-") != Some(suffix)
-            || binding.item.is_nil() || binding.parent.is_nil()
-        {
-            return Err("The saved Module scope is invalid.".into());
-        }
+        let fixed = managed_parent(root, binding)?;
         let mut parent = root.to_path_buf();
-        for name in ["asset-module-workbench", &binding.job, &binding.item.to_string()] {
-            parent.push(name);
+        for name in fixed.strip_prefix(root).map_err(|_| DEST_CHANGED)?.components() {
+            parent.push(name.as_os_str());
             if projects::checked(root, parent.strip_prefix(root).map_err(|_| DEST_CHANGED)?)?.is_none() {
                 match fs::create_dir(&parent) {
                     Ok(()) => (),
@@ -651,6 +656,7 @@ impl StagedModuleCopy {
             directory,
             custody: self.staged.dest.folder.custody.clone(),
             operation: self.staged.dest.operation,
+            managed_return: None,
             manifest: self.manifest,
             fresh: Some(fresh),
         })
@@ -661,6 +667,7 @@ pub(crate) struct ModuleWorkingCopy {
     pub directory: PathBuf,
     custody: ModuleCustody,
     operation: Option<Uuid>,
+    managed_return: Option<(Seal, Pin)>,
     manifest: Manifest,
     fresh: Option<Seal>,
 }
@@ -715,6 +722,42 @@ pub(crate) fn select_module_working_copy(
         directory: captured.seal.folder,
         custody: ModuleCustody::External,
         operation: None,
+        managed_return: None,
+        manifest: captured.manifest,
+        fresh: None,
+    })
+}
+
+/// Reacquire only a previously prepared operation in the active item's
+/// app-owned namespace; edited bytes are never chosen by path.
+pub(crate) fn select_managed_module_working_copy(
+    root: &Path,
+    binding: &ModuleWorkBinding,
+    targets: &[ModuleWorkTarget],
+    operation: Uuid,
+    manifest_sha256: &str,
+    working_sha256: &str,
+) -> R<ModuleWorkingCopy> {
+    if operation.is_nil() || !valid_digest(manifest_sha256) || !valid_digest(working_sha256) {
+        return Err("Use the exact managed Module operation, manifest and working BLEND SHA-256.".into());
+    }
+    let parent = managed_parent(root, binding)?;
+    let directory = parent.join(operation.to_string());
+    let custody = ModuleCustody::Managed { parent };
+    let mut captured = inspect(root, &directory, binding, false, None, &custody)?;
+    let manifest = captured.seal.read(MANIFEST, MANIFEST_MAX, io::sink())?;
+    if manifest.sha256 != manifest_sha256
+        || captured.working.sha256 != working_sha256
+        || !targets.contains(&captured.manifest.target)
+    {
+        return Err("The managed Module operation, manifest or working BLEND no longer matches.".into());
+    }
+    let working = captured.working;
+    Ok(ModuleWorkingCopy {
+        directory,
+        custody,
+        operation: Some(operation),
+        managed_return: Some((captured.seal, working)),
         manifest: captured.manifest,
         fresh: None,
     })
@@ -866,7 +909,16 @@ pub(crate) fn audit_module_working_copy(
         .path()
         .canonicalize()
         .map_err(|_| "Cannot prepare a private Module audit folder.")?;
+    if let Some((seal, _)) = &copy.managed_return {
+        seal.recheck()?;
+    }
     let checked = inspect(root, &copy.directory, binding, false, Some(&work), &copy.custody)?;
+    if let Some((seal, expected_working)) = &copy.managed_return {
+        seal.recheck()?;
+        if &checked.working != expected_working {
+            return Err(CHANGED.into());
+        }
+    }
     let manifest = &checked.manifest;
     if manifest != &copy.manifest || !targets.contains(&manifest.target) {
         return Err(CHANGED.into());

@@ -360,30 +360,7 @@ fn managed_module_begin_verifies_exact_candidate_and_keeps_geometry_unchanged() 
         "expectedRevision":scope.binding.revision,"artifactId":selected.sha256,
         "expectedCandidateId":selected.parent,"target":target,"note":"Adjust only the selected mesh positions"
     });
-    let begin = |args:Value| -> R<Value> {
-        if let Some(bin) = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
-            use std::{process::{Command, Stdio},io::Write};
-            let mut child = Command::new(bin).arg("--project-mcp").arg(root)
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
-            let mut writer = child.stdin.take().unwrap();
-            for frame in [
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
-                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"model_workbench_asset_begin","arguments":args}}),
-            ] { writeln!(writer,"{frame}").map_err(|e|e.to_string())?; }
-            drop(writer);
-            let out=child.wait_with_output().map_err(|e|e.to_string())?;
-            assert!(out.status.success());
-            let line=out.stdout.split(|c|*c==b'\n').rfind(|v|!v.is_empty()).unwrap();
-            let frame: Value=serde_json::from_slice(line).unwrap();
-            let body: Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-            if body["ok"] == true { Ok(body["data"].clone()) }
-            else { Err(body["error"]["message"].as_str().unwrap().to_owned()) }
-        } else {
-            let args=serde_json::from_value(args).map_err(|e|e.to_string())?;
-            begin_managed_mcp(root,pid,args)
-        }
-    };
+    let begin = |args| managed_tool(root,pid,"model_workbench_asset_begin",args);
     for (k,v) in [
         ("expectedCandidateId",json!(Uuid::new_v4())),
         ("expectedRevision",json!(0)),
@@ -428,4 +405,117 @@ fn managed_module_begin_verifies_exact_candidate_and_keeps_geometry_unchanged() 
     assert_eq!(fs::read(root.join(INDEX)).unwrap(),before);
     let again=inspect(root,pid,&approved,&selected).unwrap();
     assert_eq!(again.binding.parent,selected.parent);
+}
+
+fn managed_tool(root:&Path,pid:&str,tool:&str,args:Value)->R<Value>{
+    if let Some(bin) = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY") {
+        use std::{process::{Command, Stdio},io::Write};
+        let mut child = Command::new(bin).arg("--project-mcp").arg(root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
+        let mut writer = child.stdin.take().unwrap();
+        for frame in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}}),
+        ] { writeln!(writer,"{frame}").map_err(|e|e.to_string())?; }
+        drop(writer);
+        let out=child.wait_with_output().map_err(|e|e.to_string())?;
+        assert!(out.status.success());
+        let line=out.stdout.split(|c|*c==b'\n').rfind(|v|!v.is_empty()).unwrap();
+        let frame: Value=serde_json::from_slice(line).unwrap();
+        let body: Value=serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        if body["ok"] == true { Ok(body["data"].clone()) }
+        else { Err(body["error"]["message"].as_str().unwrap().to_owned()) }
+    } else {
+        match tool {
+            "model_workbench_asset_begin" => begin_managed_mcp(root, pid, serde_json::from_value(args).map_err(|e|e.to_string())?),
+            "model_workbench_asset_submit" => submit_managed_mcp(root, pid, serde_json::from_value(args).map_err(|e|e.to_string())?),
+            _ => panic!("unexpected managed Module tool")
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires stock Blender 5.3 for a real two-node baseline, bad sibling edit and accepted position correction"]
+fn managed_module_submit_reacquires_edited_copy_only_as_pending() {
+    let temp=tempfile::tempdir().unwrap();
+    let input=PathBuf::from(std::env::var_os("AETHERFLOW_QA_MODULE_GLB").unwrap());
+    let blender=PathBuf::from(std::env::var_os("AETHERFLOW_BLENDER").unwrap());
+    let (project,draft,_)=readiness::module_fixture(temp.path());
+    let root=&project.root;
+    let pid=&project.info.id;
+    let approved=accept_source(&project,&draft,&input);
+    let selected=key(root,pid,&approved);
+    let scope=inspect(root,pid,&approved,&selected).unwrap();
+    assert_eq!(scope.targets.len(),2);
+    let target=&scope.targets[0];
+    let sibling=&scope.targets[1];
+    let opened=managed_tool(root,pid,"model_workbench_asset_begin",json!({
+        "projectId":pid,"assetJobId":approved.id,"assetItemId":selected.item,
+        "expectedRevision":scope.binding.revision,"artifactId":selected.sha256,
+        "expectedCandidateId":selected.parent,"target":target,"note":"Move one vertex on the selected Module console",
+    })).unwrap();
+    let folder=root.join(opened["packageDirectory"].as_str().unwrap());
+    let work=folder.join("working.blend");
+    let baseline=fs::read(folder.join("baseline.blend")).unwrap();
+    let original=fs::read(&input).unwrap();
+    let index=fs::read(root.join(INDEX)).unwrap();
+    let submit=|args|managed_tool(root,pid,"model_workbench_asset_submit",args);
+    let mut args=opened["submit"]["arguments"].clone();
+    args["workingSha256"]=opened["workingSha256"].clone();
+    assert!(submit(args.clone()).unwrap_err().contains("unchanged"));
+    for (field, wrong) in [
+        ("operationId",json!(Uuid::new_v4())),
+        ("manifestSha256",json!("0".repeat(64))),
+        ("expectedCandidateId",json!(Uuid::new_v4())),
+        ("destination",json!("/never/write")),
+    ] {
+        let mut bad=args.clone();bad[field]=wrong;
+        assert!(submit(bad).is_err(),"{field}");
+    }
+    assert_eq!(fs::read(root.join(INDEX)).unwrap(),index);
+    let script=temp.path().join("move-exact-test-vertex.py");
+    fs::write(&script,r#"
+import bpy, sys
+name, out = sys.argv[sys.argv.index('--') + 1:]
+mesh = bpy.data.objects[name].data
+mesh.vertices[0].co[0] += .125
+mesh.update()
+bpy.context.preferences.filepaths.save_version = 1
+bpy.ops.wm.save_as_mainfile(filepath=out)
+"#).unwrap();
+    let edit=|name:&str| {
+        let out=std::process::Command::new(&blender)
+            .args(["--background","--factory-startup","--disable-autoexec","--threads","1"])
+            .arg(folder.join("baseline.blend"))
+            .args(["--python-exit-code","2","--python"]).arg(&script)
+            .args(["--",name]).arg(&work).output().unwrap();
+        assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+        format!("{:x}",Sha256::digest(fs::read(&work).unwrap()))
+    };
+    let wrong=edit(&sibling.name);
+    assert!(submit(args.clone()).is_err(),"stale working hash");
+    args["workingSha256"]=json!(wrong);
+    assert!(submit(args.clone()).is_err(),"unselected object edit");
+    assert_eq!(fs::read(root.join(INDEX)).unwrap(),index);
+    let good=edit(&target.name);
+    args["workingSha256"]=json!(good);
+    let result=submit(args.clone()).unwrap();
+    assert_eq!(result["status"],"pending-review");
+    assert_eq!(result["approved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let stored=open_drafts(root,pid).unwrap().into_iter().find(|d|d.id==approved.id).unwrap();
+    assert_eq!(stored.stage,Stage::Geometry);
+    let parent=&stored.module_returns.0[0];
+    let pending=&stored.module_returns.0[1];
+    assert_eq!(result["candidateId"],json!(pending.id));
+    assert_eq!(result["parentCandidateId"],json!(parent.id));
+    assert!(parent.active && parent.status==Status::Accepted);
+    assert!(!pending.active && pending.status==Status::Pending);
+    assert_eq!(pending.correction.as_ref().unwrap().proof.changed_vertices,1);
+    assert_eq!(fs::read(root.join(parent.path(&approved.id))).unwrap(),original);
+    assert_eq!(fs::read(folder.join("baseline.blend")).unwrap(),baseline);
+    let index=fs::read(root.join(INDEX)).unwrap();
+    assert!(submit(args).is_err(),"cannot file two candidates from a stale operation");
+    assert_eq!(fs::read(root.join(INDEX)).unwrap(),index);
 }
