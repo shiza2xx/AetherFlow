@@ -33,7 +33,7 @@ pub(crate) fn save_character_texture_map(
     material: &str, role: workbench::MapRole, map: &str, strokes: &[Stroke],
     destination: &Path,
 ) -> R<CharacterTexturePackage> {
-    build(root,project,character,revision,artifact,material,role,map,strokes,Some(destination))
+    build(root,project,character,revision,artifact,material,role,map,strokes,Some(destination),None)
 }
 
 pub(crate) fn prepare_character_texture_map(
@@ -47,13 +47,27 @@ pub(crate) fn prepare_character_texture_map(
     expected_packed_map: &str,
     strokes: &[Stroke],
 ) -> R<CharacterTexturePackage> {
-    build(root,project,character,revision,artifact,material,role,expected_packed_map,strokes,None)
+    build(root,project,character,revision,artifact,material,role,expected_packed_map,strokes,None,None)
+}
+
+pub(crate) fn save_saved_character_texture_map(
+    root:&Path,project:&str,character:&str,revision:u64,artifact:&str,
+    material:&str,role:workbench::MapRole,map:&str,
+    drafts:&super::character_brush_book::CharacterBrushBook,destination:&Path,
+)->R<CharacterTexturePackage> {
+    if !drafts.matches(root,project,character,revision,artifact,material,role,map) {
+        return Err("Reopen the exact saved brush draft for this Character map.".into());
+    }
+    drafts.with_index_guard(||Ok(()))?;
+    build(root,project,character,revision,artifact,material,role,map,drafts.strokes(),
+        Some(destination),Some(drafts))
 }
 
 fn build(
     root: &Path, project: &str, character: &str, revision: u64, artifact: &str,
     material: &str, role: workbench::MapRole, expected_packed_map: &str,
     strokes: &[Stroke], destination: Option<&Path>,
+    drafts:Option<&super::character_brush_book::CharacterBrushBook>,
 ) -> R<CharacterTexturePackage> {
     let mut destination=destination.map(|chosen|{
         let chosen=crate::projects::directory(chosen)?;
@@ -140,8 +154,9 @@ fn build(
             let name=scratch.path().file_name().and_then(|n|n.to_str())
                 .ok_or("The staged texture folder name is not valid.")?.trim_start_matches('.');
             let saved=parent.join(name);
-            super::manual_view_prompts::publish_reference_folder_checked(scratch.path(),&saved,&stamp)
-                .map_err(err)?;
+            let publish=||super::manual_view_prompts::publish_reference_folder_checked(scratch.path(),&saved,&stamp)
+                .map_err(err);
+            if let Some(drafts)=drafts {drafts.with_index_guard(publish)?;} else {publish()?;}
             let _=scratch.keep();
             // Best effort directory fsync where directory handles are permitted.
             if let Ok(dir)=fs::File::open(&parent) { let _=dir.sync_all(); }

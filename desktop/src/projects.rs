@@ -826,7 +826,8 @@ fn allowed_payload(path: &Path) -> bool {
             | "gallery.json"
             | crate::workbench_marks::INDEX
             | crate::workbench_map_notes::INDEX
-            | crate::workbench_asset_notes::INDEX,
+            | crate::workbench_asset_notes::INDEX
+            | crate::production::character_brush_book::INDEX_FILE,
         ] => true,
         ["unity-report-media", file] => [".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webp"]
             .iter()
@@ -1332,6 +1333,7 @@ fn plan(root: &Path) -> Result<Plan> {
         crate::workbench_marks::INDEX,
         crate::workbench_map_notes::INDEX,
         crate::workbench_asset_notes::INDEX,
+        crate::production::character_brush_book::INDEX_FILE,
     ] {
         add(&mut out, root, &root.join(file), true, None)?;
     }
@@ -1364,6 +1366,9 @@ fn plan(root: &Path) -> Result<Plan> {
     crate::workbench_marks::Book::load(root)?;
     crate::workbench_map_notes::Book::load(root)?;
     for (path, hash) in crate::workbench_asset_notes::backup_files(root)? {
+        add(&mut out, root, &root.join(path), false, Some(&hash))?;
+    }
+    for (path, hash) in crate::production::character_brush_book::backup_files(root)? {
         add(&mut out, root, &root.join(path), false, Some(&hash))?;
     }
     for folder in ["unity-report-media", "gallery-media"] {

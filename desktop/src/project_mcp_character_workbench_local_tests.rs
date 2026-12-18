@@ -651,3 +651,58 @@ fn character_brush_scratch_packet_keeps_exact_original_and_paints_only_the_mask(
     assert!(durable.join("texture-repair-manifest.json").is_file());
     assert_eq!(hashes(&s.root),before);
 }
+
+#[test]
+#[ignore = "requires the stock Blender and Stage14 portable Character fixture"]
+fn exact_character_brush_book_reopens_and_restores_only_the_pinned_draft() {
+    use crate::production::character_brush_book::{CharacterBrushBook,INDEX_FILE};
+    use crate::{projects::Library,workbench::MapRequest,workbench_brush::{Mode,Pixel,Stroke}};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE14_FIXTURE").unwrap());
+    let cid=std::env::var("AETHERFLOW_STAGE14_CARD").unwrap();
+    let scratch=tempfile::tempdir().unwrap();
+    let original=scratch.path().join("source");
+    clone_fixture(&seed,&original);
+    let s=read_scope(&original);
+    let route_folder=s.root.join("characters").join(&cid);
+    let route=Route::open(&route_folder).unwrap();
+    let artifact=route.character_workbench_source_id().unwrap();
+    let exact=crate::production::inspect_character_workbench(&s.root,&s.id,&cid,route.revision,artifact).unwrap();
+    let (mat,i)=exact.inspection.materials.iter().enumerate().find_map(|(i,m)|
+        m.bindings.iter().enumerate().find_map(|(j,b)|b.payload_sha256.is_some().then_some((i,j)))).unwrap();
+    let map=MapRequest::from_inspection(&exact.inspection,mat,i).unwrap();
+    let book=CharacterBrushBook::load(&s.root,&s.id,&cid,route.revision,artifact,&map).unwrap();
+    assert!(book.strokes().is_empty());
+    let brush=Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:4,y:5}]};
+    let original_route=fs::read(route_folder.join(crate::production::INDEX)).unwrap();
+    let (saved,overlay)=book.append(brush.clone(),(16,16)).unwrap();
+    assert_eq!(saved.strokes(),[brush.clone()]);
+    assert!(overlay.is_some());
+    let frozen=fs::read(s.root.join(INDEX_FILE)).unwrap();
+    assert!(book.append(brush.clone(),(16,16)).is_err(),"stale immutable draft rejected");
+    assert_eq!(frozen,fs::read(s.root.join(INDEX_FILE)).unwrap());
+    assert_eq!(original_route,fs::read(route_folder.join(crate::production::INDEX)).unwrap());
+    let db=Library::at(scratch.path().join("library"));
+    let project=projects::Project::open(&s.root).unwrap();
+    let backup=db.backup(&project,None).unwrap();
+    let restored=db.restore(&backup).unwrap();
+    assert_eq!(frozen,fs::read(restored.root.join(INDEX_FILE)).unwrap());
+    let reopened=CharacterBrushBook::load(&restored.root,&restored.info.id,&cid,route.revision,artifact,&map).unwrap();
+    assert_eq!(reopened.strokes(),[brush.clone()]);
+    assert!(CharacterBrushBook::load(&restored.root,&s.id,&cid,route.revision,artifact,&map).is_err());
+    assert!(CharacterBrushBook::load(&restored.root,&restored.info.id,&cid,route.revision+1,artifact,&map).is_err());
+    let dest=scratch.path().join("brush-output");
+    fs::create_dir(&dest).unwrap();
+    let publish=|book:&CharacterBrushBook|crate::production::character_texture_package::save_saved_character_texture_map(
+        &s.root,&s.id,&cid,route.revision,artifact,&map.material,map.channel,&map.payload_sha256,book,&dest
+    );
+    assert!(publish(&book).is_err());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(),0);
+    let package=publish(&saved).unwrap();
+    assert!(package.folder().join("texture-repair-manifest.json").is_file());
+    assert_eq!(package.manifest["selectedPixels"],5);
+    assert_eq!(fs::read(s.root.join(INDEX_FILE)).unwrap(),frozen);
+    let source=route_folder.join("production-files").join(format!("{artifact}.blend"));
+    let mut bytes=fs::read(&source).unwrap();bytes[23]^=1;fs::write(&source,bytes).unwrap();
+    assert!(saved.append(brush,(16,16)).is_err());
+    assert_eq!(fs::read(s.root.join(INDEX_FILE)).unwrap(),frozen);
+}

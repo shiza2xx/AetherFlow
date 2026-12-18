@@ -19,7 +19,7 @@ pub(super) struct MapNotes {
     writing: bool,
     crop: Option<crop::CropView>,
     brush: brush::Brush,
-    character_strokes: Vec<crate::workbench_brush::Stroke>,
+    character_book: Option<Arc<crate::production::character_brush_book::CharacterBrushBook>>,
     texture_copy_audit: Option<Arc<crate::production::AssetCopyTextureAudit>>,
     repair_issue: String,
     repair_request: Option<Arc<crate::workbench_markup_export::PreparedRequest>>,
@@ -29,9 +29,17 @@ impl MapNotes {
         self.brush.overlay.take()
     }
 
-    pub(super) fn load(&mut self, selection: &MapSelection, managed: Option<brush::Load>) {
-        if selection.character.is_some() {
-            self.brush.radius=(selection.request.width.max(selection.request.height)/96).clamp(1,16) as u16;
+    pub(super) fn load(&mut self, selection: &MapSelection, managed: Option<brush::Load>,
+        character:Option<brush::CharacterLoad>) {
+        if let Some(result)=character {
+            match result {
+                Ok((book,overlay))=>{
+                    self.character_book=Some(book);
+                    self.brush.overlay=overlay;
+                    self.brush.radius=(selection.request.width.max(selection.request.height)/96).clamp(1,16) as u16;
+                }
+                Err(e)=>{self.character_book=None;self.issue=Some(e);}
+            }
         }
         if let Some(result) = managed {
             match result {
@@ -125,7 +133,7 @@ impl Studio {
         if !Arc::ptr_eq(selected, &view.selection) || n.writing {
             return;
         }
-        if n.brush.mode.is_some() && (selected.managed.is_some() || selected.character.is_some()) {
+        if n.brush.mode.is_some() && (selected.managed.is_some() || n.character_book.is_some()) {
             n.brush.cancel();
             if let Some(p) = n
                 .fitted
@@ -490,7 +498,7 @@ impl Studio {
             ));
         } else if n.brush.mode.is_some() {
             controls = controls.child(small(if v.selection.character.is_some() {
-                "Drag on the image. Export before closing this map."
+                "Drag on the image. Character brush drafts are saved on release."
             } else {
                 "Drag on the image. Each stroke is saved on release."
             }));

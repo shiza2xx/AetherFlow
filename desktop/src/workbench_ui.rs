@@ -533,6 +533,7 @@ impl Studio {
                     pixel.0.swap(0, 2);
                 }
                 let managed = map_notes::brush::load_managed(&job, dimensions);
+                let character = map_notes::brush::load_character(&job, dimensions);
                 (
                     MapPixels {
                         image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
@@ -540,6 +541,7 @@ impl Studio {
                         dimensions,
                     },
                     managed,
+                    character,
                 )
             })
         });
@@ -556,8 +558,8 @@ impl Studio {
                 if let Some(view) = &mut ui.map_view
                     && Arc::ptr_eq(&view.selection, &selection)
                 {
-                    view.result = Some(result.map(|(pixels, managed)| {
-                        view.notes.load(&selection, managed);
+                    view.result = Some(result.map(|(pixels, managed, character)| {
+                        view.notes.load(&selection, managed, character);
                         pixels
                     }));
                 }

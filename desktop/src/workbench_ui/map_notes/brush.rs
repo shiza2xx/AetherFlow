@@ -24,6 +24,23 @@ pub(in crate::workbench_ui) fn load_managed(
     })())
 }
 
+pub(in crate::workbench_ui) type CharacterLoad =
+    Result<(Arc<crate::production::character_brush_book::CharacterBrushBook>,Option<Arc<RenderImage>>),String>;
+
+pub(in crate::workbench_ui) fn load_character(
+    selection:&MapSelection, shown:(u32,u32)
+)->Option<CharacterLoad> {
+    let o=selection.character.as_ref()?;
+    Some((||{
+        let book=crate::production::character_brush_book::CharacterBrushBook::load(
+            &o.root,&o.project,&o.card,o.revision,&o.artifact,&selection.request
+        )?;
+        let size=(selection.request.width,selection.request.height);
+        let overlay=workbench_brush::overlay(size,shown,book.strokes())?;
+        Ok((Arc::new(book),overlay.map(image)))
+    })())
+}
+
 fn image(pixels: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
@@ -123,7 +140,7 @@ impl Studio {
         let Some(v) = self.active_map_notes() else {
             return;
         };
-        let is_character = v.selection.character.is_some();
+        let is_character = v.notes.character_book.is_some();
         let n = &mut v.notes;
         if n.writing || (n.managed_book.is_none() && !is_character) {
             return;
@@ -152,8 +169,8 @@ impl Studio {
 
     pub(super) fn brush_controls(&self, v: &MapView, cx: &mut Context<Self>) -> Option<Div> {
         let n = &v.notes;
-        let count = if v.selection.character.is_some() {
-            n.character_strokes.len()
+        let count = if let Some(book)=&n.character_book {
+            book.strokes().len()
         } else {
             let book = n.managed_book.as_ref()?;
             let (origin, map) = v.selection.managed.as_ref()?;
@@ -193,7 +210,7 @@ impl Studio {
             }
         }
         Some(row.child(small(if v.selection.character.is_some() {
-            format!("Area strokes in this view: {count}")
+            format!("Saved Character area strokes: {count}")
         } else { format!("Area strokes: {count}") })))
     }
 
@@ -203,8 +220,8 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let n = &v.notes;
-        if v.selection.character.is_some() {
-            return (!n.character_strokes.is_empty() && n.brush.overlay.is_some()
+        if let Some(drafts)=&n.character_book {
+            return (!drafts.strokes().is_empty() && n.brush.overlay.is_some()
                 && !n.writing && !self.import_busy && !self.chat.busy()
                 && self.entry.is_none()).then(|| div().flex().child(button(
                     "character-export-map-markup", "Export marked map", false,cx,
@@ -242,11 +259,11 @@ impl Studio {
 
     fn open_character_markup_destination(&mut self,cx:&mut Context<Self>) {
         let Some(v)=self.active_map_notes() else {return;};
-        if v.notes.writing || v.notes.character_strokes.is_empty() || v.notes.brush.path.is_some() {
+        let Some(captured)=v.notes.character_book.clone() else {return;};
+        if v.notes.writing || captured.strokes().is_empty() || v.notes.brush.path.is_some() {
             return;
         }
         let selected=v.selection.clone();
-        let captured=v.notes.character_strokes.clone();
         if selected.character.is_none() {return;}
         let picker=cx.prompt_for_paths(gpui::PathPromptOptions {
             files:false,directories:true,multiple:false,prompt:Some("Choose the marked-map export folder".into()),
@@ -260,12 +277,13 @@ impl Studio {
     }
 
     fn export_character_markup(
-        &mut self, selected:Arc<MapSelection>, captured:Vec<Stroke>,
+        &mut self, selected:Arc<MapSelection>,
+        captured:Arc<crate::production::character_brush_book::CharacterBrushBook>,
         dest:std::path::PathBuf,cx:&mut Context<Self>,
     ) {
         let Some(v)=self.active_map_notes() else {return;};
         if !Arc::ptr_eq(&v.selection,&selected) || v.notes.writing
-            || captured.is_empty() || v.notes.character_strokes!=captured
+            || captured.strokes().is_empty() || v.notes.character_book.as_ref().is_none_or(|active|!Arc::ptr_eq(active,&captured))
         {return;}
         let Some(origin)=selected.character.clone() else {return;};
         let req=selected.request.clone();
@@ -273,7 +291,7 @@ impl Studio {
         self.status=Some("Rendering a mask at the original image size…".into());
         cx.notify();
         let task=cx.background_executor().spawn(async move {
-            crate::production::character_texture_package::save_character_texture_map(
+            crate::production::character_texture_package::save_saved_character_texture_map(
                 &origin.root,&origin.project,&origin.card,origin.revision,&origin.artifact,
                 &req.material,req.channel,&req.payload_sha256,&captured,&dest,
             ).map(|p|p.folder().to_path_buf())
@@ -403,17 +421,14 @@ impl Studio {
         let Some(stroke) = v.notes.brush.path.take() else {
             return;
         };
-        if v.selection.character.is_some() {
+        if let Some(draft)=v.notes.character_book.clone() {
             let Some(Ok(pixels))=v.result.as_ref() else { return; };
-            let mut draft=v.notes.character_strokes.clone();
-            draft.push(stroke);
             let shown=pixels.dimensions;
             v.notes.writing=true;
             v.notes.issue=None;
             let selection=selected.clone();
             let task=cx.background_executor().spawn(async move {
-                let overlay=workbench_brush::overlay(size,shown,&draft)?;
-                Ok::<_, String>((draft,overlay.map(image)))
+                draft.append(stroke,shown).map(|(draft,overlay)|(Arc::new(draft),overlay.map(image)))
             });
             cx.spawn(async move|owner,cx| {
                 let result=task.await;
@@ -424,7 +439,7 @@ impl Studio {
                     v.notes.writing=false;
                     match result {
                         Ok((draft,overlay))=>{
-                            v.notes.character_strokes=draft;
+                            v.notes.character_book=Some(draft);
                             if let Some(old)=std::mem::replace(&mut v.notes.brush.overlay,overlay) {
                                 ui.retired_map_images.push(old);
                             }

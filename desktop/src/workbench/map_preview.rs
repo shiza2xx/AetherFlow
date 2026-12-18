@@ -50,6 +50,10 @@ impl MapRequest {
         })
     }
 
+    pub(crate) fn source_digest(&self) -> &str {
+        &self.source_sha256
+    }
+
     pub fn channel_label(&self) -> &'static str {
         match self.channel {
             MapRole::BaseColor => "Base Color",
