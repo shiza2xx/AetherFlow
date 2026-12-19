@@ -596,6 +596,8 @@ impl Studio {
     }
 
     pub fn plan_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         self.ensure_planner();
         self.maintain_planner_asset_job(cx);
         self.watch_plan(cx);
@@ -604,9 +606,9 @@ impl Studio {
                 .p_3()
                 .gap_2()
                 .flex_shrink_0()
-                .child(title("Planning"))
+                .child(title(t("Planning", "План")))
                 .child(small(
-                    "PROJECT TASKS / plans, milestones, checklists and dependencies",
+                    t("PROJECT TASKS / plans, milestones, checklists and dependencies", "ЗАДАЧИ ПРОЕКТА / планы, этапы, чек-листы и зависимости"),
                 ))
                 .children(self.planner.board.as_ref().map(|b| {
                     let filter = self.planner.plan;
@@ -616,7 +618,7 @@ impl Studio {
                         .gap_2()
                         .child(edit_button(
                             "new-plan-task",
-                            "+ Task",
+                            t("+ Task", "+ Задача"),
                             true,
                             Edit::NewTask(filter),
                             String::new(),
@@ -624,7 +626,7 @@ impl Studio {
                         ))
                         .child(edit_button(
                             "new-plan-group",
-                            "+ Plan",
+                            t("+ Plan", "+ План"),
                             false,
                             Edit::NewPlan,
                             String::new(),
@@ -633,9 +635,9 @@ impl Studio {
                         .child(edit_button(
                             "find-plan-task",
                             if self.planner.query.is_empty() {
-                                "Search tasks…".to_string()
+                                t("Search tasks…", "Поиск задач…").to_string()
                             } else {
-                                format!("Search: {}", clip(&self.planner.query, 45))
+                                format!("{}: {}", t("Search", "Поиск"), clip(&self.planner.query, 45))
                             },
                             false,
                             Edit::Find,
@@ -643,13 +645,13 @@ impl Studio {
                             cx,
                         ))
                         .children((!self.planner.query.is_empty()).then(|| {
-                            button("plan-search-clear", "Clear", false, cx, |s, cx| {
+                            button("plan-search-clear", t("Clear", "Очистить"), false, cx, |s, cx| {
                                 s.planner.query.clear();
                                 s.planner.page = 0;
                                 cx.notify();
                             })
                         }))
-                        .child(button("plan-refresh", "Reload", false, cx, |s, cx| {
+                        .child(button("plan-refresh", t("Reload", "Обновить"), false, cx, |s, cx| {
                             s.reload_plan();
                             cx.notify();
                         }))
@@ -668,11 +670,11 @@ impl Studio {
                     .p_4()
                     .gap_2()
                     .child(small(if self.planner.root.is_none() {
-                        "Open a project to use Planning."
+                        t("Open a project to use Planning.", "Открой проект, чтобы работать с планом.")
                     } else {
-                        "The saved plan could not be opened. Existing data has not been changed."
+                        t("The saved plan could not be opened. Existing data has not been changed.", "Не удалось открыть сохранённый план. Данные не изменены.")
                     }))
-                    .child(button("retry-load-plan", "Reload", false, cx, |s, cx| {
+                    .child(button("retry-load-plan", t("Reload", "Обновить"), false, cx, |s, cx| {
                         s.reload_plan();
                         cx.notify();
                     })),
@@ -690,9 +692,9 @@ impl Studio {
                         draft.marks.len()
                     )))
                     .child(small(if stale {
-                        "The plan changed. Reload this selection, then choose the task again."
+                        t("The plan changed. Reload this selection, then choose the task again.", "План изменился. Обнови выбор и снова выбери задачу.")
                     } else {
-                        "Choose the task below, then confirm in its inspector. No model is changed."
+                        t("Choose the task below, then confirm in its inspector. No model is changed.", "Выбери задачу ниже и подтверди в её карточке. Модель не изменится.")
                     }))
                     .child(
                         div()
@@ -701,7 +703,7 @@ impl Studio {
                             .children(stale.then(|| {
                                 button(
                                     "refresh-workbench-draft",
-                                    "Reload selection",
+                                    t("Reload selection", "Обновить выбор"),
                                     false,
                                     cx,
                                     |s, cx| {
@@ -718,7 +720,7 @@ impl Studio {
                             }))
                             .child(button(
                                 "cancel-workbench-draft",
-                                "Cancel",
+                                t("Cancel", "Отмена"),
                                 false,
                                 cx,
                                 |s, cx| {
@@ -737,7 +739,7 @@ impl Studio {
             .overflow_x_scroll()
             .child(button(
                 "all-plan-groups",
-                "All plans",
+                t("All plans", "Все планы"),
                 current.is_none(),
                 cx,
                 |s, cx| {
@@ -798,15 +800,15 @@ impl Studio {
         let mut pager = div().flex().gap_1().items_center();
         if pages > 1 {
             pager = pager
-                .child(small(format!("Page {}/{}", page_index + 1, pages)))
+                .child(small(format!("{} {}/{}", t("Page", "Страница"), page_index + 1, pages)))
                 .children((page_index > 0).then(|| {
-                    button("plan-prev", "Previous", false, cx, move |s, cx| {
+                    button("plan-prev", t("Previous", "Назад"), false, cx, move |s, cx| {
                         s.planner.page = page_index - 1;
                         cx.notify();
                     })
                 }))
                 .children((page_index + 1 < pages).then(|| {
-                    button("plan-next", "Next", false, cx, move |s, cx| {
+                    button("plan-next", t("Next", "Дальше"), false, cx, move |s, cx| {
                         s.planner.page = page_index + 1;
                         cx.notify();
                     })

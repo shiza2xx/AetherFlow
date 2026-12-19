@@ -643,6 +643,8 @@ impl Studio {
     }
 
     pub fn gallery_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         self.gallery_sync();
         if self.gallery.filter_focus.is_none() {
             self.gallery.filter_focus = Some(cx.focus_handle());
@@ -662,8 +664,8 @@ impl Studio {
             .h(px(155.))
             .p_3()
             .child(ansi::cathedral())
-            .child(div().text_size(px(30.)).child("Gallery"))
-            .child(small("SOURCE ARTWORK / reference concepts"));
+            .child(div().text_size(px(30.)).child(t("Gallery", "Галерея")))
+            .child(small(t("SOURCE ARTWORK / reference concepts", "ИСХОДНЫЕ ИЗОБРАЖЕНИЯ / концепты и референсы")));
         let Some(root) = self.gallery.root.clone() else {
             return div()
                 .flex()
@@ -674,7 +676,7 @@ impl Studio {
                 .child(
                     panel()
                         .p_4()
-                        .child(small("Create or open a project to use the Gallery.")),
+                        .child(small(t("Create or open a project to use the Gallery.", "Открой или создай проект, чтобы пользоваться Галереей."))),
                 );
         };
         if let Some(error) = self.gallery.load_error.clone() {
@@ -686,7 +688,7 @@ impl Studio {
                 .child(banner)
                 .child(panel().p_4().gap_2().child(small(error)).child(button(
                     "gallery-retry-index",
-                    "Reload",
+                    t("Reload", "Обновить"),
                     true,
                     cx,
                     |s, cx| s.gallery_reload(cx),
@@ -708,7 +710,7 @@ impl Studio {
             .border_1()
             .border_color(rgb(LINE))
             .child(if self.gallery.query.is_empty() {
-                "Search concepts".to_owned()
+                t("Search concepts", "Поиск концептов").to_owned()
             } else {
                 self.gallery.query.clone()
             })
@@ -751,7 +753,7 @@ impl Studio {
             .child(search)
             .child(button(
                 "gallery-active",
-                "Active",
+                t("Active", "Активные"),
                 !self.gallery.archived,
                 cx,
                 |s, cx| {
@@ -764,7 +766,7 @@ impl Studio {
             ))
             .child(button(
                 "gallery-archived",
-                "Archived",
+                t("Archived", "Архив"),
                 self.gallery.archived,
                 cx,
                 |s, cx| {
@@ -777,7 +779,7 @@ impl Studio {
             ))
             .child(button(
                 "gallery-new",
-                "+ New concept",
+                t("+ New concept", "+ Новый концепт"),
                 false,
                 cx,
                 |s, cx| {
@@ -786,19 +788,19 @@ impl Studio {
             ))
             .child(button(
                 "gallery-import",
-                "Import images",
+                t("Import images", "Импорт изображений"),
                 true,
                 cx,
                 |s, cx| s.gallery_picker(None, cx),
             ))
             .child(button(
                 "gallery-open-path",
-                "Open path",
+                t("Open path", "Открыть по пути"),
                 false,
                 cx,
                 |s, cx| s.gallery_edit(Edit::OpenPath(None), String::new(), cx),
             ))
-            .child(button("gallery-refresh", "Reload", false, cx, |s, cx| {
+            .child(button("gallery-refresh", t("Reload", "Обновить"), false, cx, |s, cx| {
                 s.gallery_reload(cx)
             }));
 
@@ -842,9 +844,9 @@ impl Studio {
         }
         if filtered.is_empty() {
             grid = grid.child(panel().p_4().child(small(if self.gallery.archived {
-                "No matching archived concepts."
+                t("No matching archived concepts.", "В архиве ничего не найдено.")
             } else {
-                "No matching concepts. Import one or more images as a set, or create a concept first."
+                t("No matching concepts. Import one or more images as a set, or create a concept first.", "Концепты не найдены. Импортируй изображения набором или создай концепт.")
             })));
         }
 
@@ -870,7 +872,7 @@ impl Studio {
                     .items_center()
                     .child(button(
                         "gallery-page-prev",
-                        "← Previous",
+                        t("← Previous", "← Назад"),
                         false,
                         cx,
                         move |s, cx| {
@@ -878,10 +880,10 @@ impl Studio {
                             cx.notify();
                         },
                     ))
-                    .child(small(format!("Page {} / {}", page + 1, page_count)))
+                    .child(small(format!("{} {} / {}", t("Page", "Страница"), page + 1, page_count)))
                     .child(button(
                         "gallery-page-next",
-                        "Next →",
+                        t("Next →", "Дальше →"),
                         false,
                         cx,
                         move |s, cx| {

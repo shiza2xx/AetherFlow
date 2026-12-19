@@ -952,6 +952,7 @@ impl Studio {
     }
 
     pub fn characters_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let header = panel()
             .relative()
             .h(px(155.))
@@ -959,17 +960,17 @@ impl Studio {
             .p_3()
             .gap_1()
             .child(ansi::cathedral())
-            .child(div().text_size(px(32.)).child("Characters"))
-            .child(small("CHARACTER WORKSPACE"))
+            .child(div().text_size(px(32.)).child(t("Characters", "Персонажи")))
+            .child(small(t("CHARACTER WORKSPACE", "РАБОТА НАД ПЕРСОНАЖАМИ")))
             .child(div().flex().gap_2().mt_2().child(button(
                 "new-character",
-                "[+] New character",
+                t("[+] New character", "[+] Новый персонаж"),
                 false,
                 cx,
                 |s, cx| s.show_path(PathAction::NewCharacter, cx),
             )).children(self.project.as_ref().map(|_| button(
                 "archived-characters",
-                if self.character_archive.showing { "Back to active" } else { "Archived characters" },
+                if self.character_archive.showing { t("Back to active", "К активным") } else { t("Archived characters", "Архив персонажей") },
                 false,
                 cx,
                 |s, cx| s.show_character_archive(cx),
@@ -982,7 +983,9 @@ impl Studio {
             .filter(|c| c.name.to_lowercase().contains(&needle))
             .collect();
         let count = if search.is_empty() {
-            if shown.len() == 1 {
+            if self.language == crate::locale::Language::Ru {
+                format!("Персонажей: {}", shown.len())
+            } else if shown.len() == 1 {
                 "1 character".to_owned()
             } else {
                 format!("{} characters", shown.len())
@@ -1009,7 +1012,7 @@ impl Studio {
                     .text_color(rgb(if search.is_empty() { MUTED } else { WHITE }))
                     .overflow_hidden()
                     .child(if search.is_empty() {
-                        "[?] Search characters".into()
+                        t("[?] Search characters", "[?] Поиск персонажей").into()
                     } else {
                         search
                     })
@@ -1061,17 +1064,17 @@ impl Studio {
                     let id = ch.id.clone();
                     let label =
                         if state.candidate.is_some() {
-                            "IN REVIEW".to_owned()
+                            t("IN REVIEW", "НА ПРОВЕРКЕ").to_owned()
                         } else if state.current.as_ref().is_some_and(|r| {
                             ch.exported.as_ref().is_some_and(|e| e.revision == r.id())
                         }) {
-                            "EXPORTED".into()
+                            t("EXPORTED", "ЭКСПОРТИРОВАН").into()
                         } else if state.current.is_some() {
-                            "MODEL READY".into()
+                            t("MODEL READY", "МОДЕЛЬ ГОТОВА").into()
                         } else if ch.references.is_empty() {
-                            "NO REFERENCES".into()
+                            t("NO REFERENCES", "НЕТ РЕФЕРЕНСОВ").into()
                         } else {
-                            "REFERENCES READY".into()
+                            t("REFERENCES READY", "РЕФЕРЕНСЫ ГОТОВЫ").into()
                         };
                     let photo = self.card_photo(ch, root, state);
                     row = row.child(
@@ -1093,7 +1096,7 @@ impl Studio {
                                     .w(px(100.))
                                     .h_full()
                                     .flex_shrink_0()
-                                    .child(Self::photo(photo, "[ MODEL ]", true)),
+                                    .child(Self::photo(photo, t("[ MODEL ]", "[ МОДЕЛЬ ]"), true)),
                             )
                             .child(
                                 div()
@@ -1120,9 +1123,9 @@ impl Studio {
         }
         if shown.is_empty() {
             rows = rows.child(div().p_4().child(small(if self.catalog.active_entries().next().is_none() {
-                "Create a character to add references and a model."
+                t("Create a character to add references and a model.", "Создай персонажа, чтобы добавить референсы и модель.")
             } else {
-                "No characters match this search."
+                t("No characters match this search.", "По этому запросу ничего не найдено.")
             })));
         }
         let roster = panel()
@@ -1162,10 +1165,11 @@ impl Studio {
     }
 
     fn character_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = |en, ru| self.language.text(en, ru);
         let outer = div().flex().flex_col().flex_1().min_h_0().gap_2();
         let (Some(ch), Some(root)) = (self.catalog.selected(), self.catalog_root.as_ref()) else {
-            return outer.child(title("No character selected")).child(small(
-                "Open a card to view its references, stages and versions.",
+            return outer.child(title(t("No character selected", "Персонаж не выбран"))).child(small(
+                t("Open a card to view its references, stages and versions.", "Открой карточку, чтобы увидеть референсы, этапы и версии."),
             ));
         };
         let empty = Review::default();
@@ -1223,17 +1227,17 @@ impl Studio {
                             .child(ch.name.clone()),
                     )
                     .child(small(if final_ready {
-                        "FINAL APPROVED"
+                        t("FINAL APPROVED", "ФИНАЛ ОДОБРЕН")
                     } else if state.candidate.is_some() {
-                        "IN REVIEW"
+                        t("IN REVIEW", "НА ПРОВЕРКЕ")
                     } else if exported {
-                        "EXPORTED"
+                        t("EXPORTED", "ЭКСПОРТИРОВАН")
                     } else if ch.export_ready(state) {
-                        "APPROVED"
+                        t("APPROVED", "ОДОБРЕНО")
                     } else if state.current.is_some() {
-                        "LOCAL MODEL"
+                        t("LOCAL MODEL", "ЛОКАЛЬНАЯ МОДЕЛЬ")
                     } else {
-                        "DRAFT"
+                        t("DRAFT", "ЧЕРНОВИК")
                     })),
             )
             .children(ch.description.as_ref().filter(|x| !x.trim().is_empty()).map(|description| {
@@ -1246,7 +1250,7 @@ impl Studio {
             }))
             .children(self.project.as_ref().map(|_| {
                 let id = ch.id.clone();
-                button("archive-character", "Archive…", false, cx, move |s, cx| {
+                button("archive-character", t("Archive…", "В архив…"), false, cx, move |s, cx| {
                     s.preview_character_archive(&id, false, cx)
                 })
             }))
@@ -1258,7 +1262,7 @@ impl Studio {
                     .flex_shrink_0()
                     .border_1()
                     .border_color(rgb(LINE))
-                    .child(Self::photo(photo, "No preview available", false)),
+                    .child(Self::photo(photo, t("No preview available", "Нет предпросмотра"), false)),
             )
             .child(
                 div()
@@ -1267,20 +1271,20 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "open-production-route",
-                        "Production route  →",
+                        t("Production route  →", "Этапы работы  →"),
                         false,
                         cx,
                         |s, cx| s.open_production(cx),
                     ))
                     .children(self.project.as_ref().map(|_| button(
-                        "saved-final-deliveries", "Saved deliveries…", false, cx,
+                        "saved-final-deliveries", t("Saved deliveries…", "Сохранённые экспортные пакеты…"), false, cx,
                         |s,cx| s.browse_final_copies(cx),
                     )))
                     .children(
                         (self.production_ui.card_final.as_ref() == Some(&dir)).then(|| {
                             button(
                                 "export-approved-finals-from-card",
-                                "Export final package",
+                                t("Export final package", "Экспортировать финальный пакет"),
                                 false,
                                 cx,
                                 |s, cx| s.show_path(PathAction::ProductionFinalExport, cx),
@@ -1333,14 +1337,14 @@ impl Studio {
                             .gap_1()
                             .child(button(
                                 "add-reference",
-                                "[+] Add reference",
+                                t("[+] Add reference", "[+] Добавить референс"),
                                 false,
                                 cx,
                                 |s, cx| s.choose_reference(cx),
                             ))
                             .child(button(
                                 "reference-path",
-                                "Add via path",
+                                t("Add via path", "Добавить по пути"),
                                 false,
                                 cx,
                                 |s, cx| s.show_path(PathAction::Reference, cx),
@@ -1368,9 +1372,9 @@ impl Studio {
                                 .child(button(
                                     "import-model-card",
                                     if state.current.is_some() {
-                                        "[+] Open candidate"
+                                        t("[+] Open candidate", "[+] Открыть версию на проверку")
                                     } else {
-                                        "[+] Import GLB"
+                                        t("[+] Import GLB", "[+] Импортировать GLB")
                                     },
                                     false,
                                     cx,
@@ -1378,7 +1382,7 @@ impl Studio {
                                 ))
                                 .child(button(
                                     "model-path-card",
-                                    "Open path",
+                                    t("Open path", "Открыть по пути"),
                                     false,
                                     cx,
                                     |s, cx| s.show_path(PathAction::Open, cx),
@@ -1386,7 +1390,7 @@ impl Studio {
                         );
                     } else {
                         workflow = workflow.child(small(
-                            "Review the pending candidate before importing another.",
+                            t("Review the pending candidate before importing another.", "Перед новым импортом проверь текущую предложенную версию."),
                         ));
                     }
                 }
@@ -1408,7 +1412,7 @@ impl Studio {
                             .truncate()
                             .text_color(rgb(MUTED))
                             .text_size(px(11.))
-                            .child(format!("Current    {}", current.name)),
+                            .child(format!("{}    {}", t("Current", "Текущая"), current.name)),
                     )
                     .children(ch.export_ready(state).then(|| {
                         div()
@@ -1418,23 +1422,23 @@ impl Studio {
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
                             .hover(|s| s.text_color(rgb(WHITE)))
-                            .child("Export current GLB ↗")
+                            .child(t("Export current GLB ↗", "Экспорт текущего GLB ↗"))
                             .on_click(cx.listener(|s, _, _, cx| s.export_current(cx)))
                     })),
             );
         }
         if let Some(candidate) = &state.candidate {
-            models = models.child(small(format!("Candidate  {}", candidate.name)));
+            models = models.child(small(format!("{}  {}", t("Candidate", "На проверке"), candidate.name)));
         }
         detail = detail.child(models);
         let resume = self.production_ui.card_continue.as_ref()
             .filter(|(path,_)|path==&dir).map(|(_,choice)|choice);
         let guided = resume.is_some_and(|choice|choice.uses_production());
         let caption = resume.and_then(|choice|choice.action_detail()).unwrap_or_else(|| {
-            if state.candidate.is_some() { "Reviews pending candidate" }
-            else if state.current.is_some() { "Opens Model Review" }
-            else if stage==Stage::References && ch.references.is_empty() { "Add references" }
-            else { "Import a model" }.into()
+            if state.candidate.is_some() { t("Reviews pending candidate", "Откроет версию на проверку") }
+            else if state.current.is_some() { t("Opens Model Review", "Откроет просмотр модели") }
+            else if stage==Stage::References && ch.references.is_empty() { t("Add references", "Добавить референсы") }
+            else { t("Import a model", "Импортировать модель") }.into()
         });
         let footer = div()
             .flex()
@@ -1449,11 +1453,11 @@ impl Studio {
             .child(div().flex().flex_wrap().gap_2()
                 .child(button(
                     "continue-character",
-                    if guided || state.current.is_some() {"Continue work  →"} else {"Continue setup  →"},
+                    if guided || state.current.is_some() {t("Continue work  →", "Продолжить работу  →")} else {t("Continue setup  →", "Продолжить подготовку  →")},
                     true, cx, |s,cx|s.continue_character(cx),
                 ))
                 .children((guided && state.current.is_some()).then(||button(
-                    "standalone-character-review","Model Review",false,cx,|s,cx|s.open_card_review(cx),
+                    "standalone-character-review",t("Model Review", "Просмотр модели"),false,cx,|s,cx|s.open_card_review(cx),
                 ))));
         outer.child(detail).child(footer)
     }
