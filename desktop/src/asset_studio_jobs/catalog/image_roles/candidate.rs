@@ -1064,7 +1064,8 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
     let original = source.verified_pixels(root)?.into_rgba8();
     let cropped = image::imageops::crop_imm(&original, rect.x, rect.y, rect.width, rect.height).to_image();
     let mut png = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(cropped).write_to(&mut png, image::ImageFormat::Png).map_err(err)?;
+    image::DynamicImage::ImageRgba8(cropped).write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|error| format!("Could not encode cropped image: {error}"))?;
     let png = png.into_inner();
     let record = Record {
         id:Uuid::new_v4(), target, sha256:format!("{:x}", Sha256::digest(&png)),
