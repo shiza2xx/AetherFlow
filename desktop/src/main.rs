@@ -1832,8 +1832,8 @@ impl Studio {
         let row_1 = div()
             .flex()
             .gap_3()
-            .flex_1()
-            .min_h(px(138.))
+            .flex_shrink_0()
+            .min_h(px(178.))
             .child(card(
                 t("Model Review", "Просмотр модели"),
                 t("Open the current project to inspect a model", "Открой проект, чтобы осмотреть модель"),
@@ -1861,8 +1861,8 @@ impl Studio {
         let row_2 = div()
             .flex()
             .gap_3()
-            .flex_1()
-            .min_h(px(138.))
+            .flex_shrink_0()
+            .min_h(px(178.))
             .child(card(
                 t("Planner", "План"),
                 t("Plans, tasks and checklists", "Задачи и чек-листы"),
@@ -2905,8 +2905,9 @@ fn button<K: Into<gpui::ElementId>, L: Into<SharedString>>(
 }
 fn tile(caption: &'static str, items: &[&str]) -> Div {
     div()
-        .flex_1()
-        .min_h_0()
+        // Keep the full caption and list inside the card in a short window.
+        // The Home page scrolls; cards must not collapse to fit its viewport.
+        .flex_shrink_0()
         .p_3()
         .gap_2()
         .flex()
