@@ -152,14 +152,19 @@ jobs:
         run: |
           export XDG_DATA_HOME="$(mktemp -d)"
           binary="$(realpath desktop/target/debug/aetherflow-desktop)"
+          failed=0
           for smoke in smoke_project_mcp smoke_task_source_mcp smoke_task_prepare_mcp \
               smoke_task_production_mcp smoke_asset_studio_drafts_mcp \
               smoke_manual_color_prompts_mcp smoke_manual_depth_prompts_mcp \
               smoke_manual_texture_prompts_mcp; do
             echo "::group::$smoke"
-            python3 "desktop/tools/$smoke.py" "$binary"
+            if ! python3 "desktop/tools/$smoke.py" "$binary"; then
+              echo "::error title=Native workflow failed::$smoke"
+              failed=1
+            fi
             echo "::endgroup::"
           done
+          exit "$failed"
 
       - name: Capture native Home and check the persisted language through the real window
         run: |
