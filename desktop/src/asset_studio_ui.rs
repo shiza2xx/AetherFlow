@@ -7,6 +7,7 @@ mod crop;
 mod depth_request;
 mod depth_review;
 mod foliage;
+mod guide_review;
 mod image_candidate;
 mod image_prompt;
 mod image_prompt_batch;
@@ -110,6 +111,7 @@ pub(crate) struct Ui {
     assembly_delivery: Option<Result<asset_studio_jobs::assembly::delivery::Latest, String>>,
     assembly_open: Option<Arc<()>>,
     depth_review: Option<depth_review::Card>,
+    guide_review: Option<guide_review::Panel>,
     image_prompt_editor: Option<image_prompt::Form>,
     image_candidate_card: Option<image_candidate::Card>,
 }

@@ -6,7 +6,7 @@ use crate::production::{
     component_id_valid, inventory_shared_model,
 };
 mod guide;
-pub(crate) use guide::{GUIDE_STORE, GuideOperations, GuideRequest, run_guide};
+pub(crate) use guide::{GUIDE_STORE, GuideOperations, GuideRequest, run_guide, GuideDecision, GuidePreview, GuideReviewTarget, decide_guide, guide_review_targets, preview_guide};
 mod inspection;
 mod mapping_request;
 mod partition;

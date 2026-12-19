@@ -557,10 +557,51 @@ fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original
     assert_eq!(unrelated, before);
     assert_eq!(call(&scope, RUN, args, None)["operationId"], guide["operationId"]);
     assert_eq!(after, hashes(&scope.root));
+    let draft = jobs::open_drafts(&scope.root, &scope.id).unwrap().remove(0);
+    let list = shared_sheet::guide_review_targets(&scope.root, &scope.id, &draft).unwrap();
+    assert_eq!(list.len(), 1);
+    let target = &list[0];
+    assert!(target.decision.is_none());
+    assert_eq!(json!(target.operation_id), guide["operationId"]);
+    assert_eq!(target.receipt_sha256, guide["receiptSha256"].as_str().unwrap());
+    assert!(shared_sheet::preview_guide(
+        &scope.root, &scope.id, &draft, target.operation_id, &"1".repeat(64),
+    ).is_err());
+    let shown = shared_sheet::preview_guide(
+        &scope.root, &scope.id, &draft, target.operation_id, &target.receipt_sha256,
+    ).unwrap();
+    assert_eq!(shown.target.operation_id, target.operation_id);
+    assert!(shown.png == image::load_from_memory(&bytes).unwrap().into_rgba8());
+    let accept = shared_sheet::GuideDecision::Accept;
+    let reject = shared_sheet::GuideDecision::Reject;
+    let decide = |decision| shared_sheet::decide_guide(
+        &scope.root, &scope.id, &draft, target.operation_id, &target.receipt_sha256, decision);
+    let mut damaged = bytes.clone();
+    damaged[0] ^= 0x40;
+    fs::write(scope.root.join(&path), damaged).unwrap();
+    let changed = hashes(&scope.root);
+    assert!(decide(accept).is_err());
+    assert_eq!(hashes(&scope.root), changed);
+    fs::write(scope.root.join(&path), &bytes).unwrap();
+    assert_eq!(hashes(&scope.root), after);
+    decide(accept).unwrap();
+    let accepted = shared_sheet::guide_review_targets(&scope.root, &scope.id, &draft).unwrap();
+    assert!(accepted[0].decision == Some(accept));
+    let reviewed = hashes(&scope.root);
+    assert!(decide(reject).is_err());
+    assert_eq!(hashes(&scope.root), reviewed);
+    let mut unchanged = reviewed;
+    unchanged.insert(PathBuf::from(jobs::INDEX), after[Path::new(jobs::INDEX)].clone());
+    assert_eq!(unchanged, after);
+    assert!(jobs::open_drafts(&scope.root, &scope.id).unwrap()[0] == draft);
     let backups = tmp.path().join("module-guide-backup");
     fs::create_dir(&backups).unwrap();
     let zip = project.backup(&backups).unwrap();
     let restored = projects::Library::at(tmp.path().join("module-guide-restored")).restore(&zip).unwrap();
     assert_eq!(fs::read(restored.root.join(path)).unwrap(), bytes);
     assert_eq!(fs::read(restored.root.join(receipt_path)).unwrap(), receipt);
+    let draft = jobs::open_drafts(&restored.root, &restored.info.id).unwrap().remove(0);
+    let copied = shared_sheet::guide_review_targets(&restored.root, &restored.info.id, &draft).unwrap();
+    assert_eq!(copied[0].operation_id, target.operation_id);
+    assert!(copied[0].decision == Some(accept));
 }
