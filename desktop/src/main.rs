@@ -1658,18 +1658,17 @@ impl Studio {
             let node = div()
                 .id(SharedString::from(format!("browser-tab:{}", page.title())))
                 .h(px(34.))
-                .px_3()
+                .px_4()
+                .relative()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .border_1()
-                .border_color(rgb(if active { 0x929292 } else { LINE }))
-                .bg(rgb(if active { 0x292929 } else { PANEL }))
+                .child(div().absolute().size_full().left_0().top_0().child(browser_tab_plate(active)))
                 .text_size(px(12.))
                 .text_color(rgb(if active { WHITE } else { MUTED }))
                 .cursor_pointer()
-                .hover(|node| node.bg(rgb(0x343434)).text_color(rgb(WHITE)))
-                .child(label)
+                .hover(|node| node.text_color(rgb(WHITE)))
+                .child(div().relative().child(label))
                 .on_click(cx.listener(move |studio, _, _, cx| {
                     studio.switch_browser_tab(page, cx);
                 }));
@@ -2706,6 +2705,36 @@ impl Render for Studio {
             )
             .children(live_ui)
     }
+}
+
+fn browser_tab_plate(active: bool) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        if width < 17.0 || height < 4.0 { return; }
+        let points = [
+            (0.8, height - 0.8), (7.4, 0.8), (width - 7.4, 0.8),
+            (width - 0.8, height - 0.8),
+        ];
+        for outline in [false, true] {
+            let mut plate = if outline { PathBuilder::stroke(px(1.)) } else { PathBuilder::fill() };
+            for (i, (x, y)) in points.iter().copied().enumerate() {
+                let p = bounds.origin + point(px(x), px(y));
+                if i == 0 { plate.move_to(p); } else { plate.line_to(p); }
+            }
+            plate.close();
+            if let Ok(path) = plate.build() {
+                let color = match (outline, active) {
+                    (false, false) => PANEL,
+                    (false, true) => 0x292929,
+                    (true, false) => LINE,
+                    (true, true) => 0x9a9a9a,
+                };
+                window.paint_path(path, rgb(color));
+            }
+        }
+    })
+    .size_full()
 }
 
 fn panel() -> Div {
