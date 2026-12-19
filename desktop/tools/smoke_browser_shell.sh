@@ -22,7 +22,17 @@ launch() {
   pid=$!
   window="$(timeout 35s xdotool search --sync --onlyvisible --pid "$pid" --name 'AetherFlow Desktop' | head -1)"
   xdotool windowmove "$window" 24 24 windowsize "$window" 1180 760
-  sleep 1
+  # X11 visibility can precede the first actual GPUI frame on a loaded
+  # runner. An empty mapped window isn't evidence of a rendered page.
+  local attempt colors
+  for attempt in $(seq 1 18); do
+    if import -window "$window" "$temp/first-frame.png" 2>/dev/null; then
+      colors="$(identify -format %k "$temp/first-frame.png")"
+      if (( colors > 24 )); then return; fi
+    fi
+    sleep .6
+  done
+  echo "Native window did not paint a frame"; return 1
 }
 
 snap() {
