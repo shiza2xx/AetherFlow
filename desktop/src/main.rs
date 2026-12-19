@@ -1123,11 +1123,11 @@ impl Studio {
             PathAction::RecoverFinalBundle => "Choose a delivery folder",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
             PathAction::ProductionFinalObj => "Choose static OBJ package destination folder",
-            PathAction::NewProject => "New project",
-            PathAction::OpenProject => "Open native project folder",
-            PathAction::ProjectHome => "Change projects folder",
-            PathAction::BackupProject => "Choose backup destination folder",
-            PathAction::RestoreProject => "Restore a copy from a backup folder",
+            PathAction::NewProject => self.language.text("New project", "Новый проект"),
+            PathAction::OpenProject => self.language.text("Open native project folder", "Открыть папку проекта AetherFlow"),
+            PathAction::ProjectHome => self.language.text("Change projects folder", "Сменить папку проектов"),
+            PathAction::BackupProject => self.language.text("Choose backup destination folder", "Выбрать папку резервной копии"),
+            PathAction::RestoreProject => self.language.text("Restore a copy from a backup folder", "Восстановить проект из резервной копии"),
         };
         let is_name = matches!(
             entry.action,
@@ -3022,6 +3022,8 @@ fn main() {
                         studio.updates_only = updates_only;
                         if updates_only {
                             studio.page = Page::Settings;
+                            studio.language = projects::Library::default_location()
+                                .and_then(|library| library.language().ok()).unwrap_or_default();
                         }
                         if native_update_windows::installed_version().is_some() {
                             studio.check_native_update(cx);
