@@ -29,7 +29,12 @@ def run(binary, parent):
     with Client(binary, alpha) as a, Client(binary, beta) as b:
         tool = next(t for t in a.rpc("tools/list")["tools"] if t["name"] == "task_link_character")
         assert not tool["annotations"]["readOnlyHint"]
-        assert "plan_start" not in {t["name"] for t in a.rpc("tools/list")["tools"]}
+        assert "plan_start" in {t["name"] for t in a.rpc("tools/list")["tools"]}
+        before_a, before_b = snapshot(alpha), snapshot(beta)
+        b.call("plan_start", dict(projectId=pa, id="1", kind="plan", intent="asset",
+                                  mode="resume", taskId="2", assetJobId="job-unbound",
+                                  expectedRevision=0), fail="project does not match")
+        assert snapshot(alpha) == before_a and snapshot(beta) == before_b
         gate = a.call("task_create", {"name": "Approve source"})
         task = a.call("task_create", {"name": "Fit outfit", "data": {
             "description": "Open the saved route for the correct card.",

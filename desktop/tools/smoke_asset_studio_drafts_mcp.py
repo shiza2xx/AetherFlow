@@ -47,7 +47,11 @@ def run(binary, temp):
         assert not tools["asset_job_create"]["readOnlyHint"]
         assert not tools["asset_job_catalog_submit"]["readOnlyHint"]
         assert not tools["asset_job_model_import"]["readOnlyHint"]
-        assert "asset_job_export" not in tools
+        assert not tools["asset_job_export"]["readOnlyHint"]
+        denied = b.rpc("tools/call", {"name": "asset_job_export", "arguments":
+                      dict(projectId=pa, id=old["id"], expectedRevision=0)})
+        assert denied["isError"], denied
+        assert snapshot(alpha) == original and snapshot(beta) == beta_original
         assert a.call("asset_job_list", options(pa, "composite"))["jobs"] == []
         assert not (alpha / INDEX).exists()
         manual_list = a.call("asset_job_list", {"projectId": pa})

@@ -43,7 +43,7 @@ def run(binary, parent, models):
     with Client(binary, alpha) as a, Client(binary, beta) as b:
         tools = {t["name"]: t for t in a.rpc("tools/list")["tools"]}
         assert not tools["task_prepare_character"]["annotations"]["readOnlyHint"]
-        assert "plan_start" not in tools
+        assert not tools["plan_start"]["annotations"]["readOnlyHint"]
         png(inbox / "view.png", (164, 65, 21))
         other = stash(a, TARGET, 1)["images"][0]
         png(inbox / "view.png", (22, 76, 151))
