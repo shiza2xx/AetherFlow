@@ -1055,6 +1055,7 @@ impl Studio {
                     div()
                         .flex()
                         .gap_3()
+                        .flex_wrap()
                         .items_center()
                         .child(title(draft.name.clone()))
                         .child(button(
@@ -1187,7 +1188,7 @@ impl Studio {
                     .gap_3()
                     .items_center()
                     .child(back)
-                    .child(title("Asset Studio"))
+                    .child(title(t("Asset Studio", "Студия ассетов")))
                     .children(self.studio_archive_preview_button(cx))
                     .child(button(
                         "studio-archived-jobs",
