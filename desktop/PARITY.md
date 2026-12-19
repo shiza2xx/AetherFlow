@@ -398,8 +398,9 @@ scanned SHA-256. **Submit one Candidate** rechecks the exact project and verifie
 baseline and opened GLB before staging only that file. New duplicate return
 bytes, unsafe links, changed data or a pending Candidate make the confirmation
 fail closed. On success the desktop opens the saved Candidate for 3D review;
-Current and Previous remain as they were. This is native UI only; there is no
-legacy MCP `asset_job_return_map`, bulk submission or automatic approval.
+Current and Previous remain as they were. This manual return-folder flow is
+native UI only; the scoped MCP mappings below do not read these folders.
+No bulk submission or automatic approval.
 
 ### Native manual Prop jobs over MCP
 
@@ -1231,8 +1232,18 @@ fresh revision, exact replays of a checked current Pending or active
 Accepted material report its candidate in `duplicates` without running
 Blender again. A different current result is not overwritten. A rejected
 or superseded version does not block a new eligible submission; the
-new candidate still goes through preflight. There is no material branch
-of `asset_job_return_map`.
+new candidate still goes through preflight.
+
+Before submission use `asset_job_return_map` with `stage: "material"`,
+`projectId`, job `id`, current `workflow.revision` as `expectedRevision`,
+the exact shared-prop `itemId` and `artifactIds: [source.id]`. Do not pass a
+Geometry photo `operationId`. The read verifies the current source and approved
+geometry, reports the exact destination and any occupancy blocker, and can
+return an independently checked `duplicateCandidateId` for an exact replay.
+It does not create a Candidate, stage files, or call Blender. CI 50476580453
+passed the actual stdio scope/refusal tests and an explicit Blender 5.3.0
+fixture covering ownership, changed bytes, exact replay and occupied slots.
+Both prior Geometry mapping tests passed unchanged in scope.
 
 `asset_job_get.workflow.sharedMaterialReturns` is absent until a return is
 staged. It lists saved candidate IDs with `pending`, `accepted` or
