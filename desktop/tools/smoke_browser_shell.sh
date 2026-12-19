@@ -87,6 +87,8 @@ xdotool key Return
 sleep 2
 snap workbench-model
 grep -i 'retention-witness' "$captures/workbench-model.txt"
+grep -i 'Objects' "$captures/workbench-model.txt"
+grep -i 'Materials' "$captures/workbench-model.txt"
 read -r x y < <(label_position Oblique 80 380)
 tap "$x" "$y"
 snap workbench-turned
@@ -209,6 +211,34 @@ tap "$x" "$y"
 test "$(cat "$XDG_DATA_HOME/aetherflow-native/interface-language.json")" = '"ru"'
 snap settings-ru
 grep -i 'Настройки' "$captures/settings-ru.txt"
+
+# Test actual translated inspector tabs, not only the Workbench page title.
+russian_position() {
+  tesseract "$temp/ocr.png" stdout -l rus+eng --psm 11 tsv 2>/dev/null |
+    awk -F '\t' -v needle="$1" -v low="$2" -v high="$3" '
+      tolower($12) ~ needle && $8/1.8>=low && $8/1.8<high && !found++ {
+        print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)
+      }'
+}
+tap 42 24
+snap home-workbench-ru
+read -r x y < <(russian_position 'мастерск' 94 500)
+tap "$x" "$y"
+snap workbench-empty-ru
+read -r x y < <(russian_position 'пути' 48 150)
+tap "$x" "$y"
+xdotool type --clearmodifiers -- "$temp/retention-witness.obj"
+xdotool key Return
+sleep 2
+xdotool windowsize "$window" 1040 650
+sleep 1
+snap workbench-model-ru
+test "$(identify -format '%wx%h' "$captures/workbench-model-ru.png")" = 1040x650
+grep -Ei 'Об[ъь]екты' "$captures/workbench-model-ru.txt"
+grep -i 'Материалы' "$captures/workbench-model-ru.txt"
+grep -i 'retention-witness' "$captures/workbench-model-ru.txt"
+echo "Real Workbench showed translated inspector controls with geometry at 1040x650"
+
 
 old="$pid"
 kill "$old"
