@@ -2156,10 +2156,21 @@ fn scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review(
     let pending = card.latest.unwrap();
     let accepted = card.accepted.unwrap();
     assert_eq!(accepted.key.id(), source_id);
-    assert_eq!(accepted.pixels, rgba);
-    assert_eq!(pending.pixels, image::imageops::crop_imm(&rgba, 3, 4, 12, 10).to_image());
+    // The card holds a rescaled display preview. Check the managed original PNG
+    // identified by the MCP receipt, not the UI preview or a fixture path.
     assert_eq!(json!(pending.key.id()), cropped["candidateId"]);
     let after = hashes(&s.root);
+    let digest = cropped["sha256"].as_str().unwrap();
+    let matches: Vec<_> = after.iter().filter(|(path, hash)| {
+        path.starts_with(candidate::STORE) && hash.as_deref() == Some(digest)
+    }).collect();
+    assert_eq!(matches.len(), 1);
+    let actual = image::open(s.root.join(matches[0].0)).unwrap().into_rgba8();
+    assert_eq!(actual.dimensions(), (12, 10));
+    assert!(
+        actual.pixels().eq(image::imageops::crop_imm(&rgba, 3, 4, 12, 10).to_image().pixels()),
+        "The stored crop must match every original pixel at the exact offset"
+    );
     assert!(frozen.iter().filter(|(path, _)| path.starts_with(candidate::STORE)).all(|(p, h)| after.get(p) == Some(h)));
     args["expectedRevision"] = cropped["workflowRevision"].clone();
     let repeat = call(&s, "asset_job_surface_run", args, None);
