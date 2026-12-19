@@ -58,6 +58,11 @@ jobs:
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' browser_tab_tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify persisted UI language does not alter project settings
+        shell: pwsh
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' interface_language_survives_reopen -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows offline update staging
         shell: pwsh
         run: |

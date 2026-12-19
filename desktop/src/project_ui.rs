@@ -26,6 +26,7 @@ impl Studio {
         warning: Option<String>,
     ) {
         self.project_listing = library.as_ref().map(projects::Library::list);
+        self.language = library.as_ref().and_then(|library| library.language().ok()).unwrap_or_default();
         self.project_library = library;
         self.project = active;
         self.refresh_character_final();

@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) const PROJECT: &str = "aetherflow-project.json";
 const SETTINGS: &str = "project-library.json";
+const LANGUAGE: &str = "interface-language.json";
 const SNAPSHOT: &str = "aetherflow-backup.json";
 const FORMAT: u32 = 1;
 const MAX_FILES: usize = 32_000;
@@ -591,6 +592,21 @@ impl Library {
                 Ok(s)
             }
         }
+    }
+    pub(crate) fn language(&self) -> Result<crate::locale::Language> {
+        let path = self.data.join(LANGUAGE);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(err(e)),
+            Ok(_) => read_json(&path),
+        }
+    }
+    pub(crate) fn set_language(&self, language: crate::locale::Language) -> Result<()> {
+        fs::create_dir_all(&self.data).map_err(err)?;
+        let data = directory(&self.data)?;
+        let _lock = lease(&data, ".interface-language.lock")?;
+        self.language()?;
+        write_json(&data, LANGUAGE, &language, false)
     }
     pub fn active(&self) -> Result<Option<PathBuf>> {
         Ok(self.settings()?.active)
@@ -1602,6 +1618,22 @@ fn copy_checked(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interface_language_survives_reopen_and_does_not_touch_project_settings() {
+        use crate::locale::Language;
+        let temp = tempfile::tempdir().unwrap();
+        let lib = super::Library::at(temp.path().to_owned());
+        assert_eq!(lib.language().unwrap(), Language::En);
+        lib.set_language(Language::Ru).unwrap();
+        let reopened = super::Library::at(temp.path().to_owned());
+        assert_eq!(reopened.language().unwrap(), Language::Ru);
+        assert!(!temp.path().join(super::SETTINGS).exists());
+        let data = temp.path().join(super::LANGUAGE);
+        std::fs::write(&data, b"\"invalid\"").unwrap();
+        assert!(reopened.set_language(Language::En).is_err());
+        assert_eq!(std::fs::read(data).unwrap(), b"\"invalid\"");
+    }
+
     use super::*;
 
     #[test]
