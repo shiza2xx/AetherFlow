@@ -3642,6 +3642,17 @@ Plan binding and the same draft payload. That run stopped before Restore
 because OCR split the technical job ID; the complete native restore
 check is separate. The Windows job was signed out.
 
+The Character rig route now localizes FBX preparation, the manual Tripo
+package, returned FBX import, material restoration, independent audit and
+rest-pose controls. [CI 50518500880](https://github.com/shiza2xx/AetherFlow/actions/runs/50518500880)
+compiled that change, passed 384 main Linux tests and 7 memory-supervisor
+tests, and passed the Windows signed-out job. The same run's native
+archive scenario stopped before Restore because sparse OCR did not see
+the painted Restore button. The updated archive notice was seen in
+the live Linux window and correctly omitted a Planner link for an
+unlinked draft. That run does not exercise the localized rig controls
+in a native window, generate a new rig in Tripo, or validate deformation.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
