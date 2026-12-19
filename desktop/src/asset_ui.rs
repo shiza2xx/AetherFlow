@@ -444,6 +444,7 @@ impl Studio {
     }
 
     pub fn assets_page(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         if self.asset_studio_ui.open {
             return self.asset_studio_page(cx);
         }
@@ -463,8 +464,8 @@ impl Studio {
             .p_3()
             .gap_1()
             .child(ansi::cathedral())
-            .child(div().text_size(px(32.)).child("Assets"))
-            .child(small("ASSET WORKSPACE"));
+            .child(div().text_size(px(32.)).child(t("Assets", "Ассеты")))
+            .child(small(t("ASSET WORKSPACE", "РАБОТА С АССЕТАМИ")));
         if !self.asset_batch_queue.is_empty() {
             return div()
                 .flex()
@@ -510,7 +511,7 @@ impl Studio {
             }))
             .overflow_hidden()
             .child(if self.asset_search.is_empty() {
-                "[?] Search assets".into()
+                t("[?] Search assets", "[?] Поиск ассетов").into()
             } else {
                 self.asset_search.clone()
             })
@@ -546,13 +547,13 @@ impl Studio {
             }));
         let filters = div().flex().items_center().gap_1().children(
             [
-                (None, "All"),
-                (Some(Kind::Prop), "Props"),
-                (Some(Kind::Modular), "Modular"),
+                (None, "asset-filter-all", t("All", "Все")),
+                (Some(Kind::Prop), "asset-filter-props", t("Props", "Пропсы")),
+                (Some(Kind::Modular), "asset-filter-modular", t("Modular", "Модули")),
             ]
-            .map(|(filter, label)| {
+            .map(|(filter, id, label)| {
                 button(
-                    label,
+                    id,
                     label,
                     filter == self.asset_filter,
                     cx,
@@ -567,20 +568,21 @@ impl Studio {
         );
         let import = div()
             .flex()
+            .flex_wrap()
             .gap_1()
             .child(button(
                 "open-asset-studio",
-                "Asset Studio",
+                t("Asset Studio", "Студия ассетов"),
                 false,
                 cx,
                 |s, cx| s.open_asset_studio(cx),
             ))
-            .child(button("open-asset-sets", "Sets", false, cx, |s, cx| {
+            .child(button("open-asset-sets", t("Sets", "Наборы"), false, cx, |s, cx| {
                 s.open_asset_sets(cx)
             }))
             .child(button(
                 "open-prop-batches",
-                "Prop batches",
+                t("Prop batches", "Партии пропсов"),
                 false,
                 cx,
                 |s, cx| {
@@ -589,14 +591,14 @@ impl Studio {
             ))
             .child(button(
                 "import-asset",
-                "+ Import models",
+                t("+ Import models", "+ Импорт моделей"),
                 false,
                 cx,
                 |s, cx| s.pick_asset(cx),
             ))
             .child(button(
                 "import-asset-path",
-                "Paste paths",
+                t("Paste paths", "Вставить пути"),
                 false,
                 cx,
                 |s, cx| s.show_path(PathAction::AssetBatchPaths, cx),
@@ -700,9 +702,9 @@ impl Studio {
         if shown.is_empty() {
             rows = rows.child(panel().p_4().gap_2().child(small(
                 if self.assets.entries.is_empty() {
-                    "Import a GLB, binary FBX, OBJ or ZIP to add your first prop or modular asset."
+                    t("Import a GLB, binary FBX, OBJ or ZIP to add your first prop or modular asset.", "Импортируй GLB, бинарный FBX, OBJ или ZIP, чтобы добавить первый пропс или модуль.")
                 } else {
-                    "No assets match this filter."
+                    t("No assets match this filter.", "Под фильтр ничего не подошло.")
                 },
             )));
         }
@@ -719,10 +721,10 @@ impl Studio {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(small("Showing one import batch"))
+                    .child(small(t("Showing one import batch", "Показана одна партия импорта")))
                     .child(button(
                         "clear-asset-batch-filter",
-                        "Show all batches",
+                        t("Show all batches", "Все партии"),
                         false,
                         cx,
                         |s, cx| {
