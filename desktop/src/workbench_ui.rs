@@ -112,6 +112,14 @@ impl WorkbenchUi {
 }
 
 impl Studio {
+    pub(crate) fn suspend_workbench_map_for_tab(&mut self) {
+        // Retain the painted inspection and brush view, not any write authorization.
+        // Any managed copy/audit must be requested again after returning.
+        self.workbench_ui.copy_origin = None;
+        self.workbench_ui.geometry_audit = None;
+        self.workbench_ui.geometry_result = None;
+    }
+
     pub(crate) fn close_workbench_map(&mut self) {
         if self.entry.as_ref().is_some_and(|e| {
             matches!(
