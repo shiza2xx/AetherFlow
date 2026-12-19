@@ -443,6 +443,89 @@ test "$(studio_witness)" = "$studio_before"
 cmp "$temp/saved-studio-index.json" "$studio_root/asset-studio-jobs.json"
 echo "Native Russian Source and Composition navigation, catalog guard and local preview verified"
 
+# Run the real reference-plan controls in the same disposable Russian project.
+# The action finder is limited to the main panel, so navigation or a draft title
+# cannot be mistaken for a button. Repaint/read after each click.
+studio_plan_click() {
+  local name="$1" needle="$2" x y
+  snap "$name"
+  read -r x y < <(tesseract "$temp/ocr.png" stdout -l rus+eng --psm 11 tsv 2>/dev/null |
+    awk -F '\t' -v needle="$needle" '
+      $1==5 && $7/1.8>310 && $8/1.8>110 && tolower($12) ~ needle && !found++ {
+        print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)
+      }')
+  tap "$x" "$y"
+}
+studio_plan_click studio-plan-off-ru '^включить$'
+studio_plan_click studio-plan-on-ru '^подготовить$'
+test -d "$studio_root/asset-studio-reference-inputs"
+cp "$studio_root/asset-studio-jobs.json" "$temp/studio-plan-prepared.json"
+studio_plan_click studio-plan-ready-ru '^скопировать$'
+snap studio-plan-copied-ru
+grep -Ei 'скопирован|отправлено' "$captures/studio-plan-copied-ru.txt"
+cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
+studio_plan_click studio-plan-before-missing-ru '^импортировать$'
+snap studio-plan-missing-ru
+grep -Ei 'не удалось прочитать|папке подготовленных' "$captures/studio-plan-missing-ru.txt"
+cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
+test ! -e "$studio_root/asset-studio-reference-plans"
+python3 - "$studio_root" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+draft, = json.loads((root / 'asset-studio-jobs.json').read_text())['drafts']
+inputs, = (root / 'asset-studio-reference-inputs' / draft['id']).iterdir()
+assert inputs.is_dir() and (inputs / 'request.md').is_file()
+sections = [
+    "User goals", "Visible evidence", "Assumptions for hidden parts",
+    "Modular parts and placements", "Proportions and materials",
+    "Storey count, attic, dormers and gables", "Complete hidden exterior",
+    "Reuse under current policy", "Props", "Validation landmarks",
+]
+text = "# Asset reference plan\n\n" + "".join(
+    f"## {name}\nУточнить пропорции по подтверждённому исходнику, не угадывая детали.\n\n"
+    for name in sections
+)
+with (inputs / "plan.md").open("x", encoding="utf-8") as file:
+    file.write(text)
+PY
+studio_plan_click studio-plan-before-import-ru '^импортировать$'
+python3 - "$studio_root" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+draft, = json.loads((root / 'asset-studio-jobs.json').read_text())['drafts']
+assert draft['stage'] == 'source'
+plan, = draft['referencePlan']['versions']
+digest = plan['digest']
+relative = Path(draft['id']) / plan['lineage']
+saved = (root / 'asset-studio-reference-plans' / relative / f'{digest}.md').read_bytes()
+assert saved == (root / 'asset-studio-reference-inputs' / relative / 'plan.md').read_bytes()
+assert hashlib.sha256(saved).hexdigest() == digest
+PY
+cp "$studio_root/asset-studio-jobs.json" "$temp/studio-plan-accepted.json"
+# The Source page also has general open actions; start at the actual word
+# "принятый" in the translated reference-plan preview button.
+studio_plan_click studio-plan-accepted-ru '^принятый$'
+snap studio-plan-preview-ru
+grep -Ei 'текущий исходник|принятая версия' "$captures/studio-plan-preview-ru.txt"
+cmp "$temp/studio-plan-accepted.json" "$studio_root/asset-studio-jobs.json"
+studio_plan_click studio-plan-preview-before-close-ru '^исходнику$'
+snap studio-plan-source-again-ru
+grep -Ei 'ИСХОДНИК' "$captures/studio-plan-source-again-ru.txt"
+cmp "$temp/studio-plan-accepted.json" "$studio_root/asset-studio-jobs.json"
+test "$(studio_witness)" = "$studio_before"
+tap 584 129
+snap studio-plan-continued-ru
+python3 - "$studio_root" <<'PY'
+import json, sys
+from pathlib import Path
+draft, = json.loads((Path(sys.argv[1]) / 'asset-studio-jobs.json').read_text())['drafts']
+assert draft['stage'] == 'composition'
+assert len(draft['referencePlan']['versions']) == 1
+PY
+echo "Native Russian Reference Plan prepared, refused missing return, imported exact bytes, previewed, and advanced only on Continue"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch
