@@ -54,7 +54,20 @@ impl CropRect {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CropProof { source_candidate_id: Uuid, source_sha256: String, rect: CropRect }
+struct CropProof {
+    source_candidate_id: Uuid,
+    source_sha256: String,
+    rect: CropRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_view: Option<CropSourceView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CropSourceView {
+    role: String,
+    color_context_sha256: String,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,6 +80,8 @@ pub(crate) struct CropRequest {
     role: String,
     source_artifact_id: Uuid,
     expected_source_sha256: String,
+    #[serde(default)]
+    source_role: Option<String>,
     rect: CropRect,
 }
 
@@ -569,9 +584,17 @@ impl Records {
         self.0.iter().all(|r| {
             if let Some(proof) = &r.crop {
                 let Some(source) = earlier.get(&proof.source_candidate_id) else { return false; };
+                let same_item_and_view = match &proof.source_view {
+                    Some(view) => source.target.item_id == r.target.item_id
+                        && view.role != r.target.role
+                        && source.target.role == view.role
+                        && source.context_sha256 == view.color_context_sha256,
+                    None => source.target == r.target
+                        && source.context_sha256 == r.context_sha256,
+                };
                 if r.format != Format::Png || r.inherited_from.is_some()
-                    || source.status != Status::Accepted || source.target != r.target
-                    || source.context_sha256 != r.context_sha256 || source.sha256 != proof.source_sha256
+                    || source.status != Status::Accepted || !same_item_and_view
+                    || source.sha256 != proof.source_sha256
                     || proof.rect.width != r.width || proof.rect.height != r.height
                     || !proof.rect.within(source.width, source.height)
                 {
@@ -1031,14 +1054,27 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
     }
     let target = Target { item_id:req.item_id, role:req.role };
     let shown = request::render(root, project, &expected, target.clone())?;
-    let source = expected.color_candidates.checked_accepted(root, &expected.id, &shown)?;
+    let source_target = Target {
+        item_id: target.item_id,
+        role: req.source_role.unwrap_or_else(|| target.role.clone()),
+    };
+    let source_shown = request::render(root, project, &expected, source_target)?;
+    let source = expected.color_candidates.checked_accepted(root, &expected.id, &source_shown)?;
     if source.id != req.source_artifact_id || source.sha256 != req.expected_source_sha256 {
         return Err("The requested crop source is not the current accepted color for this exact item and role.".into());
     }
     if !req.rect.within(source.width, source.height) {
         return Err("Choose a nonempty proper rectangle inside the accepted original.".into());
     }
-    let proof = CropProof { source_candidate_id:source.id, source_sha256:source.sha256.clone(), rect:req.rect };
+    let proof = CropProof {
+        source_candidate_id: source.id,
+        source_sha256: source.sha256.clone(),
+        rect: req.rect,
+        source_view: (source_shown.target != target).then(|| CropSourceView {
+            role: source_shown.target.role.clone(),
+            color_context_sha256: source_shown.color_context_sha256.clone(),
+        }),
+    };
     let mut scope = request::lock_expected(root, project, &expected)?;
     let draft = scope.draft_mut();
     let result = |draft: &Draft, record: &Record, created| json!({
@@ -1084,7 +1120,9 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
         let draft = scope.draft_mut();
         record.read_preview(root, &draft.id)?;
         source.verify_original_bytes(root)?;
-        if request::render(root, project, draft, shown.target.clone())? != shown {
+        if request::render(root, project, draft, shown.target.clone())? != shown
+            || request::render(root, project, draft, source_shown.target.clone())? != source_shown
+        {
             return Err("The color inputs changed before saving the crop.".into());
         }
         draft.color_candidates.0.push(record);
