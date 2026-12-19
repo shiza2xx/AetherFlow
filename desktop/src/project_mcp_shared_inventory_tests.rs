@@ -71,7 +71,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert_eq!(tool(RUN)["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         tool(RUN)["inputSchema"]["properties"]["mode"]["enum"],
-        json!(["inventory", "inspect", "partition", "assemble", "foliage"])
+        json!(["inventory", "inspect", "partition", "assemble", "foliage", "sheet"])
     );
     assert_eq!(tool(RUN)["annotations"]["readOnlyHint"], false);
     assert_eq!(tool(LIST)["inputSchema"]["additionalProperties"], false);
@@ -115,6 +115,11 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
             "mode",
             json!("foliage"),
             "Supply only the exact project, Geometry job, workflow revision and foliage itemId",
+        ),
+        (
+            "mode",
+            json!("sheet"),
+            "Supply the exact job scope, ordered accepted Front items and optional native 2048 size",
         ),
         ("mode", json!("surface-edit"), "inventory mode only"),
     ] {
