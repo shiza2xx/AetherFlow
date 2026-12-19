@@ -73,7 +73,7 @@ pub(crate) fn verify_inspection_png(bytes: &[u8], id: &str) -> R<u32> {
     verify_orthographic_png(bytes, id)
 }
 
-pub(super) fn verify_orthographic_png(bytes: &[u8], label: &str) -> R<u32> {
+pub(crate) fn verify_orthographic_png(bytes: &[u8], label: &str) -> R<u32> {
     if bytes.len() as u64 > MAX_INSPECTION_PNG_BYTES
         || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || !bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")

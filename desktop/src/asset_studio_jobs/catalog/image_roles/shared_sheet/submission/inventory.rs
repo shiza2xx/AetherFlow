@@ -5,6 +5,8 @@ use crate::production::{
     Inventory, MAX_INVENTORY_BYTES, MAX_SHARED_COMPONENTS, MAX_SHARED_INVENTORY_FACES,
     component_id_valid, inventory_shared_model,
 };
+mod guide;
+pub(crate) use guide::{GUIDE_STORE, GuideOperations, GuideRequest, run_guide};
 mod inspection;
 mod mapping_request;
 mod partition;

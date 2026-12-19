@@ -970,6 +970,17 @@ fn allowed_payload(path: &Path) -> bool {
                 })
         }
         [
+            crate::asset_studio_jobs::catalog::image_roles::shared_sheet::GUIDE_STORE,
+            id,
+            operation,
+            file,
+        ] => {
+            crate::asset_studio_jobs::valid_id(id)
+                && uuid::Uuid::parse_str(operation)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == *operation)
+                && matches!(*file, "guide.png" | "receipt.json")
+        }
+        [
             crate::asset_studio_jobs::catalog::image_roles::shared_sheet::INSPECTION_STORE,
             id,
             operation,
