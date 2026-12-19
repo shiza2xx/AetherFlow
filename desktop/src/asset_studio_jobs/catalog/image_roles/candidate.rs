@@ -8,6 +8,8 @@ use image::ImageDecoder;
 use std::{collections::BTreeMap, io::Cursor};
 
 pub(crate) const STORE: &str = "asset-studio-color-candidates";
+pub(crate) mod normalize_candidate;
+
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_AXIS: u32 = 8192;
 const MAX_AREA: u64 = 16_000_000;
@@ -35,6 +37,8 @@ struct Record {
     inherited_from: Option<Inheritance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crop: Option<CropProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normalization: Option<normalize_candidate::Proof>,
     #[serde(default, skip_serializing_if = "inactive")]
     active: bool,
 }
@@ -445,6 +449,7 @@ impl Records {
         copied.review = None;
         // The Module copy links its original accepted row separately.
         copied.crop = None;
+        copied.normalization = None;
         copied.inherited_from = Some(Inheritance {
             operation_id: operation,
             source_candidate_id: old_id,
@@ -611,6 +616,12 @@ impl Records {
                 if r.format != Format::Png || r.inherited_from.is_some()
                     || proof.rect.width != r.width || proof.rect.height != r.height || !valid_source
                 {
+                    return false;
+                }
+            }
+            if let Some(proof) = &r.normalization {
+                let Some(source) = earlier.get(&proof.source_candidate_id) else { return false; };
+                if !proof.matches(r, source) {
                     return false;
                 }
             }
@@ -919,6 +930,7 @@ fn snapshot(
         review: None,
         inherited_from: None,
         crop: None,
+        normalization: None,
         active: false,
     };
     if !record.valid() {
@@ -1162,7 +1174,7 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
         id:Uuid::new_v4(), target, sha256:format!("{:x}", Sha256::digest(&png)),
         context_sha256:shown.color_context_sha256.clone(), name:"Cropped color.png".into(), format:Format::Png,
         width:rect.width, height:rect.height, bytes:png.len() as u64,
-        status:Status::Pending, review:None, inherited_from:None, crop:Some(proof.clone()), active:false,
+        status:Status::Pending, review:None, inherited_from:None, crop:Some(proof.clone()), normalization:None, active:false,
     };
     if !record.valid() || draft.color_candidates.0.iter().any(|r| {
         r.target == record.target && r.context_sha256 == record.context_sha256 && r.sha256 == record.sha256
