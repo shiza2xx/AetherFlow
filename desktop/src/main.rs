@@ -1892,19 +1892,21 @@ impl Studio {
                 Page::Unity,
                 cx,
             ));
-        div()
-            .id("browser-home")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .size_full()
-            .overflow_y_scroll()
-            .child(banner)
-            .child(small(next_step))
-            .child(launchers)
-            .child(recent)
-            .child(row_1)
-            .child(row_2)
+        div().size_full().min_h_0().child(
+            div()
+                .id("browser-home")
+                .flex()
+                .flex_col()
+                .gap_3()
+                .size_full()
+                .overflow_y_scroll()
+                .child(banner)
+                .child(small(next_step))
+                .child(launchers)
+                .child(recent)
+                .child(row_1)
+                .child(row_2),
+        )
     }
     fn home_recent_projects(&self, cx: &mut Context<Self>) -> Div {
         let t = |en, ru| self.language.text(en, ru);
