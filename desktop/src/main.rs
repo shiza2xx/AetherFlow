@@ -1952,9 +1952,10 @@ impl Studio {
         cx.notify();
     }
     fn versions(&self, cx: &mut Context<Self>) -> Div {
-        let mut p = panel().p_3().gap_2().child(title("Versions"));
+        let t = |en, ru| self.language.text(en, ru);
+        let mut p = panel().p_3().gap_2().child(title(t("Versions", "Версии")));
         if self.review_state.current.is_none() {
-            return p.child(small("Open a GLB to start."));
+            return p.child(small(t("Open a GLB to start.", "Открой GLB, чтобы начать.")));
         }
         for (slot, label) in [
             (Slot::Current, "Current"),
@@ -1969,7 +1970,11 @@ impl Studio {
                         .gap_1()
                         .child(button(
                             label,
-                            label,
+                            match slot {
+                                Slot::Current => t("Current", "Текущая"),
+                                Slot::Candidate => t("Candidate", "На проверке"),
+                                Slot::Previous => t("Previous", "Предыдущая"),
+                            },
                             self.slot == Some(slot),
                             cx,
                             move |s, cx| s.select(slot, cx),
@@ -2073,57 +2078,59 @@ impl Studio {
     }
 
     fn decision_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = |en, ru| self.language.text(en, ru);
         let card = div().flex().flex_col().gap_2().mt_2();
         match self.slot {
             Some(Slot::Candidate) => Some(
-                card.child(title("Review candidate"))
-                    .child(small("Current stays unchanged until you accept."))
+                card.child(title(t("Review candidate", "Проверить предложенную версию")))
+                    .child(small(t("Current stays unchanged until you accept.", "Текущая версия не изменится, пока ты не одобришь новую.")))
                     .child(button(
                         "accept-candidate",
-                        "Accept candidate",
+                        t("Accept candidate", "Одобрить предложенную версию"),
                         true,
                         cx,
                         |s, cx| s.decide(Decision::Accept, cx),
                     ))
                     .child(button(
                         "keep-current",
-                        "Keep current",
+                        t("Keep current", "Оставить текущую"),
                         false,
                         cx,
                         |s, cx| s.decide(Decision::Keep, cx),
                     )),
             ),
             Some(Slot::Previous) if self.review_state.candidate.is_none() => Some(
-                card.child(small("Previous version is saved."))
+                card.child(small(t("Previous version is saved.", "Предыдущая версия сохранена.")))
                     .child(button(
                         "restore-previous",
-                        "Restore previous",
+                        t("Restore previous", "Восстановить предыдущую"),
                         false,
                         cx,
                         |s, cx| s.decide(Decision::Restore, cx),
                     )),
             ),
             Some(Slot::Current) if self.review_state.candidate.is_some() => {
-                Some(card.child(small("A candidate is waiting in Versions.")))
+                Some(card.child(small(t("A candidate is waiting in Versions.", "Предложенная версия ждёт проверки в разделе «Версии»."))))
             }
             Some(Slot::Current) if self.needs_scope_approval() => Some(
-                card.child(small("Approve this revision when it is ready."))
+                card.child(small(t("Approve this revision when it is ready.", "Одобри эту версию, когда она будет готова.")))
                     .child(button(
                         "approve-current",
-                        "Approve current",
+                        t("Approve current", "Одобрить текущую"),
                         false,
                         cx,
                         |s, cx| s.approve_current_scope(cx),
                     )),
             ),
             Some(Slot::Current) if self.in_character_scope() && !self.can_export_current() => {
-                Some(card.child(small("Add a reference to finish setup before exporting.")))
+                Some(card.child(small(t("Add a reference to finish setup before exporting.", "Добавь референс, чтобы закончить подготовку к экспорту."))))
             }
             _ => None,
         }
     }
 
     fn review(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let comparing = self.asset_comparison.active();
         let compared = self
             .asset_comparison
@@ -2134,13 +2141,13 @@ impl Studio {
             .p_3()
             .w_full()
             .gap_2()
-            .child(title("Scene"))
+            .child(title(t("Scene", "Сцена")))
             .child(div().text_size(px(12.)).child(if self.is_demo {
-                "▾  Ruined Gate"
+                t("▾  Ruined Gate", "▾  Разрушенные ворота (демо)")
             } else {
-                "▾  Imported model"
+                t("▾  Imported model", "▾  Импортированная модель")
             }))
-            .children(self.is_demo.then(|| small("   Stone / arch / pillars")))
+            .children(self.is_demo.then(|| small(t("   Stone / arch / pillars", "   Камень / арка / колонны"))))
             .child(small(format!(
                 "{} triangles",
                 scene_model.map_or(self.model.tris.len(), |m| m.triangles)
@@ -2162,7 +2169,7 @@ impl Studio {
                         panel()
                             .p_2()
                             .gap_1()
-                            .child(small("Manual prop return"))
+                            .child(small(t("Manual prop return", "Возврат пропса вручную")))
                             .child(small(
                                 self.assets
                                     .get(&origin.asset_id)
@@ -2180,13 +2187,13 @@ impl Studio {
                     .and_then(|revision| revision.texture_edit.as_ref())
                     .map(|edit| {
                         let channel = match edit.channel {
-                            crate::workbench::MapRole::BaseColor => "Base Color",
-                            crate::workbench::MapRole::Normal => "Normal",
+                            crate::workbench::MapRole::BaseColor => t("Base Color", "Основной цвет"),
+                            crate::workbench::MapRole::Normal => t("Normal", "Нормали"),
                         };
                         panel()
                             .p_2()
                             .gap_1()
-                            .child(small("Audited texture edit"))
+                            .child(small(t("Audited texture edit", "Проверенная правка текстуры")))
                             .child(small(format!("{} / {}", edit.material, channel)))
                             .child(small(format!("{} changed pixels", edit.changed_pixels)))
                             .child(small(format!("From {}", &edit.baseline_sha256[..12])))
@@ -2201,7 +2208,7 @@ impl Studio {
                         panel()
                             .p_2()
                             .gap_1()
-                            .child(small("Audited geometry edit"))
+                            .child(small(t("Audited geometry edit", "Проверенная правка геометрии")))
                             .child(small(edit.object.clone()))
                             .child(small(format!("{} moved vertices", edit.changed_vertices)))
                             .child(small(format!("From {}", &edit.baseline_sha256[..12])))
@@ -2214,7 +2221,11 @@ impl Studio {
         ] {
             controls = controls.child(button(
                 if camera == Camera::Side { "Side" } else { camera.label() },
-                camera.label(),
+                t(camera.label(), match camera {
+                    Camera::Front => "Спереди", Camera::Side => "Справа",
+                    Camera::Left => "Слева", Camera::Back => "Сзади",
+                    Camera::Top => "Сверху", Camera::Orbit => "Орбита",
+                }),
                 self.camera == camera,
                 cx,
                 move |s, cx| {
@@ -2226,9 +2237,9 @@ impl Studio {
         }
         if self.glb.is_some() {
             for (look, label) in [
-                (raster::Look::Material, "Material"),
-                (raster::Look::Clay, "Clay"),
-                (raster::Look::Wire, "Wire"),
+                (raster::Look::Material, t("Material", "Материалы")),
+                (raster::Look::Clay, t("Clay", "Глина")),
+                (raster::Look::Wire, t("Wire", "Каркас")),
             ] {
                 if comparing {
                     // Comparison always uses Material for Current. Keep the
@@ -2266,7 +2277,7 @@ impl Studio {
                     ));
                 }
             }
-            controls = controls.child(button("fit-view", "Fit", false, cx, |s, cx| {
+            controls = controls.child(button("fit-view", t("Fit", "Вписать"), false, cx, |s, cx| {
                 s.zoom = 1.;
                 s.pan = glam::Vec2::ZERO;
                 s.adjust(cx);
@@ -2285,7 +2296,7 @@ impl Studio {
                 }))
                 .child(button(
                     "wire",
-                    if self.wire { "Wire" } else { "Clay" },
+                    if self.wire { t("Wire", "Каркас") } else { t("Clay", "Глина") },
                     false,
                     cx,
                     |s, cx| {
@@ -2387,9 +2398,9 @@ impl Studio {
             );
         let mut tabs = div().flex().gap_1();
         for (tab, label) in [
-            (Tab::Review, "Review"),
+            (Tab::Review, t("Review", "Проверка")),
             (Tab::Codex, "Codex"),
-            (Tab::Tools, "Tools"),
+            (Tab::Tools, t("Tools", "Инструменты")),
         ] {
             tabs = tabs.child(button(label, label, self.tab == tab, cx, move |s, cx| {
                 if tab != Tab::Review {
@@ -2415,7 +2426,7 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .p_2()
-                .child(title("Read-only review"))
+                .child(title(t("Read-only review", "Просмотр без редактирования")))
                 .children(self.comparison_entry(cx))
                 .children(self.viewport_capture_controls(cx))
                 .children(
@@ -2426,7 +2437,7 @@ impl Studio {
                     .then(|| {
                         button(
                             "review-asset-workbench",
-                            "Inspect in 3D Workbench",
+                            t("Inspect in 3D Workbench", "Открыть в 3D-мастерской"),
                             false,
                             cx,
                             |s, cx| s.open_asset_workbench(cx),
@@ -2434,9 +2445,9 @@ impl Studio {
                     }),
                 )
                 .child(small(if self.glb.is_some() {
-                    "Drag to orbit. Shift + drag to pan. Scroll to zoom."
+                    t("Drag to orbit. Shift + drag to pan. Scroll to zoom.", "Перетаскивай для вращения, с Shift для сдвига. Колесо меняет масштаб.")
                 } else {
-                    "Use Front, Right, Left, Back and Top for orthographic views."
+                    t("Use Front, Right, Left, Back and Top for orthographic views.", "Виды спереди, справа, слева, сзади и сверху показываются без перспективы.")
                 }))
                 .children(self.glb.as_ref().map(|m| {
                     div()
@@ -2444,7 +2455,7 @@ impl Studio {
                         .flex_col()
                         .gap_1()
                         .mt_2()
-                        .child(title("GLB content"))
+                        .child(title(t("GLB content", "Содержимое GLB")))
                         .child(small(format!(
                             "{} materials / {} images",
                             m.materials.len() - 1,
@@ -2456,7 +2467,7 @@ impl Studio {
                                 || {
                                     button(
                                         "export-copy",
-                                        "Export current GLB",
+                                        t("Export current GLB", "Экспортировать текущий GLB"),
                                         false,
                                         cx,
                                         |s, cx| s.export(cx),
