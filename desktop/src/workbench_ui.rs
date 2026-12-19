@@ -1479,7 +1479,7 @@ impl Studio {
             row.child(button(gpui::SharedString::from(format!("glb-saved-clip-{}",i+1)),
                 gpui::SharedString::from(format!("{} · {}",i+1,name)),selected==Some(i),cx,
                 move |s,cx|s.select_saved_glb_clip(i,cx))));
-        Some(div().flex().flex_col().gap_1().child(small("Saved GLB clips")).child(options))
+        Some(div().flex().flex_col().gap_1().child(small(self.language.text("Saved GLB clips", "Сохранённые клипы GLB"))).child(options))
     }
 
     fn play_inspected_clip(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1691,12 +1691,13 @@ impl Studio {
         surface: Entity<ModelSurface>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, label, yaw, pitch) in [
-            ("motion-front", "Front", 0., 0.),
-            ("motion-side", "Side", std::f32::consts::FRAC_PI_2, 0.),
-            ("motion-back", "Back", std::f32::consts::PI, 0.),
-            ("motion-orbit", "Oblique", 0.48, 0.15),
+            ("motion-front", t("Front", "Спереди"), 0., 0.),
+            ("motion-side", t("Side", "Сбоку"), std::f32::consts::FRAC_PI_2, 0.),
+            ("motion-back", t("Back", "Сзади"), std::f32::consts::PI, 0.),
+            ("motion-orbit", t("Oblique", "Под углом"), 0.48, 0.15),
         ] {
             views = views.child(button(id, label, false, cx, move |s, cx| {
                 if let (Some(surface), Some(m)) = (&s.workbench_ui.preview, &s.workbench_ui.motion)
@@ -1714,18 +1715,18 @@ impl Studio {
             .gap_1()
             .child(button(
                 "motion-toggle",
-                if playing { "Pause" } else { "Play" },
+                if playing { t("Pause", "Пауза") } else { t("Play", "Пуск") },
                 true,
                 cx,
                 |s, cx| s.toggle_workbench_motion(cx),
             ))
-            .child(button("motion-rewind", "Reset", false, cx, |s, cx| {
+            .child(button("motion-rewind", t("Reset", "В начало"), false, cx, |s, cx| {
                 s.seek_workbench_motion(0, true, cx)
             }))
-            .child(button("motion-prev", "−0.25 s", false, cx, |s, cx| {
+            .child(button("motion-prev", t("−0.25 s", "−0,25 с"), false, cx, |s, cx| {
                 s.seek_workbench_motion(-250, false, cx)
             }))
-            .child(button("motion-next", "+0.25 s", false, cx, |s, cx| {
+            .child(button("motion-next", t("+0.25 s", "+0,25 с"), false, cx, |s, cx| {
                 s.seek_workbench_motion(250, false, cx)
             }))
             .children(m.prepared.is_some().then(|| {
@@ -1738,7 +1739,7 @@ impl Studio {
                     } else {
                         "motion-return-blend"
                     },
-                    "Back to inspection",
+                    t("Back to inspection", "К просмотру модели"),
                     false,
                     cx,
                     |s, cx| s.return_from_inspected_clip(cx),
@@ -1773,12 +1774,13 @@ impl Studio {
             .min_h_0()
             .child(title(choice.map_or(m.clip.name.as_str(), |c| c.caption.as_str()).to_owned()))
             .child(small(format!(
-                "{} · {} bones · {} triangles · {}",
-                self.workbench_ui.name, m.clip.base.bones, m.clip.base.triangles,
+                "{} · {} {} · {} {} · {}",
+                self.workbench_ui.name, m.clip.base.bones, t("bones", "костей"),
+                m.clip.base.triangles, t("triangles", "треуг."),
                 match m.prepared.as_ref() {
-                    Some(p) if p.is_fbx() => "FBX clip preview",
-                    Some(_) => "BLEND clip preview",
-                    None => "GLB motion",
+                    Some(p) if p.is_fbx() => t("FBX clip preview", "Просмотр клипа FBX"),
+                    Some(_) => t("BLEND clip preview", "Просмотр клипа BLEND"),
+                    None => t("GLB motion", "Анимация GLB"),
                 }
             )))
             .children(self.saved_glb_clip_panel(cx))
@@ -1991,7 +1993,7 @@ impl Studio {
                 if frame > lo {
                     pose_tools = pose_tools.child(button(
                         "frame-prev",
-                        "−1 frame",
+                        t("−1 frame", "−1 кадр"),
                         false,
                         cx,
                         move |s, cx| {
@@ -2002,7 +2004,7 @@ impl Studio {
                 if frame < hi {
                     pose_tools = pose_tools.child(button(
                         "frame-next",
-                        "+1 frame",
+                        t("+1 frame", "+1 кадр"),
                         false,
                         cx,
                         move |s, cx| {
@@ -2012,7 +2014,7 @@ impl Studio {
                 }
             }
             pose_tools =
-                pose_tools.child(button("return-rest", "Rest pose", false, cx, |s, cx| {
+                pose_tools.child(button("return-rest", t("Rest pose", "Исходная поза"), false, cx, |s, cx| {
                     if let Some(path) = s.workbench_ui.source.clone() {
                         s.inspect_workbench_source(path, cx);
                     }
@@ -2023,14 +2025,16 @@ impl Studio {
             .as_ref()
             .map(|sample| {
                 format!(
-                    "Frame {} · {}",
-                    sample.frame, proof.actions[sample.action_index].name
+                    "{} {} · {}",
+                    t("Frame", "Кадр"), sample.frame, proof.actions[sample.action_index].name
                 )
             })
-            .unwrap_or_else(|| "rest pose".into());
+            .unwrap_or_else(|| t("rest pose", "исходная поза").into());
         let model_panel = panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
-            .child(small(format!("{} visible meshes · {} triangles · {pose_label}",proof.visible_meshes,proof.triangles)))
+            .child(small(format!("{} {} · {} {} · {pose_label}",
+                proof.visible_meshes, t("visible meshes", "вид. мешей"),
+                proof.triangles, t("triangles", "треуг."))))
             .children(proof.neutral_preview.then(|| small("Neutral preview: this renderer cannot sample the model’s additional UV set. The Materials inspector still reads the original packed bindings.")))
             .child(views)
             .children(proof.sampled.is_some().then_some(pose_tools))
@@ -2038,9 +2042,9 @@ impl Studio {
             .child(div().flex_1().min_h_0().child(surface.clone())
                 .on_mouse_down(MouseButton::Left, cx.listener(|s,e,_w,cx| s.pick_workbench_mark(e,cx))))
             .child(small(if proof.source_format=="obj" {
-                "OBJ coordinates are unchanged: viewer +Y up, +Z front. Units are unspecified. External materials are not loaded."
+                t("OBJ coordinates are unchanged: viewer +Y up, +Z front. Units are unspecified. External materials are not loaded.", "Координаты OBJ не меняются: +Y вверх, +Z вперёд. Единицы не заданы. Внешние материалы не загружаются.")
             } else {
-                "Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different."
+                t("Preview uses glTF materials and visible evaluated geometry. Blender-specific shaders can look different.", "В просмотре используются материалы glTF и видимая геометрия. Шейдеры Blender могут выглядеть иначе.")
             }));
 
         let viewer = ui
@@ -2063,14 +2067,14 @@ impl Studio {
             .unwrap_or_default();
         let mut tabs = div().flex().flex_wrap().gap_1();
         for (mode, caption) in [
-            (Details::Objects, format!("Objects {}", proof.object_count)),
+            (Details::Objects, format!("{} {}", t("Objects", "Объекты"), proof.object_count)),
             (
                 Details::Materials,
-                format!("Materials {}", proof.material_count),
+                format!("{} {}", t("Materials", "Материалы"), proof.material_count),
             ),
-            (Details::Bones, format!("Bones {}", proof.bone_count)),
-            (Details::Actions, format!("Actions {}", proof.action_count)),
-            (Details::Marks, format!("Marks {}", marks.len())),
+            (Details::Bones, format!("{} {}", t("Bones", "Кости"), proof.bone_count)),
+            (Details::Actions, format!("{} {}", t("Actions", "Анимации"), proof.action_count)),
+            (Details::Marks, format!("{} {}", t("Marks", "Отметки"), marks.len())),
         ] {
             let id = match mode {
                 Details::Objects => "objects",
@@ -2172,7 +2176,7 @@ impl Studio {
                                 .child(small(format!("{w}×{h} · {color} · SHA-256 {}", &sha[..12])))
                                 .child(button(
                                     ("packed-map-sha", i * 2 + j),
-                                    "Copy map SHA-256",
+                                    t("Copy map SHA-256", "Копировать SHA-256 карты"),
                                     false,
                                     cx,
                                     move |_, cx| {
@@ -2188,7 +2192,7 @@ impl Studio {
                         {
                             info = info.child(button(
                                 ("open-packed-map", i * 2 + j),
-                                "View packed map",
+                                t("View packed map", "Открыть встроенную карту"),
                                 false,
                                 cx,
                                 move |s, cx| s.select_workbench_map(i, j, cx),
@@ -2257,7 +2261,7 @@ impl Studio {
                     if !self.import_busy && !self.chat.busy() {
                         entry = entry.child(div().flex().flex_wrap().gap_1().child(button(
                             gpui::SharedString::from(format!("play-fbx-stack-{stack}-{layer}")),
-                            "Play clip",
+                            t("Play clip", "Воспроизвести клип"),
                             false,
                             cx,
                             move |s, cx| {
@@ -2302,7 +2306,7 @@ impl Studio {
                     {
                         controls = controls.child(button(
                             ("sample-frame", i),
-                            "Sample frame",
+                            t("Sample frame", "Показать кадр"),
                             selected,
                             cx,
                             move |s, cx| s.show_path(PathAction::WorkbenchFrame(i), cx),
@@ -2318,7 +2322,7 @@ impl Studio {
                                 },
                                 i,
                             ),
-                            "Play clip",
+                            t("Play clip", "Воспроизвести клип"),
                             false,
                             cx,
                             move |s, cx| s.play_inspected_clip(i, cx),
@@ -2332,11 +2336,11 @@ impl Studio {
                 let info = if ui.asset_origin.is_some() {
                     "This managed asset view is read-only. Asset-linked marks are not enabled here."
                 } else if ui.marks_root.is_none() {
-                    "Open a project to save marks."
+                    t("Open a project to save marks.", "Открой проект, чтобы сохранять отметки.")
                 } else if ui.marking {
                     "Click the surface to place a mark. Hidden surfaces cannot be selected."
                 } else {
-                    "Marks are local to this exact source and pose."
+                    t("Marks are local to this exact source and pose.", "Отметки относятся только к этой модели и позе.")
                 };
                 rows = rows.child(small(info));
                 if let Some(issue) = &ui.marks_issue {
