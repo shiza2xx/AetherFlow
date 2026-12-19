@@ -584,6 +584,27 @@ fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original
     assert_eq!(hashes(&scope.root), changed);
     fs::write(scope.root.join(&path), &bytes).unwrap();
     assert_eq!(hashes(&scope.root), after);
+    #[cfg(target_os = "linux")]
+    if let Some(captures) = std::env::var_os("AETHERFLOW_QA_GUIDE_SCREENSHOTS") {
+        let home = tmp.path().join("guide-screen");
+        let base = home.join("backups");
+        fs::create_dir_all(&base).unwrap();
+        let data = home.join("data");
+        let library = projects::Library::at(data.join("aetherflow-native"));
+        let screen = library.restore(&project.backup(&base).unwrap()).unwrap();
+        library.remember(&screen.root).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/smoke_geometry_guides.sh");
+        let exe = std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").expect("real native QA binary");
+        let status = std::process::Command::new("bash").arg(script).arg(exe)
+            .arg(&home).arg(captures).arg(&screen.root).status().unwrap();
+        assert!(status.success(), "native Geometry guide click through failed");
+        let screen_draft = jobs::open_drafts(&screen.root, &screen.info.id).unwrap().remove(0);
+        let actual = shared_sheet::guide_review_targets(&screen.root, &screen.info.id, &screen_draft).unwrap();
+        assert_eq!(actual[0].operation_id, target.operation_id);
+        assert!(actual[0].decision == Some(accept));
+        assert_eq!(fs::read(screen.root.join(&path)).unwrap(), bytes);
+        assert_eq!(fs::read(screen.root.join(&receipt_path)).unwrap(), receipt);
+    }
     decide(accept).unwrap();
     let accepted = shared_sheet::guide_review_targets(&scope.root, &scope.id, &draft).unwrap();
     assert!(accepted[0].decision == Some(accept));

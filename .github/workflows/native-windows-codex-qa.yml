@@ -170,9 +170,11 @@ jobs:
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_shared_guide_preserves_exact_source_receipt_and_portable_backup -- --ignored --test-threads=1
+          export AETHERFLOW_QA_GUIDE_SCREENSHOTS="$RUNNER_TEMP/aetherflow-native-screen/guide-review-real"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original -- --ignored --test-threads=1
+          unset AETHERFLOW_QA_GUIDE_SCREENSHOTS
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_shared_partition_real_blender_exact_split_pending_and_backup -- --ignored --test-threads=1
