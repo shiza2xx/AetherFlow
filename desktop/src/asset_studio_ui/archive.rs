@@ -326,7 +326,7 @@ impl Studio {
         let shown = self.asset_studio_ui.selected.clone()?;
         Some(button(
             "studio-archive-preview",
-            "Preview archive",
+            self.language.text("Preview archive", "Перед архивацией"),
             false,
             cx,
             move |s, cx| s.show_studio_archive_preview(&shown, cx),

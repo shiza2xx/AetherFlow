@@ -20,7 +20,7 @@ impl Studio {
         self.asset_studio_ui.crop_drag = None;
         self.asset_studio_ui.error = None;
         self.import_busy = true;
-        self.status = Some("Checking reference plan inputs…".into());
+        self.status = Some(self.language.text("Checking reference plan inputs…", "Проверка исходных данных для плана…").into());
         cx.notify();
         let task = cx
             .background_executor()
@@ -51,14 +51,14 @@ impl Studio {
                             match (action, content) {
                                 (Action::CopyPrompt, Some(prompt)) => {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
-                                    s.status = Some("Analysis prompt copied. Nothing sent.".into());
+                                    s.status = Some(s.language.text("Analysis prompt copied. Nothing sent.", "Запрос на анализ скопирован. Ничего не отправлено.").into());
                                 }
                                 (Action::Preview, Some(text)) => {
                                     s.asset_studio_ui.reference_preview = Some((text, current));
                                 }
                                 (Action::Import, _) => {
                                     s.status =
-                                        Some("Reference plan saved. Still on Source.".into());
+                                        Some(s.language.text("Reference plan saved. Still on Source.", "План референсов сохранён. Ты по-прежнему на этапе «Исходник».").into());
                                 }
                                 _ => {}
                             }
@@ -73,6 +73,7 @@ impl Studio {
     }
 
     pub(super) fn studio_reference_plan(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let enabled = draft.reference_plan.enabled;
         let status = draft.reference_plan.status(draft);
         let mut controls = div()
@@ -83,9 +84,9 @@ impl Studio {
             .child(button(
                 "studio-reference-toggle",
                 if enabled {
-                    "Disable reference plan"
+                    t("Disable reference plan", "Выключить план референсов")
                 } else {
-                    "Enable reference plan"
+                    t("Enable reference plan", "Включить план референсов")
                 },
                 false,
                 cx,
@@ -95,7 +96,7 @@ impl Studio {
             controls = if status == "prepared" {
                 controls.child(button(
                     "studio-reference-copy",
-                    "Copy analysis prompt",
+                    t("Copy analysis prompt", "Скопировать запрос на анализ"),
                     true,
                     cx,
                     |s, cx| s.reference_plan_action(Action::CopyPrompt, cx),
@@ -103,7 +104,7 @@ impl Studio {
             } else {
                 controls.child(button(
                     "studio-reference-prepare",
-                    "Prepare reference inputs",
+                    t("Prepare reference inputs", "Подготовить данные для плана"),
                     true,
                     cx,
                     |s, cx| s.reference_plan_action(Action::Prepare, cx),
@@ -113,7 +114,7 @@ impl Studio {
         if enabled && status == "prepared" {
             controls = controls.child(button(
                 "studio-reference-import",
-                "Import plan.md",
+                t("Import plan.md", "Импортировать plan.md"),
                 false,
                 cx,
                 |s, cx| s.reference_plan_action(Action::Import, cx),
@@ -124,9 +125,9 @@ impl Studio {
             controls = controls.child(button(
                 "studio-reference-preview",
                 if current {
-                    "View accepted plan"
+                    t("View accepted plan", "Открыть принятый план")
                 } else {
-                    "View previous plan"
+                    t("View previous plan", "Открыть предыдущий план")
                 },
                 false,
                 cx,
@@ -134,17 +135,17 @@ impl Studio {
             ));
         }
         let label = if !enabled {
-            "Reference plan is off."
+            t("Reference plan is off.", "План референсов выключен.")
         } else if draft.source.is_none() {
-            "Attach a source image before preparing inputs."
+            t("Attach a source image before preparing inputs.", "Сначала добавь исходное изображение.")
         } else {
             match status {
                 "prepared" if current => {
-                    "Accepted plan recorded. Continue verifies the saved files."
+                    t("Accepted plan recorded. Continue verifies the saved files.", "План принят. При переходе дальше приложение проверит сохранённые файлы.")
                 }
-                "prepared" => "Inputs prepared locally. Import a completed plan.md to accept it.",
-                "stale" => "The saved inputs no longer match the source, crop or brief.",
-                _ => "Prepare the source files and prompt locally.",
+                "prepared" => t("Inputs prepared locally. Import a completed plan.md to accept it.", "Данные подготовлены локально. Импортируй заполненный файл plan.md."),
+                "stale" => t("The saved inputs no longer match the source, crop or brief.", "Сохранённые данные не соответствуют текущему исходнику, обрезке или заданию."),
+                _ => t("Prepare the source files and prompt locally.", "Подготовь исходные файлы и запрос локально."),
             }
         };
         div()
@@ -161,6 +162,7 @@ impl Studio {
         current: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         div()
             .flex()
             .flex_col()
@@ -170,10 +172,10 @@ impl Studio {
                     .flex()
                     .gap_3()
                     .items_center()
-                    .child(title("Reference plan"))
+                    .child(title(t("Reference plan", "План референсов")))
                     .child(button(
                         "studio-reference-close-preview",
-                        "Back to Source",
+                        t("Back to Source", "К исходнику"),
                         false,
                         cx,
                         |s, cx| {
@@ -183,9 +185,9 @@ impl Studio {
                     )),
             )
             .child(small(if current {
-                "Accepted version · current source"
+                t("Accepted version · current source", "Принятая версия · текущий исходник")
             } else {
-                "Previous accepted version · not active for the current source"
+                t("Previous accepted version · not active for the current source", "Предыдущая принятая версия · не используется для текущего исходника")
             }))
             .child(div().min_w_0().child(text.to_owned()))
     }
