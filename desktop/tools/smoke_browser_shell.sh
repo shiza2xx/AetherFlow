@@ -581,10 +581,16 @@ PY
 studio_ru_line studio-archived-list-ru 160x29+313+239 | grep -Ei 'Фонарь.*Компоновка'
 tap 383 253
 snap studio-archive-selected-ru
-read -r x y < <(russian_position '[Вв]осстановить' 210 590)
-tap "$x" "$y"
+# The light primary button is omitted by sparse window OCR. Assert its
+# own painted label before hitting the exact selected-row control.
+studio_ru_line studio-archive-selected-ru 160x29+313+345 | grep -Ei 'Восстановить задачу'
+tap 395 359
+for attempt in $(seq 1 12); do
+  if grep -Eq '"lifecycleGeneration"[[:space:]]*:[[:space:]]*2' "$studio_root/asset-studio-jobs.json"; then break; fi
+  sleep .3
+done
 snap studio-archive-restored-ru
-grep -Ei 'восстановлена|в архиве пока нет' "$captures/studio-archive-restored-ru.txt"
+studio_ru_line studio-archive-restored-ru 700x22+310+110 | grep -Ei 'восстановлена'
 python3 - "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json" <<'PY'
 import json, pathlib, sys
 before, after = [json.loads(pathlib.Path(f).read_bytes()) for f in sys.argv[1:]]
