@@ -3704,7 +3704,12 @@ guide: preview pixels exactly matched the recorded PNG, a wrong receipt
 or corrupted PNG blocked review, and one explicit decision survived
 backup and restore without modifying the model, guide PNG, receipt,
 job revision, or stage. The new GPUI controls compiled in this run.
-Dedicated click-through at 1040 × 650 is a separate check.
+[CI 50553587368](https://github.com/shiza2xx/AetherFlow/actions/runs/50553587368)
+reopened a disposable project in the native Linux GPUI window at 1040 × 650,
+clicked through Assets and Geometry, opened the exact Blender-produced guide,
+and clicked the visible Accept guide control. The saved decision matched the
+same guide, while the PNG and receipt remained byte-identical. This was a real
+Linux click-through; the separate Windows job did not test this UI.
 
 The dedicated Source-context check in [CI 50550568027](https://github.com/shiza2xx/AetherFlow/actions/runs/50550568027)
 passed with a network-denied fixture peer. It distinguished missing binding,
