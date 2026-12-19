@@ -250,7 +250,12 @@ sleep 1
 snap workbench-model-ru
 test "$(identify -format '%wx%h' "$captures/workbench-model-ru.png")" = 1040x650
 selected_inspector_tab "$captures/workbench-model-ru.png" rus | grep -Ei 'Об[ъь]екты'
-grep -i 'Материалы' "$captures/workbench-model-ru.txt"
+# Scope the language checks to the inspector so the OBJ warning cannot
+# satisfy the Materials assertion.
+convert "$captures/workbench-model-ru.png" -crop 226x29+745+152 +repage -resize 300% "$temp/ru-inspector-title.png"
+tesseract "$temp/ru-inspector-title.png" stdout -l rus --psm 7 2>/dev/null | grep -i 'Инспектор модели'
+convert "$captures/workbench-model-ru.png" -crop 160x38+835+258 +repage -resize 330% "$temp/ru-material-tab.png"
+tesseract "$temp/ru-material-tab.png" stdout -l rus --psm 7 2>/dev/null | grep -i 'Материалы'
 grep -i 'retention-witness' "$captures/workbench-model-ru.txt"
 echo "Real Workbench showed translated inspector controls with geometry at 1040x650"
 
