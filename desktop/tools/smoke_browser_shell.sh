@@ -290,6 +290,57 @@ if cmp -s "$temp/narrow-before.rgb" "$temp/narrow-after.rgb"; then
 fi
 echo "Real 1040x650 Home showed recents and scrolled to the bottom cards"
 
+# Validate the native Asset Studio entry, empty state and unsaved form at
+# the same narrow size. No file picker, provider, or live account is used.
+tap 42 24
+xdotool mousemove --window "$window" 815 530 click --repeat 18 --delay 40 4
+sleep .5
+snap asset-home-ru
+read -r x y < <(russian_position '^[Аа]ссеты
+
+# Verify the preference through native Settings without --reduce-motion.
+# First explicitly turn motion off; then restart and read both the stored
+# Boolean and the visible button. The earlier visual tests used the switch
+# solely to keep their screenshot comparisons deterministic.
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+rm "$XDG_DATA_HOME/aetherflow-native/interface-language.json"
+launch
+tap 1122 24
+snap motion-settings-en
+read -r x y < <(label_position on 75 380)
+tap "$x" "$y"
+test "$(cat "$XDG_DATA_HOME/aetherflow-native/interface-motion.json")" = false
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+launch
+tap 1122 24
+snap motion-off-reopened
+# Full-window OCR can split the two words or drop punctuation. Use the
+# button hit position the real Settings screen reported before the click.
+motion_crop="150x34+12+$((y - 17))"
+crop_label motion-off-reopened "$motion_crop" | grep -Eiq 'Motion[^[:alpha:]]+off'
+echo "Native Settings saved motion off and restored it after restart"
+ 48 630)
+tap "$x" "$y"
+snap assets-ru
+read -r x y < <(russian_position '[Сс]тудия' 48 310)
+tap "$x" "$y"
+snap asset-studio-ru
+grep -Eiq 'сохран[её]нных.*черновик' "$captures/asset-studio-ru.txt"
+read -r x y < <(russian_position '[Нн]овая' 48 310)
+tap "$x" "$y"
+snap asset-studio-new-ru
+test "$(identify -format '%wx%h' "$captures/asset-studio-new-ru.png")" = 1040x650
+grep -Ei 'Названи[ея].*обязательно' "$captures/asset-studio-new-ru.txt"
+grep -Ei 'Референс.*обязательно' "$captures/asset-studio-new-ru.txt"
+grep -Ei 'Набор.*объект' "$captures/asset-studio-new-ru.txt"
+echo "Native Asset Studio opened its Russian draft form at 1040x650"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch
