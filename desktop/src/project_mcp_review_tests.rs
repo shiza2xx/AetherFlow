@@ -2251,6 +2251,101 @@ fn scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review(
 }
 
 #[test]
+fn scoped_surface_normalize_saves_all_pending_views_or_none() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::image_roles::{candidate, readiness, request},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (project, geometry, _) = readiness::module_fixture(temp.path());
+    let s = Scope { root: project.root, id: project.info.id };
+    let draft = jobs::set_stage(&s.root, &s.id, &geometry, Stage::Images).unwrap();
+    let mut originals = Vec::new();
+    let mut draft = draft;
+    for (role, width, height, seed) in [
+        ("image:front", 11, 12, 31u8), ("image:side", 13, 14, 79u8),
+    ] {
+        let path = temp.path().join(format!("{seed}.png"));
+        let rgba = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([x as u8, y as u8, seed, (x + y + 29) as u8])
+        });
+        rgba.save(&path).unwrap();
+        let digest = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+        draft = readiness::import_fixture_color(&s.root, &s.id, &draft, "North wall", role, &path, true);
+        originals.push((role, rgba, digest));
+    }
+    let job = call(&s, "asset_job_get", json!({"projectId":s.id,"id":draft.id}), None);
+    let id = uuid::Uuid::parse_str(job["workflow"]["items"][0]["id"].as_str().unwrap()).unwrap();
+    let mut ids = Vec::new();
+    for (role, _, _) in &originals {
+        let (_, card) = candidate::open(&s.root, &s.id, &draft, request::Target {
+            item_id: id, role: (*role).into(),
+        }).unwrap();
+        ids.push(card.accepted.unwrap().key.id());
+    }
+    let mut args = sheet_args(&s, &draft.id);
+    args["mode"] = json!("normalize");
+    args["itemId"] = json!(id);
+    args["width"] = json!(128);
+    args["height"] = json!(128);
+    args["padding"] = json!(16);
+    args["views"] = json!([
+        {"role":"image:front","sourceArtifactId":ids[0],"expectedSourceSha256":originals[0].2,
+         "bounds":{"x":2,"y":1,"width":6,"height":4},"landmarks":{"eye":[3,2]}},
+        {"role":"image:side","sourceArtifactId":ids[1],"expectedSourceSha256":originals[1].2,
+         "bounds":{"x":4,"y":3,"width":2,"height":6},"landmarks":{"eye":[5,7]}}
+    ]);
+    let before = hashes(&s.root);
+    let mut bad = args.clone();
+    bad["views"][1]["bounds"]["x"] = json!(13);
+    call(&s, "asset_job_surface_run", bad, Some("outside its accepted Color source"));
+    let mut bad = args.clone();
+    bad["views"][1]["expectedSourceSha256"] = json!("c".repeat(64));
+    call(&s, "asset_job_surface_run", bad, Some("not the current accepted Color"));
+    assert_eq!(hashes(&s.root), before);
+    let result = call(&s, "asset_job_surface_run", args.clone(), None);
+    assert_eq!(result["status"], "pending");
+    assert_eq!(result["views"].as_array().unwrap().len(), 2);
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    let saved = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    assert_eq!(saved.stage, Stage::Images);
+    let after = hashes(&s.root);
+    assert!(before.iter().filter(|(p, _)| p.starts_with(candidate::STORE))
+        .all(|(p, h)| after.get(p) == Some(h)));
+    for (i, (role, original, _)) in originals.iter().enumerate() {
+        let (x, y, w, h, ox, oy, ow, oh) = if i == 0 {
+            (16, 32, 96, 64, 2, 1, 6, 4)
+        } else {
+            (53, 32, 21, 64, 4, 3, 2, 6)
+        };
+        let row = &result["views"][i];
+        assert_eq!(row["role"], *role);
+        assert_eq!(row["normalization"]["sourceCandidateId"], json!(ids[i]));
+        assert_eq!(row["normalization"]["rect"], json!({"x":x,"y":y,"width":w,"height":h}));
+        assert_eq!(row["normalization"]["batchFingerprint"], result["batchFingerprint"]);
+        let (_, card) = candidate::open(&s.root, &s.id, &saved, request::Target {
+            item_id: id, role: (*role).into(),
+        }).unwrap();
+        assert_eq!(card.accepted.unwrap().key.id(), ids[i]);
+        assert_eq!(json!(card.latest.unwrap().key.id()), row["candidateId"]);
+        let digest = row["sha256"].as_str().unwrap();
+        let (path, _) = after.iter().find(|(p,h)| p.starts_with(candidate::STORE) && h.as_deref() == Some(digest)).unwrap();
+        let actual = image::open(s.root.join(path)).unwrap().into_rgba8();
+        assert_eq!(actual.dimensions(), (128, 128));
+        for (u, v, pixel) in actual.enumerate_pixels() {
+            if u >= x && u < x + w && v >= y && v < y + h {
+                assert_eq!(pixel, original.get_pixel(ox+(u-x)*ow/w, oy+(v-y)*oh/h));
+            } else {
+                assert_eq!(*pixel, image::Rgba([0; 4]));
+            }
+        }
+    }
+    args["expectedRevision"] = result["workflowRevision"].clone();
+    call(&s, "asset_job_surface_run", args, Some("existing pending Color views"));
+    assert_eq!(hashes(&s.root), after);
+}
+
+#[test]
 fn scoped_surface_sheet_prepares_exact_pending_png_without_granting_review() {
     use crate::asset_studio_jobs::{
         self as jobs, Stage,
