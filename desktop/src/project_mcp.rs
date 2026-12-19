@@ -267,9 +267,17 @@ fn surface_schema() -> J {
         json!({
             "projectId":{"type":"string"},"id":{"type":"string"},
             "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-            "mode":{"type":"string","enum":["inventory","inspect","partition","assemble","foliage","sheet"]},
+            "mode":{"type":"string","enum":["inventory","inspect","partition","assemble","foliage","sheet","crop"]},
             "itemId":{"type":"string","format":"uuid"},
             "size":{"type":"integer","const":2048},
+            "sourceArtifactId":{"type":"string","format":"uuid"},
+            "expectedSourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+            "role":{"enum":["image:front","image:side","foliage:front","foliage:back","foliage:side","foliage:top"]},
+            "rect":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],
+                "properties":{"x":{"type":"integer","minimum":0,"maximum":8191},
+                              "y":{"type":"integer","minimum":0,"maximum":8191},
+                              "width":{"type":"integer","minimum":1,"maximum":8192},
+                              "height":{"type":"integer","minimum":1,"maximum":8192}}},
             "items":{"type":"array","minItems":1,"maxItems":64,"items":{
                 "type":"object","additionalProperties":false,"required":["itemId","role"],
                 "properties":{"itemId":{"type":"string","format":"uuid"},
@@ -293,20 +301,23 @@ fn surface_schema() -> J {
     );
     result["oneOf"] = json!([
         {"properties":{"mode":{"const":"inventory"}},"required":["sharedSourceId"],
-            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}},
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}},
         {"properties":{"mode":{"const":"inspect"}},"required":["sharedSourceId","inventoryOperationId","componentIds"],
-            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["assignments"]}]}},
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["assignments"]}]}},
         {"properties":{"mode":{"const":"partition"}},"required":["sharedSourceId","inventoryOperationId","assignments"],
-            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["componentIds"]}]}},
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["componentIds"]}]}},
         {"properties":{"mode":{"const":"assemble"}},
-            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["items"]},{"required":["size"]},{"required":["itemId"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
                            {"required":["componentIds"]},{"required":["assignments"]}]}},
         {"properties":{"mode":{"const":"foliage"}},"required":["itemId"],
-            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["items"]},{"required":["size"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
                            {"required":["componentIds"]},{"required":["assignments"]}]}},
         {"properties":{"mode":{"const":"sheet"}},"required":["items"],
-            "not":{"anyOf":[{"required":["itemId"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
-                           {"required":["componentIds"]},{"required":["assignments"]}]}}
+            "not":{"anyOf":[{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},{"required":["itemId"]},{"required":["sharedSourceId"]},{"required":["inventoryOperationId"]},
+                           {"required":["componentIds"]},{"required":["assignments"]}]}},
+        {"properties":{"mode":{"const":"crop"}},"required":["itemId","role","sourceArtifactId","expectedSourceSha256","rect"],
+            "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["sharedSourceId"]},
+                           {"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}}
     ]);
     result
 }
@@ -1089,7 +1100,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_surface_run",
-            "Run a bounded local surface operation, never approve or advance. Sheet uses the Images stage and every accepted shared-prop Front itemId and role in catalog order; the native size is 2048 and only a pending local PNG and map are prepared. Inventory, inspect and partition use one exact current human-accepted whole-sheet submission ID (workflow.sharedSources), not the registered artifact ID. Inspect needs the exact inventoryOperationId and 1–8 distinct componentIds. Partition needs that inventory and explicit assignments to accepted sheet itemIds (at most 10,000 rows, 100,000 faces per row, 200,000 total, every source face exactly once). Assemble uses only projectId, id and expectedRevision on a Composite draft in Assembly, checks every retained master and prepares a pending scene; Prop Sets do not build scenes. Foliage adds one exact Foliage itemId in Geometry, checks four accepted original alpha images and prepares a paired pending atlas and local cards. It does not launch Unity or use a provider.",
+            "Run a bounded local surface operation, never approve or advance. Sheet uses the Images stage and every accepted shared-prop Front itemId and role in catalog order; the native size is 2048 and only a pending local PNG and map are prepared. Crop uses a proper pixel rectangle on one current accepted color view, pinned to its candidate ID and hash, and creates a separate Pending PNG in the same slot. Inventory, inspect and partition use one exact current human-accepted whole-sheet submission ID (workflow.sharedSources), not the registered artifact ID. Inspect needs the exact inventoryOperationId and 1–8 distinct componentIds. Partition needs that inventory and explicit assignments to accepted sheet itemIds (at most 10,000 rows, 100,000 faces per row, 200,000 total, every source face exactly once). Assemble uses only projectId, id and expectedRevision on a Composite draft in Assembly, checks every retained master and prepares a pending scene; Prop Sets do not build scenes. Foliage adds one exact Foliage itemId in Geometry, checks four accepted original alpha images and prepares a paired pending atlas and local cards. It does not launch Unity or use a provider.",
             false,
             surface_schema(),
         ),
@@ -2638,6 +2649,13 @@ impl Scope {
                 run_partition,
             };
             match args.get("mode").and_then(J::as_str) {
+                Some("crop") => {
+                    use crate::asset_studio_jobs::catalog::image_roles::candidate::{CropRequest, crop_for_mcp};
+                    let request: CropRequest = serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_| "Supply the exact job scope, accepted color ID and hash, and a pixel rectangle.")?;
+                    return crop_for_mcp(&self.root, &self.id, request)
+                        .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+                }
                 Some("sheet") => {
                     use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
                         SheetBuildRequest, build_for_mcp,

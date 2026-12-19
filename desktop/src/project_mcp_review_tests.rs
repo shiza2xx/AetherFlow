@@ -2112,6 +2112,64 @@ fn check_sheet(s: &Scope, args: &J, error: Option<&str>) -> J {
 }
 
 #[test]
+fn scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::{Decision, image_roles::{candidate, readiness, request}},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (project, geometry, _) = readiness::module_fixture(temp.path());
+    let s = Scope { root:project.root, id:project.info.id };
+    let images = jobs::set_stage(&s.root, &s.id, &geometry, Stage::Images).unwrap();
+    let src = temp.path().join("crop-witness.png");
+    let rgba = image::RgbaImage::from_fn(24, 21, |x, y| image::Rgba([x as u8 * 5, y as u8 * 7, (x+y) as u8, 255]));
+    rgba.save(&src).unwrap();
+    let draft = readiness::import_fixture_color(&s.root, &s.id, &images, "North wall", "image:front", &src, true);
+    let detail = call(&s, "asset_job_get", json!({"projectId":s.id,"id":draft.id}), None);
+    let item_id = uuid::Uuid::parse_str(detail["workflow"]["items"][0]["id"].as_str().unwrap()).unwrap();
+    let target = request::Target {item_id, role:"image:front".into()};
+    let (_, card) = candidate::open(&s.root, &s.id, &draft, target.clone()).unwrap();
+    let source_id = card.accepted.unwrap().key.id();
+    let source_hash = format!("{:x}", Sha256::digest(fs::read(&src).unwrap()));
+    let frozen = hashes(&s.root);
+    let mut args = sheet_args(&s, &draft.id);
+    args["mode"] = json!("crop");
+    args["itemId"] = json!(item_id);
+    args["role"] = json!("image:front");
+    args["sourceArtifactId"] = json!(source_id);
+    args["expectedSourceSha256"] = json!(&source_hash);
+    args["rect"] = json!({"x":3,"y":4,"width":12,"height":10});
+    let mut bad = args.clone();
+    bad["rect"]["width"] = json!(22);
+    call(&s, "asset_job_surface_run", bad, Some("proper rectangle"));
+    let mut bad = args.clone();
+    bad["expectedSourceSha256"] = json!("c".repeat(64));
+    call(&s, "asset_job_surface_run", bad, Some("not the current accepted color"));
+    assert_eq!(hashes(&s.root), frozen);
+    let cropped = call(&s, "asset_job_surface_run", args.clone(), None);
+    assert_eq!(cropped["status"], "pending");
+    assert_eq!(cropped["created"], true);
+    assert_eq!(cropped["crop"]["sourceCandidateId"], json!(source_id));
+    let current = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    assert_eq!(current.stage, Stage::Images);
+    let (shown, card) = candidate::open(&s.root, &s.id, &current, target).unwrap();
+    let pending = card.latest.unwrap();
+    let accepted = card.accepted.unwrap();
+    assert_eq!(accepted.key.id(), source_id);
+    assert_eq!(accepted.pixels, rgba);
+    assert_eq!(pending.pixels, image::imageops::crop_imm(&rgba, 3, 4, 12, 10).to_image());
+    assert_eq!(json!(pending.key.id()), cropped["candidateId"]);
+    let after = hashes(&s.root);
+    assert!(frozen.iter().filter(|(path, _)| path.starts_with(candidate::STORE)).all(|(p, h)| after.get(p) == Some(h)));
+    args["expectedRevision"] = cropped["workflowRevision"].clone();
+    let repeat = call(&s, "asset_job_surface_run", args, None);
+    assert_eq!(repeat["created"], false);
+    assert_eq!(repeat["candidateId"], cropped["candidateId"]);
+    assert_eq!(hashes(&s.root), after);
+    candidate::review_pending(&s.root, &s.id, &current, &shown, &pending.key, Decision::Accept).unwrap();
+}
+
+#[test]
 fn scoped_surface_sheet_prepares_exact_pending_png_without_granting_review() {
     use crate::asset_studio_jobs::{
         self as jobs, Stage,
