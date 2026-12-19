@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 mod ansi;
+mod locale;
 mod asset_job_queries;
 mod asset_jobs;
 mod asset_layout;
@@ -100,6 +101,16 @@ enum Page {
     Review,
 }
 impl Page {
+    fn label(self, language: locale::Language) -> &'static str {
+        language.text(self.title(), match self {
+            Self::Dashboard => "Главная", Self::Projects => "Проекты",
+            Self::Characters => "Персонажи", Self::Production => "Этапы работы",
+            Self::Assets => "Ассеты", Self::References => "Галерея",
+            Self::Notebook => "Заметки", Self::Tasks => "План",
+            Self::Unity => "Отчёты Unity", Self::Settings => "Настройки",
+            Self::Review => "Просмотр модели", Self::Workbench => "3D-мастерская",
+        })
+    }
     fn pinned(self) -> bool {
         matches!(self, Self::Dashboard | Self::Settings)
     }
@@ -121,12 +132,12 @@ impl Page {
     }
 }
 #[derive(Clone, Copy)]
-struct BrowserTabDrag(Page);
+struct BrowserTabDrag(Page, &'static str);
 
 impl Render for BrowserTabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().p_2().bg(rgb(0x292929)).border_1().border_color(rgb(WHITE))
-            .text_color(rgb(WHITE)).text_size(px(12.)).child(self.0.title())
+            .text_color(rgb(WHITE)).text_size(px(12.)).child(self.1)
     }
 }
 
@@ -247,6 +258,7 @@ struct PathEntry {
 struct Studio {
     page: Page,
     open_tabs: Vec<Page>,
+    language: locale::Language,
     camera: Camera,
     tab: Tab,
     model: Arc<Mesh>,
@@ -391,6 +403,7 @@ impl Studio {
         let mut this = Self {
             page,
             open_tabs: Vec::new(),
+            language: Default::default(),
             camera: Camera::Orbit,
             tab,
             model: Arc::new(mesh::demo_arch()),
@@ -1645,25 +1658,24 @@ impl Studio {
             let node = div()
                 .id(SharedString::from(format!("browser-tab:{}", page.title())))
                 .h(px(34.))
-                .px_3()
+                .px_4()
+                .relative()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .border_1()
-                .border_color(rgb(if active { 0x929292 } else { LINE }))
-                .bg(rgb(if active { 0x292929 } else { PANEL }))
+                .child(div().absolute().size_full().left_0().top_0().child(browser_tab_plate(active)))
                 .text_size(px(12.))
                 .text_color(rgb(if active { WHITE } else { MUTED }))
                 .cursor_pointer()
-                .hover(|node| node.bg(rgb(0x343434)).text_color(rgb(WHITE)))
-                .child(label)
+                .hover(|node| node.text_color(rgb(WHITE)))
+                .child(div().relative().child(label))
                 .on_click(cx.listener(move |studio, _, _, cx| {
                     studio.switch_browser_tab(page, cx);
                 }));
             if page.pinned() {
                 node
             } else {
-                node.on_drag(BrowserTabDrag(page), |drag, _, _, cx| cx.new(|_| *drag))
+                node.on_drag(BrowserTabDrag(page, label), |drag, _, _, cx| cx.new(|_| *drag))
                     .on_drop(cx.listener(move |studio, drag: &BrowserTabDrag, _, cx| {
                         if reorder_workspace_tab(&mut studio.open_tabs, drag.0, page) {
                             cx.notify();
@@ -1684,7 +1696,7 @@ impl Studio {
             .border_color(rgb(LINE));
         #[cfg(windows)]
         if self.updates_only {
-            return base.child(small("AetherFlow / Updates"));
+            return base.child(small(self.language.text("AetherFlow / Updates", "AetherFlow / Обновления")));
         }
 
         let mut middle = div()
@@ -1696,13 +1708,14 @@ impl Studio {
             .gap_1()
             .overflow_x_scroll();
         for &page in &self.open_tabs {
-            middle = middle.child(tab(page, page.title(), cx));
+            middle = middle.child(tab(page, page.label(self.language), cx));
         }
-        base.child(tab(Page::Dashboard, "Home", cx))
+        base.child(tab(Page::Dashboard, self.language.text("Home", "Главная"), cx))
             .child(middle)
-            .child(tab(Page::Settings, "Settings", cx))
+            .child(tab(Page::Settings, Page::Settings.label(self.language), cx))
     }
     fn dashboard(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let card = |n: &'static str,
                     sub: &'static str,
                     content: Div,
@@ -1710,7 +1723,7 @@ impl Studio {
                     cx: &mut Context<Self>| {
             panel()
                 .bg(rgba(0x111111ac))
-                .id(n)
+                .id(SharedString::from(format!("home-card:{}", page.title())))
                 .flex_1()
                 .min_w_0()
                 .cursor_pointer()
@@ -1743,12 +1756,12 @@ impl Studio {
                     .child(ansi::wordmark()),
             )
             .child(small(self.project.as_ref().map_or_else(
-                || "LOCAL WORKSPACE".to_owned(),
-                |p| format!("PROJECT / {}", p.info.name),
+                || t("LOCAL WORKSPACE", "ЛОКАЛЬНАЯ СРЕДА").to_owned(),
+                |p| format!("{} / {}", t("PROJECT", "ПРОЕКТ"), p.info.name),
             )))
             .child(div().mt_2().flex().child(button(
                 "dashboard-import",
-                "[+] Import model",
+                t("[+] Import model", "[+] Импорт модели"),
                 false,
                 cx,
                 |s, cx| {
@@ -1761,35 +1774,35 @@ impl Studio {
             .flex()
             .gap_2()
             .flex_wrap()
-            .child(button("home-projects", "Projects", false, cx, |s, cx| s.navigate(Page::Projects, cx)))
-            .child(button("home-workbench", "3D Workbench", false, cx, |s, cx| s.navigate(Page::Workbench, cx)))
-            .child(button("home-notebook", "Notebook", false, cx, |s, cx| s.navigate(Page::Notebook, cx)));
+            .child(button("home-projects", t("Projects", "Проекты"), false, cx, |s, cx| s.navigate(Page::Projects, cx)))
+            .child(button("home-workbench", t("3D Workbench", "3D-мастерская"), false, cx, |s, cx| s.navigate(Page::Workbench, cx)))
+            .child(button("home-notebook", t("Notebook", "Заметки"), false, cx, |s, cx| s.navigate(Page::Notebook, cx)));
         let row_1 = div()
             .flex()
             .gap_3()
             .flex_1()
             .min_h_0()
             .child(card(
-                "Model Review",
-                "Open the current project to inspect a model",
-                tile("[◇]  3D REVIEW", &["Current and previous revisions", "Material, clay and wire views"]),
+                t("Model Review", "Просмотр модели"),
+                t("Open the current project to inspect a model", "Открой проект, чтобы осмотреть модель"),
+                tile(t("[◇]  3D REVIEW", "[◇]  3D-ПРОСМОТР"), &[t("Current and previous revisions", "Текущая и предыдущая версии"), t("Material, clay and wire views", "Материалы, глина и каркас")]),
                 Page::Review,
                 cx,
             ))
             .child(card(
-                "Characters",
-                "A separate production section",
+                t("Characters", "Персонажи"),
+                t("A separate production section", "Работа по этапам"),
                 tile(
-                    "[01]  CHARACTER WORKSPACE",
-                    &["References", "Geometry", "Rig / materials"],
+                    t("[01]  CHARACTER WORKSPACE", "[01]  СОЗДАНИЕ ПЕРСОНАЖА"),
+                    &[t("References", "Референсы"), t("Geometry", "Геометрия"), t("Rig / materials", "Риг и материалы")],
                 ),
                 Page::Characters,
                 cx,
             ))
             .child(card(
-                "Assets",
-                "Local models and modular sets",
-                tile("[□]  ASSET LIBRARY", &["Import models", "Review and organize modular sets"]),
+                t("Assets", "Ассеты"),
+                t("Local models and modular sets", "Локальные модели и наборы"),
+                tile(t("[□]  ASSET LIBRARY", "[□]  БИБЛИОТЕКА АССЕТОВ"), &[t("Import models", "Импорт моделей"), t("Review and organize modular sets", "Просмотр и организация наборов")]),
                 Page::Assets,
                 cx,
             ));
@@ -1799,31 +1812,31 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .child(card(
-                "Planner",
-                "Plans, tasks and checklists",
+                t("Planner", "План"),
+                t("Plans, tasks and checklists", "Задачи и чек-листы"),
                 tile(
-                    "[✓]  PROJECT PLANNING",
-                    &["Tasks and deadlines", "Progress and checklists"],
+                    t("[✓]  PROJECT PLANNING", "[✓]  ПЛАН ПРОЕКТА"),
+                    &[t("Tasks and deadlines", "Задачи и сроки"), t("Progress and checklists", "Прогресс и чек-листы")],
                 ),
                 Page::Tasks,
                 cx,
             ))
             .child(card(
-                "Gallery",
-                "Concepts and source views",
+                t("Gallery", "Галерея"),
+                t("Concepts and source views", "Концепты и исходные виды"),
                 tile(
-                    "[▤]  REFERENCE LIBRARY",
-                    &["Bring in your own artwork", "Organize source views"],
+                    t("[▤]  REFERENCE LIBRARY", "[▤]  БИБЛИОТЕКА РЕФЕРЕНСОВ"),
+                    &[t("Bring in your own artwork", "Загрузка своих изображений"), t("Organize source views", "Организация исходных видов")],
                 ),
                 Page::References,
                 cx,
             ))
             .child(card(
-                "Unity Activity",
-                "Before / after, checks and evidence",
+                t("Unity Activity", "Отчёты Unity"),
+                t("Before / after, checks and evidence", "Изменения и результаты проверок"),
                 tile(
-                    "[↗]  UNITY REPORTS",
-                    &["Screenshots and motion", "Local verification history"],
+                    t("[↗]  UNITY REPORTS", "[↗]  ОТЧЁТЫ UNITY"),
+                    &[t("Screenshots and motion", "Скриншоты и видео"), t("Local verification history", "История проверок")],
                 ),
                 Page::Unity,
                 cx,
@@ -1843,20 +1856,24 @@ impl Studio {
             .p_5()
             .size_full()
             .gap_3()
-            .child(title(self.page.title()));
+            .child(title(self.page.label(self.language)));
         #[cfg(windows)]
         let d = if self.page == Page::Settings { d.child(self.update_controls(cx)) } else { d };
         match self.page {
             Page::Settings => d
+                .child(div().flex().items_center().gap_2()
+                    .child(small(self.language.text("Language", "Язык")))
+                    .child(button("language-en", "English", self.language == locale::Language::En, cx, |s,cx| s.set_language(locale::Language::En,cx)))
+                    .child(button("language-ru", "Русский", self.language == locale::Language::Ru, cx, |s,cx| s.set_language(locale::Language::Ru,cx))))
                 .child(small(
-                    "Pause the ambient ANSI wave, tab transitions and animated loading indicators.",
+                    self.language.text("Pause the ambient ANSI wave, tab transitions and animated loading indicators.", "Приостановить фоновую волну ANSI, переходы и анимацию загрузки."),
                 ))
                 .child(button(
                     "toggle-motion",
                     if self.animate {
-                        "Motion: on"
+                        self.language.text("Motion: on", "Анимация: вкл.")
                     } else {
-                        "Motion: off"
+                        self.language.text("Motion: off", "Анимация: выкл.")
                     },
                     false,
                     cx,
@@ -1871,6 +1888,17 @@ impl Studio {
                 "Reserved for migration from AetherFlow 1.x. No workspace data is modified.",
             )),
         }
+    }
+    fn set_language(&mut self, language: locale::Language, cx: &mut Context<Self>) {
+        if let Some(library) = &self.project_library
+            && let Err(error) = library.set_language(language)
+        {
+            self.status = Some(format!("{}: {error}", self.language.text("Could not save interface language", "Не удалось сохранить язык интерфейса")));
+            cx.notify();
+            return;
+        }
+        self.language = language;
+        cx.notify();
     }
     fn versions(&self, cx: &mut Context<Self>) -> Div {
         let mut p = panel().p_3().gap_2().child(title("Versions"));
@@ -2677,6 +2705,36 @@ impl Render for Studio {
             )
             .children(live_ui)
     }
+}
+
+fn browser_tab_plate(active: bool) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        if width < 17.0 || height < 4.0 { return; }
+        let points = [
+            (0.8, height - 0.8), (7.4, 0.8), (width - 7.4, 0.8),
+            (width - 0.8, height - 0.8),
+        ];
+        for outline in [false, true] {
+            let mut plate = if outline { PathBuilder::stroke(px(1.)) } else { PathBuilder::fill() };
+            for (i, (x, y)) in points.iter().copied().enumerate() {
+                let p = bounds.origin + point(px(x), px(y));
+                if i == 0 { plate.move_to(p); } else { plate.line_to(p); }
+            }
+            plate.close();
+            if let Ok(path) = plate.build() {
+                let color = match (outline, active) {
+                    (false, false) => PANEL,
+                    (false, true) => 0x292929,
+                    (true, false) => LINE,
+                    (true, true) => 0x9a9a9a,
+                };
+                window.paint_path(path, rgb(color));
+            }
+        }
+    })
+    .size_full()
 }
 
 fn panel() -> Div {
