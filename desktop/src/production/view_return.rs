@@ -3,7 +3,7 @@
 use super::staged_return::{Scope, plain_basename};
 use super::view_pairing::{
     PARENT_DRIFT, PARENT_REQUIRED, PARENT_UNVERIFIED, SOURCE_UNVERIFIED, color_for_depth,
-    recheck_view_sources, verified_view_sources,
+    recheck_view_sources, verified_view_sources, verify_view,
 };
 use super::{Artifact, MAX_IMAGE, R, Route, STEPS, Slot, slot_for, valid_digest};
 use crate::viewer_inspect::same_object;
@@ -97,6 +97,95 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
         "projectId":session_id, "characterId":req.character_id, "revision":result.revision,
         "stage":STEPS[1].0, "slot":slot, "artifact":prepared[0].artifact, "reviewApproved":false,
         "stageAdvanced":false, "byteVerification":"sha256Matched"
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ColorRevisionRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    slot: String,
+    expected_current_version: usize,
+    expected_current_sha256: String,
+    file_name: String,
+    expected_sha256: String,
+}
+
+fn revise_color_pins(route: &Route, slot: Slot) -> R<(usize, &Artifact)> {
+    let Slot::View(part, face, false) = slot else {
+        return Err("Choose an exact pending Color view slot.".into());
+    };
+    route.check_stage(slot)?;
+    if route.get(Slot::View(part, face, true)).is_some() {
+        return Err("This Color already has a Depth image. Review the pair in the app.".into());
+    }
+    let key = slot.key();
+    if route.items.get(&key).is_some_and(|history| history.len() >= 8) {
+        return Err("This slot already has eight immutable revisions.".into());
+    }
+    route.current_view(slot).ok_or("The exact pending Color view is missing.".into())
+}
+
+pub(crate) fn pending_color_revision_targets(route: &Route) -> Vec<Value> {
+    route.stage_slots(1).into_iter().filter_map(|slot| {
+        let (version, current) = revise_color_pins(route, slot).ok()?;
+        Some(json!({"slot":slot.key(),"expectedCurrentVersion":version,
+            "expectedCurrentSha256":current.sha256}))
+    }).collect()
+}
+
+/// Views have one human confirmation for the entire stage, not per-image
+/// approval. Limit the MCP revision to a pending Color without a live Depth.
+pub(crate) fn revise_pending_color(root: &Path, project: &str, req: ColorRevisionRequest) -> R<Value> {
+    if !valid_digest(&req.expected_current_sha256) || !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact current Color and inbox SHA-256.".into());
+    }
+    let scope = Scope::new(root, project, &req.project_id, &req.character_id,
+        req.expected_revision, &req.expected_source_sha256s)?;
+    let slot = slot_for(&req.slot).ok_or("Choose an exact pending Color view slot.")?;
+    let route = scope.load()?;
+    let (version, current) = revise_color_pins(&route, slot)?;
+    if version != req.expected_current_version || current.sha256 != req.expected_current_sha256 {
+        return Err("The current Color version or SHA-256 changed.".into());
+    }
+    if route.items.get(&req.slot).is_some_and(|history|
+        history.iter().any(|a| a.sha256 == req.expected_sha256))
+        || req.expected_sha256 == req.expected_current_sha256
+    {
+        return Err("That Color image is already in this slot's history.".into());
+    }
+
+    let (name, format) = image_basename(&req.file_name)?;
+    let member = Path::new(INBOX).join(name);
+    let file = scope.open_inbox(&member)?;
+    let stamp = file.metadata().map_err(|_| "Cannot inspect inbox image.")?;
+    let (candidate, bytes) = Route::prepare_ingest(slot, name, file, Some(stamp.len()), None)?;
+    if candidate.extension != format || candidate.sha256 != req.expected_sha256 {
+        return Err("Inbox image format or SHA-256 does not match the request.".into());
+    }
+    let _locks = scope.lock_for_commit(&route)?;
+    let source = verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)?;
+    let original = verify_view(&scope.folder, current)?;
+    let saved = route.record_depth_ingest_set_checked(
+        &scope.folder, &[(slot, &candidate, bytes.as_slice())], || {
+            let after = scope.open_inbox(&member)?.metadata()
+                .map_err(|_| "Cannot recheck inbox image.")?;
+            if !same_object(&stamp, &after) {
+                return Err("Inbox image changed during verification.".into());
+            }
+            original.recheck(&scope.folder)?;
+            recheck_view_sources(&scope, &source)
+        },
+    )?;
+    let (next_version, _) = saved.current_view(slot).ok_or("The saved Color is missing.")?;
+    Ok(json!({
+        "status":"pending-review","projectId":project,"characterId":req.character_id,
+        "revision":saved.revision,"slot":req.slot,"version":next_version,
+        "candidateSha256":candidate.sha256,"previousVersion":version,
+        "previousSha256":current.sha256,"reviewApproved":false,"stageAdvanced":false
     }))
 }
 

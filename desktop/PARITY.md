@@ -44,7 +44,9 @@ which stays usable until its replacement has passed the acceptance scenarios.
   storage and remain in backup even after detaching the image from the
   concept. Model review and stages are unchanged. `asset_get` exposes the
   stored reference metadata, not an upload path or a write action.
-  Legacy Gallery → new AssetStudio job (composite/prop-set) is still open.
+  The native Gallery's Composite / Prop Set actions use the exact selected
+  concept image to create an Asset Studio draft at Source. This is not a
+  legacy job import.
 - **Native manual prop job:** start from an attached Gallery image on an
   existing Prop card, enter a title and goal, and reopen it under **Manual
   prop jobs**. The job pins the exact image and target Current SHA-256;
@@ -398,8 +400,9 @@ scanned SHA-256. **Submit one Candidate** rechecks the exact project and verifie
 baseline and opened GLB before staging only that file. New duplicate return
 bytes, unsafe links, changed data or a pending Candidate make the confirmation
 fail closed. On success the desktop opens the saved Candidate for 3D review;
-Current and Previous remain as they were. This is native UI only; there is no
-legacy MCP `asset_job_return_map`, bulk submission or automatic approval.
+Current and Previous remain as they were. This manual return-folder flow is
+native UI only; the scoped MCP mappings below do not read these folders.
+No bulk submission or automatic approval.
 
 ### Native manual Prop jobs over MCP
 
@@ -1231,8 +1234,18 @@ fresh revision, exact replays of a checked current Pending or active
 Accepted material report its candidate in `duplicates` without running
 Blender again. A different current result is not overwritten. A rejected
 or superseded version does not block a new eligible submission; the
-new candidate still goes through preflight. There is no material branch
-of `asset_job_return_map`.
+new candidate still goes through preflight.
+
+Before submission use `asset_job_return_map` with `stage: "material"`,
+`projectId`, job `id`, current `workflow.revision` as `expectedRevision`,
+the exact shared-prop `itemId` and `artifactIds: [source.id]`. Do not pass a
+Geometry photo `operationId`. The read verifies the current source and approved
+geometry, reports the exact destination and any occupancy blocker, and can
+return an independently checked `duplicateCandidateId` for an exact replay.
+It does not create a Candidate, stage files, or call Blender. CI 50476580453
+passed the actual stdio scope/refusal tests and an explicit Blender 5.3.0
+fixture covering ownership, changed bytes, exact replay and occupied slots.
+Both prior Geometry mapping tests passed unchanged in scope.
 
 `asset_job_get.workflow.sharedMaterialReturns` is absent until a return is
 staged. It lists saved candidate IDs with `pending`, `accepted` or
@@ -3412,6 +3425,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_inspect` | Native read-only checks for current mesh-generation (16 color/depth inputs), segmentation (two original GLBs), or one exact texture-reference group. Reports verified bytes and blockers. Checks only the matching project-local package (missing, verified, unverified); does not attest external exports or delivery. Separate `guided_rig_handoff_prepare` verifies or prepares one local mesh-only FBX package at Manual Rig Handoff, with the same exact receipt as the native export. It does not submit, choose an external destination or advance. `guided_rig_handoff_verify` checks managed rig receipts; early external export and delivery are not checked. |
 | `guided_handoff_export_directory` | Partial: reissue exact saved Rig files or current verified early Mesh/Segmentation in a project-managed folder without overwrite. The native Stage 9 group copy remains separate; no generic ZIP or legacy registry lookup. |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
+| `guided_color_view_revise` | One checked revision of a pending Character Color view at Views before that slot has a Depth input. Use exact version/SHA from `guided_workflow_get.colorViewRevision`. Previous image and unrelated pairs stay intact; all Views still need the usual native confirmation. No correction of approved downstream inputs. |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
 | `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |
