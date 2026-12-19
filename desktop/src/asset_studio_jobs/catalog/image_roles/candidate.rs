@@ -55,11 +55,14 @@ impl CropRect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CropProof {
-    source_candidate_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_candidate_id: Option<Uuid>,
     source_sha256: String,
     rect: CropRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_view: Option<CropSourceView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_original_size: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,8 +81,10 @@ pub(crate) struct CropRequest {
     mode: String,
     item_id: Uuid,
     role: String,
-    source_artifact_id: Uuid,
+    source_artifact_id: String,
     expected_source_sha256: String,
+    #[serde(default)]
+    source_kind: Option<String>,
     #[serde(default)]
     source_role: Option<String>,
     rect: CropRect,
@@ -583,20 +588,28 @@ impl Records {
         let mut earlier = BTreeMap::<Uuid, &Record>::new();
         self.0.iter().all(|r| {
             if let Some(proof) = &r.crop {
-                let Some(source) = earlier.get(&proof.source_candidate_id) else { return false; };
-                let same_item_and_view = match &proof.source_view {
-                    Some(view) => source.target.item_id == r.target.item_id
-                        && view.role != r.target.role
-                        && source.target.role == view.role
-                        && source.context_sha256 == view.color_context_sha256,
-                    None => source.target == r.target
-                        && source.context_sha256 == r.context_sha256,
+                let valid_source = match (proof.source_candidate_id, proof.job_original_size) {
+                    (Some(id), None) => earlier.get(&id).is_some_and(|source| {
+                        let same_item_and_view = match &proof.source_view {
+                            Some(view) => source.target.item_id == r.target.item_id
+                                && view.role != r.target.role
+                                && source.target.role == view.role
+                                && source.context_sha256 == view.color_context_sha256,
+                            None => source.target == r.target
+                                && source.context_sha256 == r.context_sha256,
+                        };
+                        source.status == Status::Accepted && same_item_and_view
+                            && source.sha256 == proof.source_sha256
+                            && proof.rect.within(source.width, source.height)
+                    }),
+                    (None, Some([width, height])) => proof.source_view.is_none()
+                        && crate::characters::valid_digest(&proof.source_sha256)
+                        && within_dimensions(width, height)
+                        && proof.rect.within(width, height),
+                    _ => false,
                 };
                 if r.format != Format::Png || r.inherited_from.is_some()
-                    || source.status != Status::Accepted || !same_item_and_view
-                    || source.sha256 != proof.source_sha256
-                    || proof.rect.width != r.width || proof.rect.height != r.height
-                    || !proof.rect.within(source.width, source.height)
+                    || proof.rect.width != r.width || proof.rect.height != r.height || !valid_source
                 {
                     return false;
                 }
@@ -607,6 +620,13 @@ impl Records {
                 && ids.insert(r.id)
                 && images.insert((&r.target, &r.context_sha256, &r.sha256))
         })
+    }
+
+    pub(crate) fn job_original_proofs_match(&self, source_sha256: Option<&str>) -> bool {
+        self.0.iter().all(|row| row.crop.as_ref().is_none_or(|proof| {
+            proof.job_original_size.is_none()
+                || source_sha256 == Some(proof.source_sha256.as_str())
+        }))
     }
 
     pub(crate) fn backup_files(&self, root: &Path, job: &str) -> R<Vec<(PathBuf, String)>> {
@@ -1039,7 +1059,7 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
-    if req.mode != "crop" || req.item_id.is_nil() || req.source_artifact_id.is_nil()
+    if req.mode != "crop" || req.item_id.is_nil()
         || !crate::characters::valid_digest(&req.expected_source_sha256)
     {
         return Err("Supply the exact native accepted color source and its SHA-256.".into());
@@ -1054,26 +1074,58 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
     }
     let target = Target { item_id:req.item_id, role:req.role };
     let shown = request::render(root, project, &expected, target.clone())?;
-    let source_target = Target {
-        item_id: target.item_id,
-        role: req.source_role.unwrap_or_else(|| target.role.clone()),
+    let (source, source_shown, job_original, job_pixels, dimensions) = match req.source_kind.as_deref() {
+        Some("job-original") if req.source_role.is_none() => {
+            let original = expected.source.as_ref().filter(|s| {
+                s.image.sha256 == req.expected_source_sha256
+                    && s.image.sha256 == req.source_artifact_id
+            }).ok_or("Pass the exact current job sourceArtifactId and its SHA-256.")?;
+            let [member, _] = original.members(&expected.id);
+            let format = Format::from_path(&member.0)?;
+            let bytes = super::super::super::Source::read_verified_member(root, member)?;
+            let (size, pixels) = decode_original(&bytes, format)?;
+            (None, None, Some(original), Some(pixels), size)
+        }
+        None => {
+            let source_id = Uuid::parse_str(&req.source_artifact_id)
+                .ok().filter(|id| !id.is_nil())
+                .ok_or("Supply the exact native accepted color candidate ID.")?;
+            let source_target = Target {
+                item_id: target.item_id,
+                role: req.source_role.unwrap_or_else(|| target.role.clone()),
+            };
+            let source_shown = request::render(root, project, &expected, source_target)?;
+            let source = expected.color_candidates.checked_accepted(root, &expected.id, &source_shown)?;
+            if source.id != source_id || source.sha256 != req.expected_source_sha256 {
+                return Err("The requested crop source is not the current accepted color for this exact item and role.".into());
+            }
+            let size = (source.width, source.height);
+            (Some(source), Some(source_shown), None, None, size)
+        }
+        _ => return Err("Job-original crop cannot specify an accepted source role.".into()),
     };
-    let source_shown = request::render(root, project, &expected, source_target)?;
-    let source = expected.color_candidates.checked_accepted(root, &expected.id, &source_shown)?;
-    if source.id != req.source_artifact_id || source.sha256 != req.expected_source_sha256 {
-        return Err("The requested crop source is not the current accepted color for this exact item and role.".into());
-    }
-    if !req.rect.within(source.width, source.height) {
+    if !req.rect.within(dimensions.0, dimensions.1) {
         return Err("Choose a nonempty proper rectangle inside the accepted original.".into());
     }
     let proof = CropProof {
-        source_candidate_id: source.id,
-        source_sha256: source.sha256.clone(),
+        source_candidate_id: source.as_ref().map(|view| view.id),
+        source_sha256: req.expected_source_sha256,
         rect: req.rect,
-        source_view: (source_shown.target != target).then(|| CropSourceView {
-            role: source_shown.target.role.clone(),
-            color_context_sha256: source_shown.color_context_sha256.clone(),
+        source_view: source_shown.as_ref().filter(|view| view.target != target).map(|view| CropSourceView {
+            role: view.target.role.clone(),
+            color_context_sha256: view.color_context_sha256.clone(),
         }),
+        job_original_size: job_original.map(|_| [dimensions.0, dimensions.1]),
+    };
+    let verify_input = || -> R<()> {
+        if let Some(view) = &source {
+            view.verify_original_bytes(root)?;
+        } else if let Some(job) = job_original {
+            job.verify(root, &expected.id)?;
+        } else {
+            return Err("No verified crop source.".into());
+        }
+        Ok(())
     };
     let mut scope = request::lock_expected(root, project, &expected)?;
     let draft = scope.draft_mut();
@@ -1092,12 +1144,15 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
             return Err("Review the current pending color candidate before preparing a different crop.".into());
         }
         pending.read_preview(root, &draft.id)?;
-        source.verify_original_bytes(root)?;
+        verify_input()?;
         check_project(root, project)?;
         return Ok(result(draft, pending, false));
     }
     let rect = &proof.rect;
-    let original = source.verified_pixels(root)?.into_rgba8();
+    let original = match job_pixels {
+        Some(pixels) => pixels,
+        None => source.as_ref().ok_or("No accepted crop source.")?.verified_pixels(root)?,
+    }.into_rgba8();
     let cropped = image::imageops::crop_imm(&original, rect.x, rect.y, rect.width, rect.height).to_image();
     let mut png = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(cropped).write_to(&mut png, image::ImageFormat::Png)
@@ -1114,16 +1169,19 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
     }) {
         return Err("Crop matches an already registered color candidate or exceeds its storage limits.".into());
     }
-    source.verify_original_bytes(root)?;
+    verify_input()?;
     let path = record.path(&draft.id);
     with_candidate_file(root, &path, &png, || {
         let draft = scope.draft_mut();
         record.read_preview(root, &draft.id)?;
-        source.verify_original_bytes(root)?;
-        if request::render(root, project, draft, shown.target.clone())? != shown
-            || request::render(root, project, draft, source_shown.target.clone())? != source_shown
-        {
+        verify_input()?;
+        if request::render(root, project, draft, shown.target.clone())? != shown {
             return Err("The color inputs changed before saving the crop.".into());
+        }
+        if let Some(view) = &source_shown {
+            if &request::render(root, project, draft, view.target.clone())? != view {
+                return Err("The source view changed before saving the crop.".into());
+            }
         }
         draft.color_candidates.0.push(record);
         let saved = draft.color_candidates.0.last().ok_or("Missing saved crop candidate.")?;

@@ -474,6 +474,9 @@ impl Draft {
             && self.manual_color_prompts.valid()
             && self.manual_depth_prompts.valid_depth()
             && self.color_candidates.valid()
+            && self.color_candidates.job_original_proofs_match(
+                self.source.as_ref().map(|s| s.image.sha256.as_str())
+            )
             && self.depth_candidates.valid()
             && self.shared_sheets.valid()
             && self
