@@ -3604,6 +3604,16 @@ Images, Geometry and Assembly received localized primary controls but
 were not exercised in this specific click-through. Windows remained
 signed out; Unity Editor and a signed in-app update remain unverified.
 
+[CI 50504788368](https://github.com/shiza2xx/AetherFlow/actions/runs/50504788368)
+also exercised the Russian Reference Plan controls with native clicks in a
+1040 × 650 Linux window. It enabled the plan, prepared local inputs, and
+copied the prompt without submitting it. It refused Import when `plan.md`
+was missing, showed Russian guidance and left the index unchanged. It then
+imported the exact valid UTF-8 bytes and verified the stored digest, opened
+and closed the accepted preview on Source without changing the saved index
+or source image, and advanced only after a separate Continue. The Windows job
+checked the signed-out adapter, not this window flow.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
