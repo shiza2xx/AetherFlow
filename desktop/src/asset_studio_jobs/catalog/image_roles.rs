@@ -7,6 +7,7 @@ pub(crate) mod foliage;
 pub(crate) mod inbox_return;
 mod model_inbox;
 pub(crate) mod module_return;
+mod normalize;
 pub(crate) mod photo_export;
 pub(crate) mod prompt_batch;
 pub(crate) mod readiness;
