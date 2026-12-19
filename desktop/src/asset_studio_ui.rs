@@ -530,7 +530,14 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose an Asset Studio reference image".into()),
+            prompt: Some(
+                self.language
+                    .text(
+                        "Choose an Asset Studio reference image",
+                        "Выбрать референс для Студии ассетов",
+                    )
+                    .into(),
+            ),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -567,8 +574,14 @@ impl Studio {
                     }
                     Ok(Ok(_)) => (),
                     _ => {
-                        s.asset_studio_ui.error =
-                            Some("Cannot open the file picker. Use Paste path instead.".into())
+                        s.asset_studio_ui.error = Some(
+                            s.language
+                                .text(
+                                    "Cannot open the file picker. Use Paste path instead.",
+                                    "Не удалось открыть выбор файла. Используй «Вставить путь».",
+                                )
+                                .into(),
+                        )
                     }
                 }
                 cx.notify();
@@ -715,8 +728,14 @@ impl Studio {
             || form.name.trim().is_empty()
             || form.target.trim().is_empty()
         {
-            self.asset_studio_ui.error =
-                Some("Enter a name and target, and choose a reference image.".into());
+            self.asset_studio_ui.error = Some(
+                self.language
+                    .text(
+                        "Enter a name and target, and choose a reference image.",
+                        "Заполни название и цель и выбери референс.",
+                    )
+                    .into(),
+            );
             cx.notify();
             return;
         }
@@ -730,7 +749,14 @@ impl Studio {
         );
         self.import_busy = true;
         self.asset_studio_ui.error = None;
-        self.status = Some("Checking the source and creating the job…".into());
+        self.status = Some(
+            self.language
+                .text(
+                    "Checking the source and creating the job…",
+                    "Проверяю референс и создаю задачу…",
+                )
+                .into(),
+        );
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let job = match (path, gallery) {

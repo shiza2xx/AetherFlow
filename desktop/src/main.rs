@@ -1076,11 +1076,16 @@ impl Studio {
             PathAction::AssetJobExport => "Choose manual prop handoff folder",
             PathAction::AssetFbxExport => "Choose asset FBX package destination folder",
             PathAction::AssetJobReturn => "Return a local GLB to this prop job",
-            PathAction::AssetStudioSource | PathAction::AssetStudioNewSource => {
-                "Choose an Asset Studio reference image"
+            PathAction::AssetStudioSource | PathAction::AssetStudioNewSource => t(
+                "Choose an Asset Studio reference image",
+                "Выбрать референс для Студии ассетов",
+            ),
+            PathAction::AssetStudioNewText(false) => {
+                t("New Asset Studio job · Name", "Новая задача · Название")
             }
-            PathAction::AssetStudioNewText(false) => "New Asset Studio job · Name",
-            PathAction::AssetStudioNewText(true) => "New Asset Studio job · Target",
+            PathAction::AssetStudioNewText(true) => {
+                t("New Asset Studio job · Target", "Новая задача · Цель")
+            }
             PathAction::PropBatchName => "New manual prop batch",
             PathAction::PropBatchExport => "Choose prop batch destination folder",
             PathAction::PropBatchScan => "Choose the returned prop batch folder",
@@ -1174,7 +1179,10 @@ impl Studio {
                 .child(small(if is_name {
                     t("Enter a name. Enter confirms; Esc cancels.", "Введи название. Enter подтверждает, Esc отменяет.")
                 } else if entry.action == PathAction::AssetStudioNewText(true) {
-                    "Enter the target brief or paste several lines. Enter confirms; Esc cancels."
+                    t(
+                        "Enter the target brief or paste several lines. Enter confirms; Esc cancels.",
+                        "Опиши цель или вставь несколько строк. Enter подтверждает, Esc отменяет.",
+                    )
                 } else if entry.action == PathAction::AssetJobGoal {
                     "Describe the expected prop or change. Enter saves the pinned job; Esc cancels."
                 } else if entry.action == PathAction::AssetJobReturn {
@@ -1221,7 +1229,7 @@ impl Studio {
                             if is_name {
                                 t("Name…", "Название…").to_string()
                             } else if entry.action == PathAction::AssetStudioNewText(true) {
-                                "Target brief…".to_string()
+                                t("Target brief…", "Описание цели…").to_string()
                             } else if entry.action == PathAction::AssetJobGoal {
                                 "What should the returned prop accomplish?".to_string()
                             } else if is_texture_issue {
