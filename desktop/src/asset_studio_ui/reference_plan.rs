@@ -63,7 +63,23 @@ impl Studio {
                                 _ => {}
                             }
                         }
-                        Err(error) => s.status = Some(error),
+                        Err(error) => {
+                            let summary = match action {
+                                Action::Toggle(_) => "Не удалось переключить план референсов.",
+                                Action::Prepare => "Не удалось подготовить данные для плана.",
+                                Action::CopyPrompt => "Не удалось скопировать запрос на анализ.",
+                                Action::Import if error.starts_with("Cannot read plan.md from the current input folder:") =>
+                                    "Не удалось прочитать plan.md. Проверь файл в папке подготовленных данных.",
+                                Action::Import => "Не удалось импортировать plan.md.",
+                                Action::Preview => "Не удалось открыть сохранённый план референсов.",
+                            };
+                            let localized = s.language.text("", summary);
+                            s.status = Some(if localized.is_empty() {
+                                error
+                            } else {
+                                format!("{localized} {error}")
+                            });
+                        }
                     }
                 }
                 cx.notify();
