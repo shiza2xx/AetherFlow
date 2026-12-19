@@ -3571,6 +3571,14 @@ squeezing the rows. The native before/after-scroll Russian captures and the
 English Home capture in 50449282430 were inspected after the fix: captions,
 lists, and descriptions are separate, and all six cards can be reached.
 
+The native 3D Workbench now localizes the inspector navigation (Objects,
+Materials, Bones, Clips, Marks), primary inspection/map controls, and motion
+controls. The same disposable OBJ opened in English and Russian in
+[CI 50481819327](https://github.com/shiza2xx/AetherFlow/actions/runs/50481819327).
+The Russian render at 1040 × 650 was also inspected directly. This check
+covered the static inspector; motion labels compiled but were not
+exercised with an animated file in this localization check.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
