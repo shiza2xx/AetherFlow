@@ -3588,8 +3588,15 @@ IDs. In [CI 50485885998](https://github.com/shiza2xx/AetherFlow/actions/runs/504
 native input opened Assets → Asset Studio → New Job in a 1040 × 650 Linux
 window. The captured unsaved form was also inspected directly: required
 fields, type options, and both bottom actions were visible without overlap.
-This does not exercise saving from the translated form, the later
-Composition/Images/Geometry/Assembly strings, or a live model provider.
+Follow-up [CI 50491675775](https://github.com/shiza2xx/AetherFlow/actions/runs/50491675775)
+used the localized name, target and reference dialogs in the same native
+Linux window. It rejected a missing reference before creating an index or
+source directory, saved Cyrillic text in one Manual Prop Set, and restarted
+to reopen the exact draft on Source. The saved index stayed byte-identical
+on reopen; original PNG bytes and the registered preview digest matched.
+The Windows job used signed-out adapter tests, not this native form flow.
+Later Composition/Images/Geometry/Assembly strings and live providers
+remain outside this check.
 
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
