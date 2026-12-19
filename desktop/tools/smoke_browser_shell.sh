@@ -47,6 +47,21 @@ snap() {
 
 tap() { xdotool mousemove --window "$window" "$1" "$2" click 1; sleep 1; }
 
+# Sparse full-window OCR drops the selected light tab against the dark
+# panel. Isolate its actual painted light rectangle before OCR.
+selected_inspector_tab() {
+  local shot="$1" langs="$2" width box
+  width="$(identify -format '%w' "$shot")"
+  convert "$shot" -crop "280x220+$((width - 292))+190" +repage "$temp/inspector.png"
+  box="$(convert "$temp/inspector.png" -colorspace Gray -threshold 80% \
+    -define connected-components:verbose=true -connected-components 4 null: 2>&1 |
+    awk '$5=="gray(255)" && $4>=1000 && !found++ {print $2}')"
+  test -n "$box"
+  convert "$temp/inspector.png" -crop "$box" +repage -resize 330% "$temp/selected-tab.png"
+  tesseract "$temp/selected-tab.png" stdout -l "$langs" --psm 7 2>/dev/null
+}
+
+
 launch --reduce-motion
 snap projects-en
 grep -i 'Projects' "$captures/projects-en.txt"
@@ -87,7 +102,7 @@ xdotool key Return
 sleep 2
 snap workbench-model
 grep -i 'retention-witness' "$captures/workbench-model.txt"
-grep -i 'Objects' "$captures/workbench-model.txt"
+selected_inspector_tab "$captures/workbench-model.png" eng | grep -i 'Objects'
 grep -i 'Materials' "$captures/workbench-model.txt"
 read -r x y < <(label_position Oblique 80 380)
 tap "$x" "$y"
@@ -222,7 +237,7 @@ russian_position() {
 }
 tap 42 24
 snap home-workbench-ru
-read -r x y < <(russian_position 'мастерск' 94 500)
+read -r x y < <(russian_position '[Мм]астерск' 94 500)
 tap "$x" "$y"
 snap workbench-empty-ru
 read -r x y < <(russian_position 'пути' 48 150)
@@ -234,7 +249,7 @@ xdotool windowsize "$window" 1040 650
 sleep 1
 snap workbench-model-ru
 test "$(identify -format '%wx%h' "$captures/workbench-model-ru.png")" = 1040x650
-grep -Ei 'Об[ъь]екты' "$captures/workbench-model-ru.txt"
+selected_inspector_tab "$captures/workbench-model-ru.png" rus | grep -Ei 'Об[ъь]екты'
 grep -i 'Материалы' "$captures/workbench-model-ru.txt"
 grep -i 'retention-witness' "$captures/workbench-model-ru.txt"
 echo "Real Workbench showed translated inspector controls with geometry at 1040x650"
