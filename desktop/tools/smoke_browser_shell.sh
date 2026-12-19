@@ -131,22 +131,34 @@ crop_label() {
   convert "$captures/$1.png" -crop "$2" +repage -resize 300% "$temp/label.png"
   tesseract "$temp/label.png" stdout -l eng --psm 7 2>/dev/null
 }
+wait_for_cropped_label() {
+  local capture="$1" crop="$2" expected="$3" attempt
+  for attempt in $(seq 1 8); do
+    import -window "$window" "$captures/$capture.png"
+    if crop_label "$capture" "$crop" | grep -Fi "$expected"; then return; fi
+    sleep .6
+  done
+  snap "$capture-failed"
+  echo "Expected a painted label: $expected"; return 1
+}
 new_project() {
-  snap "projects-before-$1"
-  crop_label "projects-before-$1" 126x30+29+138 | grep -Fi 'New project'
+  wait_for_cropped_label "projects-before-$1" 126x30+29+138 'New project'
   tap 91 153
   snap "project-entry-$1"
   read -r x y < <(tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
     awk -F '\t' '$1==5 && $12 ~ /^Name[.…]+$/ && !found++ {print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)}')
   tap "$x" "$y"
-  xdotool type --clearmodifiers -- "$1"
+  xdotool type --clearmodifiers --delay 60 -- "$1"
   xdotool key Return
   for i in $(seq 1 14); do
     local active name
     active="$(active_project 2>/dev/null || true)"
     name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' \
         "$active/aetherflow-project.json" 2>/dev/null || true)"
-    if [[ "$name" == "$1" ]]; then return; fi
+    if [[ "$name" == "$1" ]]; then
+      xdotool mousemove --window "$window" 1050 100
+      return
+    fi
     sleep .5
   done
   echo "Project creation did not select $1"; exit 1
