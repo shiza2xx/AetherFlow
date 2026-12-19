@@ -1827,11 +1827,12 @@ impl Studio {
             .child(button("home-projects", t("Projects", "Проекты"), false, cx, |s, cx| s.navigate(Page::Projects, cx)))
             .child(button("home-workbench", t("3D Workbench", "3D-мастерская"), false, cx, |s, cx| s.navigate(Page::Workbench, cx)))
             .child(button("home-notebook", t("Notebook", "Заметки"), false, cx, |s, cx| s.navigate(Page::Notebook, cx)));
+        let recent = self.home_recent_projects(cx);
         let row_1 = div()
             .flex()
             .gap_3()
             .flex_1()
-            .min_h_0()
+            .min_h(px(138.))
             .child(card(
                 t("Model Review", "Просмотр модели"),
                 t("Open the current project to inspect a model", "Открой проект, чтобы осмотреть модель"),
@@ -1860,7 +1861,7 @@ impl Studio {
             .flex()
             .gap_3()
             .flex_1()
-            .min_h_0()
+            .min_h(px(138.))
             .child(card(
                 t("Planner", "План"),
                 t("Plans, tasks and checklists", "Задачи и чек-листы"),
@@ -1892,16 +1893,58 @@ impl Studio {
                 cx,
             ));
         div()
+            .id("browser-home")
             .flex()
             .flex_col()
             .gap_3()
             .size_full()
+            .overflow_y_scroll()
             .child(banner)
             .child(small(next_step))
             .child(launchers)
+            .child(recent)
             .child(row_1)
             .child(row_2)
     }
+    fn home_recent_projects(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
+        let mut section = panel().p_2().gap_1().flex_shrink_0()
+            .child(title(t("Recent projects", "Недавние проекты")));
+        if let Some(note) = &self.project_note {
+            section = section.child(small(note.clone()));
+        }
+        let Some(list) = &self.project_listing else {
+            return section.child(small(t("Project history is unavailable.", "История проектов недоступна.")));
+        };
+        if list.opened.is_empty() {
+            return section.child(small(t(
+                "Projects you open will appear here.",
+                "Здесь появятся проекты, которые ты открывал.",
+            )));
+        }
+        let mut row = div().flex().gap_2();
+        for (i, (entry, name)) in list.opened.iter().enumerate() {
+            let selected = self.project.as_ref().is_some_and(|p| p.root == entry.root && p.info.id == entry.id);
+            let entry = entry.clone();
+            let location = entry.root.display().to_string();
+            row = row.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(div().id(("home-recent-project", i))
+                    .px_2().py_1().border_1().border_color(rgb(LINE))
+                    .truncate().cursor_pointer()
+                    .hover(|node| node.bg(rgb(0x252525)))
+                    .child(name.clone())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if selected {
+                            s.navigate(Page::Characters, cx);
+                        } else {
+                            s.project_work(project_ui::Work::OpenRecent(entry.clone()), cx);
+                        }
+                    })))
+                .child(div().truncate().child(small(location))));
+        }
+        section.child(row)
+    }
+
     fn section(&self, cx: &mut Context<Self>) -> Div {
         let d = panel()
             .p_5()
