@@ -3595,8 +3595,14 @@ source directory, saved Cyrillic text in one Manual Prop Set, and restarted
 to reopen the exact draft on Source. The saved index stayed byte-identical
 on reopen; original PNG bytes and the registered preview digest matched.
 The Windows job used signed-out adapter tests, not this native form flow.
-Later Composition/Images/Geometry/Assembly strings and live providers
-remain outside this check.
+Follow-up [CI 50496588281](https://github.com/shiza2xx/AetherFlow/actions/runs/50496588281)
+clicked through Source → Composition in the same Russian native Linux
+window, checked the catalog gate, opened and closed the local prompt
+preview, then returned to Source. Opening the preview did not change
+the saved index; returning preserved the exact draft and original PNG.
+Images, Geometry and Assembly received localized primary controls but
+were not exercised in this specific click-through. Windows remained
+signed out; Unity Editor and a signed in-app update remain unverified.
 
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
