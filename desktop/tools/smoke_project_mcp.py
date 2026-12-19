@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import uuid
 import zlib
 
 
@@ -70,7 +71,24 @@ def run(binary, root, ffmpeg):
         send({"method": "notifications/initialized"})
         names = {t["name"] for t in rpc("tools/list")["tools"]}
         assert {"plan_create", "task_update_progress", "unity_report_publish", "unity_report_replace_evidence"} <= names
-        assert "notebook_open" not in names and "blender_export" not in names
+        assert "notebook_open" not in names
+        assert "blender_export" in names
+        before = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+        call("blender_export", {
+            "projectId": "project-fixture12345",
+            "commandId": str(uuid.uuid4()),
+            "expectedRevision": 21,
+            "finalGlbSha256": "a" * 64,
+            "deliveryIssueTarget": {
+                "projectId": "project-fixture12345",
+                "windowInstance": str(uuid.uuid4()),
+                "characterId": "character-Test01",
+                "cardGeneration": 2,
+                "proof": str(uuid.uuid4()),
+            },
+            "format": "fbx",
+        }, fail=True)
+        assert before == sorted(str(p.relative_to(root)) for p in root.rglob("*"))
         plan = call("plan_create", {"name": "Combat Hall", "idempotencyKey": "native-smoke-plan"})
         task = call("task_create", {"name": "Review training hall", "parentId": plan["id"],
                                     "data": {"priority": "High"}})
