@@ -122,6 +122,14 @@ jobs:
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
           export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          log="$RUNNER_TEMP/aetherflow-native-tests.log"
+          if ! cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review -- --nocapture >"$log" 2>&1; then
+            tail -n 100 "$log"
+            exit 1
+          fi
+          tail -n 8 "$log"
           # Linux peak-RSS fixtures need a fresh, small test process. Run
           # this group separately; no tests or production limits are removed.
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
@@ -130,6 +138,13 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             -- --test-threads=1 --skip production::asset_shared_worker::tests::
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: scoped-native-crop-test-log
+          path: ${{ runner.temp }}/aetherflow-native-tests.log
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Capture native Home and check the persisted language through the real window
         run: |
           mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"
