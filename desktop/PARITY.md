@@ -3515,6 +3515,12 @@ project identity across restart, including two distinct projects with the
 same name. These do not prove live Codex, rig/map editing in switched tabs,
 or a signed installer update.
 
+Windows installer CI (50438200029) passed fresh install, manual 0.1.5 →
+0.1.13 overlay with a distinct executable, exact saved Character reopen, Start
+Menu link, and a native application window. This internal package includes
+the new Home and project inputs. It neither checks the signed native feed
+update end to end nor tests a live Codex account.
+
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
 project migration is not part of this cutover.
