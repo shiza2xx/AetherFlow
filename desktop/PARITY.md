@@ -3395,7 +3395,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
 | `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. Pending only; no inferred mapping, approval or stage advance. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. The native Geometry photo workflow exists via `asset_job_photos_export` (see below); the older `kind: "geometry"` command mode is not registered. |
-| `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
+| `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths and, when included, the verified shared sheet map path/hash/source fingerprint. No legacy operation record or external-wait mutation. |
 | `asset_job_photos_recreate` | Restore a wholly missing registered Geometry photo folder from exact still-current source bytes and detached receipt. Same operation, manifest, and files; no overwrite, new operation, or route changes. The native Geometry view offers the same explicit recovery only while those conditions hold. |
 | `asset_job_photos_read` | Native: verifies the exact selected retained Geometry package by operation ID. Earlier operations are always outdated; no paths, writes, folder scan or fallback. |
 | `asset_job_model_import` | Partial: one verified inbox GLB for a Geometry module or an exact shared-prop `material` baseline. Registration only, no candidate or review. |
@@ -3603,6 +3603,14 @@ the saved index; returning preserved the exact draft and original PNG.
 Images, Geometry and Assembly received localized primary controls but
 were not exercised in this specific click-through. Windows remained
 signed out; Unity Editor and a signed in-app update remain unverified.
+
+[CI 50507723083](https://github.com/shiza2xx/AetherFlow/actions/runs/50507723083)
+verified over stdio that a Geometry export with an accepted shared sheet
+returns the existing map's package-relative path, hash and input
+fingerprint. The test matched the on-disk manifest and actual map bytes,
+matched the published sheet hash, and confirmed the draft index did not
+change. A Module-only export returns no shared map. This does not register
+the legacy Geometry handoff tool or set external-wait state.
 
 [CI 50504788368](https://github.com/shiza2xx/AetherFlow/actions/runs/50504788368)
 also exercised the Russian Reference Plan controls with native clicks in a
