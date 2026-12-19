@@ -40,6 +40,38 @@ grep -i 'Projects' "$captures/projects-en.txt"
 tap 42 24
 snap home-en
 grep -i 'Workbench' "$captures/home-en.txt"
+
+# The native click and drag must change the painted top strip. Inspect the
+# real text coordinates in the screenshot, not the vector-order test.
+label_position() {
+  tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
+    awk -F '\t' -v word="$1" -v low="$2" -v high="$3" '
+      tolower($12)==tolower(word) && $8/1.8>=low && $8/1.8<high && !found++ {
+        print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)
+      }'
+}
+read -r x y < <(label_position Workbench 100 450)
+tap "$x" "$y"
+snap workbench-en
+read -r work_x work_y < <(label_position Workbench 0 47)
+tap 42 24
+snap home-second
+read -r x y < <(label_position Notebook 100 450)
+tap "$x" "$y"
+snap tabs-before
+read -r note_x note_y < <(label_position Notebook 0 47)
+test "$note_x" -gt "$work_x"
+xdotool mousemove --window "$window" "$note_x" "$note_y" mousedown 1 \
+    sleep 0.12 mousemove --window "$window" "$((note_x - 18))" "$note_y" \
+    sleep 0.18 mousemove --window "$window" "$work_x" "$work_y" \
+    sleep 0.18 mouseup 1
+sleep 1
+snap tabs-after
+read -r new_note_x y < <(label_position Notebook 0 47)
+read -r new_work_x y < <(label_position Workbench 0 47)
+test "$new_note_x" -lt "$new_work_x"
+echo "Inspected real GPUI tabs before and after native pointer drag"
+
 tap 1122 24
 snap settings-en
 grep -i 'Language' "$captures/settings-en.txt"
