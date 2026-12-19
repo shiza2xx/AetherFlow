@@ -457,14 +457,21 @@ studio_plan_click() {
   tap "$x" "$y"
 }
 studio_plan_click studio-plan-off-ru '^включить$'
-studio_plan_click studio-plan-on-ru '^подготовить$'
+snap studio-plan-on-ru
+# The light primary CTA is painted at x515..734, y237..266 at 1040x650.
+studio_ru_line studio-plan-on-ru 230x30+510+237 | grep -Ei 'одготовить.*для плана'
+tap 618 252
 test -d "$studio_root/asset-studio-reference-inputs"
 cp "$studio_root/asset-studio-jobs.json" "$temp/studio-plan-prepared.json"
-studio_plan_click studio-plan-ready-ru '^скопировать$'
+snap studio-plan-ready-ru
+# The same visible primary action becomes Copy after preparation.
+studio_ru_line studio-plan-ready-ru 215x30+513+237 | grep -Ei 'копировать.*анализ'
+tap 565 252
 snap studio-plan-copied-ru
 grep -Ei 'скопирован|отправлено' "$captures/studio-plan-copied-ru.txt"
 cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
-studio_plan_click studio-plan-before-missing-ru '^импортировать$'
+snap studio-plan-before-missing-ru
+tap 774 252
 snap studio-plan-missing-ru
 grep -Ei 'не удалось прочитать|папке подготовленных' "$captures/studio-plan-missing-ru.txt"
 cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
@@ -493,7 +500,8 @@ text = "# Asset reference plan\n\n" + "".join(
 with (inputs / "plan.md").open("x", encoding="utf-8") as file:
     file.write(text)
 PY
-studio_plan_click studio-plan-before-import-ru '^импортировать$'
+snap studio-plan-before-import-ru
+tap 774 252
 python3 - "$studio_root" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
