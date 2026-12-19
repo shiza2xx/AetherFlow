@@ -1418,7 +1418,7 @@ fn scoped_module_map_over_stdio_refuses_other_owners_and_stale_inputs() {
     for (key, value, reason) in [
         ("projectId", json!("project-OtherProject"), "does not match"),
         ("id", json!("another"), "not found"),
-        ("stage", json!("material"), "geometry stage"),
+        ("stage", json!("material"), "photo operationId"),
         (
             "expectedRevision",
             json!(args["expectedRevision"].as_u64().unwrap() ^ 1),
@@ -1456,6 +1456,11 @@ fn scoped_module_map_over_stdio_refuses_other_owners_and_stale_inputs() {
         bad[key] = value;
         check(bad, reason);
     }
+    let mut disguised = query.clone();
+    disguised["stage"] = json!("material");
+    disguised.as_object_mut().unwrap().remove("operationId");
+    check(disguised, "Register a material GLB for this exact job");
+
     let index = s.root.join(jobs::INDEX);
     let old = fs::read(&index).unwrap();
     let mut changed: J = serde_json::from_slice(&old).unwrap();
