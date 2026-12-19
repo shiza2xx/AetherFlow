@@ -100,6 +100,9 @@ enum Page {
     Review,
 }
 impl Page {
+    fn pinned(self) -> bool {
+        matches!(self, Self::Dashboard | Self::Settings)
+    }
     fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "Studio Dashboard",
@@ -117,6 +120,50 @@ impl Page {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct BrowserTabDrag(Page);
+
+impl Render for BrowserTabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().p_2().bg(rgb(0x292929)).border_1().border_color(rgb(WHITE))
+            .text_color(rgb(WHITE)).text_size(px(12.)).child(self.0.title())
+    }
+}
+
+fn reorder_workspace_tab(open: &mut Vec<Page>, from: Page, to: Page) -> bool {
+    if from == to || from.pinned() || to.pinned() { return false; }
+    let Some(source) = open.iter().position(|page| *page == from) else { return false; };
+    let Some(target) = open.iter().position(|page| *page == to) else { return false; };
+    open.remove(source);
+    open.insert(target, from);
+    true
+}
+
+#[cfg(test)]
+mod browser_tab_tests {
+    use super::{Page, reorder_workspace_tab};
+
+    #[test]
+    fn drag_tabs_in_either_direction_without_reopening_a_page() {
+        use Page::*;
+        let mut tabs = vec![Characters, Assets, Tasks];
+        assert!(reorder_workspace_tab(&mut tabs, Characters, Tasks));
+        assert!(tabs == [Assets, Tasks, Characters]);
+        assert!(reorder_workspace_tab(&mut tabs, Characters, Assets));
+        assert!(tabs == [Characters, Assets, Tasks]);
+    }
+
+    #[test]
+    fn pinned_missing_and_self_drops_leave_tab_order_alone() {
+        use Page::*;
+        let mut tabs = vec![Characters, Assets];
+        for (a, b) in [(Dashboard, Characters), (Assets, Settings), (Tasks, Assets), (Assets, Assets)] {
+            assert!(!reorder_workspace_tab(&mut tabs, a, b));
+        }
+        assert!(tabs == [Characters, Assets]);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Review,
@@ -1577,8 +1624,8 @@ impl Studio {
     fn tab_strip(&self, cx: &mut Context<Self>) -> Div {
         let tab = |page: Page, label: &'static str, cx: &mut Context<Self>| {
             let active = self.page == page;
-            div()
-                .id(("browser-tab", page.title()))
+            let node = div()
+                .id(SharedString::from(format!("browser-tab:{}", page.title())))
                 .h(px(34.))
                 .px_3()
                 .flex()
@@ -1596,7 +1643,17 @@ impl Studio {
                     if studio.page != page {
                         studio.navigate(page, cx);
                     }
-                }))
+                }));
+            if page.pinned() {
+                node
+            } else {
+                node.on_drag(BrowserTabDrag(page), |drag, _, _, cx| cx.new(|_| *drag))
+                    .on_drop(cx.listener(move |studio, drag: &BrowserTabDrag, _, cx| {
+                        if reorder_workspace_tab(&mut studio.open_tabs, drag.0, page) {
+                            cx.notify();
+                        }
+                    }))
+            }
         };
         let base = div()
             .h(px(48.))
@@ -2468,7 +2525,7 @@ impl Render for Studio {
             let h = self.entry_focus.clone();
             window.defer(cx, move |w, _| w.focus(&h));
         }
-        if !matches!(self.page, Page::Dashboard | Page::Settings) && !self.open_tabs.contains(&self.page) {
+        if !self.page.pinned() && !self.open_tabs.contains(&self.page) {
             self.open_tabs.push(self.page);
         }
         self.motion.observe(self.page, self.tab, self.animate);
