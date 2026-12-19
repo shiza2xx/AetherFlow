@@ -254,7 +254,10 @@ pub(crate) use mesh_zip_return::{
 pub(crate) use mesh_zip_return::{UserMeshZip, list_mesh_zip, open_user_mesh_zip, stage_mesh_zip};
 mod staged_return;
 mod view_return;
-pub(crate) use view_return::{VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, stage_color_view, stage_views};
+pub(crate) use view_return::{
+    ColorRevisionRequest, VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, pending_color_revision_targets,
+    revise_pending_color, stage_color_view, stage_views,
+};
 mod local_weight_edit;
 mod weight_transfer_worker;
 mod weights;

@@ -116,4 +116,55 @@ fn character_depth_reversed_scoped_stdio_batch_is_exact_and_keeps_empty_only_pol
         Some("occupied"),
     );
     assert_eq!(hashes(root), changed);
+
+    let independent = Slot::View(Part::Head, Face::Back, false);
+    run(replacement.revision, vec![row(independent, &color)], None);
+    let staged = Route::open(&folder).unwrap();
+    let context = call(&scope, "guided_workflow_get", json!({"id":id}), None);
+    let options = &context["colorViewRevision"];
+    let targets = options["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0]["slot"], independent.key());
+    assert_eq!(targets[0]["expectedCurrentVersion"], 0);
+    let prior = staged.get(independent).unwrap();
+    let damaged_digest = "0".repeat(64);
+    let req = json!({
+        "projectId":scope.id,"characterId":id,"expectedRevision":staged.revision,
+        "expectedSourceSha256s":references,"slot":independent.key(),
+        "expectedCurrentVersion":0,"expectedCurrentSha256":prior.sha256,
+        "fileName":"blue.png","expectedSha256":row(independent,&other)["expectedSha256"]
+    });
+    let stopped = hashes(root);
+    let send = |args, why| call(&scope, "guided_color_view_revise", args, why);
+    for (key, value, reason) in [
+        ("expectedCurrentVersion",json!(1),"version or SHA-256 changed"),
+        ("expectedCurrentSha256",json!(damaged_digest),"version or SHA-256 changed"),
+        ("expectedSha256",json!(damaged_digest),"SHA-256 does not match"),
+        ("expectedSha256",json!(prior.sha256),"already in this slot's history"),
+        ("expectedRevision",json!(staged.revision - 1),"revision changed"),
+        ("fileName",json!("../blue.png"),"plain file name"),
+        ("projectId",json!("foreign"),"does not match this session"),
+        ("slot",json!(body_color.key()),"already has a Depth image"),
+    ] {
+        let mut invalid = req.clone();
+        invalid[key] = value;
+        send(invalid, Some(reason));
+        assert_eq!(hashes(root), stopped);
+    }
+    let result = send(req, None);
+    assert_eq!(result["status"], "pending-review");
+    assert_eq!(result["reviewApproved"], false);
+    assert_eq!(result["stageAdvanced"], false);
+    assert_eq!(result["previousSha256"], prior.sha256);
+    let revived = Route::open(&folder).unwrap();
+    assert_eq!(revived.revision, staged.revision + 1);
+    assert_eq!(revived.completed, staged.completed);
+    assert_eq!(revived.depth_pair_state(body, None), DepthPairState::Matched);
+    assert_eq!(revived.depth_pair_state(head, None), DepthPairState::EarlierColor);
+    assert_eq!(revived.get(body), staged.get(body));
+    assert_eq!(revived.get(head), staged.get(head));
+    assert_eq!(Some(revived.get(independent).unwrap().sha256.as_str()), result["candidateSha256"].as_str());
+    let prior_path = prior.path(&folder);
+    assert_eq!(fs::read(prior_path).unwrap(), fs::read(&color).unwrap());
+    assert!(revived.view_history(independent).any(|(version, file)| version == 0 && file == prior));
 }

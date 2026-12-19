@@ -44,7 +44,9 @@ which stays usable until its replacement has passed the acceptance scenarios.
   storage and remain in backup even after detaching the image from the
   concept. Model review and stages are unchanged. `asset_get` exposes the
   stored reference metadata, not an upload path or a write action.
-  Legacy Gallery → new AssetStudio job (composite/prop-set) is still open.
+  The native Gallery's Composite / Prop Set actions use the exact selected
+  concept image to create an Asset Studio draft at Source. This is not a
+  legacy job import.
 - **Native manual prop job:** start from an attached Gallery image on an
   existing Prop card, enter a title and goal, and reopen it under **Manual
   prop jobs**. The job pins the exact image and target Current SHA-256;
@@ -3423,6 +3425,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_inspect` | Native read-only checks for current mesh-generation (16 color/depth inputs), segmentation (two original GLBs), or one exact texture-reference group. Reports verified bytes and blockers. Checks only the matching project-local package (missing, verified, unverified); does not attest external exports or delivery. Separate `guided_rig_handoff_prepare` verifies or prepares one local mesh-only FBX package at Manual Rig Handoff, with the same exact receipt as the native export. It does not submit, choose an external destination or advance. `guided_rig_handoff_verify` checks managed rig receipts; early external export and delivery are not checked. |
 | `guided_handoff_export_directory` | Partial: reissue exact saved Rig files or current verified early Mesh/Segmentation in a project-managed folder without overwrite. The native Stage 9 group copy remains separate; no generic ZIP or legacy registry lookup. |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
+| `guided_color_view_revise` | One checked revision of a pending Character Color view at Views before that slot has a Depth input. Use exact version/SHA from `guided_workflow_get.colorViewRevision`. Previous image and unrelated pairs stay intact; all Views still need the usual native confirmation. No correction of approved downstream inputs. |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
 | `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |

@@ -1770,6 +1770,22 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_color_view_revise",
+            "Store one distinct revision of an exact pending Color view at the active Views stage, only before its matching Depth is assigned. Use guided_workflow_get.colorViewRevision. Keeps the previous image and other pairs; no approval or stage advance.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                    "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "slot":{"type":"string","maxLength":40},
+                "expectedCurrentVersion":{"type":"integer","minimum":0,"maximum":7},
+                "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "fileName":{"type":"string","maxLength":160},
+                "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","slot",
+                    "expectedCurrentVersion","expectedCurrentSha256","fileName","expectedSha256"]),
+        ),
+        tool(
             "guided_view_batch_stage",
             "Store 1–8 verified color/depth images from production-image-inbox in empty native views slots together. Read guided_workflow_get for the scope and slots. No replacement, approval or advance.",
             false,
@@ -3049,6 +3065,12 @@ impl Scope {
             return crate::production::submit_character_workbench(&self.root, &self.id, request)
                 .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
+        if name == "guided_color_view_revise" {
+            let request: crate::production::ColorRevisionRequest =
+                serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Use exact pending Color revision arguments.")?;
+            return crate::production::revise_pending_color(&self.root, &self.id, request);
+        }
         if name == "guided_color_view_stage" {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid color view staging arguments.")?;
@@ -3612,6 +3634,14 @@ impl Scope {
                         "contextTool":"guided_manual_image_prompts_context",
                         "saveTool":"guided_manual_image_prompts_save",
                     });
+                    let targets = crate::production::pending_color_revision_targets(&route);
+                    if !targets.is_empty() {
+                        out["colorViewRevision"] = json!({
+                            "tool":"guided_color_view_revise","projectId":self.id,"characterId":ch.id,
+                            "expectedRevision":route.revision,"expectedSourceSha256s":references,
+                            "targets":targets,"byteVerification":"notChecked"
+                        });
+                    }
                     out["colorViewReturn"] = json!({
                         "expectedSourceSha256s":references,
                         "emptySlots": route.stage_slots(1).into_iter()
