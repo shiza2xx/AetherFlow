@@ -933,6 +933,73 @@ fn ensure_dir(root: &Path, path: &Path) -> R<()> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SheetBuildRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    mode: String,
+    items: Vec<SheetBuildItem>,
+    #[serde(default = "sheet_size")]
+    size: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SheetBuildItem {
+    item_id: Uuid,
+    role: String,
+}
+
+const fn sheet_size() -> u32 {
+    SIZE
+}
+
+pub(crate) fn build_for_mcp(root: &Path, project: &str, req: SheetBuildRequest) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.mode != "sheet" || req.size != SIZE || !(1..=MAX_INPUTS).contains(&req.items.len()) {
+        return Err("Use sheet mode with one to 64 ordered Front inputs and the native 2048 size.".into());
+    }
+    let draft = open_drafts(root, project)?
+        .into_iter()
+        .find(|row| row.id == req.id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(&draft, project, b"workflow") != req.expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+
+    // The catalog owns selection and fallback. The caller must name the
+    // complete ordered set without substituting a source or a file path.
+    let inputs = sources(root, project, &draft)?;
+    if inputs.len() != req.items.len()
+        || !inputs.iter().zip(&req.items).all(|(expected, supplied)| {
+            expected.source.item_id == supplied.item_id
+                && expected.source.source_role == supplied.role
+        })
+    {
+        return Err("Supply every exact accepted shared prop Front in catalog order, using its current Color or Depth role.".into());
+    }
+    let input_fingerprint = fingerprint(&draft.id, &draft.workflow_id, inputs.iter().map(|i| &i.source))?;
+    if draft.shared_sheets.0.iter().any(|r| r.active && r.source_fingerprint == input_fingerprint) {
+        return Err("A current accepted shared sheet already exists. Review it in Images.".into());
+    }
+
+    // The existing writer reopens the exact saved draft under its lease and
+    // rechecks input files before publication. This cannot write a review.
+    let (saved, view, created) = build(root, project, &draft)?;
+    let pending = view.pending.ok_or("The prepared shared sheet is unavailable.")?;
+    Ok(json!({
+        "projectId":project, "jobId":saved.id, "workflowId":saved.workflow_id,
+        "workflowRevision":revision(&saved, project, b"workflow"),
+        "artifactId":pending.key.id, "hash":pending.key.png_sha256,
+        "sheetMapSha256":pending.key.map_sha256, "sheetInputFingerprint":pending.key.source_fingerprint,
+        "status":"pending", "created":created, "size":SIZE,
+    }))
+}
+
 pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, View, bool)> {
     let mut scope = request::lock_expected(root, project, expected)?;
     let draft = scope.draft_mut();
