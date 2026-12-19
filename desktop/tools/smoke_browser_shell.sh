@@ -127,10 +127,14 @@ active_project() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["active"])' \
     "$XDG_DATA_HOME/aetherflow-native/project-library.json"
 }
+crop_label() {
+  convert "$captures/$1.png" -crop "$2" +repage -resize 300% "$temp/label.png"
+  tesseract "$temp/label.png" stdout -l eng --psm 7 2>/dev/null
+}
 new_project() {
   snap "projects-before-$1"
-  read -r x y < <(label_position New 75 220)
-  tap "$x" "$y"
+  crop_label "projects-before-$1" 126x30+29+138 | grep -Fi 'New project'
+  tap 91 153
   snap "project-entry-$1"
   read -r x y < <(tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
     awk -F '\t' '$1==5 && $12 ~ /^Name[.…]+$/ && !found++ {print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)}')
@@ -149,8 +153,8 @@ new_project() {
 }
 tap 42 24
 snap home-before-projects
-read -r x y < <(label_position create 90 250)
-tap "$x" "$y"
+crop_label home-before-projects 193x30+24+145 | grep -Fi 'Open or create a project'
+tap 119 159
 new_project Harborproof
 first="$(active_project)"
 new_project Towerproof
