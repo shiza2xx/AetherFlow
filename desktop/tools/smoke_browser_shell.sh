@@ -172,8 +172,8 @@ read -r x y < <(label_position Harborproof 220 490)
 tap "$x" "$y"
 test "$(active_project)" = "$first"
 snap home-recent-characters
-read -r x y < <(label_position Characters 0 47)
-test "$x" -gt 70
+crop_label home-recent-characters 104x29+81+8 | grep -Fi 'Characters'
+grep -i 'CHARACTER WORKSPACE' "$captures/home-recent-characters.txt"
 echo "Native Home reopened the correct non-active project after restart"
 
 tap 1122 24
