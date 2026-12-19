@@ -538,6 +538,25 @@ assert len(draft['referencePlan']['versions']) == 1
 PY
 echo "Native Russian Reference Plan prepared, refused missing return, imported exact bytes, previewed, and advanced only on Continue"
 
+# Open and cancel the confirmed native archive review. The Source flow above
+# left a real Composition draft with a verified Reference Plan and image.
+cp "$studio_root/asset-studio-jobs.json" "$temp/studio-before-archive.json"
+# The preview action is in the first header row, immediately after the title.
+studio_ru_line studio-plan-continued-ru 112x30+272+73 | grep -Ei 'архив'
+tap 321 87
+snap studio-archive-confirmation-ru
+grep -Ei 'перенести задачу в архив|файлы задачи|подтверди архивацию' "$captures/studio-archive-confirmation-ru.txt"
+cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
+# Always discover Cancel in the actual frame rather than acting on the
+# neighboring confirmation. Unlike plan actions this button may be left of x310.
+read -r x y < <(russian_position '^[Оо]тмена$' 100 380)
+tap "$x" "$y"
+snap studio-archive-cancelled-ru
+grep -Ei 'ОМПОНОВКА' "$captures/studio-archive-cancelled-ru.txt"
+cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
+test "$(studio_witness)" = "$studio_before"
+echo "Native Russian archive review opened and cancelled without changing the saved draft"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch
