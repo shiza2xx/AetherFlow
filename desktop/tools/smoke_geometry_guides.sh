@@ -12,7 +12,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 cp "$root/asset-studio-jobs.json" "$home/untouched.json"
 "$exe" --reduce-motion >"$shots/window.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 window="$(timeout 35s xdotool search --sync --onlyvisible --pid "$pid" --name 'AetherFlow Desktop' | head -1)"
 xdotool windowmove "$window" 24 24 windowsize "$window" 1040 650
 tap() { xdotool mousemove --window "$window" "$1" "$2" click 1; sleep .6; }
@@ -49,23 +49,8 @@ PY
   done
   echo "Missing native control: $needle"; cat "$shots/$checkpoint.tsv"; return 1
 }
-# This fresh workspace intentionally starts without a loaded project.
-# Open the specific restored row before navigating to the Assets page.
+# The preparer released the lease; native startup reopens the remembered restored project.
 sleep 1
-snap 00-projects
-xy="$(python3 - "$shots/00-projects.tsv" <<'PY'
-import csv, sys
-rows = list(csv.DictReader(open(sys.argv[1]), delimiter="\t"))
-module = next((r for r in rows if r["level"] == "5" and r["text"] == "Module"), None)
-assert module is not None, "Disposable Module project was not listed"
-index = int(module["top"])
-match = next(r for r in rows if r["level"] == "5" and r["text"] == "Open"
-             and int(r["left"]) > 1600 and abs(int(r["top"])-index) < 70)
-print((int(match["left"])+int(match["width"])//2)//2, (int(match["top"])+int(match["height"])//2)//2)
-PY
-)"
-read -r x y <<<"$xy"
-tap "$x" "$y"
 tap 42 24
 click_label 01-home '^Assets$'
 click_label 02-assets 'Asset Studio'
