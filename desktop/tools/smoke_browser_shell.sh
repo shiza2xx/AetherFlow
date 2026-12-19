@@ -547,12 +547,12 @@ tap 321 87
 snap studio-archive-confirmation-ru
 grep -Ei 'перенести задачу в архив|файлы задачи|подтверди архивацию' "$captures/studio-archive-confirmation-ru.txt"
 cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
-# Always discover Cancel in the actual frame rather than acting on the
-# neighboring confirmation. Unlike plan actions this button may be left of x310.
-read -r x y < <(russian_position '^[Оо]тмена$' 100 380)
-tap "$x" "$y"
+# The sparse OCR misses the short dark Cancel button. Read its own
+# painted rectangle and click inside it, away from the adjacent Archive.
+studio_ru_line studio-archive-confirmation-ru 62x29+313+288 | grep -Ei 'Отмена'
+tap 342 302
 snap studio-archive-cancelled-ru
-grep -Ei 'ОМПОНОВКА' "$captures/studio-archive-cancelled-ru.txt"
+studio_ru_line studio-archive-cancelled-ru 160x23+305+147 | grep -Ei 'ОМПОНОВКА'
 cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
 test "$(studio_witness)" = "$studio_before"
 echo "Native Russian archive review opened and cancelled without changing the saved draft"
