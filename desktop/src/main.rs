@@ -1551,6 +1551,20 @@ impl Studio {
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.navigate_with_intent(page, false, cx);
+    }
+
+    fn switch_browser_tab(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == page { return; }
+        if self.entry.is_some() {
+            self.status = Some("Finish or cancel the open input before switching tabs.".into());
+            cx.notify();
+            return;
+        }
+        self.navigate_with_intent(page, true, cx);
+    }
+
+    fn navigate_with_intent(&mut self, page: Page, switch_tab: bool, cx: &mut Context<Self>) {
         if self.import_busy || self.chat.busy() {
             return;
         }
@@ -1578,7 +1592,11 @@ impl Studio {
         }
         if self.page == Page::Workbench && page != Page::Workbench {
             self.clear_workbench_packet_task();
-            self.close_workbench_map();
+            if switch_tab {
+                self.suspend_workbench_map_for_tab();
+            } else {
+                self.close_workbench_map();
+            }
         }
         if self.page == Page::Tasks && page != Page::Tasks {
             self.clear_workbench_task_draft();
@@ -1640,9 +1658,7 @@ impl Studio {
                 .hover(|node| node.bg(rgb(0x343434)).text_color(rgb(WHITE)))
                 .child(label)
                 .on_click(cx.listener(move |studio, _, _, cx| {
-                    if studio.page != page {
-                        studio.navigate(page, cx);
-                    }
+                    studio.switch_browser_tab(page, cx);
                 }));
             if page.pinned() {
                 node
