@@ -104,7 +104,8 @@ jobs:
             libasound2-dev libudev-dev libdbus-1-dev libwayland-dev \
             libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcb-randr0-dev libxcb-xinput-dev libvulkan-dev libssl-dev libzstd-dev ffmpeg
+            libxcb-randr0-dev libxcb-xinput-dev libvulkan-dev libssl-dev libzstd-dev ffmpeg \
+            xvfb xauth xdotool imagemagick mesa-vulkan-drivers tesseract-ocr tesseract-ocr-rus
           rustup toolchain install 1.100.1 --profile minimal
       - name: Verify the explicit first send with a network-denied synthetic peer
         run: |
@@ -128,3 +129,16 @@ jobs:
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
           python3 desktop/tools/smoke_unity_draft_mcp.py desktop/target/debug/aetherflow-desktop
+
+      - name: Capture native Home and check the persisted language through the real window
+        run: |
+          mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1000x24" \
+            bash desktop/tools/smoke_browser_shell.sh desktop/target/debug/aetherflow-desktop "$RUNNER_TEMP/aetherflow-native-screen"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-browser-shell-internal
+          path: ${{ runner.temp }}/aetherflow-native-screen
+          if-no-files-found: ignore
+          retention-days: 3

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+exe="$(realpath "$1")"
+captures="$(realpath "$2")"
+temp="$(mktemp -d)"
+export HOME="$temp/home"
+export XDG_DATA_HOME="$temp/data"
+export XDG_CONFIG_HOME="$temp/config"
+export XDG_CACHE_HOME="$temp/cache"
+export XDG_RUNTIME_DIR="$temp/runtime"
+export LIBGL_ALWAYS_SOFTWARE=1
+export WINIT_UNIX_BACKEND=x11
+unset WAYLAND_DISPLAY
+mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+pid=""
+trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$temp"' EXIT
+
+launch() {
+  "$exe" --reduce-motion >>"$captures/runtime.log" 2>&1 &
+  pid=$!
+  window="$(timeout 35s xdotool search --sync --onlyvisible --pid "$pid" --name 'AetherFlow Desktop' | head -1)"
+  xdotool windowmove "$window" 24 24 windowsize "$window" 1180 760
+  sleep 1
+}
+
+snap() {
+  import -window "$window" "$captures/$1.png"
+  identify "$captures/$1.png"
+  convert "$captures/$1.png" -crop 1180x650+0+0 -resize 180% "$temp/ocr.png"
+  tesseract "$temp/ocr.png" stdout -l eng+rus --psm 11 2>/dev/null >"$captures/$1.txt"
+}
+
+tap() { xdotool mousemove --window "$window" "$1" "$2" click 1; sleep 1; }
+
+launch
+snap projects-en
+grep -i 'Projects' "$captures/projects-en.txt"
+tap 42 24
+snap home-en
+grep -i 'Workbench' "$captures/home-en.txt"
+tap 1122 24
+snap settings-en
+grep -i 'Language' "$captures/settings-en.txt"
+
+# Locate the real text hit target in the captured Settings, not a fixed button position.
+read -r x y < <(tesseract "$temp/ocr.png" stdout -l eng+rus --psm 11 tsv 2>/dev/null |
+  awk -F '\t' '$12 ~ /Русский/ && !found++ {print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)}')
+tap "$x" "$y"
+test "$(cat "$XDG_DATA_HOME/aetherflow-native/interface-language.json")" = '"ru"'
+snap settings-ru
+grep -i 'Настройки' "$captures/settings-ru.txt"
+
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+launch
+snap projects-ru-reopened
+grep -i 'Проекты' "$captures/projects-ru-reopened.txt"
