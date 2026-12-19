@@ -641,6 +641,8 @@ impl Studio {
     }
 
     pub fn unity_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         let root = self.project.as_ref().map(|p| p.root.clone());
         self.unity_ui.load_scope(root.clone());
         let Some(root) = root else {
@@ -648,13 +650,13 @@ impl Studio {
                 .size_full()
                 .p_5()
                 .gap_3()
-                .child(title("Unity Activity"))
+                .child(title(t("Unity Activity", "Отчёты Unity")))
                 .child(small(
-                    "Open a native project to record Unity reports and evidence.",
+                    t("Open a native project to record Unity reports and evidence.", "Открой проект AetherFlow, чтобы сохранять отчёты Unity и материалы проверки."),
                 ))
                 .child(button(
                     "unity-projects",
-                    "Open Projects",
+                    t("Open Projects", "Открыть проекты"),
                     true,
                     cx,
                     |s, cx| s.navigate(Page::Projects, cx),
@@ -697,6 +699,8 @@ impl Studio {
     }
 
     fn unity_report_list(&self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         let ui = &self.unity_ui;
         let mut content = div()
             .flex()
@@ -709,30 +713,30 @@ impl Studio {
                     .relative()
                     .min_h(px(146.))
                     .child(ansi::cathedral())
-                    .child(div().text_size(px(28.)).child("Unity Activity"))
-                    .child(small("SHADERS / MECHANICS / SCENES / FIXES"))
+                    .child(div().text_size(px(28.)).child(t("Unity Activity", "Отчёты Unity")))
+                    .child(small(t("SHADERS / MECHANICS / SCENES / FIXES", "ШЕЙДЕРЫ / МЕХАНИКИ / СЦЕНЫ / ИСПРАВЛЕНИЯ")))
                     .child(
                         div()
                             .flex()
                             .gap_2()
-                            .child(button("unity-new", "[+] New report", true, cx, |s, cx| {
+                            .child(button("unity-new", t("[+] New report", "[+] Новый отчёт"), true, cx, |s, cx| {
                                 s.unity_begin(Input::New, cx)
                             }))
                             .child(button(
                                 "unity-import",
-                                "Import manifest",
+                                t("Import manifest", "Импорт манифеста"),
                                 false,
                                 cx,
                                 |s, cx| s.unity_begin(Input::Manifest, cx),
                             ))
                             .child(button(
                                 "unity-search",
-                                "Search reports",
+                                t("Search reports", "Поиск отчётов"),
                                 false,
                                 cx,
                                 |s, cx| s.unity_begin(Input::Search, cx),
                             ))
-                            .child(button("unity-reload", "Refresh", false, cx, |s, cx| {
+                            .child(button("unity-reload", t("Refresh", "Обновить"), false, cx, |s, cx| {
                                 s.unity_ui.reload();
                                 cx.notify();
                             })),
@@ -746,7 +750,7 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "unity-active",
-                        "Active",
+                        t("Active", "Активные"),
                         !ui.archived,
                         cx,
                         |s, cx| {
@@ -756,7 +760,7 @@ impl Studio {
                     ))
                     .child(button(
                         "unity-archive",
-                        "Archive",
+                        t("Archive", "Архив"),
                         ui.archived,
                         cx,
                         |s, cx| {
@@ -765,7 +769,7 @@ impl Studio {
                         },
                     ))
                     .children(
-                        (!ui.query.is_empty()).then(|| small(format!("Search: {}", ui.query))),
+                        (!ui.query.is_empty()).then(|| small(format!("{}: {}", t("Search", "Поиск"), ui.query))),
                     ),
             );
         let query = ui.query.to_lowercase();
@@ -777,8 +781,8 @@ impl Studio {
             .collect::<Vec<_>>();
         if filtered.is_empty() {
             content=content.child(panel().p_4().gap_1()
-                .child(title(if ui.archived{"No archived reports"}else{"No matching Unity reports"}))
-                .child(small("Record the change and attach real before/after evidence without touching original files.")));
+                .child(title(if ui.archived{t("No archived reports", "В архиве нет отчётов")}else{t("No matching Unity reports", "Подходящих отчётов Unity нет")}))
+                .child(small(t("Record the change and attach real before/after evidence without touching original files.", "Опиши изменение и приложи материалы «до» и «после». Исходные файлы не изменятся."))));
         }
         for r in filtered {
             let id = r.id.clone();
@@ -799,7 +803,7 @@ impl Studio {
                             .child(small(format!(
                                 "{} / {} / rev {}",
                                 r.category.label(),
-                                if r.draft { "Draft" } else { "Recorded" },
+                                if r.draft { t("Draft", "Черновик") } else { t("Recorded", "Записан") },
                                 r.revision
                             ))),
                     )

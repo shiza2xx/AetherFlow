@@ -57,7 +57,44 @@ label_position() {
 read -r x y < <(label_position Workbench 100 450)
 tap "$x" "$y"
 snap workbench-en
+
+# Open actual geometry through the native Workbench path control. A static OBJ
+# fixture proves model/camera retention, not an editable packed texture map.
+cat >"$temp/retention-witness.obj" <<'OBJ'
+v -1 -1 0
+v 2 -1 0
+v 0 2 0
+v 0 -0.3 1.5
+f 1 2 3
+f 1 4 2
+f 1 3 4
+f 2 4 3
+OBJ
+read -r x y < <(label_position path 48 145)
+tap "$x" "$y"
+xdotool type --clearmodifiers -- "$temp/retention-witness.obj"
+xdotool key Return
+sleep 2
+snap workbench-model
+grep -i 'retention-witness' "$captures/workbench-model.txt"
+read -r x y < <(label_position Oblique 80 380)
+tap "$x" "$y"
+snap workbench-turned
 read -r work_x work_y < <(label_position Workbench 0 47)
+tap 42 24
+snap workbench-away
+tap "$work_x" "$work_y"
+snap workbench-returned
+grep -i 'retention-witness' "$captures/workbench-returned.txt"
+for state in model turned returned; do
+  convert "$captures/workbench-$state.png" -crop 520x320+80+235 +repage "rgb:$temp/$state.rgb"
+done
+if cmp -s "$temp/model.rgb" "$temp/turned.rgb"; then
+  echo "Oblique must change rendered model pixels"; exit 1
+fi
+cmp "$temp/turned.rgb" "$temp/returned.rgb"
+echo "Real Workbench geometry and oblique camera survived a native tab switch"
+
 tap 42 24
 snap home-second
 read -r x y < <(label_position Notebook 100 450)
