@@ -3620,6 +3620,14 @@ matched the published sheet hash, and confirmed the draft index did not
 change. A Module-only export returns no shared map. This does not register
 the legacy Geometry handoff tool or set external-wait state.
 
+[CI 50523024788](https://github.com/shiza2xx/AetherFlow/actions/runs/50523024788)
+verified the shared sheet input fingerprint on exact retained Geometry
+photo receipts over stdio. A second export did not replace the first
+operation's verified map evidence. Corruption of the older map failed
+only that receipt, and the newly exported operation remained readable.
+A Module-only receipt reports no sheet map fingerprint. Reads add no
+files and expose no paths; this is not the legacy Geometry handoff mode.
+
 [CI 50504788368](https://github.com/shiza2xx/AetherFlow/actions/runs/50504788368)
 also exercised the Russian Reference Plan controls with native clicks in a
 1040 × 650 Linux window. It enabled the plan, prepared local inputs, and
