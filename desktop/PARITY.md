@@ -3507,6 +3507,26 @@ The native updater's signed staging and Windows handoff passed fixture tests
 (50400924527); a live update from the signed GitHub native feed is separate.
 
 
+Browser-shaped tabs and the bilingual Home were exercised in a real Linux
+window (50436015707): native pointer reorder/close, static OBJ and oblique
+camera retained when switching tabs, Russian after restart, and Home scroll
+at 1040 × 650. In that same run, a Windows test verified recently opened
+project identity across restart, including two distinct projects with the
+same name. These do not prove live Codex, rig/map editing in switched tabs,
+or a signed installer update.
+
+Linux native GUI step (50440497039) also created two disposable projects,
+restarted, then clicked the non-active one on Home. Its exact root was
+selected and the Characters workspace was visibly painted. The same run
+verified 1040 × 650 scrolling with populated recents. A later animation
+label assertion failed separately, so the overall Linux job was not green.
+
+Windows installer CI (50438200029) passed fresh install, manual 0.1.5 →
+0.1.13 overlay with a distinct executable, exact saved Character reopen, Start
+Menu link, and a native application window. This internal package includes
+the new Home and project inputs. It neither checks the signed native feed
+update end to end nor tests a live Codex account.
+
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
 project migration is not part of this cutover.
