@@ -24,3 +24,15 @@ For a packaged Windows build, set `AETHERFLOW_NATIVE_RELEASE_VERSION` at compile
 The native channel uses `native-windows-stable` for the signed manifest and `native-vX.Y.Z` for the matching versioned installer. Generate the manifest with `desktop/packaging/sign-native-update.mjs` in an authorized release environment. It uses an explicit signing-key input; CI fixture keys are not accepted by the production client. Do not distribute a new feed before the paired installer, signature, and installed version are ready.
 
 [Windows/Linux QA](https://github.com/shiza2xx/AetherFlow/actions/runs/50400924527) covered signed manifest interoperability with an ephemeral key, offline exact-byte staging, a real GitHub feed check, and Windows process handoff using a harmless fixture. The fixture verified that changed bytes are not executed and the same installation path is handed off. The real native feed has no published signed update yet. Full production acceptance still means a packaged A build sees, downloads, and installs signed B via Settings, then reopens the same saved project. A manual installer overlay is not evidence of that flow.
+
+## Browser-tab shell (internal acceptance)
+
+The native app uses a single top strip: Home and Settings are pinned,
+workspace pages open as closable tabs, and tabs can be reordered without
+changing the selected model. No sidebar or simulated recent projects.
+The Gothic ANSI background, wordmark and wave remain native.
+
+- [Native Linux input smoke](https://github.com/shiza2xx/AetherFlow/actions/runs/50432261465) launched the app in an isolated desktop, opened an OBJ through Workbench, chose Oblique, switched tabs, and verified identical rendered model pixels after return. It also exercised drag order, closing one tab while keeping another open, and changing RU/EN across restart.
+- [Internal Windows packaging](https://github.com/shiza2xx/AetherFlow/actions/runs/50432352048) checks normal install/overlay and reopening a saved Character. It is not an authenticated Codex test or a GitHub in-app update.
+- Verify packed-map retention separately with a real 3D material fixture. A preserved static OBJ camera does not verify map, animation, or packet state. Model edit/export intent is never carried across tabs merely because inspection stays visible.
+- RU/EN currently covers navigation and most top-level actions. Stage-specific instructions, error text, and some advanced dialogs are still mixed. Only display strings change; stored project and operation IDs are not localized.
