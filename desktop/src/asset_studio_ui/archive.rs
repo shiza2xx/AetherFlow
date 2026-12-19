@@ -220,8 +220,10 @@ impl Studio {
                 (
                     Change::Archive(prepared.clone()),
                     match language {
-                        Language::En => format!("Archived {}. Files, versions and any Planner link were kept.", prepared.job.name),
-                        Language::Ru => format!("Задача «{}» в архиве. Файлы, версии и связь с Планом сохранены.", prepared.job.name),
+                        Language::En if prepared.job.planner_linked => format!("Archived {}. Files, versions and the Planner link were kept.", prepared.job.name),
+                        Language::En => format!("Archived {}. Files and versions were kept.", prepared.job.name),
+                        Language::Ru if prepared.job.planner_linked => format!("Задача «{}» в архиве. Файлы, версии и связь с Планом сохранены.", prepared.job.name),
+                        Language::Ru => format!("Задача «{}» в архиве. Файлы и версии сохранены.", prepared.job.name),
                     },
                 )
             }
