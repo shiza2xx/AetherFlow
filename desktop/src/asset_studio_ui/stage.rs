@@ -443,6 +443,7 @@ impl Studio {
                 }
             }
         }
+        page = page.child(self.studio_guide_review(draft, cx));
         page = page.child(self.studio_module_returns(cx));
         if self.asset_studio_ui.shared_model_intake.is_some()
             || !self.asset_studio_ui.shared_rows.is_empty()
