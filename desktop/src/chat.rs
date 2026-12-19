@@ -483,10 +483,11 @@ impl Studio {
     }
 
     pub fn codex_panel(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let mode = if self.chat.backend.offline() {
-            "OFFLINE TEST / no account or model calls"
+            t("OFFLINE TEST / no account or model calls", "ОФЛАЙН-ТЕСТ / без аккаунта и запросов к модели")
         } else {
-            "LOCAL CODEX / Send uses your CLI account"
+            t("LOCAL CODEX / Send uses your CLI account", "ЛОКАЛЬНЫЙ CODEX / отправка через аккаунт в Codex CLI")
         };
         let open_candidate = self.review_state.candidate.is_some();
         let text = self.chat.draft.clone();
@@ -512,7 +513,7 @@ impl Studio {
                         cx.listener(|s, _, w, _| w.focus(&s.chat.focus)),
                     )
                     .child(if text.is_empty() {
-                        "Describe one change to the Current GLB…".into()
+                        t("Describe one change to the Current GLB…", "Опиши одно изменение текущей GLB-модели…").into()
                     } else {
                         text
                     })
@@ -559,8 +560,9 @@ impl Studio {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
-                    .child(button("chat-paste", "Paste note", false, cx, |s, cx| {
+                    .child(button("chat-paste", t("Paste note", "Вставить запрос"), false, cx, |s, cx| {
                         if !s.chat.busy()
                             && let Some(t) = cx.read_from_clipboard().and_then(|i| i.text())
                         {
@@ -569,7 +571,7 @@ impl Studio {
                         }
                     }))
                     .child(if self.chat.busy() {
-                        button("cancel-codex", "Cancel", false, cx, |s, cx| {
+                        button("cancel-codex", t("Cancel", "Отменить"), false, cx, |s, cx| {
                             s.cancel_codex(cx)
                         })
                         .into_any_element()
@@ -577,11 +579,11 @@ impl Studio {
                         button(
                             "start-codex",
                             if self.chat.can_continue_test() {
-                                "New"
+                                t("New", "Новый тест")
                             } else if self.chat.backend.offline() {
-                                "Run test"
+                                t("Run test", "Запустить тест")
                             } else {
-                                "Send"
+                                t("Send", "Отправить")
                             },
                             true,
                             cx,
@@ -596,7 +598,7 @@ impl Studio {
                         .then(|| {
                             button(
                                 "continue-codex-test",
-                                "Continue test",
+                                t("Continue test", "Продолжить тест"),
                                 false,
                                 cx,
                                 |s, cx| s.start_codex(true, cx),
@@ -605,31 +607,31 @@ impl Studio {
                     ),
             );
         div().flex().flex_col().gap_2().p_2().flex_1().min_h_0()
-            .child(title("Codex review"))
+            .child(title(t("Codex review", "Правки с Codex")))
             .child(small(mode))
-            .child(button("check-codex","Check connection",false,cx,|s,cx|s.check_codex(cx)))
+            .child(button("check-codex",t("Check connection", "Проверить подключение"),false,cx,|s,cx|s.check_codex(cx)))
             .children((self.slot == Some(Slot::Current) && self.workspace.as_ref().is_some_and(|root|
                  bridge::has_saved_test_binding(&self.chat.backend, root)))
-                .then(|| button("check-saved-test-thread", "Check saved test thread", false, cx,
+                .then(|| button("check-saved-test-thread", t("Check saved test thread", "Проверить сохранённый тестовый чат"), false, cx,
                     |s, cx| s.check_saved_codex(cx))))
-            .child(small("Saved here as plain text. Keep secrets out of notes. Old messages are not sent again."))
+            .child(small(t("Saved here as plain text. Keep secrets out of notes. Old messages are not sent again.", "История хранится здесь обычным текстом. Не добавляй секреты: старые сообщения повторно не отправляются.")))
             .child(div().id("codex-transcript").flex().flex_col().gap_2().flex_1().min_h_0().overflow_y_scroll()
                 .track_scroll(&self.chat.scroll)
                 .children(self.chat.history.turns().iter().enumerate().map(|(i, turn)| {
                     let running = self.chat.busy() && i + 1 == self.chat.history.turns().len();
                     let reply = if running { &self.chat.reply } else { &turn.reply };
                     div().flex().flex_col().gap_1().flex_shrink_0().pb_2().border_b_1().border_color(rgb(LINE))
-                        .child(small("YOU"))
+                        .child(small(t("YOU", "ТЫ")))
                         .child(div().text_size(px(12.)).child(turn.note.clone()))
-                        .children((!reply.is_empty()).then(|| small(if turn.offline {"TEST SERVER"} else {"CODEX"})))
+                        .children((!reply.is_empty()).then(|| small(if turn.offline {t("TEST SERVER", "ТЕСТОВЫЙ СЕРВЕР")} else {"CODEX"})))
                         .children((!reply.is_empty()).then(|| div().text_size(px(12.)).text_color(rgb(MUTED)).child(reply.clone())))
                         .children((!running).then(|| small(turn.outcome.label())))
                 }))
-                .children(self.chat.history.turns().is_empty().then(||small("Codex receives a model copy; only you can accept a result."))))
+                .children(self.chat.history.turns().is_empty().then(||small(t("Codex receives a model copy; only you can accept a result.", "Codex получает копию модели. Результат можно принять только вручную.")))))
             .children(self.chat.history_error.as_ref().map(|error| {
                 div().flex().flex_col().gap_1()
                     .child(small(error.clone()))
-                    .child(button("reload-chat-history", "Reload history", false, cx, |s, cx| {
+                    .child(button("reload-chat-history", t("Reload history", "Перечитать историю"), false, cx, |s, cx| {
                         if !s.chat.busy() {
                             s.reload_chat_history();
                             cx.notify();
@@ -637,7 +639,7 @@ impl Studio {
                     }))
             }))
             .children(self.chat.status.as_ref().map(|message|small(message.clone())))
-            .children(open_candidate.then(||button("chat-open-candidate","Review candidate",false,cx,|s,cx|{
+            .children(open_candidate.then(||button("chat-open-candidate",t("Review candidate", "Проверить предложенную версию"),false,cx,|s,cx|{
                 if s.slot==Some(Slot::Candidate) {s.tab=Tab::Review;cx.notify();} else{s.select(Slot::Candidate,cx);}
             })))
             .children((self.chat.history_error.is_none() && (!open_candidate || self.chat.busy())).then_some(bottom))
