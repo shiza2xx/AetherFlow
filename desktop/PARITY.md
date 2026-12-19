@@ -3554,6 +3554,14 @@ squeezing the rows. The native before/after-scroll Russian captures and the
 English Home capture in 50449282430 were inspected after the fix: captions,
 lists, and descriptions are separate, and all six cards can be reached.
 
+Shared Prop preview status and recovery passed with stock Blender 5.3.0
+in 50456979863. The targeted test checked a present accepted proxy, refused
+a damaged proxy, diagnosed the deliberately removed file without launching
+Blender or writing any project member, and explicitly retried to recreate the
+exact saved bytes. Human review, source, backups and neighboring assets were
+preserved. The same run passed the ordinary Linux suite (391 tests) and
+Windows signed-out checks; this is not live Codex or Unity acceptance.
+
 Latest Windows preview check (50450595200) installed 0.1.17 over 0.1.5
 in the same folder and passed fresh install, distinct executable, exact
 saved Character reopen, Start Menu link, native window and project
