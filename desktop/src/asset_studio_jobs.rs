@@ -1446,11 +1446,12 @@ pub(crate) fn get_detail(
     };
     let mut detail = draft.detail(project);
     if draft.stage == Stage::Geometry {
-        detail["workflow"]["photoExport"] =
-            catalog::image_roles::photo_export::recorded_id(root, project, draft).map_or(
-                Value::Null,
-                |id| json!({"operationId":id, "verified":false}),
-            );
+        let ids = catalog::image_roles::photo_export::recorded_ids(root, project, draft);
+        detail["workflow"]["photoExport"] = ids.first().map_or(
+            Value::Null,
+            |id| json!({"operationId":id, "verified":false}),
+        );
+        detail["workflow"]["photoExportHistory"] = json!(ids);
     }
     // A held read must not return an archived or restored older generation.
     if !Book::load(root)?.drafts.contains(draft) {

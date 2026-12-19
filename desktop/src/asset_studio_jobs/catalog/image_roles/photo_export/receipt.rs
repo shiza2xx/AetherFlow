@@ -214,10 +214,12 @@ fn checked_names(absolute: &Path) -> R<BTreeSet<std::ffi::OsString>> {
 /// Discovery only. A damaged/missing detached receipt must not make the job
 /// itself unreadable. Never recover an operation ID by scanning export folders.
 pub(crate) fn recorded_id(root: &Path, project: &str, draft: &Draft) -> Option<Uuid> {
-    read_anchor(root, project, draft)
-        .ok()
-        .flatten()
-        .map(|a| a.export_id)
+    recorded_ids(root, project, draft).into_iter().next()
+}
+
+pub(crate) fn recorded_ids(root: &Path, project: &str, draft: &Draft) -> Vec<Uuid> {
+    read_history(root, project, draft).ok().flatten().map_or_else(Vec::new,
+        |history| history.exports.into_iter().map(|a| a.export_id).collect())
 }
 
 fn verify_package(root: &Path, relative: &Path, anchor: &Anchor) -> R<(PathBuf, Manifest)> {
