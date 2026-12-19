@@ -101,7 +101,7 @@ impl Studio {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select a folder".into()),
+            prompt: Some(self.language.text("Select a folder", "Выбери папку").into()),
         });
         cx.spawn(async move |entity, cx| {
             let result = response.await;
@@ -140,7 +140,7 @@ impl Studio {
             return;
         }
         let Some(library) = self.project_library.clone() else {
-            self.project_note = Some("The system data directory is unavailable.".into());
+            self.project_note = Some(self.language.text("The system data directory is unavailable.", "Системная папка данных недоступна.").into());
             cx.notify();
             return;
         };
@@ -148,16 +148,16 @@ impl Studio {
         if let Work::Open(path) = &work
             && current.as_ref().is_some_and(|p| &p.root == path)
         {
-            self.project_note = Some("This project is already open.".into());
+            self.project_note = Some(self.language.text("This project is already open.", "Этот проект уже открыт.").into());
             cx.notify();
             return;
         }
         let status = match &work {
-            Work::Create(_) => "Creating project…",
-            Work::Open(_) => "Opening project…",
-            Work::SetHome(_) => "Saving projects folder…",
-            Work::Backup(_) => "Copying and verifying project files…",
-            Work::Restore(_) => "Verifying the backup and restoring a separate project…",
+            Work::Create(_) => self.language.text("Creating project…", "Создаю проект…"),
+            Work::Open(_) => self.language.text("Opening project…", "Открываю проект…"),
+            Work::SetHome(_) => self.language.text("Saving projects folder…", "Сохраняю папку проектов…"),
+            Work::Backup(_) => self.language.text("Copying and verifying project files…", "Копирую и проверяю файлы проекта…"),
+            Work::Restore(_) => self.language.text("Verifying the backup and restoring a separate project…", "Проверяю резервную копию и восстанавливаю отдельный проект…"),
         };
         self.entry = None;
         self.status = None;
@@ -211,6 +211,7 @@ impl Studio {
     }
 
     pub fn projects_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let active = self.project.as_ref();
         let list = self.project_listing.as_ref();
         let enabled = self.project_library.is_some() && !self.import_busy && !self.chat.busy();
@@ -219,9 +220,9 @@ impl Studio {
                 .p_4()
                 .gap_2()
                 .flex_shrink_0()
-                .child(title("Projects"))
+                .child(title(t("Projects", "Проекты")))
                 .child(small(
-                    "LOCAL WORKSPACES / independent catalogs, review revisions and backups",
+                    t("LOCAL WORKSPACES / independent catalogs, review revisions and backups", "ЛОКАЛЬНЫЕ ПРОЕКТЫ / каталоги, версии и резервные копии"),
                 ))
                 .child(
                     div()
@@ -230,7 +231,7 @@ impl Studio {
                         .items_center()
                         .child(button(
                             "project-new",
-                            "[+] New project",
+                            t("[+] New project", "[+] Новый проект"),
                             true,
                             cx,
                             move |s, cx| {
@@ -241,7 +242,7 @@ impl Studio {
                         ))
                         .child(button(
                             "project-open",
-                            "Open folder…",
+                            t("Open folder…", "Открыть папку…"),
                             false,
                             cx,
                             move |s, cx| {
@@ -252,7 +253,7 @@ impl Studio {
                         ))
                         .child(button(
                             "project-restore",
-                            "Restore a copy",
+                            t("Restore a copy", "Восстановить копию"),
                             false,
                             cx,
                             move |s, cx| {
@@ -263,8 +264,8 @@ impl Studio {
                         )),
                 )
                 .child(small(list.map_or_else(
-                    || "Storage unavailable".into(),
-                    |l| format!("Projects folder: {}", shown(&l.home)),
+                    || t("Storage unavailable", "Хранилище недоступно").into(),
+                    |l| format!("{}: {}", t("Projects folder","Папка проектов"), shown(&l.home)),
                 )))
                 .child(
                     div()
@@ -272,7 +273,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "project-choose-home",
-                            "Change projects folder",
+                            t("Change projects folder", "Сменить папку проектов"),
                             false,
                             cx,
                             move |s, cx| {
@@ -283,7 +284,7 @@ impl Studio {
                         ))
                         .child(button(
                             "project-refresh",
-                            "Refresh",
+                            t("Refresh", "Обновить"),
                             false,
                             cx,
                             move |s, cx| {
@@ -300,23 +301,24 @@ impl Studio {
                     .p_4()
                     .gap_2()
                     .flex_shrink_0()
-                    .child(small("CURRENT PROJECT"))
+                    .child(small(t("CURRENT PROJECT", "ТЕКУЩИЙ ПРОЕКТ")))
                     .child(title(p.info.name.clone()))
                     .child(small(shown(&p.root)))
                     .child(
                         div()
                             .flex()
                             .gap_2()
+                            .flex_wrap()
                             .child(button(
                                 "project-continue",
-                                "Continue work",
+                                t("Continue work", "Продолжить работу"),
                                 true,
                                 cx,
                                 |s, cx| s.navigate(Page::Dashboard, cx),
                             ))
                             .child(button(
                                 "project-backup",
-                                "Create backup",
+                                t("Create backup", "Создать резервную копию"),
                                 false,
                                 cx,
                                 move |s, cx| {
@@ -327,7 +329,7 @@ impl Studio {
                             ))
                             .child(button(
                                 "project-backup-to",
-                                "Back up to folder…",
+                                t("Back up to folder…", "Копия в папку…"),
                                 false,
                                 cx,
                                 move |s, cx| {
@@ -336,7 +338,7 @@ impl Studio {
                                     }
                                 },
                             ))
-                            .child(button("project-mcp-config", "Copy Project MCP config", false, cx, move |s,cx| {
+                            .child(button("project-mcp-config", t("Copy Project MCP config", "Копировать MCP проекта"), false, cx, move |s,cx| {
                                 if !enabled { return; }
                                 if let Some(active) = &s.project {
                                     let result = crate::project_mcp::command_config(&active.root);
@@ -355,7 +357,7 @@ impl Studio {
                         div()
                             .flex().flex_wrap().gap_2().items_center()
                             .child(button(
-                                "project-ui-context-config", "Copy temporary live-UI config", false, cx,
+                                "project-ui-context-config", t("Copy temporary live-UI config", "Копировать временный доступ к окну"), false, cx,
                                 move |s,cx| {
                                     if !enabled { return; }
                                     s.project_note = Some(match s.temporary_ui_context_config(cx) {
@@ -369,7 +371,7 @@ impl Studio {
                                 }
                             ))
                             .child(button(
-                                "project-ui-camera-config", "Copy temporary camera-control config", false, cx,
+                                "project-ui-camera-config", t("Copy temporary camera-control config", "Копировать временный доступ к камере"), false, cx,
                                 move |s,cx| {
                                     if !enabled { return; }
                                     s.project_note = Some(match s.temporary_viewer_config(true, cx) {
@@ -383,7 +385,7 @@ impl Studio {
                                 }
                             ))
                             .child(button(
-                                "project-ui-navigation-config", "Copy temporary screen-navigation config", false, cx,
+                                "project-ui-navigation-config", t("Copy temporary screen-navigation config", "Копировать временный доступ к навигации"), false, cx,
                                 move |s,cx| {
                                     if !enabled { return; }
                                     s.project_note = Some(match s.temporary_navigation_config(cx) {
@@ -397,7 +399,7 @@ impl Studio {
                                 }
                             ))
                             .child(button(
-                                "project-ui-playback-config", "Copy temporary comparison playback config", false, cx,
+                                "project-ui-playback-config", t("Copy temporary comparison playback config", "Копировать временный доступ к воспроизведению"), false, cx,
                                 move |s,cx| {
                                     if !enabled { return; }
                                     s.project_note = Some(match s.temporary_playback_config(cx) {
@@ -411,7 +413,7 @@ impl Studio {
                                 }
                             ))
                             .children(self.live_ui_context.enabled().then(|| button(
-                                "project-ui-context-disconnect", "Disconnect live UI", false, cx,
+                                "project-ui-context-disconnect", t("Disconnect live UI", "Отключить доступ к интерфейсу"), false, cx,
                                 |s,cx| {
                                     s.live_ui_context.stop();
                                     s.project_note=Some("Temporary live-UI access disconnected.".into());
@@ -423,7 +425,7 @@ impl Studio {
         }
         if active.is_some() {
             page = page.child(small(
-                "Backups include private Notebook notes. Share only if you intend to include them.",
+                t("Backups include private Notebook notes. Share only if you intend to include them.", "В резервную копию входят личные заметки. Учитывай это, если будешь делиться копией."),
             ));
         }
         if let Some(note) = self
@@ -456,7 +458,7 @@ impl Studio {
         if let Some(list) = list {
             if list.rows.is_empty() {
                 rows = rows.child(panel().p_4().child(small(
-                    "No projects yet. Create one or open a native project folder.",
+                    t("No projects yet. Create one or open a native project folder.", "Проектов пока нет. Создай проект или открой папку проекта AetherFlow."),
                 )));
             }
             for (i, row) in list.rows.iter().enumerate() {
@@ -464,7 +466,7 @@ impl Studio {
                 let name = row
                     .info
                     .as_ref()
-                    .map_or_else(|| "Unavailable project".into(), |p| p.name.clone());
+                    .map_or_else(|| t("Unavailable project", "Проект недоступен").into(), |p| p.name.clone());
                 let path = row.root.clone();
                 let available = row.info.is_some();
                 rows = rows.child(
@@ -489,13 +491,13 @@ impl Studio {
                                 .child(small(row.issue.clone().unwrap_or_else(|| shown(&path)))),
                         )
                         .children((available && !scoped).then(|| {
-                            button(("project-switch", i), "Open", false, cx, move |s, cx| {
+                            button(("project-switch", i), t("Open", "Открыть"), false, cx, move |s, cx| {
                                 if enabled {
                                     s.project_work(Work::Open(path.clone()), cx);
                                 }
                             })
                         }))
-                        .children(scoped.then(|| small("ACTIVE"))),
+                        .children(scoped.then(|| small(t("ACTIVE", "ОТКРЫТ")))),
                 );
             }
         }

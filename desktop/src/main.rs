@@ -1123,11 +1123,11 @@ impl Studio {
             PathAction::RecoverFinalBundle => "Choose a delivery folder",
             PathAction::ProductionFinalFbx => "Choose separate FBX package destination folder",
             PathAction::ProductionFinalObj => "Choose static OBJ package destination folder",
-            PathAction::NewProject => "New project",
-            PathAction::OpenProject => "Open native project folder",
-            PathAction::ProjectHome => "Change projects folder",
-            PathAction::BackupProject => "Choose backup destination folder",
-            PathAction::RestoreProject => "Restore a copy from a backup folder",
+            PathAction::NewProject => self.language.text("New project", "Новый проект"),
+            PathAction::OpenProject => self.language.text("Open native project folder", "Открыть папку проекта AetherFlow"),
+            PathAction::ProjectHome => self.language.text("Change projects folder", "Сменить папку проектов"),
+            PathAction::BackupProject => self.language.text("Choose backup destination folder", "Выбрать папку резервной копии"),
+            PathAction::RestoreProject => self.language.text("Restore a copy from a backup folder", "Восстановить проект из резервной копии"),
         };
         let is_name = matches!(
             entry.action,
@@ -1570,7 +1570,10 @@ impl Studio {
     fn switch_browser_tab(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page == page { return; }
         if self.entry.is_some() {
-            self.status = Some("Finish or cancel the open input before switching tabs.".into());
+            self.status = Some(self.language.text(
+                "Finish or cancel the open input before switching tabs.",
+                "Заверши или отмени ввод, прежде чем сменить вкладку.",
+            ).into());
             cx.notify();
             return;
         }
@@ -1652,6 +1655,30 @@ impl Studio {
         self.page = page;
         cx.notify();
     }
+    fn close_browser_tab(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page.pinned() || !self.open_tabs.contains(&page) || self.import_busy || self.chat.busy() {
+            return;
+        }
+        if self.page == page {
+            if self.entry.is_some() {
+                self.status = Some(self.language.text(
+                    "Finish or cancel the open input before closing the tab.",
+                    "Заверши или отмени ввод, прежде чем закрыть вкладку.",
+                ).into());
+                cx.notify();
+                return;
+            }
+            self.navigate(Page::Dashboard, cx);
+            if self.page == page { return; }
+        }
+        if page == Page::Workbench {
+            self.clear_workbench_packet_task();
+            self.close_workbench_map();
+        }
+        self.open_tabs.retain(|open| *open != page);
+        cx.notify();
+    }
+
     fn tab_strip(&self, cx: &mut Context<Self>) -> Div {
         let tab = |page: Page, label: &'static str, cx: &mut Context<Self>| {
             let active = self.page == page;
@@ -1708,7 +1735,16 @@ impl Studio {
             .gap_1()
             .overflow_x_scroll();
         for &page in &self.open_tabs {
-            middle = middle.child(tab(page, page.label(self.language), cx));
+            let close = div()
+                .id(SharedString::from(format!("browser-tab-close:{}", page.title())))
+                .w(px(21.)).h(px(31.)).flex().items_center().justify_center()
+                .text_size(px(13.)).text_color(rgb(MUTED)).cursor_pointer()
+                .hover(|node| node.bg(rgb(0x303030)).text_color(rgb(WHITE)))
+                .child("×")
+                .on_click(cx.listener(move |studio, _, _, cx| studio.close_browser_tab(page, cx)));
+            middle = middle.child(div().flex().flex_shrink_0().items_center()
+                .child(tab(page, page.label(self.language), cx))
+                .child(close));
         }
         base.child(tab(Page::Dashboard, self.language.text("Home", "Главная"), cx))
             .child(middle)
@@ -1736,7 +1772,7 @@ impl Studio {
                         .items_center()
                         .justify_between()
                         .child(title(n))
-                        .child(div().text_color(rgb(MUTED)).child("···")),
+                        .child(div().text_color(rgb(MUTED)).child("↗")),
                 )
                 .child(content)
                 .child(small(sub))
@@ -1759,7 +1795,16 @@ impl Studio {
                 || t("LOCAL WORKSPACE", "ЛОКАЛЬНАЯ СРЕДА").to_owned(),
                 |p| format!("{} / {}", t("PROJECT", "ПРОЕКТ"), p.info.name),
             )))
-            .child(div().mt_2().flex().child(button(
+            .child(
+                div().mt_2().flex().gap_2()
+                    .children(self.project.is_none().then(|| button(
+                        "dashboard-open-project",
+                        t("Open or create a project", "Открыть или создать проект"),
+                        true,
+                        cx,
+                        |s, cx| s.navigate(Page::Projects, cx),
+                    )))
+                    .child(button(
                 "dashboard-import",
                 t("[+] Import model", "[+] Импорт модели"),
                 false,
@@ -1770,6 +1815,11 @@ impl Studio {
                     }
                 },
             )));
+        let next_step = if self.project.is_some() {
+            t("Choose what to work on. Each section opens as a tab.", "Выбери раздел для работы: он откроется в отдельной вкладке.")
+        } else {
+            t("Start with a project to keep your characters, assets and versions together.", "Начни с проекта, чтобы хранить персонажей, ассеты и версии вместе.")
+        };
         let launchers = div()
             .flex()
             .gap_2()
@@ -1847,6 +1897,7 @@ impl Studio {
             .gap_3()
             .size_full()
             .child(banner)
+            .child(small(next_step))
             .child(launchers)
             .child(row_1)
             .child(row_2)
@@ -3022,6 +3073,8 @@ fn main() {
                         studio.updates_only = updates_only;
                         if updates_only {
                             studio.page = Page::Settings;
+                            studio.language = projects::Library::default_location()
+                                .and_then(|library| library.language().ok()).unwrap_or_default();
                         }
                         if native_update_windows::installed_version().is_some() {
                             studio.check_native_update(cx);
