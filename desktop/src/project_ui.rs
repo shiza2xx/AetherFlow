@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub enum Work {
     Create(String),
     Open(PathBuf),
+    OpenRecent(projects::OpenedProject),
     SetHome(PathBuf),
     Backup(Option<PathBuf>),
     Restore(PathBuf),
@@ -154,7 +155,7 @@ impl Studio {
         }
         let status = match &work {
             Work::Create(_) => self.language.text("Creating project…", "Создаю проект…"),
-            Work::Open(_) => self.language.text("Opening project…", "Открываю проект…"),
+            Work::Open(_) | Work::OpenRecent(_) => self.language.text("Opening project…", "Открываю проект…"),
             Work::SetHome(_) => self.language.text("Saving projects folder…", "Сохраняю папку проектов…"),
             Work::Backup(_) => self.language.text("Copying and verifying project files…", "Копирую и проверяю файлы проекта…"),
             Work::Restore(_) => self.language.text("Verifying the backup and restoring a separate project…", "Проверяю резервную копию и восстанавливаю отдельный проект…"),
@@ -169,6 +170,7 @@ impl Studio {
             match work {
                 Work::Create(name) => work_library.create(name.trim()).map(ResultValue::Open),
                 Work::Open(path) => projects::Project::open(&path).map(ResultValue::Open),
+                Work::OpenRecent(entry) => projects::Library::open_recent(&entry).map(ResultValue::Open),
                 Work::Restore(path) => work_library.restore(&path).map(ResultValue::Open),
                 Work::SetHome(path) => work_library.set_home(&path).map(|()| {
                     ResultValue::Note(
@@ -198,7 +200,10 @@ impl Studio {
                                 Err(e) => {
                                     format!("Opened {name}. Could not save startup selection: {e}")
                                 }
-                                Ok(()) => format!("Opened {name}."),
+                                Ok(()) => match s.project.as_ref().map(|p| library.record_opened(p)) {
+                                    Some(Err(e)) => format!("Opened {name}. Could not update recent projects: {e}"),
+                                    _ => format!("Opened {name}."),
+                                },
                             },
                         }
                     }

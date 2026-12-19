@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) const PROJECT: &str = "aetherflow-project.json";
 const SETTINGS: &str = "project-library.json";
+const OPENED: &str = "recently-opened.json";
 const LANGUAGE: &str = "interface-language.json";
 const SNAPSHOT: &str = "aetherflow-backup.json";
 const FORMAT: u32 = 1;
@@ -61,8 +62,17 @@ pub struct Row {
     pub issue: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpenedProject {
+    pub root: PathBuf,
+    pub id: String,
+}
+
 pub struct Listing {
     pub home: PathBuf,
+    pub(crate) opened: Vec<(OpenedProject, String)>,
+
     pub rows: Vec<Row>,
     pub warning: Option<String>,
 }
@@ -628,6 +638,40 @@ impl Library {
         edit(&mut s);
         write_json(&data, SETTINGS, &s, false)
     }
+
+    fn opened_history(&self) -> Result<Vec<OpenedProject>> {
+        let path = self.data.join(OPENED);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(err(e)),
+            Ok(_) => {
+                let entries: Vec<OpenedProject> = read_json(&path)?;
+                if entries.len() > 12 || entries.iter().any(|e| !e.root.is_absolute() || !valid_id(&e.id)) {
+                    return Err("Invalid local project history.".into());
+                }
+                Ok(entries)
+            }
+        }
+    }
+
+    pub(crate) fn record_opened(&self, project: &Project) -> Result<()> {
+        let data = directory(&self.data)?;
+        let _lock = lease(&data, ".recently-opened.lock")?;
+        let mut entries = self.opened_history()?;
+        entries.retain(|entry| entry.root != project.root);
+        entries.insert(0, OpenedProject { root: project.root.clone(), id: project.info.id.clone() });
+        entries.truncate(12);
+        write_json(&data, OPENED, &entries, false)
+    }
+
+    pub(crate) fn open_recent(entry: &OpenedProject) -> Result<Project> {
+        let project = Project::open(&entry.root)?;
+        if project.info.id != entry.id || project.root != entry.root {
+            return Err("The recent project no longer matches its saved identity.".into());
+        }
+        Ok(project)
+    }
+
     pub fn remember(&self, root: &Path) -> Result<()> {
         self.with_settings(|s| {
             s.active = Some(root.to_owned());
@@ -677,8 +721,16 @@ impl Library {
                 r.root.clone(),
             )
         });
+        let opened = self.opened_history().unwrap_or_default().into_iter()
+            .filter_map(|entry| {
+                let root = directory(&entry.root).ok()?;
+                if root != entry.root { return None; }
+                let info = read_info(&root).ok()?;
+                (info.id == entry.id).then(|| (entry, info.name))
+            }).take(3).collect();
         Listing {
             home,
+            opened,
             rows,
             warning,
         }
@@ -1618,6 +1670,34 @@ fn copy_checked(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_projects_exclude_untouched_projects_and_pin_same_name_identity_after_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = super::Library::at(temp.path().to_owned());
+        let a = lib.create("Same name").unwrap();
+        let b = lib.create("Same name").unwrap();
+        assert!(lib.list().opened.is_empty());
+        assert_ne!(a.root, b.root);
+        lib.remember(&a.root).unwrap();
+        lib.record_opened(&a).unwrap();
+        lib.remember(&b.root).unwrap();
+        lib.record_opened(&b).unwrap();
+        let a_root = a.root.clone();
+        let b_id = b.info.id.clone();
+        drop(a);
+        drop(b);
+        let reopened = super::Library::at(temp.path().to_owned());
+        let list = reopened.list();
+        assert_eq!(list.opened.len(), 2);
+        assert_eq!(list.opened[0].0.id, b_id);
+        assert_eq!(list.opened[1].0.root, a_root);
+        assert_eq!(list.opened[0].1, list.opened[1].1);
+        assert_eq!(super::Library::open_recent(&list.opened[0].0).unwrap().info.id, b_id);
+        let mut mismatched = list.opened[0].0.clone();
+        mismatched.root = a_root;
+        assert!(super::Library::open_recent(&mismatched).is_err());
+    }
+
     #[test]
     fn interface_language_survives_reopen_and_does_not_touch_project_settings() {
         use crate::locale::Language;
