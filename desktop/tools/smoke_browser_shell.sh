@@ -406,8 +406,15 @@ echo "Native Russian Asset Studio rejected a missing source, then saved and reop
 # guard, and ensure the generated text preview never changes saved state.
 tap 584 129
 snap studio-composition-ru
-grep -Ei 'КОМПОНОВКА' "$captures/studio-composition-ru.txt"
-grep -Ei 'Прими каталог перед переходом к изображениям' "$captures/studio-composition-ru.txt"
+# These two painted labels each occupy a single line. Full-window sparse
+# OCR dropped the first letter of the heading and split the guard by word.
+studio_ru_line() {
+  local screenshot="$1" geometry="$2"
+  convert "$captures/$screenshot.png" -crop "$geometry" +repage -resize 300% "$temp/studio-label.png"
+  tesseract "$temp/studio-label.png" stdout -l rus --psm 7 2>/dev/null
+}
+studio_ru_line studio-composition-ru 160x23+305+147 | grep -Ei 'ОМПОНОВКА'
+studio_ru_line studio-composition-ru 415x25+305+332 | grep -Ei 'Прими каталог перед переходом к изображениям'
 cp "$studio_root/asset-studio-jobs.json" "$temp/studio-composition-before-preview.json"
 python3 - "$temp/studio-composition-before-preview.json" <<'PY'
 import json, sys
@@ -427,7 +434,7 @@ cmp "$temp/studio-composition-before-preview.json" "$studio_root/asset-studio-jo
 read -r x y < <(russian_position 'компоновке' 90 200)
 tap "$x" "$y"
 snap studio-composition-after-preview-ru
-grep -Ei 'КОМПОНОВКА' "$captures/studio-composition-after-preview-ru.txt"
+studio_ru_line studio-composition-after-preview-ru 160x23+305+147 | grep -Ei 'ОМПОНОВКА'
 read -r x y < <(russian_position 'исходнику' 160 500)
 tap "$x" "$y"
 snap studio-back-to-source-ru
