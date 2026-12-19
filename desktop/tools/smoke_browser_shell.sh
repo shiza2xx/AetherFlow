@@ -18,7 +18,7 @@ pid=""
 trap 'if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$temp"' EXIT
 
 launch() {
-  "$exe" --reduce-motion >>"$captures/runtime.log" 2>&1 &
+  "$exe" "$@" >>"$captures/runtime.log" 2>&1 &
   pid=$!
   window="$(timeout 35s xdotool search --sync --onlyvisible --pid "$pid" --name 'AetherFlow Desktop' | head -1)"
   xdotool windowmove "$window" 24 24 windowsize "$window" 1180 760
@@ -37,7 +37,7 @@ snap() {
 
 tap() { xdotool mousemove --window "$window" "$1" "$2" click 1; sleep 1; }
 
-launch
+launch --reduce-motion
 snap projects-en
 grep -i 'Projects' "$captures/projects-en.txt"
 tap 42 24
@@ -176,7 +176,7 @@ old="$pid"
 kill "$old"
 wait "$old" || true
 pid=""
-launch
+launch --reduce-motion
 test "$(active_project)" = "$second"
 tap 42 24
 snap home-recent-two
@@ -204,7 +204,7 @@ old="$pid"
 kill "$old"
 wait "$old" || true
 pid=""
-launch
+launch --reduce-motion
 snap projects-ru-reopened
 grep -i 'Проекты' "$captures/projects-ru-reopened.txt"
 
@@ -229,3 +229,28 @@ if cmp -s "$temp/narrow-before.rgb" "$temp/narrow-after.rgb"; then
   echo "The narrow Home viewport did not scroll"; exit 1
 fi
 echo "Real 1040x650 Home showed recents and scrolled to the bottom cards"
+
+# Verify the preference through native Settings without --reduce-motion.
+# First explicitly turn motion off; then restart and read both the stored
+# Boolean and the visible button. The earlier visual tests used the switch
+# solely to keep their screenshot comparisons deterministic.
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+rm "$XDG_DATA_HOME/aetherflow-native/interface-language.json"
+launch
+tap 1122 24
+snap motion-settings-en
+read -r x y < <(label_position on 75 380)
+tap "$x" "$y"
+test "$(cat "$XDG_DATA_HOME/aetherflow-native/interface-motion.json")" = false
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+launch
+tap 1122 24
+snap motion-off-reopened
+grep -i 'Motion: off' "$captures/motion-off-reopened.txt"
+echo "Native Settings saved motion off and restored it after restart"
