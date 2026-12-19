@@ -1369,24 +1369,25 @@ Geometry jobs and receipts, not an Electron operation or artifact record.
 If Geometry was already open, reselect the job or return to **Assets** to
 refresh the photo status and module rows.
 
-**Verify a Geometry photo export over project MCP.** Call
-`asset_job_get(projectId, id)` for the Asset Studio draft. In Geometry,
-`workflow.photoExport` is either `null` (no readable registration) or a
-pointer with `operationId` and `verified: false`. Use that ID and
-`workflow.revision` as `expectedRevision` in
+**Verify a Geometry photo export over project MCP.** In Geometry,
+`asset_job_get(projectId, id)` keeps the latest pointer in `workflow.photoExport`
+and lists up to 64 recorded operation IDs in `workflow.photoExportHistory`,
+newest first. Discovery does not verify package bytes. Use the selected
+operation ID and `workflow.revision` in
 `asset_job_photos_read(projectId, id, expectedRevision, operationId)`.
-Both are required: exporting again can replace the registered package
-without changing the workflow revision.
 
-The read verifies the latest registered manifest, files and mapping.
-`receipt.verified` confirms integrity, not currentness. The receipt includes
-the saved status, file count, manifest and optional sheet-map hashes, role
-entries with candidate IDs and hashes, and the original waiting slots.
-Top-level `waiting` lists the current missing item/role pairs; `status` is
-`ready` or `partial` for current inputs, or `outdated` with `current: false`
-for intact but superseded inputs. A wrong revision or operation, damaged
-package or unreadable input plan fails the read. No historical lookup,
-file paths, image bytes, export or model submission through this call.
+The read checks that exact manifest, files and role mapping. Only the latest
+matching export can be current. An older export stays `outdated` even if
+its inputs match. The receipt retains the original waiting slots; top-level
+waiting slots describe today's inputs. A damaged or missing package never
+falls back to another operation. No paths or writes. The latest operation
+from a prior single-anchor Rust project is retained on the next export;
+unregistered directories are not scanned or retroactively trusted.
+
+The history lookup passed the ordinary Linux tests and the exact stdio
+checks in 50471975877, including matching old inputs, a true legacy
+single-anchor migration, damage isolation and missing registration.
+
 
 **Register a module GLB over project MCP.** Call `asset_job_model_import`
 with `projectId`, the saved Geometry job `id`, exact module `itemId`,
@@ -3381,7 +3382,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_recreate` | Restore a wholly missing registered Geometry photo folder from exact still-current source bytes and detached receipt. Same operation, manifest, and files; no overwrite, new operation, or route changes. The native Geometry view offers the same explicit recovery only while those conditions hold. |
-| `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
+| `asset_job_photos_read` | Native: verifies the exact selected retained Geometry package by operation ID. Earlier operations are always outdated; no paths, writes, folder scan or fallback. |
 | `asset_job_model_import` | Partial: one verified inbox GLB for a Geometry module or an exact shared-prop `material` baseline. Registration only, no candidate or review. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |

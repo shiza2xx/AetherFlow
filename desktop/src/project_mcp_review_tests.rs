@@ -2378,6 +2378,7 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
     assert_eq!(old["waiting"][0]["role"], "image:side");
     assert_eq!(old["receipt"]["waiting"], json!([]));
     let second = photo_export::export(&s.root, &s.id, &draft).unwrap();
+    assert_eq!(get()["workflow"]["photoExportHistory"], json!([second.id, first.id]));
     let retained = call(&s, TOOL, args.clone(), None);
     assert_eq!(retained["receipt"], report["receipt"]);
     assert_eq!(retained["status"], "outdated");
@@ -2407,7 +2408,9 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
             .join(format!("{}.json", draft.id)),
     )
     .unwrap();
-    assert_eq!(get()["workflow"]["photoExport"], J::Null);
+    let absent=get();
+    assert_eq!(absent["workflow"]["photoExport"], J::Null);
+    assert_eq!(absent["workflow"]["photoExportHistory"], json!([]));
     call(&s, TOOL, args, Some("No photo exports are registered"));
 }
 
