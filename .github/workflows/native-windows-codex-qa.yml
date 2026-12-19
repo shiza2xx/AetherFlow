@@ -145,6 +145,11 @@ jobs:
           path: ${{ runner.temp }}/aetherflow-native-tests.log
           if-no-files-found: ignore
           retention-days: 3
+      - name: Reopen only an exact locally saved Source context without starting Codex
+        run: |
+          cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            source_ack_distinguishes_same_request_sends_and_failed_matching_turns -- --ignored --test-threads=1
       - name: Capture native Home and check the persisted language through the real window
         run: |
           mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"

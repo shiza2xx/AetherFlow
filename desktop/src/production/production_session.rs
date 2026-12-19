@@ -68,6 +68,49 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
         "opensProvider":false,"mutatesProject":false,"repairsBinding":false}))
 }
 
+/// Read only a context snapshot made by this desktop's explicit Source action.
+/// Nothing here creates a session, starts a turn, or trusts a caller to acknowledge it.
+pub(crate) fn source_context_status_mcp(
+    root: &Path, project: &str, req: BindingStatusRequest,
+) -> R<serde_json::Value> {
+    source_context_status(root, project, req, Store::native().as_ref())
+}
+
+fn source_context_status(
+    root: &Path, project: &str, req: BindingStatusRequest, store: Option<&Store>,
+) -> R<serde_json::Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.expected_source_sha256s.is_empty() || req.expected_source_sha256s.len() > 40
+        || !req.expected_source_sha256s.iter().all(|sha| valid_digest(sha))
+    {
+        return Err("Use the exact current Character Source artwork SHA-256 list.".into());
+    }
+    let owner = Owner {
+        root: root.into(), project: project.into(), card: req.character_id,
+        revision: req.expected_revision, sources: req.expected_source_sha256s,
+    };
+    let proof = owner.live()?;
+    if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
+        return Err("This saved context is available only on the current Source step.".into());
+    }
+    let (state, snapshot) = match store {
+        Some(store) => store.local_source_context(&proof)?,
+        None => ("metadata-store-unavailable", None),
+    };
+    proof.recheck()?;
+    let request = snapshot.as_ref().map(|s| serde_json::json!({
+        "requestSha256":s.request_sha(),"skillClosureSha256s":s.skill_hashes(),
+        "expectedArtworkSha256s":owner.sources,
+    }));
+    Ok(serde_json::json!({
+        "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
+        "stage":"source","status":state,"context":request,
+        "acknowledgmentVerified":false,"startsCodex":false,"mutatesProject":false,
+    }))
+}
+
 #[derive(Clone)]
 pub(crate) struct Store {
     data: PathBuf,
@@ -474,6 +517,33 @@ impl Store {
             return Err(UNSAFE.into());
         }
         Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
+    }
+
+    fn local_source_context(&self, proof: &Proof)
+        -> R<(&'static str, Option<source_context::Snapshot>)>
+    {
+        let Some(slot) = self.slot(&proof.owner, false)? else {
+            return Ok(("no-saved-binding", None));
+        };
+        let key = seal_path(&slot, true)?;
+        let Some(header) = Header::read(&slot)? else {
+            return Ok(("no-saved-binding", None));
+        };
+        if header.owner != proof.key {
+            return Err("The saved production session belongs to another project or character.".into());
+        }
+        let work = private_dir(&slot, "work", false)?.ok_or(UNSAFE)?;
+        if seal_path(&work, true)? != header.work {
+            return Err(UNSAFE.into());
+        }
+        let snapshot = source_context::reopen_source_note(proof, &header, &work)?;
+        if seal_path(&work, true)? != header.work || seal_path(&slot, true)? != key
+            || Header::read(&slot)?.as_ref() != Some(&header)
+        {
+            return Err(UNSAFE.into());
+        }
+        proof.recheck()?;
+        Ok((if snapshot.is_some() { "verified-saved-context" } else { "not-prepared" }, snapshot))
     }
 
     /// Called only by an explicit first Send. Remains unhooked from native
@@ -1287,11 +1357,18 @@ mod tests {
         fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
         let adapter=Adapter::fixture(executable);
         let cancel=AtomicBool::new(false);
+        let context = || source_context_status(&a.root, &a.project, BindingStatusRequest {
+            project_id:a.project.clone(), character_id:a.card.clone(),
+            expected_revision:a.revision, expected_source_sha256s:a.sources.clone(),
+        }, Some(&store));
+        assert_eq!(context().unwrap()["status"],"no-saved-binding");
         let first=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
         let slot=first.slot.clone();
         let fault=first.profile.join("fixture-fault");
         let trace=first.profile.join("fixture-methods.log");
+        let work = first.work.clone();
         first.dispatch().unwrap();
+        assert_eq!(context().unwrap()["status"],"not-prepared");
         let header=fs::read(slot.join(HEADER)).unwrap();
         let catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
         let receipts=||{
@@ -1308,6 +1385,26 @@ mod tests {
         assert!(send("One Source context note A.").unwrap().acknowledged);
         let initial=receipts();
         assert_eq!(initial.len(),1);
+        let methods = fs::read(&trace).unwrap();
+        let checked = context().unwrap();
+        assert_eq!(checked["status"],"verified-saved-context");
+        assert_eq!(checked["context"]["requestSha256"],initial[0]["requestSha256"]);
+        assert_eq!(checked["context"]["skillClosureSha256s"],initial[0]["skillHashes"]);
+        assert_eq!(checked["acknowledgmentVerified"],false);
+        for private in ["threadId","turnId","bindingSha256","account","profile","requestFile"] {
+            assert!(!checked.to_string().contains(private));
+        }
+        let request_file = work.join(format!("source-context-{}/request.json",
+            initial[0]["requestSha256"].as_str().unwrap()));
+        let staged = fs::read(&request_file).unwrap();
+        let mut damaged = staged.clone();
+        damaged[0] ^= 0x40;
+        fs::write(&request_file, &damaged).unwrap();
+        assert!(context().unwrap_err().contains("context or its files changed"));
+        assert_eq!(fs::read(&request_file).unwrap(), damaged);
+        fs::write(&request_file, &staged).unwrap();
+        assert_eq!(context().unwrap(),checked);
+        assert_eq!(fs::read(&trace).unwrap(),methods,"reading local context must not start Codex");
         for case in ["prior-source-turn","wrong-current-attempt","duplicate-current-final","failed-source-turn","interrupted-source-turn"] {
             fs::write(&fault,case).unwrap();
             let result=send("One Source context note B.");
