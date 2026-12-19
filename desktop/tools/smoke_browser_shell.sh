@@ -312,6 +312,94 @@ grep -Ei 'Референс.*обязательно' "$captures/asset-studio-new-
 grep -Ei 'Набор.*объект' "$captures/asset-studio-new-ru.txt"
 echo "Native Asset Studio opened its Russian draft form at 1040x650"
 
+# Paste actual UTF-8 through X11, rather than relying on keyboard-layout
+# transliteration. Verify the form cannot write anything without a source.
+studio_root="$(active_project)"
+studio_name='Фонарь'
+studio_target='Северный фонарь'
+studio_paste() {
+  printf '%s' "$1" | xclip -selection clipboard -i -t UTF8_STRING >/dev/null
+  xdotool key --clearmodifiers ctrl+v
+  sleep .4
+  xdotool key Return
+  sleep .5
+}
+# These controls were observed in the preceding 1040x650 frame.
+tap 362 222
+snap studio-name-dialog-ru
+grep -Ei 'Новая задача.*Названи' "$captures/studio-name-dialog-ru.txt"
+studio_paste "$studio_name"
+tap 368 318
+snap studio-target-dialog-ru
+grep -Ei 'Новая задача.*Цель' "$captures/studio-target-dialog-ru.txt"
+grep -Ei 'Опиши цель' "$captures/studio-target-dialog-ru.txt"
+studio_paste "$studio_target"
+tap 506 384
+tap 406 448
+tap 370 575
+snap studio-missing-reference-ru
+grep -Ei 'Заполни название и цель и выбери референс' "$captures/studio-missing-reference-ru.txt"
+test ! -e "$studio_root/asset-studio-jobs.json"
+test ! -e "$studio_root/asset-studio-sources"
+convert -size 16x16 xc:'#a7c6dc' "$temp/asset-validation-reference.png"
+tap 511 537
+snap studio-reference-dialog-ru
+grep -Ei 'Выбрать референс.*Студии ассетов' "$captures/studio-reference-dialog-ru.txt"
+studio_paste "$temp/asset-validation-reference.png"
+tap 370 575
+for attempt in $(seq 1 14); do
+  if [[ -f "$studio_root/asset-studio-jobs.json" ]]; then break; fi
+  sleep .5
+done
+studio_witness() {
+  python3 - "$studio_root" "$studio_name" "$studio_target" "$temp/asset-validation-reference.png" <<'PY'
+import hashlib, json, pathlib, sys
+root, name, target, incoming = sys.argv[1:]
+root = pathlib.Path(root)
+jobs = json.loads((root / 'asset-studio-jobs.json').read_bytes())['drafts']
+assert len(jobs) == 1, jobs
+draft = jobs[0]
+assert (draft['name'], draft['target']) == (name, target), draft
+assert (draft['mode'], draft['imageGenerationMode']) == ('prop-set', 'manual'), draft
+assert draft.get('stage', 'source') == 'source', draft
+source = pathlib.Path(incoming)
+digest = hashlib.sha256(source.read_bytes()).hexdigest()
+assert draft['source']['image']['name'] == source.name, draft
+assert draft['source']['image']['sha256'] == digest, draft
+assert (root / 'asset-studio-sources' / draft['id'] / digest).read_bytes() == source.read_bytes()
+print(draft['id'], draft['workflowId'], digest)
+PY
+}
+studio_before="$(studio_witness)"
+cp "$studio_root/asset-studio-jobs.json" "$temp/saved-studio-index.json"
+snap studio-created-ru
+grep -Ei 'ИСХОДНИК' "$captures/studio-created-ru.txt"
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+launch --reduce-motion
+test "$(active_project)" = "$studio_root"
+xdotool windowsize "$window" 1040 650
+sleep .8
+tap 42 24
+snap studio-reopen-home-ru
+read -r x y < <(russian_position '^[Аа]ссеты$' 48 630)
+tap "$x" "$y"
+snap studio-reopen-assets-ru
+read -r x y < <(russian_position '[Сс]тудия' 48 310)
+tap "$x" "$y"
+snap studio-reopen-list-ru
+read -r x y < <(russian_position '[Фф]онарь' 90 300)
+tap "$x" "$y"
+snap studio-reopened-source-ru
+grep -Ei 'ИСХОДНИК' "$captures/studio-reopened-source-ru.txt"
+grep -Ei 'Северный фонарь' "$captures/studio-reopened-source-ru.txt"
+grep -Ei 'Изображения.*вручную' "$captures/studio-reopened-source-ru.txt"
+test "$(studio_witness)" = "$studio_before"
+cmp "$temp/saved-studio-index.json" "$studio_root/asset-studio-jobs.json"
+echo "Native Russian Asset Studio rejected a missing source, then saved and reopened the same manual draft and PNG"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch

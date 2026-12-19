@@ -110,7 +110,7 @@ jobs:
             libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-randr0-dev libxcb-xinput-dev libvulkan-dev libssl-dev libzstd-dev ffmpeg \
-            xvfb xauth xdotool imagemagick mesa-vulkan-drivers tesseract-ocr tesseract-ocr-rus
+            xvfb xauth xdotool xclip imagemagick mesa-vulkan-drivers tesseract-ocr tesseract-ocr-rus
           rustup toolchain install 1.100.1 --profile minimal
       - name: Verify the explicit first send with a network-denied synthetic peer
         run: |
