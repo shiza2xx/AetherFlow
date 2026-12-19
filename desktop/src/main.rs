@@ -1975,16 +1975,25 @@ impl Studio {
                     false,
                     cx,
                     |s, cx| {
-                        s.animate = !s.animate;
-                        s.waves
-                            .update(cx, |waves, cx| waves.set_moving(s.animate, cx));
-                        cx.notify();
+                        s.set_motion_enabled(!s.animate, cx);
                     },
                 )),
             _ => d.child(small(
                 "Reserved for migration from AetherFlow 1.x. No workspace data is modified.",
             )),
         }
+    }
+    fn set_motion_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(library) = &self.project_library
+            && let Err(error) = library.set_motion_enabled(enabled)
+        {
+            self.status = Some(format!("{}: {error}", self.language.text("Could not save animation preference", "Не удалось сохранить настройку анимации")));
+            cx.notify();
+            return;
+        }
+        self.animate = enabled;
+        self.waves.update(cx, |waves, cx| waves.set_moving(enabled, cx));
+        cx.notify();
     }
     fn set_language(&mut self, language: locale::Language, cx: &mut Context<Self>) {
         if let Some(library) = &self.project_library
@@ -3123,6 +3132,9 @@ fn main() {
             },
             move |_, cx| {
                 cx.new(|cx| {
+                    let animate = animate && library.as_ref()
+                        .and_then(|library| library.motion_enabled().ok())
+                        .unwrap_or(true);
                     let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
                     #[cfg(windows)]

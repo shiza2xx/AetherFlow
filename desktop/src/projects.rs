@@ -18,6 +18,7 @@ pub(crate) const PROJECT: &str = "aetherflow-project.json";
 const SETTINGS: &str = "project-library.json";
 const OPENED: &str = "recently-opened.json";
 const LANGUAGE: &str = "interface-language.json";
+const MOTION: &str = "interface-motion.json";
 const SNAPSHOT: &str = "aetherflow-backup.json";
 const FORMAT: u32 = 1;
 const MAX_FILES: usize = 32_000;
@@ -617,6 +618,21 @@ impl Library {
         let _lock = lease(&data, ".interface-language.lock")?;
         self.language()?;
         write_json(&data, LANGUAGE, &language, false)
+    }
+    pub(crate) fn motion_enabled(&self) -> Result<bool> {
+        let path = self.data.join(MOTION);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(err(e)),
+            Ok(_) => read_json(&path),
+        }
+    }
+    pub(crate) fn set_motion_enabled(&self, enabled: bool) -> Result<()> {
+        fs::create_dir_all(&self.data).map_err(err)?;
+        let data = directory(&self.data)?;
+        let _lock = lease(&data, ".interface-motion.lock")?;
+        self.motion_enabled()?;
+        write_json(&data, MOTION, &enabled, false)
     }
     pub fn active(&self) -> Result<Option<PathBuf>> {
         Ok(self.settings()?.active)
@@ -1707,7 +1723,16 @@ mod tests {
         lib.set_language(Language::Ru).unwrap();
         let reopened = super::Library::at(temp.path().to_owned());
         assert_eq!(reopened.language().unwrap(), Language::Ru);
+        assert!(reopened.motion_enabled().unwrap());
+        reopened.set_motion_enabled(false).unwrap();
+        let reopened = super::Library::at(temp.path().to_owned());
+        assert!(!reopened.motion_enabled().unwrap());
+        assert_eq!(reopened.language().unwrap(), Language::Ru);
         assert!(!temp.path().join(super::SETTINGS).exists());
+        let motion = temp.path().join(super::MOTION);
+        std::fs::write(&motion, b"invalid").unwrap();
+        assert!(reopened.set_motion_enabled(true).is_err());
+        assert_eq!(std::fs::read(motion).unwrap(), b"invalid");
         let data = temp.path().join(super::LANGUAGE);
         std::fs::write(&data, b"\"invalid\"").unwrap();
         assert!(reopened.set_language(Language::En).is_err());
