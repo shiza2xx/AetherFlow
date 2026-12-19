@@ -1,6 +1,13 @@
 # Native AetherFlow release acceptance
 
-## Windows preview
+## Windows preview (historical; do not install 0.1.5)
+
+The 0.1.5 preview was withdrawn before the approved redesign. The notes and
+the installer run below are evidence only, not instructions to install it.
+Test real Windows Codex only with a later candidate, when ready. The internal
+[0.1.6 run](https://github.com/shiza2xx/AetherFlow/actions/runs/50403033668)
+confirmed a manual same-directory installer overlay and reopening the saved
+Character, not an update from inside the app.
 
 The delivered 0.1.5 ZIP was compiled with the opt-in Windows Codex preview feature. [Installer run](https://github.com/shiza2xx/AetherFlow/actions/runs/50390585465) installed it over 0.1.4 in the existing custom installation folder, then opened the exact saved Character using the new binary. The Windows window, Start menu link and preservation after uninstall also passed. This is not the in-app updater. The ZIP is unsigned. [Codex preview notes](WINDOWS-CODEX-ACCEPTANCE.md) explain the manual signed-in smoke test, which remains open.
 
