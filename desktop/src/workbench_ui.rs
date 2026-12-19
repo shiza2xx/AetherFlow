@@ -2032,9 +2032,13 @@ impl Studio {
             .unwrap_or_else(|| t("rest pose", "исходная поза").into());
         let model_panel = panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
-            .child(small(format!("{} {} · {} {} · {pose_label}",
-                proof.visible_meshes, t("visible meshes", "вид. мешей"),
-                proof.triangles, t("triangles", "треуг."))))
+            .child(small(if self.language == locale::Language::Ru {
+                format!("Меши: {} · Треугольники: {} · {pose_label}",
+                    proof.visible_meshes, proof.triangles)
+            } else {
+                format!("{} visible meshes · {} triangles · {pose_label}",
+                    proof.visible_meshes, proof.triangles)
+            }))
             .children(proof.neutral_preview.then(|| small("Neutral preview: this renderer cannot sample the model’s additional UV set. The Materials inspector still reads the original packed bindings.")))
             .child(views)
             .children(proof.sampled.is_some().then_some(pose_tools))
@@ -2113,7 +2117,7 @@ impl Studio {
             Details::Objects => {
                 for o in &proof.objects {
                     let facts = if o.triangles > 0 {
-                        format!("{} · {} preview triangles", o.kind, o.triangles)
+                        format!("{} · {} {}", o.kind, o.triangles, t("preview triangles", "треуг."))
                     } else {
                         o.kind.clone()
                     };
@@ -2456,7 +2460,7 @@ impl Studio {
             }
         };
         if total == 0 {
-            rows = rows.child(small("None in the inspected source."));
+            rows = rows.child(small(t("None in the inspected source.", "В этой модели ничего нет.")));
         }
         if total > 512 {
             rows = rows.child(small(format!(
@@ -2469,7 +2473,7 @@ impl Studio {
             .w(px(288.))
             .min_h_0()
             .flex_shrink_0()
-            .child(title("Source inspector"))
+            .child(title(t("Source inspector", "Инспектор модели")))
             .child(small(if ui.asset_origin.is_some() {
                 format!("Managed GLB · SHA-256 {}", &proof.source_sha256[..12])
             } else if proof.source_format == "obj" {
@@ -2484,13 +2488,15 @@ impl Studio {
             .child(small(if ui.asset_origin.is_some() {
                 format!("{} embedded images", proof.preflight.packed_file_images)
             } else if let Some(obj) = &proof.obj {
-                format!(
-                    "{} positions · {} UVs · {} normals · {} ignored MTL links",
-                    obj.source_vertices,
-                    obj.source_uvs,
-                    obj.source_normals,
-                    obj.library_records_ignored
-                )
+                if self.language == locale::Language::Ru {
+                    format!("Вершины: {} · UV: {} · Нормали: {} · Ссылки MTL пропущены: {}",
+                        obj.source_vertices, obj.source_uvs, obj.source_normals, obj.library_records_ignored)
+                } else {
+                    format!(
+                        "{} positions · {} UVs · {} normals · {} ignored MTL links",
+                        obj.source_vertices, obj.source_uvs, obj.source_normals, obj.library_records_ignored
+                    )
+                }
             } else if proof.source_format == "fbx" {
                 format!(
                     "FBX {} · {} embedded images",
