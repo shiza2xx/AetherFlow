@@ -974,6 +974,7 @@ struct ExplicitGallerySource {
     concept_id: String,
     concept_revision: u64,
     image_sha256: String,
+    replace_source_sha256: Option<String>,
 }
 
 fn draft_for_source_update<'a>(
@@ -1037,10 +1038,22 @@ pub(crate) fn attach_gallery(root: &Path, project: &str, req: AttachGallery) -> 
     check_project(root, project)?;
     let before = Book::load(root)?;
     let expected = draft_for_source_update(&before, project, &req.id, req.expected_revision)?;
-    if expected.source.is_some() {
-        return Err("This draft already has a source. No source was replaced.".into());
-    }
     let input = req.source_gallery;
+    match (&expected.source, input.replace_source_sha256.as_deref()) {
+        (None, None) => {}
+        (Some(_), None) => {
+            return Err("This draft already has a source. No source was replaced.".into());
+        }
+        (Some(old), Some(digest)) if old.image.sha256 == digest => {
+            if expected.catalog.is_some()
+                || expected.accepted_catalog.is_some()
+                || planner_link::owns_job(&before.planner_links, &req.id)
+            {
+                return Err("Replace this linked or catalogued source in the native Source editor.".into());
+            }
+        }
+        _ => return Err("Pass the exact current sourceArtifactId as replaceSourceSha256.".into()),
+    }
     let ((_gallery, source), reads) = projects::capture_project_reads(root, || {
         let (lease, reference) = crate::gallery::Gallery::locked_source(
             root,
@@ -1056,8 +1069,11 @@ pub(crate) fn attach_gallery(root: &Path, project: &str, req: AttachGallery) -> 
     check_project(root, project)?;
     let mut book = Book::load(root)?;
     let current = draft_for_source_update(&book, project, &req.id, req.expected_revision)?;
-    if current != expected {
-        return Err("The selected draft changed while choosing the source. Reopen it.".into());
+    if current != expected || book.planner_links != before.planner_links {
+        return Err("The selected draft or its Planner link changed. Reopen it.".into());
+    }
+    if let Some(old) = &current.source {
+        old.verify(root, &req.id)?;
     }
     reads.recheck(root)?;
     source.save(root, &req.id, |installed| {
@@ -1071,6 +1087,9 @@ pub(crate) fn attach_gallery(root: &Path, project: &str, req: AttachGallery) -> 
             .iter_mut()
             .find(|row| row.id == req.id)
             .ok_or("The selected draft no longer exists.")?;
+        if draft.source.as_ref().is_some_and(|old| old.image.sha256 != installed.image.sha256) {
+            draft.crop = None;
+        }
         draft.source = Some(installed);
         let detail = draft.detail(project);
         book.save(root)?;
