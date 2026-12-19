@@ -6,6 +6,15 @@ use crate::asset_studio_jobs::Stage;
 
 const REGISTER: &str = "asset_job_model_import";
 const SUBMIT: &str = "asset_job_return_submit";
+const MAP: &str = "asset_job_return_map";
+
+fn map(scope: &Scope, job: &str, art: &J, item: &J) -> J {
+    let mut args = sheet_args(scope, job);
+    args["stage"] = json!("material");
+    args["itemId"] = item.clone();
+    args["artifactIds"] = json!([art]);
+    args
+}
 
 pub(super) fn register(scope: &Scope, job: &str, item: &J, name: &str, bytes: &[u8]) -> J {
     let mut args = sheet_args(scope, job);
@@ -86,7 +95,15 @@ fn scoped_material_return_contract_refuses_mixed_and_unaccepted_scope_without_wr
         .push(json!({"artifactId":uuid::Uuid::new_v4(),"itemId":item}));
     fail(&scope, SUBMIT, multiple, "one exact registered artifactId");
     let tools = rpc(&scope, "tools/list", json!({}));
-    for tool in [REGISTER, SUBMIT] {
+    let absent = map(&scope, &draft.id, &json!(uuid::Uuid::new_v4()), item);
+    fail(&scope, MAP, absent.clone(), "Register a material GLB for this exact job");
+    let mut mixed = absent.clone();
+    mixed["operationId"] = json!(uuid::Uuid::new_v4());
+    fail(&scope, MAP, mixed, "photo operationId");
+    let mut plural = absent;
+    plural["artifactIds"] = json!([uuid::Uuid::new_v4(),uuid::Uuid::new_v4()]);
+    fail(&scope, MAP, plural, "one registered artifact");
+    for tool in [REGISTER, SUBMIT, MAP] {
         let metadata = tools["tools"]
             .as_array()
             .unwrap()
@@ -232,6 +249,24 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
         submit(&scope, job, source, &ash),
         "exact job and shared prop",
     );
+    let map_req = map(&scope, job, source, &zinc);
+    let state = hashes(&scope.root);
+    let mapped = call(&scope, MAP, map_req.clone(), None);
+    assert_eq!(mapped["requiresMapping"], false);
+    assert_eq!(mapped["rows"][0]["itemId"], zinc);
+    assert_eq!(mapped["rows"][0]["artifactId"], *source);
+    assert_eq!(mapped["rows"][0]["blocked"], false);
+    assert_eq!(mapped["rows"][0]["duplicateCandidateId"], J::Null);
+    assert_eq!(hashes(&scope.root), state);
+    fail(&scope, MAP, map(&scope, job, source, &ash), "exact job and shared prop");
+    let mut foreign = map_req.clone();
+    foreign["projectId"] = json!("outside-project");
+    fail(&scope, MAP, foreign, "does not match this session");
+    let stored_source = pkg(&scope, shared_sheet::MATERIAL_SOURCES_STORE, job, &zinc, source)
+        .join("source.glb");
+    fs::write(&stored_source, b"corrupted GLB").unwrap();
+    fail(&scope, MAP, map_req.clone(), "byte check");
+    fs::write(&stored_source, &valid).unwrap();
     let req = submit(&scope, job, source, &zinc);
     let saved = call(&scope, SUBMIT, req.clone(), None);
     let candidate = &saved["candidateIds"][0];
@@ -294,6 +329,13 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
     );
 
     fail(&scope, SUBMIT, req, "workflow changed");
+    fail(&scope, MAP, map_req, "workflow changed");
+    let map_replay = map(&scope, job, source, &zinc);
+    let state = hashes(&scope.root);
+    let mapped = call(&scope, MAP, map_replay.clone(), None);
+    assert_eq!(mapped["rows"][0]["duplicateCandidateId"], *candidate);
+    assert_eq!(mapped["rows"][0]["blocked"], false);
+    assert_eq!(hashes(&scope.root), state);
     let duplicate = submit(&scope, job, source, &zinc);
     let state = hashes(&scope.root);
     let response = if std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").is_some() {
@@ -314,7 +356,17 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
     assert_eq!(hashes(&scope.root), state);
     fs::write(folder.join("preview.glb"), b"damaged preview").unwrap();
     fail(&scope, SUBMIT, duplicate, "failed its byte check");
+    fail(&scope, MAP, map_replay, "failed its byte check");
     fs::write(folder.join("preview.glb"), &preview).unwrap();
+
+    let conflict = register(&scope, job, &zinc, "different-zinc.glb", &raw_without_material(&valid));
+    let conflict = call(&scope, REGISTER, conflict, None);
+    let state = hashes(&scope.root);
+    let occupied = call(&scope, MAP, map(&scope, job, &conflict["source"]["id"], &zinc), None);
+    assert_eq!(occupied["rows"][0]["blocked"], true);
+    assert_eq!(occupied["rows"][0]["blocker"], "pending");
+    assert_eq!(occupied["rows"][0]["candidates"], json!([]));
+    assert_eq!(hashes(&scope.root), state);
 
     let no_material = raw_without_material(&original(&ash));
     let args = register(&scope, job, &ash, "manually-textured.glb", &no_material);

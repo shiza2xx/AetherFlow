@@ -9,6 +9,7 @@ pub(crate) use submission::INVENTORY_STORE;
 pub(in crate::asset_studio_jobs) use submission::assembly_materials;
 #[cfg(test)]
 pub(crate) use submission::check_texture_handoff_current;
+pub(crate) use submission::{map_prop_material, MaterialMapRequest};
 pub(crate) use submission::{
     CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
     desktop_texture_handoff_open, desktop_texture_handoff_prepare,

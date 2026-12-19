@@ -1363,30 +1363,33 @@ relative to that package. Entries identify verified roles, candidate IDs
 and hashes. `fileCount` counts payload files, not role entries or the
 `photos.json` manifest. The response omits original local paths and raw
 diagnostics. Every explicit nonempty call creates a new package even on
-the same revision. The prior directory remains on disk but the verifier
-only accepts the latest registered UUID. Unlike Electron, this uses native
+the same revision. The prior directory remains on disk; the historical
+read below can verify it, but it cannot replace the current export. Unlike Electron, this uses native
 Geometry jobs and receipts, not an Electron operation or artifact record.
 If Geometry was already open, reselect the job or return to **Assets** to
 refresh the photo status and module rows.
 
-**Verify a Geometry photo export over project MCP.** Call
-`asset_job_get(projectId, id)` for the Asset Studio draft. In Geometry,
-`workflow.photoExport` is either `null` (no readable registration) or a
-pointer with `operationId` and `verified: false`. Use that ID and
-`workflow.revision` as `expectedRevision` in
+**Verify a Geometry photo export over project MCP.** In Geometry,
+`asset_job_get(projectId, id)` keeps the latest pointer in `workflow.photoExport`
+and lists up to 64 recorded operation IDs in `workflow.photoExportHistory`,
+newest first. Discovery does not verify package bytes. Use the selected
+operation ID and `workflow.revision` in
 `asset_job_photos_read(projectId, id, expectedRevision, operationId)`.
-Both are required: exporting again can replace the registered package
-without changing the workflow revision.
 
-The read verifies the latest registered manifest, files and mapping.
-`receipt.verified` confirms integrity, not currentness. The receipt includes
-the saved status, file count, manifest and optional sheet-map hashes, role
-entries with candidate IDs and hashes, and the original waiting slots.
-Top-level `waiting` lists the current missing item/role pairs; `status` is
-`ready` or `partial` for current inputs, or `outdated` with `current: false`
-for intact but superseded inputs. A wrong revision or operation, damaged
-package or unreadable input plan fails the read. No historical lookup,
-file paths, image bytes, export or model submission through this call.
+The read checks that exact manifest, files and role mapping. Only the latest
+matching export can be current. An older export stays `outdated` even if
+its inputs match. The receipt retains the original waiting slots; top-level
+waiting slots describe today's inputs. A damaged or missing package never
+falls back to another operation. No paths or writes. The latest operation
+from a prior single-anchor Rust project is retained on the next export;
+unregistered directories are not scanned or retroactively trusted.
+
+The history lookup passed the ordinary Linux tests and the exact stdio
+checks in 50471975877, including matching old inputs, a true legacy
+single-anchor migration, damage isolation and missing registration.
+Run 50473411937 also verified newest-first discovery over real stdio,
+including the empty-registry case (384 suite tests + 7 isolated tests).
+
 
 **Register a module GLB over project MCP.** Call `asset_job_model_import`
 with `projectId`, the saved Geometry job `id`, exact module `itemId`,
@@ -2855,7 +2858,10 @@ geometry and texture budgets still apply. This does not expand simultaneous
 two-model comparison or optional editing/Blender worker budgets. Original
 bytes are retained, not downsampled on import.
 
-## What still gates retiring Electron
+## Earlier cutover checklist
+
+This checklist records the original acceptance plan. For the latest results
+and open gates, see [Remaining acceptance and functional parity](#remaining-acceptance-and-functional-parity).
 
 Use end-to-end workflows, not the number of MCP tool names. A native helper
 is not parity unless a user can start or continue the workflow in the app,
@@ -2867,13 +2873,12 @@ inspect the result, and recover it without recreating unrelated work.
 | Asset: import → review → delivery | Scoped manual intake, Current/Candidate, texture and local mesh correction paths, Geometry Modules, Shared Props, Composite, Foliage, saved masters, exact accepted scene exports | Repeat formerly supported special cases with real assets, including version/repair/playback and recovery across cold starts. Classify actual missing operations individually; partial MCP alternatives are not blanket parity. |
 | Planner and Unity Report | Saved plans/tasks and exact links, report drafts, staged evidence and controlled reports, explicit approval gates | A complete Unity-side edit → capture/report → planner follow-up in a clean test project. No assertion Unity ran from Rust based on a synthetic report fixture. |
 | Codex and agent-assisted work | Separate Review and Production chat, stock Linux adapter for the exact saved thread, offline continuation and exact Source/Color/Depth and selected texture-group context fixtures | Verify an authenticated stock round trip. Port and verify remaining stage-specific actions and result handoffs. Never adopt a thread by name or search the user's private history. |
-| Windows desktop | Existing GPUI layout, native file/dialog workflows exercised on Linux | Build and test the actual Windows runtime on a clean test environment when available. No installer distribution requested for this phase. |
+| Windows desktop | At the time of this checklist, native GPUI and file dialogs had been exercised on Linux | Windows installation and limited runtime checks are now recorded below. Authenticated production Codex and live in-app update are separate gates. |
 | Existing project data | Native portable backup and restore of verified data | Automatic conversion of old Electron project stores is not required for the Rust functional port. Keep both stores intact. This exclusion does not waive proof that users can reopen, back up, restore, and continue native projects. |
 
-After functional parity is established, apply the agreed browser-like
-tab layout with no redundant sidebar, English and Russian interface
-text, visible step order and recovery actions. Do not start this redesign
-or advertise transfer completion based on Linux unit tests alone.
+After this checklist, the browser-style redesign proceeded before the live
+acceptance gates. The redesigned shell and main RU/EN flows were exercised
+in the native app; that does not establish complete Electron replacement.
 
 ### Codex review history
 
@@ -3370,7 +3375,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_publish` | Native endpoint (see scope below) |
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
-| `asset_job_return_map` | Partial: read-only exact owner and blockers for one registered native Geometry module. No fallback mapping or submission. |
+| `asset_job_return_map` | Read-only exact owner and blockers for one registered native Geometry module or shared-prop material. Only Geometry takes the photo operation ID. Material reports an exact existing candidate on replay or blocks a different occupied return. No fallback mapping, Blender, or submission. |
 | `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
 | `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Foliage also gets its exact loose atlas and a bundle README. Only Composite copies the current human-accepted scene. No approval, Unity launch, or folder open. |
@@ -3379,7 +3384,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
 | `asset_job_photos_recreate` | Restore a wholly missing registered Geometry photo folder from exact still-current source bytes and detached receipt. Same operation, manifest, and files; no overwrite, new operation, or route changes. The native Geometry view offers the same explicit recovery only while those conditions hold. |
-| `asset_job_photos_read` | Partial: verifies the latest registered native Geometry package only. No historical operation lookup or paths. |
+| `asset_job_photos_read` | Native: verifies the exact selected retained Geometry package by operation ID. Earlier operations are always outdated; no paths, writes, folder scan or fallback. |
 | `asset_job_model_import` | Partial: one verified inbox GLB for a Geometry module or an exact shared-prop `material` baseline. Registration only, no candidate or review. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
 | `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
@@ -3425,8 +3430,8 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_asset_preview_retry` | Partial: restore a wholly missing returned-rig or active Texture repair rest GLB only if the audited lineage, exact BLEND, workflow revision and regenerated preview all match. No overwrite, new approval or live deformation checks. Other preview kinds are separate. |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
-| `model_workbench_asset_preview_status` | Native direct approved Module GLB preview readiness with exact geometry lineage and fresh decoded scene. Does not start a conversion, confirm a rendered window or alter selection. |
-| `model_workbench_asset_preview_retry` | Not yet |
+| `model_workbench_asset_preview_status` | Native: exact approved Module GLB preview readiness, or read-only status of the saved proxy of an exact active accepted Shared Prop material (`source`, `expectedPreviewSha256`). Reports an intact registered preview or a verified missing file; damaged bytes are refused. Does not run Blender, write files, or confirm a rendered window. |
+| `model_workbench_asset_preview_retry` | Partial: retries only the missing saved proxy of an exact active accepted Shared Prop material. Rebuild must match the saved preview hash and audit; damaged or existing different bytes are not overwritten. No approval, new candidate, or stage change. Does not cover arbitrary legacy Workbench sources. |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |
 | `model_workbench_open` | Native approved Module panel in already-open Asset Studio Geometry only. Temporary navigation access and exact job/revision/item/GLB digest required. Confirms the matching panel paint, not a 3D render. No Blender, model edit or project write. |
@@ -3492,17 +3497,94 @@ hashes, and rejects missing or damaged references and a same-byte replacement
 of the paired file during resume. This is not a real provider run or a
 generated Depth image.
 
-## Remaining acceptance before the browser-tabs redesign
+## Remaining acceptance and functional parity
+
+These checks still gate a claim of complete Electron replacement, not the
+browser-tabs redesign. Keep Electron usable until the live workflows pass.
+The table above also records intentional scope limits and actual unported
+legacy modes; do not treat every `Partial` row as merely an unrun test.
+Distinguish an equivalent native UI workflow from an agent-accessible mode
+before deciding a remaining row is covered.
+
+Windows CI (50403033668) installed native 0.1.6 over 0.1.5 in the same
+custom folder and reopened the saved Character. This was a manual overlay.
+The native updater's signed staging and Windows handoff passed fixture tests
+(50400924527); a live update from the signed GitHub native feed is separate.
+
+
+Browser-shaped tabs and the bilingual Home were exercised in a real Linux
+window (50436015707): native pointer reorder/close, static OBJ and oblique
+camera retained when switching tabs, Russian after restart, and Home scroll
+at 1040 × 650. In that same run, a Windows test verified recently opened
+project identity across restart, including two distinct projects with the
+same name. These do not prove live Codex, rig/map editing in switched tabs,
+or a signed installer update.
+
+Windows and Linux checks ran green in 50442215005. Real Linux GUI input
+created two disposable projects, restarted, clicked the non-active one on
+Home and opened that exact root in Characters. The same run checked native
+tab drag/close, saved language, 1040 × 650 scrolling with populated recents,
+and animation off after an unforced restart. The installed Windows bridge
+checks used a disposable signed-out profile, never a live account.
+
+Windows installer CI (50441356269) passed fresh install, manual 0.1.5 →
+0.1.14 overlay with a distinct executable, exact saved Character reopen,
+Start Menu link, and a native application window. This internal package
+includes the new Home, Codex review strings and saved motion preference.
+The updated report editor was compiled after that package. Neither check
+validates a signed GitHub feed update end to end or a live Codex account.
+
+Full ordinary Linux Rust suite (50444795581) passed: 384 tests in the
+general serial run and 7 memory-supervisor tests in a fresh child test
+binary, 0 failures. The ordinary command left 127 opt-in tests ignored;
+separate jobs ran the synthetic Codex, update, and application scenarios
+listed above. No account or real Unity Editor was used.
+
+Native project MCP acceptance (50448323053): all eight standalone smoke
+scripts ran against the built Rust executable over real stdio with
+disposable projects. Covered Planner and saved MP4 evidence, exact Gallery
+source and Character task preparation, task-to-Production links, Composite
+and Prop Set drafts, and separate manual Color, Depth and Texture prompts.
+The scripts also confirmed wrong-project plan/export requests did not
+change either project, and the project export tool could not deliver an
+unbound FBX without the live application’s consent. These are local fixture
+checks, not live Codex, provider generation or Unity Editor acceptance.
+
+Home screenshot review at 1040 × 650 found overlapping labels in the Russian
+Characters card even though the scrolling smoke test passed. The cards now
+keep their intrinsic content height and the Home page scrolls instead of
+squeezing the rows. The native before/after-scroll Russian captures and the
+English Home capture in 50449282430 were inspected after the fix: captions,
+lists, and descriptions are separate, and all six cards can be reached.
+
+Shared Prop preview status and recovery passed with stock Blender 5.3.0
+in 50456979863. The targeted test checked a present accepted proxy, refused
+a damaged proxy, diagnosed the deliberately removed file without launching
+Blender or writing any project member, and explicitly retried to recreate the
+exact saved bytes. Human review, source, backups and neighboring assets were
+preserved. The same run passed the ordinary Linux suite (391 tests) and
+Windows signed-out checks; this is not live Codex or Unity acceptance.
+
+Latest Windows preview check (50450595200) installed 0.1.17 over 0.1.5
+in the same folder and passed fresh install, distinct executable, exact
+saved Character reopen, Start Menu link, native window and project
+preservation. This package includes the corrected Home card layout and
+the current Planner and Unity report forms. This build was unsigned and used
+`windows-codex-preview` (opt-in, not the default Windows build). This is a
+manual installer overlay, not an in-app update or authenticated Codex test.
 
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
 project migration is not part of this cutover.
 
 - **Windows desktop.** Run the real native UI and check assets, keyboard input,
-  persistent projects and reopening a bound Character. Production-session
-  directory identity currently fails closed on non-Unix platforms; it needs
-  a verified Windows implementation before resume/binding can be accepted.
-  A successful Linux build does not certify Windows.
+  persistent projects and reopening a bound Character. The application
+  adapter launched the pinned Windows CLI and detected a signed-out ordinary
+  .codex account in a disposable home (Windows QA run 50364067791). The CLI
+  configuration stayed unchanged, aliases were refused, and no turn was
+  sent. Windows Production remains disabled until scope and actual
+  authenticated use are verified; the Windows installer launch and saved
+  project upgrade are separate tests.
 - **Unity round trip.** In an isolated Unity project, import a verified model,
   check available animation and materials, then verify that the actual
   captured report attaches to its Planner task and preserves its evidence.
