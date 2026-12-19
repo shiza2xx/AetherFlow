@@ -3393,7 +3393,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
 | `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Foliage also gets its exact loose atlas and a bundle README. Only Composite copies the current human-accepted scene. No approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. Pending only; no inferred mapping, approval or stage advance. |
+| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. The `sheet` mode prepares one native 2048 PNG and map from every exact accepted shared-prop Front in Images. Pending only; no inferred mapping, approval or stage advance. |
 | `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. The native Geometry photo workflow exists via `asset_job_photos_export` (see below); the older `kind: "geometry"` command mode is not registered. |
 | `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths and, when included, the verified shared sheet map path/hash/source fingerprint. No legacy operation record or external-wait mutation. |
 | `asset_job_photos_recreate` | Restore a wholly missing registered Geometry photo folder from exact still-current source bytes and detached receipt. Same operation, manifest, and files; no overwrite, new operation, or route changes. The native Geometry view offers the same explicit recovery only while those conditions hold. |
@@ -3619,6 +3619,15 @@ fingerprint. The test matched the on-disk manifest and actual map bytes,
 matched the published sheet hash, and confirmed the draft index did not
 change. A Module-only export returns no shared map. This does not register
 the legacy Geometry handoff tool or set external-wait state.
+
+[CI 50526600343](https://github.com/shiza2xx/AetherFlow/actions/runs/50526600343)
+verified native MCP preparation of a shared prop sheet from the Images
+stage: exact accepted Fronts in catalog order, a fixed 2048 × 2048 PNG
+and its map, Pending for manual review. Incorrect roles and duplicate
+items leave the project unchanged. A retry reuses that Pending sheet,
+and Geometry requires an independent human acceptance. The full Linux
+suite and signed-out Windows job passed. Arbitrary sheet dimensions,
+legacy IDs and crop/normalize modes are not covered by this port.
 
 [CI 50523024788](https://github.com/shiza2xx/AetherFlow/actions/runs/50523024788)
 verified the shared sheet input fingerprint on exact retained Geometry
