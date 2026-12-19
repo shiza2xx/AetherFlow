@@ -1363,8 +1363,8 @@ relative to that package. Entries identify verified roles, candidate IDs
 and hashes. `fileCount` counts payload files, not role entries or the
 `photos.json` manifest. The response omits original local paths and raw
 diagnostics. Every explicit nonempty call creates a new package even on
-the same revision. The prior directory remains on disk but the verifier
-only accepts the latest registered UUID. Unlike Electron, this uses native
+the same revision. The prior directory remains on disk; the historical
+read below can verify it, but it cannot replace the current export. Unlike Electron, this uses native
 Geometry jobs and receipts, not an Electron operation or artifact record.
 If Geometry was already open, reselect the job or return to **Assets** to
 refresh the photo status and module rows.
@@ -1387,6 +1387,8 @@ unregistered directories are not scanned or retroactively trusted.
 The history lookup passed the ordinary Linux tests and the exact stdio
 checks in 50471975877, including matching old inputs, a true legacy
 single-anchor migration, damage isolation and missing registration.
+Run 50473411937 also verified newest-first discovery over real stdio,
+including the empty-registry case (384 suite tests + 7 isolated tests).
 
 
 **Register a module GLB over project MCP.** Call `asset_job_model_import`
