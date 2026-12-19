@@ -1087,8 +1087,9 @@ pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Va
         if request::render(root, project, draft, shown.target.clone())? != shown {
             return Err("The color inputs changed before saving the crop.".into());
         }
-        let response = result(draft, &record, true);
         draft.color_candidates.0.push(record);
+        let saved = draft.color_candidates.0.last().ok_or("Missing saved crop candidate.")?;
+        let response = result(draft, saved, true);
         scope.save(root, project)?;
         Ok(response)
     })
