@@ -2178,6 +2178,37 @@ fn scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review(
     assert_eq!(repeat["candidateId"], cropped["candidateId"]);
     assert_eq!(hashes(&s.root), after);
     candidate::review_pending(&s.root, &s.id, &current, &shown, &pending.key, Decision::Accept).unwrap();
+
+    let mut sibling = sheet_args(&s, &draft.id);
+    sibling["mode"] = json!("crop");
+    sibling["itemId"] = json!(item_id);
+    sibling["role"] = json!("image:side");
+    sibling["sourceArtifactId"] = cropped["candidateId"].clone();
+    sibling["expectedSourceSha256"] = cropped["sha256"].clone();
+    sibling["rect"] = json!({"x":1,"y":1,"width":3,"height":2});
+    let before_sibling = hashes(&s.root);
+    call(&s, "asset_job_surface_run", sibling.clone(), Some("not the current accepted color"));
+    assert_eq!(hashes(&s.root), before_sibling);
+    sibling["sourceRole"] = json!("image:front");
+    let prepared = call(&s, "asset_job_surface_run", sibling, None);
+    assert_eq!(prepared["role"], "image:side");
+    assert_eq!(prepared["status"], "pending");
+    assert_eq!(prepared["crop"]["sourceCandidateId"], cropped["candidateId"]);
+    assert_eq!(prepared["crop"]["sourceView"]["role"], "image:front");
+    let stored = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    let (_, side) = candidate::open(&s.root, &s.id, &stored, request::Target {
+        item_id, role: "image:side".into(),
+    }).unwrap();
+    assert_eq!(side.accepted.unwrap().dimensions, (32, 32));
+    assert_eq!(side.latest.unwrap().dimensions, (3, 2));
+    let after_sibling = hashes(&s.root);
+    let expected_hash = prepared["sha256"].as_str().unwrap();
+    let (png_path, _) = after_sibling.iter().find(|(path, hash)| {
+        path.starts_with(candidate::STORE) && hash.as_deref() == Some(expected_hash)
+    }).unwrap();
+    let other = image::open(s.root.join(png_path)).unwrap().into_rgba8();
+    assert_eq!(other.dimensions(), (3, 2));
+    assert!(other.pixels().eq(image::imageops::crop_imm(&rgba, 4, 5, 3, 2).to_image().pixels()));
 }
 
 #[test]
