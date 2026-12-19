@@ -164,6 +164,9 @@ jobs:
           "$fixture/blender" --version | sed -n '1p'
           export AETHERFLOW_BLENDER="$fixture/blender"
           export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            scoped_whole_source_guide_real_blender_produces_verified_png -- --ignored --test-threads=1
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_material_return_real_blender_custody_warnings_replay_and_backup -- --ignored --test-threads=1

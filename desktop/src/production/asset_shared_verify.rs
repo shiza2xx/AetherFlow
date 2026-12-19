@@ -202,6 +202,7 @@ pub(super) enum SurfaceMode {
 enum WorkerMode<'a> {
     Audit(SurfaceMode),
     Inspect(&'a [String]),
+    Guide,
     Partition(&'a super::asset_shared_partition::PartitionPlan),
     Material(MaterialBaseline<'a>),
 }
@@ -236,6 +237,15 @@ pub(super) fn render_checked_source<T>(
     read: impl FnOnce(WorkerReport, &Path) -> R<T>,
 ) -> R<T> {
     run_worker(input, size, sha, WorkerMode::Inspect(ids), read)
+}
+
+pub(super) fn guide_checked_source<T>(
+    input: File,
+    size: u64,
+    sha: &str,
+    read: impl FnOnce(WorkerReport, &Path) -> R<T>,
+) -> R<T> {
+    run_worker(input, size, sha, WorkerMode::Guide, read)
 }
 
 pub(super) fn partition_checked_source<T>(
@@ -280,6 +290,7 @@ fn run_worker<T>(
         WorkerMode::Inspect(_) => {
             return Err("Choose one to eight exact inventory components.".into());
         }
+        WorkerMode::Guide => ("guide", "aetherflow-shared-guide-", MAX_REPORT),
         WorkerMode::Partition(_) => (
             "partition",
             "aetherflow-shared-partition-",
@@ -372,7 +383,7 @@ fn run_worker<T>(
             config["baselineManifest"] = json!({"inputRoot":work.join(baseline_dir),
                 "scratchRoot":work,"sourceHash":baseline.sha256,"dependencies":[]});
         }
-        WorkerMode::Audit(_) => {}
+        WorkerMode::Audit(_) | WorkerMode::Guide => {}
     }
     serde_json::to_writer(create(&work.join("request.json"))?, &config)
         .map_err(|_| "Cannot stage the shared model verification request.")?;

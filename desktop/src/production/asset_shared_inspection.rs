@@ -67,8 +67,14 @@ pub(crate) fn inspection_image_name(id: &str) -> String {
 }
 
 pub(crate) fn verify_inspection_png(bytes: &[u8], id: &str) -> R<u32> {
-    if !component_id_valid(id)
-        || bytes.len() as u64 > MAX_INSPECTION_PNG_BYTES
+    if !component_id_valid(id) {
+        return Err("Malformed or oversized Blender inspection PNG.".into());
+    }
+    verify_orthographic_png(bytes, id)
+}
+
+pub(super) fn verify_orthographic_png(bytes: &[u8], label: &str) -> R<u32> {
+    if bytes.len() as u64 > MAX_INSPECTION_PNG_BYTES
         || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || !bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
     {
@@ -93,7 +99,7 @@ pub(crate) fn verify_inspection_png(bytes: &[u8], id: &str) -> R<u32> {
     let foreground = buffer.pixels().filter(|pixel| pixel.0[3] >= 32).count() as u32;
     if foreground < MIN_FOREGROUND || !buffer.pixels().any(|pixel| pixel.0[3] >= 224) {
         return Err(format!(
-            "Component {id} is not visible from the orthographic view. No inspection was saved."
+            "Component {label} is not visible from the orthographic view. No inspection was saved."
         ));
     }
     let edge = INSPECTION_DIMENSION - 1;
