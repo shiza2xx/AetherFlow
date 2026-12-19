@@ -130,6 +130,11 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             -- --test-threads=1 --skip production::asset_shared_worker::tests::
+      - name: Capture native Home and check the persisted language through the real window
+        run: |
+          mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1000x24" \
+            bash desktop/tools/smoke_browser_shell.sh desktop/target/debug/aetherflow-desktop "$RUNNER_TEMP/aetherflow-native-screen"
       - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
         shell: bash
         run: |
@@ -185,11 +190,6 @@ jobs:
           done
           exit "$failed"
 
-      - name: Capture native Home and check the persisted language through the real window
-        run: |
-          mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"
-          xvfb-run --auto-servernum --server-args="-screen 0 1440x1000x24" \
-            bash desktop/tools/smoke_browser_shell.sh desktop/target/debug/aetherflow-desktop "$RUNNER_TEMP/aetherflow-native-screen"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
