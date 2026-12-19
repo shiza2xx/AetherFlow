@@ -3582,6 +3582,15 @@ exercised with an animated file in this localization check. Follow-up
 also verified the localized inspector title and the actual Materials tab in
 separately cropped regions at 1040 × 650. Model filenames are unchanged.
 
+Asset Studio localizes its draft list, new-job form, and primary Source
+controls in Russian while retaining English and the same draft and action
+IDs. In [CI 50485885998](https://github.com/shiza2xx/AetherFlow/actions/runs/50485885998),
+native input opened Assets → Asset Studio → New Job in a 1040 × 650 Linux
+window. The captured unsaved form was also inspected directly: required
+fields, type options, and both bottom actions were visible without overlap.
+This does not exercise saving from the translated form, the later
+Composition/Images/Geometry/Assembly strings, or a live model provider.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
