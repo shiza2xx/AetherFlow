@@ -129,7 +129,7 @@ jobs:
             production::asset_shared_worker::tests:: -- --test-threads=1
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            -- --skip production::asset_shared_worker::tests::
+            -- --test-threads=1 --skip production::asset_shared_worker::tests::
       - name: Verify signed native update manifests with a test-only signing key
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
