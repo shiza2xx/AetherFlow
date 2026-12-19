@@ -33,8 +33,41 @@ struct Record {
     review: Option<HumanReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inherited_from: Option<Inheritance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crop: Option<CropProof>,
     #[serde(default, skip_serializing_if = "inactive")]
     active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CropRect { x: u32, y: u32, width: u32, height: u32 }
+
+impl CropRect {
+    fn within(&self, width: u32, height: u32) -> bool {
+        within_dimensions(self.width, self.height)
+            && self.x.checked_add(self.width).is_some_and(|right| right <= width)
+            && self.y.checked_add(self.height).is_some_and(|bottom| bottom <= height)
+            && (self.x != 0 || self.y != 0 || self.width != width || self.height != height)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CropProof { source_candidate_id: Uuid, source_sha256: String, rect: CropRect }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CropRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    mode: String,
+    item_id: Uuid,
+    role: String,
+    source_artifact_id: Uuid,
+    expected_source_sha256: String,
+    rect: CropRect,
 }
 
 fn inactive(active: &bool) -> bool {
@@ -390,6 +423,8 @@ impl Records {
         copied.target = new.target.clone();
         copied.context_sha256 = new.color_context_sha256.clone();
         copied.review = None;
+        // The Module copy links its original accepted row separately.
+        copied.crop = None;
         copied.inherited_from = Some(Inheritance {
             operation_id: operation,
             source_candidate_id: old_id,
@@ -530,7 +565,20 @@ impl Records {
         let mut ids = HashSet::new();
         let mut images = HashSet::new();
         let mut active = HashSet::new();
+        let mut earlier = BTreeMap::<Uuid, &Record>::new();
         self.0.iter().all(|r| {
+            if let Some(proof) = &r.crop {
+                let Some(source) = earlier.get(&proof.source_candidate_id) else { return false; };
+                if r.format != Format::Png || r.inherited_from.is_some()
+                    || source.status != Status::Accepted || source.target != r.target
+                    || source.context_sha256 != r.context_sha256 || source.sha256 != proof.source_sha256
+                    || proof.rect.width != r.width || proof.rect.height != r.height
+                    || !proof.rect.within(source.width, source.height)
+                {
+                    return false;
+                }
+            }
+            earlier.insert(r.id, r);
             r.valid()
                 && (!r.active || active.insert(&r.target))
                 && ids.insert(r.id)
@@ -827,6 +875,7 @@ fn snapshot(
         status: Status::Pending,
         review: None,
         inherited_from: None,
+        crop: None,
         active: false,
     };
     if !record.valid() {
@@ -960,6 +1009,87 @@ pub(crate) fn import(
             card,
             added: true,
         })
+    })
+}
+
+pub(crate) fn crop_for_mcp(root: &Path, project: &str, req: CropRequest) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if req.mode != "crop" || req.item_id.is_nil() || req.source_artifact_id.is_nil()
+        || !crate::characters::valid_digest(&req.expected_source_sha256)
+    {
+        return Err("Supply the exact native accepted color source and its SHA-256.".into());
+    }
+    let expected = open_drafts(root, project)?.into_iter().find(|row| row.id == req.id)
+        .ok_or("Asset Studio draft not found in this project.")?;
+    if revision(&expected, project, b"workflow") != req.expected_revision {
+        return Err("The workflow changed. Read asset_job_get again.".into());
+    }
+    if expected.stage != Stage::Images {
+        return Err("Open the Images stage before cropping a color candidate.".into());
+    }
+    let target = Target { item_id:req.item_id, role:req.role };
+    let shown = request::render(root, project, &expected, target.clone())?;
+    let source = expected.color_candidates.checked_accepted(root, &expected.id, &shown)?;
+    if source.id != req.source_artifact_id || source.sha256 != req.expected_source_sha256 {
+        return Err("The requested crop source is not the current accepted color for this exact item and role.".into());
+    }
+    if !req.rect.within(source.width, source.height) {
+        return Err("Choose a nonempty proper rectangle inside the accepted original.".into());
+    }
+    let proof = CropProof { source_candidate_id:source.id, source_sha256:source.sha256.clone(), rect:req.rect };
+    let mut scope = request::lock_expected(root, project, &expected)?;
+    let draft = scope.draft_mut();
+    let result = |draft: &Draft, record: &Record, created| json!({
+        "projectId":project, "jobId":draft.id, "workflowId":draft.workflow_id,
+        "workflowRevision":revision(draft, project, b"workflow"),
+        "itemId":record.target.item_id, "role":record.target.role,
+        "candidateId":record.id, "sha256":record.sha256, "crop":proof,
+        "status":"pending", "created":created,
+    });
+
+    if let Some(pending) = draft.color_candidates.0.iter().find(|r| {
+        r.status == Status::Pending && r.target == target && r.context_sha256 == shown.color_context_sha256
+    }) {
+        if pending.crop.as_ref() != Some(&proof) {
+            return Err("Review the current pending color candidate before preparing a different crop.".into());
+        }
+        pending.read_preview(root, &draft.id)?;
+        source.verify_original_bytes(root)?;
+        check_project(root, project)?;
+        return Ok(result(draft, pending, false));
+    }
+    let rect = &proof.rect;
+    let original = source.verified_pixels(root)?.into_rgba8();
+    let cropped = image::imageops::crop_imm(&original, rect.x, rect.y, rect.width, rect.height).to_image();
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(cropped).write_to(&mut png, image::ImageFormat::Png).map_err(err)?;
+    let png = png.into_inner();
+    let record = Record {
+        id:Uuid::new_v4(), target, sha256:format!("{:x}", Sha256::digest(&png)),
+        context_sha256:shown.color_context_sha256.clone(), name:"Cropped color.png".into(), format:Format::Png,
+        width:rect.width, height:rect.height, bytes:png.len() as u64,
+        status:Status::Pending, review:None, inherited_from:None, crop:Some(proof.clone()), active:false,
+    };
+    if !record.valid() || draft.color_candidates.0.iter().any(|r| {
+        r.target == record.target && r.context_sha256 == record.context_sha256 && r.sha256 == record.sha256
+    }) {
+        return Err("Crop matches an already registered color candidate or exceeds its storage limits.".into());
+    }
+    source.verify_original_bytes(root)?;
+    let path = record.path(&draft.id);
+    with_candidate_file(root, &path, &png, || {
+        let draft = scope.draft_mut();
+        record.read_preview(root, &draft.id)?;
+        source.verify_original_bytes(root)?;
+        if request::render(root, project, draft, shown.target.clone())? != shown {
+            return Err("The color inputs changed before saving the crop.".into());
+        }
+        let response = result(draft, &record, true);
+        draft.color_candidates.0.push(record);
+        scope.save(root, project)?;
+        Ok(response)
     })
 }
 

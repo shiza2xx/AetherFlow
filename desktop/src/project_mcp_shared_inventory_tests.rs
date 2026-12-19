@@ -71,7 +71,7 @@ fn scoped_shared_inventory_tools_refuse_unreviewed_source_other_modes_and_unboun
     assert_eq!(tool(RUN)["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         tool(RUN)["inputSchema"]["properties"]["mode"]["enum"],
-        json!(["inventory", "inspect", "partition", "assemble", "foliage", "sheet"])
+        json!(["inventory", "inspect", "partition", "assemble", "foliage", "sheet", "crop"])
     );
     assert_eq!(tool(RUN)["annotations"]["readOnlyHint"], false);
     assert_eq!(tool(LIST)["inputSchema"]["additionalProperties"], false);
