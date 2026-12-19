@@ -1802,6 +1802,7 @@ impl Studio {
     }
 
     pub fn workbench_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let ui = &self.workbench_ui;
         let heading = panel()
             .p_3()
@@ -1813,31 +1814,31 @@ impl Studio {
                     .flex_wrap()
                     .justify_between()
                     .gap_2()
-                    .child(title("3D Workbench"))
+                    .child(title(t("3D Workbench", "3D-мастерская")))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
                             .children(ui.character_origin.as_ref().map(|_| {
-                                button("return-character-textures","Back to Texture repair",true,cx,
+                                button("return-character-textures",t("Back to Texture repair", "К исправлению текстур"),true,cx,
                                     |s,cx|s.return_character_workbench(cx))
                             }))
                             .children(ui.asset_origin.as_ref().map(|_| {
                                 button(
                                     "return-asset-review",
-                                    "Back to Asset Review",
+                                    t("Back to Asset Review", "К просмотру ассета"),
                                     true,
                                     cx,
                                     |s, cx| s.return_asset_workbench(cx),
                                 )
                             }))
-                            .child(button("workbench-open", "Open model", true, cx, |s, cx| {
+                            .child(button("workbench-open", t("Open model", "Открыть модель"), true, cx, |s, cx| {
                                 s.choose_workbench_source(cx)
                             }))
                             .child(button(
                                 "workbench-open-path",
-                                "Open path",
+                                t("Open path", "Открыть по пути"),
                                 false,
                                 cx,
                                 |s, cx| {
@@ -1847,7 +1848,7 @@ impl Studio {
                                 },
                             ))
                             .children(ui.last.is_some().then(|| {
-                                button("workbench-retry", "Reinspect", false, cx, |s, cx| {
+                                button("workbench-retry", t("Reinspect", "Проверить заново"), false, cx, |s, cx| {
                                     if let Some(p) = s.workbench_ui.last.clone() {
                                         s.inspect_workbench_source(p, cx);
                                     }
@@ -1861,8 +1862,8 @@ impl Studio {
                     "{} · {} · {} · SHA-256 {}",
                     o.title,
                     match o.request.slot {
-                        crate::workspace::Slot::Current => "Current",
-                        _ => "Candidate",
+                        crate::workspace::Slot::Current => t("Current", "Текущая"),
+                        _ => t("Candidate", "На проверке"),
                     },
                     o.request.asset,
                     &digest[..12]
@@ -1874,7 +1875,7 @@ impl Studio {
                     .child(small(binding))
                     .child(button(
                         "copy-asset-digest",
-                        "Copy revision SHA-256",
+                        t("Copy revision SHA-256", "Копировать SHA-256 версии"),
                         false,
                         cx,
                         move |_, cx| {
@@ -1884,7 +1885,7 @@ impl Studio {
                     .children((self.can_copy_asset(o) && !self.import_busy).then(|| {
                         button(
                             "asset-blend-working-copy",
-                            "Create Blender working copy",
+                            t("Create Blender working copy", "Создать рабочую копию для Blender"),
                             false,
                             cx,
                             |s, cx| s.choose_asset_copy_folder(cx),
@@ -1893,7 +1894,7 @@ impl Studio {
                     .children((self.can_copy_asset(o) && !self.import_busy).then(|| {
                         button(
                             "asset-blend-geometry-audit",
-                            "Audit saved geometry edit",
+                            t("Audit saved geometry edit", "Проверить сохранённую правку геометрии"),
                             false,
                             cx,
                             |s, cx| {
@@ -1913,7 +1914,7 @@ impl Studio {
                         .then(|| {
                             button(
                                 "asset-blend-geometry-submit",
-                                "Submit audited geometry edit",
+                                t("Submit audited geometry edit", "Отправить проверенную геометрию"),
                                 false,
                                 cx,
                                 |s, cx| s.submit_workbench_geometry_candidate(cx),
@@ -1922,25 +1923,25 @@ impl Studio {
                     )
             }))
             .child(small(if ui.character_origin.is_some() {
-                "Read-only · Exact Character BLEND · Packed maps"
+                t("Read-only · Exact Character BLEND · Packed maps", "Только просмотр · BLEND персонажа · Встроенные карты")
             } else if ui.asset_origin.is_some() {
-                "Read-only · Exact managed asset GLB · Static preview"
+                t("Read-only · Exact managed asset GLB · Static preview", "Только просмотр · GLB ассета · Статичный вид")
             } else if let Some(proof) = ui.motion.as_ref().and_then(|m| m.prepared.as_ref()) {
                 if proof.is_fbx() {
-                    "Read-only · Temporary FBX clip · Original and review slots untouched"
+                    t("Read-only · Temporary FBX clip · Original and review slots untouched", "Только просмотр · Временный FBX-клип · Исходник и версии не меняются")
                 } else {
-                    "Read-only · Temporary BLEND clip · Original and review slots untouched"
+                    t("Read-only · Temporary BLEND clip · Original and review slots untouched", "Только просмотр · Временный BLEND-клип · Исходник и версии не меняются")
                 }
             } else if ui.motion.is_some() {
-                "Read-only · Local GLB motion · Original and review slots untouched"
+                t("Read-only · Local GLB motion · Original and review slots untouched", "Только просмотр · Локальная анимация GLB · Исходник и версии не меняются")
             } else if ui
                 .inspection
                 .as_ref()
                 .is_some_and(|p| p.source_format == "obj")
             {
-                "Read-only · Native OBJ geometry · Original and review slots untouched"
+                t("Read-only · Native OBJ geometry · Original and review slots untouched", "Только просмотр · Геометрия OBJ · Исходник и версии не меняются")
             } else {
-                "Read-only · Static inspection · Original and review slots untouched"
+                t("Read-only · Static inspection · Original and review slots untouched", "Только просмотр · Статичный режим · Исходник и версии не меняются")
             }));
         let outer = div().flex().flex_col().size_full().gap_2().child(heading);
         if let (Some(m), Some(surface)) = (&ui.motion, &ui.preview) {
@@ -1948,20 +1949,20 @@ impl Studio {
         }
         if ui.glb_catalog.is_some() && let Some(surface)=&ui.preview {
             return outer.child(panel().p_2().gap_2().flex_1().min_h_0()
-                .child(title("GLB at rest")).children(self.saved_glb_clip_panel(cx))
+                .child(title(t("GLB at rest", "GLB в исходной позе"))).children(self.saved_glb_clip_panel(cx))
                 .child(div().flex_1().min_h_0().child(surface.clone())));
         }
         let (Some(proof), Some(surface)) = (&ui.inspection, &ui.preview) else {
-            return outer.child(panel().p_3().gap_2().child(title("No model inspected"))
-                .child(small("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. OBJ is geometry only. To play motion, use an animated GLB or an eligible BLEND or FBX clip. Linked files are never loaded.")));
+            return outer.child(panel().p_3().gap_2().child(title(t("No model inspected", "Модель не открыта")))
+                .child(small(t("Open a packed BLEND saved by Blender 5.0–5.3 or a binary FBX with no textures or embedded PNG/JPEG maps. OBJ is geometry only. To play motion, use an animated GLB or an eligible BLEND or FBX clip. Linked files are never loaded.", "Открой BLEND из Blender 5.0–5.3 с упакованными ресурсами или бинарный FBX без текстур либо со встроенными PNG/JPEG. В OBJ доступна только геометрия. Для просмотра движения открой анимированный GLB или поддерживаемый клип BLEND/FBX. Внешние связанные файлы не загружаются."))));
         };
         let mut views = div().flex().flex_wrap().gap_1();
         for (id, name, yaw, pitch) in [
-            ("front", "Front", 0., 0.),
-            ("left", "Left", -std::f32::consts::FRAC_PI_2, 0.),
-            ("right", "Right", std::f32::consts::FRAC_PI_2, 0.),
-            ("back", "Back", std::f32::consts::PI, 0.),
-            ("oblique", "Oblique", 0.48, 0.15),
+            ("front", t("Front", "Спереди"), 0., 0.),
+            ("left", t("Left", "Слева"), -std::f32::consts::FRAC_PI_2, 0.),
+            ("right", t("Right", "Справа"), std::f32::consts::FRAC_PI_2, 0.),
+            ("back", t("Back", "Сзади"), std::f32::consts::PI, 0.),
+            ("oblique", t("Oblique", "Под углом"), 0.48, 0.15),
         ] {
             views = views.child(button(id, name, false, cx, move |s, cx| {
                 if let Some(surface) = &s.workbench_ui.preview {
@@ -1973,9 +1974,9 @@ impl Studio {
             views = views.child(button(
                 "mark-surface",
                 if ui.marking {
-                    "Cancel mark"
+                    t("Cancel mark", "Отменить отметку")
                 } else {
-                    "Mark defect"
+                    t("Mark defect", "Отметить дефект")
                 },
                 ui.marking,
                 cx,
