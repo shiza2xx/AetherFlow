@@ -2209,6 +2209,45 @@ fn scoped_surface_crop_copies_exact_pixels_and_keeps_original_for_manual_review(
     let other = image::open(s.root.join(png_path)).unwrap().into_rgba8();
     assert_eq!(other.dimensions(), (3, 2));
     assert!(other.pixels().eq(image::imageops::crop_imm(&rgba, 4, 5, 3, 2).to_image().pixels()));
+
+    let original_job = call(&s, "asset_job_get", json!({"projectId":s.id,"id":draft.id}), None);
+    let digest = original_job["job"]["sourceArtifactId"].clone();
+    assert!(digest.as_str().is_some_and(|sha| sha.len() == 64));
+    let mut original = sheet_args(&s, &draft.id);
+    original["mode"] = json!("crop");
+    original["itemId"] = json!(item_id);
+    original["role"] = json!("image:front");
+    original["sourceArtifactId"] = digest.clone();
+    original["expectedSourceSha256"] = digest.clone();
+    original["rect"] = json!({"x":2,"y":3,"width":7,"height":6});
+    let original_frozen = hashes(&s.root);
+    call(&s, "asset_job_surface_run", original.clone(), Some("native accepted color candidate ID"));
+    original["sourceKind"] = json!("job-original");
+    let mut foreign = original.clone();
+    foreign["expectedSourceSha256"] = json!("c".repeat(64));
+    call(&s, "asset_job_surface_run", foreign, Some("exact current job sourceArtifactId"));
+    assert_eq!(hashes(&s.root), original_frozen);
+    let prepared = call(&s, "asset_job_surface_run", original, None);
+    assert_eq!(prepared["status"], "pending");
+    assert_eq!(prepared["crop"]["jobOriginalSize"], json!([32, 32]));
+    assert_eq!(prepared["crop"]["sourceSha256"], digest);
+    assert!(prepared["crop"].get("sourceCandidateId").is_none());
+    let saved = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    let (_, front) = candidate::open(&s.root, &s.id, &saved, request::Target {
+        item_id, role: "image:front".into(),
+    }).unwrap();
+    assert_eq!(json!(front.accepted.unwrap().key.id()), cropped["candidateId"]);
+    assert_eq!(front.latest.unwrap().dimensions, (7, 6));
+    let after_original = hashes(&s.root);
+    let expected_hash = prepared["sha256"].as_str().unwrap();
+    let (png_path, _) = after_original.iter().find(|(path, hash)| {
+        path.starts_with(candidate::STORE) && hash.as_deref() == Some(expected_hash)
+    }).unwrap();
+    let emitted = image::open(s.root.join(png_path)).unwrap().into_rgba8();
+    assert_eq!(emitted.dimensions(), (7, 6));
+    assert!(emitted.pixels().all(|p| *p == image::Rgba([100, 25, 30, 255])));
+    assert!(original_frozen.iter().filter(|(p, _)| p.starts_with(jobs::SOURCES))
+        .all(|(p, h)| after_original.get(p) == Some(h)));
 }
 
 #[test]
