@@ -119,8 +119,17 @@ jobs:
             first_explicit_fixture_note_uses_one_process_and_one_durable_attempt -- --ignored --nocapture
       - name: Verify the full offline native test suite
         run: |
-          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          # Linux peak-RSS fixtures need a fresh, small test process. Run
+          # this group separately; no tests or production limits are removed.
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            production::asset_shared_worker::tests:: -- --test-threads=1
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            -- --skip production::asset_shared_worker::tests::
       - name: Verify signed native update manifests with a test-only signing key
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
