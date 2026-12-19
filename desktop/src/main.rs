@@ -1570,7 +1570,10 @@ impl Studio {
     fn switch_browser_tab(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page == page { return; }
         if self.entry.is_some() {
-            self.status = Some("Finish or cancel the open input before switching tabs.".into());
+            self.status = Some(self.language.text(
+                "Finish or cancel the open input before switching tabs.",
+                "Заверши или отмени ввод, прежде чем сменить вкладку.",
+            ).into());
             cx.notify();
             return;
         }
@@ -1652,6 +1655,30 @@ impl Studio {
         self.page = page;
         cx.notify();
     }
+    fn close_browser_tab(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page.pinned() || !self.open_tabs.contains(&page) || self.import_busy || self.chat.busy() {
+            return;
+        }
+        if self.page == page {
+            if self.entry.is_some() {
+                self.status = Some(self.language.text(
+                    "Finish or cancel the open input before closing the tab.",
+                    "Заверши или отмени ввод, прежде чем закрыть вкладку.",
+                ).into());
+                cx.notify();
+                return;
+            }
+            self.navigate(Page::Dashboard, cx);
+            if self.page == page { return; }
+        }
+        if page == Page::Workbench {
+            self.clear_workbench_packet_task();
+            self.close_workbench_map();
+        }
+        self.open_tabs.retain(|open| *open != page);
+        cx.notify();
+    }
+
     fn tab_strip(&self, cx: &mut Context<Self>) -> Div {
         let tab = |page: Page, label: &'static str, cx: &mut Context<Self>| {
             let active = self.page == page;
@@ -1708,7 +1735,16 @@ impl Studio {
             .gap_1()
             .overflow_x_scroll();
         for &page in &self.open_tabs {
-            middle = middle.child(tab(page, page.label(self.language), cx));
+            let close = div()
+                .id(SharedString::from(format!("browser-tab-close:{}", page.title())))
+                .w(px(21.)).h(px(31.)).flex().items_center().justify_center()
+                .text_size(px(13.)).text_color(rgb(MUTED)).cursor_pointer()
+                .hover(|node| node.bg(rgb(0x303030)).text_color(rgb(WHITE)))
+                .child("×")
+                .on_click(cx.listener(move |studio, _, _, cx| studio.close_browser_tab(page, cx)));
+            middle = middle.child(div().flex().flex_shrink_0().items_center()
+                .child(tab(page, page.label(self.language), cx))
+                .child(close));
         }
         base.child(tab(Page::Dashboard, self.language.text("Home", "Главная"), cx))
             .child(middle)

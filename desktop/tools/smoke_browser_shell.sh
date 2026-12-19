@@ -72,6 +72,15 @@ read -r new_work_x y < <(label_position Workbench 0 47)
 test "$new_note_x" -lt "$new_work_x"
 echo "Inspected real GPUI tabs before and after native pointer drag"
 
+read -r close_x close_y < <(tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
+  awk -F '\t' 'tolower($12)=="notebook" && $8/1.8<47 && !found++ {print int(($7+$9)/1.8)+26,int(($8+$10/2)/1.8)}')
+tap "$close_x" "$close_y"
+snap tabs-after-close
+test -z "$(label_position Notebook 0 47)"
+read -r still_open_x y < <(label_position Workbench 0 47)
+test "$still_open_x" -gt 70
+echo "Closing one native tab kept the other tab open"
+
 tap 1122 24
 snap settings-en
 grep -i 'Language' "$captures/settings-en.txt"
