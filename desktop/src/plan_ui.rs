@@ -38,25 +38,26 @@ enum Edit {
     MilestoneProgress(Id, Id),
 }
 impl Edit {
-    fn title(self) -> &'static str {
+    fn title(self, language: crate::locale::Language) -> &'static str {
+        let t = |en, ru| language.text(en, ru);
         match self {
-            Self::Find => "Search tasks",
-            Self::FindLink => "Find a link target",
-            Self::NewPlan => "New plan",
-            Self::PlanName(_) => "Plan name",
-            Self::PlanDescription(_) => "Plan description",
-            Self::NewTask(_) => "New task",
-            Self::NewCharacter(..) => "New character name",
-            Self::TaskName(_) => "Task name",
-            Self::TaskDescription(_) => "Task description",
-            Self::TaskProgress(_) => "Task progress (0–100)",
-            Self::TaskDate(_) => "Due date (YYYY-MM-DD, or empty)",
-            Self::NewStep(_) => "New checklist item",
-            Self::StepName(_, _) => "Checklist item",
-            Self::NewMilestone(_) => "New milestone",
-            Self::MilestoneName(_, _) => "Milestone name",
-            Self::MilestoneDate(_, _) => "Milestone due date (YYYY-MM-DD, or empty)",
-            Self::MilestoneProgress(_, _) => "Milestone progress (0–100)",
+            Self::Find => t("Search tasks", "Поиск задач"),
+            Self::FindLink => t("Find a link target", "Поиск задачи для связи"),
+            Self::NewPlan => t("New plan", "Новый план"),
+            Self::PlanName(_) => t("Plan name", "Название плана"),
+            Self::PlanDescription(_) => t("Plan description", "Описание плана"),
+            Self::NewTask(_) => t("New task", "Новая задача"),
+            Self::NewCharacter(..) => t("New character name", "Имя нового персонажа"),
+            Self::TaskName(_) => t("Task name", "Название задачи"),
+            Self::TaskDescription(_) => t("Task description", "Описание задачи"),
+            Self::TaskProgress(_) => t("Task progress (0–100)", "Прогресс задачи (0–100)"),
+            Self::TaskDate(_) => t("Due date (YYYY-MM-DD, or empty)", "Срок (ГГГГ-ММ-ДД или пусто)"),
+            Self::NewStep(_) => t("New checklist item", "Новый пункт списка"),
+            Self::StepName(_, _) => t("Checklist item", "Пункт списка"),
+            Self::NewMilestone(_) => t("New milestone", "Новый этап плана"),
+            Self::MilestoneName(_, _) => t("Milestone name", "Название этапа"),
+            Self::MilestoneDate(_, _) => t("Milestone due date (YYYY-MM-DD, or empty)", "Срок этапа (ГГГГ-ММ-ДД или пусто)"),
+            Self::MilestoneProgress(_, _) => t("Milestone progress (0–100)", "Прогресс этапа (0–100)"),
         }
     }
     fn multiline(self) -> bool {
@@ -496,10 +497,11 @@ impl Studio {
     }
 
     fn plan_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = |en, ru| self.language.text(en, ru);
         let editor = self.planner.editor.as_ref()?;
         let focus = self.planner.focus.as_ref()?;
         let visible = if editor.value.is_empty() {
-            "Type a value…".to_owned()
+            t("Type a value…", "Введи значение…").to_owned()
         } else if editor.value.chars().count() > 420 {
             let tail: Vec<_> = editor.value.chars().rev().take(420).collect();
             format!("…{}", tail.into_iter().rev().collect::<String>())
@@ -511,7 +513,7 @@ impl Studio {
                 .p_3()
                 .gap_2()
                 .flex_shrink_0()
-                .child(title(editor.field.title()))
+                .child(title(editor.field.title(self.language)))
                 .child(
                     div()
                         .id("plan-editor-input")
@@ -578,18 +580,19 @@ impl Studio {
                     div()
                         .flex()
                         .gap_2()
-                        .child(button("plan-input-save", "Save", true, cx, |s, cx| {
+                        .flex_wrap()
+                        .child(button("plan-input-save", t("Save", "Сохранить"), true, cx, |s, cx| {
                             s.save_planner_entry(cx)
                         }))
-                        .child(button("plan-input-cancel", "Cancel", false, cx, |s, cx| {
+                        .child(button("plan-input-cancel", t("Cancel", "Отмена"), false, cx, |s, cx| {
                             s.planner.editor = None;
                             s.planner.note = None;
                             cx.notify();
                         }))
                         .child(small(if editor.field.multiline() {
-                            "Enter saves · Shift+Enter adds a line · Esc cancels"
+                            t("Enter saves · Shift+Enter adds a line · Esc cancels", "Enter сохраняет, Shift+Enter добавляет строку, Esc отменяет")
                         } else {
-                            "Enter saves · Esc cancels"
+                            t("Enter saves · Esc cancels", "Enter сохраняет, Esc отменяет")
                         })),
                 ),
         )
@@ -1951,6 +1954,7 @@ impl Studio {
     }
 
     fn task_inspector(&self, mut body: Div, b: &Board, task: &Task, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let id = task.id;
         let done = task.status == Status::Done;
         let archived = task.archived;
@@ -1960,7 +1964,7 @@ impl Studio {
             .flex_wrap()
             .child(edit_button(
                 "task-title",
-                "Rename",
+                t("Rename", "Переименовать"),
                 false,
                 Edit::TaskName(id),
                 task.name.clone(),
@@ -1968,7 +1972,7 @@ impl Studio {
             ))
             .child(edit_button(
                 "task-description",
-                "Edit description",
+                t("Edit description", "Изменить описание"),
                 false,
                 Edit::TaskDescription(id),
                 task.description.clone(),
@@ -1976,7 +1980,7 @@ impl Studio {
             ))
             .child(edit_button(
                 "task-date",
-                "Due date…",
+                t("Due date…", "Срок…"),
                 false,
                 Edit::TaskDate(id),
                 task.due.clone(),
@@ -1984,7 +1988,7 @@ impl Studio {
             ))
             .child(edit_button(
                 "task-progress-input",
-                format!("Progress: {}%", if done { 100 } else { task.progress }),
+                format!("{}: {}%", t("Progress", "Прогресс"), if done { 100 } else { task.progress }),
                 false,
                 Edit::TaskProgress(id),
                 task.progress.to_string(),
@@ -2043,20 +2047,20 @@ impl Studio {
             ));
         }
         body = body
-            .child(small("STATUS"))
+            .child(small(t("STATUS", "СТАТУС")))
             .child(status)
-            .child(small("PRIORITY"))
+            .child(small(t("PRIORITY", "ПРИОРИТЕТ")))
             .child(priority);
         let group = task.plan_id.and_then(|id| b.plan(id));
         let milestone = group.and_then(|g| task.milestone_id.and_then(|m| b.milestone(g.id, m)));
         let parent = task.parent_id.and_then(|p| b.task(p));
         body = body
-            .child(small("LINKS"))
+            .child(small(t("LINKS", "СВЯЗИ")))
             .child(small(format!(
-                "Plan: {} · Milestone: {} · Parent: {}",
-                group.map_or("None", |g| g.name.as_str()),
-                milestone.map_or("None", |m| m.name.as_str()),
-                parent.map_or("None", |p| p.name.as_str())
+                "{}: {} · {}: {} · {}: {}",
+                t("Plan", "План"), group.map_or(t("None", "Нет"), |g| g.name.as_str()),
+                t("Milestone", "Этап"), milestone.map_or(t("None", "Нет"), |m| m.name.as_str()),
+                t("Parent", "Родительская задача"), parent.map_or(t("None", "Нет"), |p| p.name.as_str())
             )))
             .child(
                 div()
@@ -2065,27 +2069,27 @@ impl Studio {
                     .flex_wrap()
                     .child(choose_button(
                         "task-plan-link",
-                        "Plan…",
+                        t("Plan…", "План…"),
                         Choose::TaskPlan(id),
                         cx,
                     ))
                     .children(group.is_some().then(|| {
                         choose_button(
                             "task-milestone-link",
-                            "Milestone…",
+                            t("Milestone…", "Этап…"),
                             Choose::TaskMilestone(id),
                             cx,
                         )
                     }))
                     .child(choose_button(
                         "task-parent-link",
-                        "Parent…",
+                        t("Parent…", "Родительская задача…"),
                         Choose::TaskParent(id),
                         cx,
                     ))
                     .child(choose_button(
                         "task-dependency-link",
-                        format!("Dependencies ({})", task.dependencies.len()),
+                        format!("{} ({})", t("Dependencies", "Зависимости"), task.dependencies.len()),
                         Choose::TaskDependencies(id),
                         cx,
                     )),
@@ -2093,7 +2097,7 @@ impl Studio {
         let blockers = b.blockers(task);
         if !blockers.is_empty() && !done {
             body = body.child(small(format!(
-                "Completion blocked by: {}",
+                "{}: {}", t("Completion blocked by", "Нельзя завершить до выполнения"),
                 blockers
                     .iter()
                     .take(5)
@@ -2109,13 +2113,13 @@ impl Studio {
                 .justify_between()
                 .gap_2()
                 .child(small(format!(
-                    "CHECKLIST · {}/{}",
+                    "{} · {}/{}", t("CHECKLIST", "ЧЕК-ЛИСТ"),
                     task.checklist.iter().filter(|step| step.done).count(),
                     task.checklist.len()
                 )))
                 .child(edit_button(
                     "task-new-step",
-                    "+ Item",
+                    t("+ Item", "+ Пункт"),
                     false,
                     Edit::NewStep(id),
                     String::new(),
