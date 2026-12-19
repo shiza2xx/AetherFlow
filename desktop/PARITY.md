@@ -3545,6 +3545,13 @@ change either project, and the project export tool could not deliver an
 unbound FBX without the live application’s consent. These are local fixture
 checks, not live Codex, provider generation or Unity Editor acceptance.
 
+Home screenshot review at 1040 × 650 found overlapping labels in the Russian
+Characters card even though the scrolling smoke test passed. The cards now
+keep their intrinsic content height and the Home page scrolls instead of
+squeezing the rows. The native before/after-scroll Russian captures and the
+English Home capture in 50449282430 were inspected after the fix: captions,
+lists, and descriptions are separate, and all six cards can be reached.
+
 Latest Windows preview check (50444825925) installed 0.1.16 over 0.1.5
 and passed fresh install, a distinct executable, exact Character reopen,
 the Start Menu link and native window. It includes the current Planner
