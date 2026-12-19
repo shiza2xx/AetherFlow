@@ -390,12 +390,13 @@ impl Studio {
     }
 
     pub(super) fn studio_assembly(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let mut page = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title(draft.name.clone()))
-            .child(small("05  ASSEMBLY"))
+            .child(small(t("05  ASSEMBLY", "05  СБОРКА")))
             .child(
                 div()
                     .flex()
@@ -403,14 +404,14 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "studio-back-geometry",
-                        "Back to Geometry",
+                        t("Back to Geometry", "К геометрии"),
                         false,
                         cx,
                         |s, cx| s.switch_studio_stage(Stage::Geometry, cx),
                     ))
                     .child(button(
                         "studio-assembly-check",
-                        "Refresh Assembly",
+                        t("Refresh Assembly", "Перепроверить сборку"),
                         false,
                         cx,
                         |s, cx| s.studio_assembly_action(Action::Check, cx),
@@ -426,32 +427,34 @@ impl Studio {
             Some(Err(error)) => return page.child(body.child(small(error.clone()))),
             _ => {
                 return page.child(body.child(small(if self.import_busy {
-                    "Working on the selected Assembly…"
+                    t("Working on the selected Assembly…", "Проверяю сборку…")
                 } else {
-                    "Check the current inputs to continue."
+                    t("Check the current inputs to continue.", "Проверь текущие исходные данные, чтобы продолжить.")
                 })));
             }
         };
         let mode_note = match state.mode {
             Mode::Composite => {
-                "Composite places accepted models using the accepted Composition plan."
+                t("Composite places accepted models using the accepted Composition plan.", "Составной ассет размещает принятые модели по согласованному плану.")
             }
             Mode::PropSet => {
-                "Prop Set keeps separate models. It does not need placements or a scene."
+                t("Prop Set keeps separate models. It does not need placements or a scene.", "Набор объектов хранит модели отдельно. Сцена и размещения не нужны.")
             }
         };
         let ready = state.masters.iter().filter(|m| m.ready).count();
         body = body
             .child(small(mode_note))
             .child(title(if state.ready {
-                "Inputs verified"
+                t("Inputs verified", "Данные проверены")
             } else {
-                "Inputs need attention"
+                t("Inputs need attention", "Проверь исходные данные")
             }))
             .child(small(format!(
-                "{ready}/{} accepted masters · {} saved placements",
+                "{ready}/{} {} · {} {}",
                 state.masters.len(),
-                state.placement_count
+                t("accepted masters", "принятых моделей"),
+                state.placement_count,
+                t("saved placements", "сохранённых размещений")
             )));
         for issue in &state.issues {
             body = body.child(small(issue.clone()));
@@ -465,18 +468,18 @@ impl Studio {
                 let id = pending.candidate_id.to_string();
                 match pending.status {
                     "pending" => {
-                        body = body.child(title(format!("Pending scene · {}", &id[..8])))
+                        body = body.child(title(format!("{} · {}", t("Pending scene", "Сцена на проверке"), &id[..8])))
                             .child(small(if state.placement_proposal.is_some() {
-                                "This scene uses the accepted placements. Finish placement review before deciding on it."
+                                t("This scene uses the accepted placements. Finish placement review before deciding on it.", "Сцена использует принятые размещения. Перед решением по сцене заверши проверку размещений.")
                             } else {
-                                "Inspect and decide on this scene before building another."
+                                t("Inspect and decide on this scene before building another.", "Проверь эту сцену и прими решение, прежде чем собирать новую.")
                             }));
                         if let Some(key) = pending.key.clone()
                             && !self.import_busy && !self.chat.busy()
                         {
                             body = body.child(button(
                                 SharedString::from(format!("studio-review-scene-{id}")),
-                                "Inspect scene", true, cx,
+                                t("Inspect scene", "Проверить сцену"), true, cx,
                                 move |s, cx| s.open_assembly_scene_preview(key.clone(), cx),
                             ));
                         }
@@ -494,18 +497,18 @@ impl Studio {
                 let id = accepted.candidate_id.to_string();
                 match accepted.status {
                     "accepted" => {
-                        body = body.child(title(format!("Accepted scene · {}", &id[..8])))
+                        body = body.child(title(format!("{} · {}", t("Accepted scene", "Принятая сцена"), &id[..8])))
                             .child(small(if state.placement_proposal.is_some() {
-                                "The accepted scene is still current. New exports wait for placement review."
+                                t("The accepted scene is still current. New exports wait for placement review.", "Принятая сцена актуальна. Для нового экспорта заверши проверку размещений.")
                             } else {
-                                "Export uses this accepted version until another scene is accepted."
+                                t("Export uses this accepted version until another scene is accepted.", "Экспорт использует эту версию, пока не принята другая сцена.")
                             }));
                         if let Some(key) = accepted.key.clone()
                             && !self.import_busy && !self.chat.busy()
                         {
                             body = body.child(button(
                                 SharedString::from(format!("studio-view-scene-{id}")),
-                                "View accepted scene", false, cx,
+                                t("View accepted scene", "Открыть принятую сцену"), false, cx,
                                 move |s, cx| s.open_assembly_scene_preview(key.clone(), cx),
                             ));
                         }
@@ -521,13 +524,13 @@ impl Studio {
             }
             if state.scene_status == "rejected" {
                 body = body.child(small(
-                    "The previous scene was rejected. You can build a new version.",
+                    t("The previous scene was rejected. You can build a new version.", "Предыдущая сцена отклонена. Можно собрать новую версию."),
                 ));
             } else if state.scene_status == "stale"
                 && state.pending_scene.is_none()
                 && state.accepted_scene.is_none()
             {
-                body = body.child(small("Earlier scenes remain in history."));
+                body = body.child(small(t("Earlier scenes remain in history.", "Прежние сцены остались в истории.")));
             }
             if let Some(surface) = self.studio_assembly_scene_surface(cx) {
                 body = body.child(surface);
@@ -536,9 +539,9 @@ impl Studio {
                 body = body.child(button(
                     "studio-assembly-build",
                     if state.scene_status == "accepted" || state.scene_status == "rejected" {
-                        "Build another scene"
+                        t("Build another scene", "Собрать новую сцену")
                     } else {
-                        "Build scene from current placements"
+                        t("Build scene from current placements", "Собрать сцену по текущим размещениям")
                     },
                     true,
                     cx,
@@ -551,7 +554,7 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Export files"));
+            .child(title(t("Export files", "Экспорт файлов")));
         if state.can_export && !self.import_busy && !self.chat.busy() {
             if state.mode == Mode::Composite
                 && state
@@ -560,15 +563,15 @@ impl Studio {
                     .is_some_and(|p| p.status != "stale")
             {
                 exports = exports.child(small(
-                    "This exports the accepted scene, not the pending replacement.",
+                    t("This exports the accepted scene, not the pending replacement.", "Будет экспортирована принятая сцена, а не версия на проверке."),
                 ));
             }
             exports = exports.child(button(
                 "studio-assembly-export",
                 if state.mode == Mode::Composite {
-                    "Export accepted scene + models"
+                    t("Export accepted scene + models", "Экспортировать принятую сцену и модели")
                 } else {
-                    "Export independent models"
+                    t("Export independent models", "Экспортировать модели отдельно")
                 },
                 true,
                 cx,
@@ -580,28 +583,28 @@ impl Studio {
         match self.asset_studio_ui.assembly_delivery.as_ref() {
             Some(Ok(Latest::Current(folder))) => {
                 let id=folder.operation_id;
-                let mode= if folder.scene_candidate_id.is_some() {"Scene + models"} else {"Independent models"};
+                let mode= if folder.scene_candidate_id.is_some() {t("Scene + models", "Сцена и модели")} else {t("Independent models", "Отдельные модели")};
                 let formats=if folder.glb {"FBX + GLB"} else {"FBX"};
                 exports=exports.child(small(format!("{mode} · {formats} · {} files · export {}",
                     folder.file_count,&id.to_string()[..8])));
                 if self.asset_studio_ui.assembly_open.is_some() {
-                    exports=exports.child(small("Checking the saved export folder…"));
+                    exports=exports.child(small(t("Checking the saved export folder…", "Проверяю сохранённую папку экспорта…")));
                 } else if !self.import_busy && !self.chat.busy() {
-                    exports=exports.child(button("studio-assembly-open-export","Open export folder",
+                    exports=exports.child(button("studio-assembly-open-export",t("Open export folder", "Открыть папку экспорта"),
                         false,cx,move |s,cx|s.studio_open_export_folder(id,cx)));
                 }
             }
             Some(Ok(Latest::Stale))=>exports=exports.child(small(
-                "No prior export matches the verified current inputs and accepted scene. Older files were kept.")),
+                t("No prior export matches the verified current inputs and accepted scene. Older files were kept.", "Нет экспорта для текущих данных и принятой сцены. Прежние файлы сохранены."))),
             Some(Err(why))=>exports=exports.child(small(why.clone())),
             _=>(),
         }
         body = body.child(exports);
         for row in &state.masters {
             let route = match row.master.route.as_str() {
-                "module" => "Module",
-                "shared-prop" => "Shared prop",
-                _ => "Foliage",
+                "module" => t("Module", "Модуль"),
+                "shared-prop" => t("Shared prop", "Общий объект"),
+                _ => t("Foliage", "Растительность"),
             };
             let mut master = div()
                 .id(SharedString::from(format!(
@@ -615,11 +618,11 @@ impl Studio {
                     "{} · {route} · {}",
                     row.master.name,
                     if row.ready {
-                        "Verified"
+                        t("Verified", "Проверено")
                     } else if row.master.issues.is_empty() {
-                        "Not checked"
+                        t("Not checked", "Не проверено")
                     } else {
-                        "Blocked"
+                        t("Blocked", "Недоступно")
                     }
                 )));
             for reason in &row.master.issues {
