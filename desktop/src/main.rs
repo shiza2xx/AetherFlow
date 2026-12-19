@@ -100,6 +100,9 @@ enum Page {
     Review,
 }
 impl Page {
+    fn pinned(self) -> bool {
+        matches!(self, Self::Dashboard | Self::Settings)
+    }
     fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "Studio Dashboard",
@@ -117,6 +120,50 @@ impl Page {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct BrowserTabDrag(Page);
+
+impl Render for BrowserTabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().p_2().bg(rgb(0x292929)).border_1().border_color(rgb(WHITE))
+            .text_color(rgb(WHITE)).text_size(px(12.)).child(self.0.title())
+    }
+}
+
+fn reorder_workspace_tab(open: &mut Vec<Page>, from: Page, to: Page) -> bool {
+    if from == to || from.pinned() || to.pinned() { return false; }
+    let Some(source) = open.iter().position(|page| *page == from) else { return false; };
+    let Some(target) = open.iter().position(|page| *page == to) else { return false; };
+    open.remove(source);
+    open.insert(target, from);
+    true
+}
+
+#[cfg(test)]
+mod browser_tab_tests {
+    use super::{Page, reorder_workspace_tab};
+
+    #[test]
+    fn drag_tabs_in_either_direction_without_reopening_a_page() {
+        use Page::*;
+        let mut tabs = vec![Characters, Assets, Tasks];
+        assert!(reorder_workspace_tab(&mut tabs, Characters, Tasks));
+        assert!(tabs == [Assets, Tasks, Characters]);
+        assert!(reorder_workspace_tab(&mut tabs, Characters, Assets));
+        assert!(tabs == [Characters, Assets, Tasks]);
+    }
+
+    #[test]
+    fn pinned_missing_and_self_drops_leave_tab_order_alone() {
+        use Page::*;
+        let mut tabs = vec![Characters, Assets];
+        for (a, b) in [(Dashboard, Characters), (Assets, Settings), (Tasks, Assets), (Assets, Assets)] {
+            assert!(!reorder_workspace_tab(&mut tabs, a, b));
+        }
+        assert!(tabs == [Characters, Assets]);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Review,
@@ -199,6 +246,7 @@ struct PathEntry {
 
 struct Studio {
     page: Page,
+    open_tabs: Vec<Page>,
     camera: Camera,
     tab: Tab,
     model: Arc<Mesh>,
@@ -342,6 +390,7 @@ impl Studio {
         ));
         let mut this = Self {
             page,
+            open_tabs: Vec::new(),
             camera: Camera::Orbit,
             tab,
             model: Arc::new(mesh::demo_arch()),
@@ -1541,7 +1590,7 @@ impl Studio {
         if self.catalog_root.is_none()
             && matches!(
                 page,
-                Page::Dashboard | Page::Characters | Page::Assets | Page::Review
+                Page::Characters | Page::Assets | Page::Review
             )
         {
             self.entry = None;
@@ -1572,92 +1621,70 @@ impl Studio {
         self.page = page;
         cx.notify();
     }
-    fn side(&self, cx: &mut Context<Self>) -> Div {
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .w(px(186.))
-            .h_full()
-            .flex_shrink_0()
-            .p_3()
-            .gap_1()
-            .bg(rgb(BG))
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .child(div().mt_2().mb_1().child(ansi::wordmark()))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .pb_4()
-                    .child("DESKTOP / PREVIEW"),
-            );
-        for (page, icon) in [
-            (Page::Dashboard, "[⌂]"),
-            (Page::Projects, "[▣]"),
-            (Page::Characters, "[◇]"),
-            (Page::Assets, "[□]"),
-            (Page::Workbench, "[⊞]"),
-            (Page::References, "[▤]"),
-            (Page::Notebook, "[≡]"),
-            (Page::Tasks, "[✓]"),
-            (Page::Unity, "[↗]"),
-        ] {
-            let review_parent = if self.in_character_scope() {
-                Page::Characters
-            } else if self.in_asset_scope() {
-                Page::Assets
+    fn tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        let tab = |page: Page, label: &'static str, cx: &mut Context<Self>| {
+            let active = self.page == page;
+            let node = div()
+                .id(SharedString::from(format!("browser-tab:{}", page.title())))
+                .h(px(34.))
+                .px_3()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .border_1()
+                .border_color(rgb(if active { 0x929292 } else { LINE }))
+                .bg(rgb(if active { 0x292929 } else { PANEL }))
+                .text_size(px(12.))
+                .text_color(rgb(if active { WHITE } else { MUTED }))
+                .cursor_pointer()
+                .hover(|node| node.bg(rgb(0x343434)).text_color(rgb(WHITE)))
+                .child(label)
+                .on_click(cx.listener(move |studio, _, _, cx| {
+                    if studio.page != page {
+                        studio.navigate(page, cx);
+                    }
+                }));
+            if page.pinned() {
+                node
             } else {
-                Page::Dashboard
-            };
-            let active = self.page == page
-                || (self.page == Page::Review && page == review_parent)
-                || (self.page == Page::Production && page == Page::Characters);
-            out = out.child(
-                div()
-                    .id(page.title())
-                    .h(px(37.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .bg(rgb(if active { WHITE } else { BG }))
-                    .text_color(rgb(if active { BG } else { WHITE }))
-                    .hover(|el| el.bg(rgb(if active { WHITE } else { 0x232323 })))
-                    .child(format!(
-                        "{icon} {}",
-                        if page == Page::Dashboard {
-                            "Dashboard"
-                        } else {
-                            page.title()
+                node.on_drag(BrowserTabDrag(page), |drag, _, _, cx| cx.new(|_| *drag))
+                    .on_drop(cx.listener(move |studio, drag: &BrowserTabDrag, _, cx| {
+                        if reorder_workspace_tab(&mut studio.open_tabs, drag.0, page) {
+                            cx.notify();
                         }
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(page, cx))),
-            );
+                    }))
+            }
+        };
+        let base = div()
+            .h(px(48.))
+            .w_full()
+            .flex_shrink_0()
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(BG))
+            .border_b_1()
+            .border_color(rgb(LINE));
+        #[cfg(windows)]
+        if self.updates_only {
+            return base.child(small("AetherFlow / Updates"));
         }
-        out.child(div().flex_1())
-            .child(button(
-                "settings",
-                "[⚙] Settings",
-                self.page == Page::Settings,
-                cx,
-                |s, cx| s.navigate(Page::Settings, cx),
-            ))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .mt_3()
-                    .pt_2()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(self.project.as_ref().map_or_else(
-                        || "■ LOCAL PROTOTYPE".to_owned(),
-                        |p| format!("■ {}", p.info.name),
-                    )),
-            )
+
+        let mut middle = div()
+            .id("browser-tabs")
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .overflow_x_scroll();
+        for &page in &self.open_tabs {
+            middle = middle.child(tab(page, page.title(), cx));
+        }
+        base.child(tab(Page::Dashboard, "Home", cx))
+            .child(middle)
+            .child(tab(Page::Settings, "Settings", cx))
     }
     fn dashboard(&self, cx: &mut Context<Self>) -> Div {
         let card = |n: &'static str,
@@ -1686,7 +1713,6 @@ impl Studio {
                 .child(small(sub))
                 .on_click(cx.listener(move |s, _, _, cx| s.navigate(page, cx)))
         };
-        let demo = Arc::new(mesh::demo_arch());
         let banner = panel()
             .w_full()
             .h(px(155.))
@@ -1698,10 +1724,10 @@ impl Studio {
                 div()
                     .text_size(px(30.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Studio Dashboard"),
+                    .child(ansi::wordmark()),
             )
             .child(small(self.project.as_ref().map_or_else(
-                || "STANDALONE REVIEW / BUILD 0.1.0".to_owned(),
+                || "LOCAL WORKSPACE".to_owned(),
                 |p| format!("PROJECT / {}", p.info.name),
             )))
             .child(div().mt_2().flex().child(button(
@@ -1715,15 +1741,22 @@ impl Studio {
                     }
                 },
             )));
+        let launchers = div()
+            .flex()
+            .gap_2()
+            .flex_wrap()
+            .child(button("home-projects", "Projects", false, cx, |s, cx| s.navigate(Page::Projects, cx)))
+            .child(button("home-workbench", "3D Workbench", false, cx, |s, cx| s.navigate(Page::Workbench, cx)))
+            .child(button("home-notebook", "Notebook", false, cx, |s, cx| s.navigate(Page::Notebook, cx)));
         let row_1 = div()
             .flex()
             .gap_3()
             .flex_1()
             .min_h_0()
             .child(card(
-                "Continue",
-                "Open this project's standalone 3D review",
-                model_card(demo.clone(), 0.55),
+                "Model Review",
+                "Open the current project to inspect a model",
+                tile("[◇]  3D REVIEW", &["Current and previous revisions", "Material, clay and wire views"]),
                 Page::Review,
                 cx,
             ))
@@ -1740,7 +1773,7 @@ impl Studio {
             .child(card(
                 "Assets",
                 "Local models and modular sets",
-                model_card(demo, -0.6),
+                tile("[□]  ASSET LIBRARY", &["Import models", "Review and organize modular sets"]),
                 Page::Assets,
                 cx,
             ));
@@ -1763,8 +1796,8 @@ impl Studio {
                 "Gallery",
                 "Concepts and source views",
                 tile(
-                    "[▤]  ARCH STUDY",
-                    &["Front  /  Side  /  Back", "Modular stonework"],
+                    "[▤]  REFERENCE LIBRARY",
+                    &["Bring in your own artwork", "Organize source views"],
                 ),
                 Page::References,
                 cx,
@@ -1785,6 +1818,7 @@ impl Studio {
             .gap_3()
             .size_full()
             .child(banner)
+            .child(launchers)
             .child(row_1)
             .child(row_2)
     }
@@ -2491,6 +2525,9 @@ impl Render for Studio {
             let h = self.entry_focus.clone();
             window.defer(cx, move |w, _| w.focus(&h));
         }
+        if !self.page.pinned() && !self.open_tabs.contains(&self.page) {
+            self.open_tabs.push(self.page);
+        }
         self.motion.observe(self.page, self.tab, self.animate);
         self.sync_notebook(window, cx);
         if self.page == Page::Tasks {
@@ -2566,13 +2603,14 @@ impl Render for Studio {
             .font_family("Obel Mono")
             .text_color(rgb(WHITE))
             .bg(rgb(BG))
-            .child(self.side(cx))
+            .flex_col()
+            .child(self.tab_strip(cx))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .overflow_hidden()
                     // Paint the background first. It occupies the lower part
                     // of the workspace without reserving any layout space.
@@ -2679,14 +2717,6 @@ fn tile(caption: &'static str, items: &[&str]) -> Div {
         .bg(rgba(0x18181872))
         .child(title(caption))
         .children(items.iter().map(|s| small((*s).to_string())))
-}
-fn model_card(model: Arc<Mesh>, angle: f32) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .bg(rgb(0x191919))
-        .child(viewport(model, Camera::Orbit, angle, false, false))
 }
 fn viewport(
     model: Arc<Mesh>,
