@@ -3529,6 +3529,17 @@ includes the new Home, Codex review strings and saved motion preference.
 The updated report editor was compiled after that package. Neither check
 validates a signed GitHub feed update end to end or a live Codex account.
 
+Full ordinary Linux Rust suite (50444795581) passed: 384 tests in the
+general serial run and 7 memory-supervisor tests in a fresh child test
+binary, 0 failures. The ordinary command left 127 opt-in tests ignored;
+separate jobs ran the synthetic Codex, update, and application scenarios
+listed above. No account or real Unity Editor was used.
+
+Latest Windows preview check (50444825925) installed 0.1.16 over 0.1.5
+and passed fresh install, a distinct executable, exact Character reopen,
+the Start Menu link and native window. It includes the current Planner
+and Unity report forms. It is an installer overlay, not an in-app update.
+
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
 project migration is not part of this cutover.
