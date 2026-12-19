@@ -1018,7 +1018,11 @@ mod tests {
         let anchor_path = root
             .join("asset-studio-photo-export-receipts")
             .join(format!("{}.json", geometry.id));
-        let anchor_before = fs::read(&anchor_path).unwrap();
+        // Emulate an index saved by the latest-only release before the next
+        // publication; appending must preserve that exact trusted receipt.
+        let index_v2: Value = projects::read_json(&anchor_path).unwrap();
+        let anchor_before = serde_json::to_vec(&index_v2["exports"][0]).unwrap();
+        fs::write(&anchor_path, &anchor_before).unwrap();
         let reopened = open_drafts(root, pid)
             .unwrap()
             .into_iter()
@@ -1064,6 +1068,26 @@ mod tests {
 
         let second = photo_export::export(root, pid, &geometry).unwrap();
         assert!(photo_export::latest(root, pid, &geometry, first.id).is_err());
+        let rev = revision(&geometry, pid, b"workflow");
+        let first_id = first.id.unwrap().to_string();
+        let second_id = second.id.unwrap().to_string();
+        let historical = photo_export::read(root, pid, &geometry.id, rev, &first_id).unwrap();
+        assert_eq!(historical["operationId"], first_id);
+        assert_eq!(historical["receipt"]["verified"], true);
+        assert_eq!(historical["latest"], false);
+        assert_eq!(historical["current"], false);
+        assert_eq!(historical["status"], "outdated");
+        let current = photo_export::read(root, pid, &geometry.id, rev, &second_id).unwrap();
+        assert_eq!(current["latest"], true);
+        assert_eq!(current["current"], true);
+        assert!(photo_export::read(root, pid, &geometry.id, rev, &Uuid::new_v4().to_string()).is_err());
+        let old_member = first_dir.join("photos.json");
+        let saved_old = fs::read(&old_member).unwrap();
+        fs::write(&old_member, b"damaged history").unwrap();
+        assert!(photo_export::read(root, pid, &geometry.id, rev, &first_id).is_err());
+        assert_eq!(photo_export::read(root, pid, &geometry.id, rev, &second_id).unwrap(), current);
+        assert_eq!(fs::read(&old_member).unwrap(), b"damaged history");
+        fs::write(&old_member, &saved_old).unwrap();
         assert_eq!(
             photo_export::latest(root, pid, &geometry, second.id).unwrap(),
             Some(second.clone())
@@ -1093,7 +1117,7 @@ mod tests {
 
         let anchor_latest = fs::read(&anchor_path).unwrap();
         let mut foreign: Value = serde_json::from_slice(&anchor_latest).unwrap();
-        foreign["jobId"] = json!("asset-studio-job-another");
+        foreign["exports"][1]["jobId"] = json!("asset-studio-job-another");
         fs::write(&anchor_path, serde_json::to_vec(&foreign).unwrap()).unwrap();
         assert!(photo_export::latest(root, pid, &geometry, None).is_err());
         fs::write(&anchor_path, &anchor_latest).unwrap();

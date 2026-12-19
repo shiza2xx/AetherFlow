@@ -1,10 +1,11 @@
-//! Detached latest-export anchor, kept out of the editable handoff directory.
+//! Detached export receipts, kept out of editable handoff directories.
 use super::*;
 use std::collections::BTreeSet;
 
 const REGISTRY: &str = "asset-studio-photo-export-receipts";
 const MAX_RECEIPT_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_ANCHOR_BYTES: u64 = 8192;
+const MAX_ANCHOR_BYTES: u64 = 128 * 1024;
+const MAX_RETAINED_EXPORTS: usize = 64;
 
 fn valid_digest(s: &str) -> bool {
     s.len() == 64
@@ -12,7 +13,7 @@ fn valid_digest(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Anchor {
     schema_version: u32,
@@ -23,6 +24,36 @@ pub(super) struct Anchor {
     manifest_bytes: u64,
     manifest_sha256: String,
     plan_sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Registry {
+    History(History),
+    Legacy(Anchor),
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct History {
+    exports: Vec<Anchor>,
+}
+
+impl History {
+    fn prepend(&mut self, anchor: &Anchor) -> R<()> {
+        if self.exports.iter().any(|r| r.export_id == anchor.export_id) {
+            return Err("This photo export operation is already registered.".into());
+        }
+        self.exports.insert(0, anchor.clone());
+        self.exports.truncate(MAX_RETAINED_EXPORTS);
+        Ok(())
+    }
+
+    fn valid(&self, project: &str, draft: &Draft) -> bool {
+        let mut ids = BTreeSet::new();
+        (1..=MAX_RETAINED_EXPORTS).contains(&self.exports.len())
+            && self.exports.iter().all(|a| a.matches(project, draft) && ids.insert(a.export_id))
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,7 +149,7 @@ impl Anchor {
         Ok(anchor)
     }
 
-    pub(super) fn register(&self, root: &Path, index: &Path) -> R<()> {
+    pub(super) fn register(&self, root: &Path, index: &Path, draft: &Draft) -> R<()> {
         if index_for_write(root, &self.job_id)? != index {
             return Err("The photo export receipt location changed.".into());
         }
@@ -127,7 +158,10 @@ impl Anchor {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("Invalid photo receipt name.")?;
-        projects::write_json(&registry, name, self, false)
+        let mut history = read_history(root, &self.project_id, draft)?
+            .unwrap_or_else(|| History { exports: Vec::new() });
+        history.prepend(self)?;
+        projects::write_json(&registry, name, &history, false)
     }
 
     fn matches(&self, project: &str, draft: &Draft) -> bool {
@@ -143,6 +177,10 @@ impl Anchor {
 }
 
 fn read_anchor(root: &Path, project: &str, draft: &Draft) -> R<Option<Anchor>> {
+    Ok(read_history(root, project, draft)?.and_then(|h| h.exports.into_iter().next()))
+}
+
+fn read_history(root: &Path, project: &str, draft: &Draft) -> R<Option<History>> {
     let path = index_path(&draft.id);
     if projects::checked(root, &path)?.is_none() {
         return Ok(None);
@@ -154,13 +192,16 @@ fn read_anchor(root: &Path, project: &str, draft: &Draft) -> R<Option<Anchor>> {
     }
     let mut bytes = Vec::new();
     projects::stream(file, &mut bytes, size)?;
-    let anchor: Anchor = serde_json::from_slice(&bytes).map_err(err)?;
-    if !anchor.matches(project, draft) {
+    let history = match serde_json::from_slice::<Registry>(&bytes).map_err(err)? {
+        Registry::History(history) => history,
+        Registry::Legacy(anchor) => History { exports: vec![anchor] },
+    };
+    if !history.valid(project, draft) {
         return Err(
             "The photo export receipt does not belong to this exact project and job.".into(),
         );
     }
-    Ok(Some(anchor))
+    Ok(Some(history))
 }
 
 fn checked_names(absolute: &Path) -> R<BTreeSet<std::ffi::OsString>> {
@@ -430,26 +471,29 @@ pub(crate) fn read(
         .filter(|op| !op.is_nil() && op.to_string() == operation_id)
         .ok_or("Use the exact photo operationId from asset_job_get.")?;
     let draft = scoped_geometry(root, project, id, expected_revision)?;
-    if recorded_id(root, project, &draft) != Some(operation) {
-        return Err(
-            "Not the registered photo export for this job. Read asset_job_get again.".into(),
-        );
-    }
-
     // No lease: even a missing project lock file must stay absent on a read.
-    // Recheck the detached anchor, project marker and exact draft after I/O.
+    // Verify only the selected saved package, not neighboring directories.
+    let history = read_history(root, project, &draft)?
+        .ok_or("No photo exports are registered for this job.")?;
+    let (position, anchor) = history.exports.iter().enumerate()
+        .find(|(_, receipt)| receipt.export_id == operation)
+        .ok_or("Not a retained registered photo export for this job.")?;
+    let relative = Path::new(STORE).join(&draft.id).join(operation.to_string());
+    let (_, manifest) = verify_package(root, &relative, anchor)
+        .map_err(|_| "Photo export verification failed. Check the registered export in Geometry.")?;
     let plan = make_plan(root, project, &draft)
         .map_err(|_| "Cannot verify the current photo inputs. Check the source and catalog.")?;
-    let (anchor, _, manifest) = checked_latest(root, project, &draft, Some(operation))
-        .ok()
-        .flatten()
-        .ok_or("Photo export verification failed. Check the registered export in Geometry.")?;
-    let current = plan_digest(&plan)? == anchor.plan_sha256;
+    if read_history(root, project, &draft)?.as_ref() != Some(&history) {
+        return Err("The registered photo history changed during verification.".into());
+    }
+    request::check_expected_read(root, project, &draft)?;
+    let current = position == 0 && plan_digest(&plan)? == anchor.plan_sha256;
     let entries: Vec<_> = manifest.entries.iter().map(entry).collect();
     Ok(json!({
         "projectId":project, "jobId":id, "workflowId":draft.workflow_id,
         "workflowRevision":expected_revision, "operationId":operation,
-        "current":current, "status":if current { &manifest.status } else { "outdated" },
+        "current":current, "latest":position == 0,
+        "status":if current { &manifest.status } else { "outdated" },
         "waiting":slots(&plan.waiting),
         "receipt":{
             "verified":true, "manifestSha256":anchor.manifest_sha256,

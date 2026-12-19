@@ -505,7 +505,7 @@ fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Ve
     }
     crate::production::publish_reference_folder(stage.path(), &directory).map_err(err)?;
     projects::sync_dir(&folder);
-    if let Err(error) = anchor.register(root, &index) {
+    if let Err(error) = anchor.register(root, &index, expected) {
         fs::remove_dir_all(&directory).map_err(|cleanup|
             format!("The export could not be registered ({error}); its unregistered folder also could not be removed ({cleanup}).")
         )?;
