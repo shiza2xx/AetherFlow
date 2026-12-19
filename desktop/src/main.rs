@@ -1772,7 +1772,7 @@ impl Studio {
                         .items_center()
                         .justify_between()
                         .child(title(n))
-                        .child(div().text_color(rgb(MUTED)).child("···")),
+                        .child(div().text_color(rgb(MUTED)).child("↗")),
                 )
                 .child(content)
                 .child(small(sub))
@@ -1795,7 +1795,16 @@ impl Studio {
                 || t("LOCAL WORKSPACE", "ЛОКАЛЬНАЯ СРЕДА").to_owned(),
                 |p| format!("{} / {}", t("PROJECT", "ПРОЕКТ"), p.info.name),
             )))
-            .child(div().mt_2().flex().child(button(
+            .child(
+                div().mt_2().flex().gap_2()
+                    .children(self.project.is_none().then(|| button(
+                        "dashboard-open-project",
+                        t("Open or create a project", "Открыть или создать проект"),
+                        true,
+                        cx,
+                        |s, cx| s.navigate(Page::Projects, cx),
+                    )))
+                    .child(button(
                 "dashboard-import",
                 t("[+] Import model", "[+] Импорт модели"),
                 false,
@@ -1806,6 +1815,11 @@ impl Studio {
                     }
                 },
             )));
+        let next_step = if self.project.is_some() {
+            t("Choose what to work on. Each section opens as a tab.", "Выбери раздел для работы: он откроется в отдельной вкладке.")
+        } else {
+            t("Start with a project to keep your characters, assets and versions together.", "Начни с проекта, чтобы хранить персонажей, ассеты и версии вместе.")
+        };
         let launchers = div()
             .flex()
             .gap_2()
@@ -1883,6 +1897,7 @@ impl Studio {
             .gap_3()
             .size_full()
             .child(banner)
+            .child(small(next_step))
             .child(launchers)
             .child(row_1)
             .child(row_2)
