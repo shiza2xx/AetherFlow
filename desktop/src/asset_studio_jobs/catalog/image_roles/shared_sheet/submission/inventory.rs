@@ -15,6 +15,7 @@ pub(crate) use mapping_request::{MappingRequest, desktop_mapping_request};
 pub(in crate::asset_studio_jobs) use partition::assembly_materials;
 #[cfg(test)]
 pub(crate) use partition::check_texture_handoff_current;
+pub(crate) use partition::{map_prop_material, MaterialMapRequest};
 pub(crate) use partition::{
     CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
     desktop_texture_handoff_open, desktop_texture_handoff_prepare,

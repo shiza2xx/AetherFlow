@@ -339,6 +339,24 @@ fn model_import_schema() -> J {
     result
 }
 
+fn return_map_schema() -> J {
+    let mut result = schema(
+        json!({"projectId":{"type":"string"},"id":{"type":"string"},
+            "stage":{"type":"string","enum":["geometry","material"]},
+            "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+            "operationId":{"type":"string","format":"uuid"},
+            "itemId":{"type":"string","format":"uuid"},
+            "artifactIds":{"type":"array","minItems":1,"maxItems":1,
+                "items":{"type":"string","format":"uuid"}}}),
+        &["projectId","id","expectedRevision","stage","itemId","artifactIds"],
+    );
+    result["oneOf"] = json!([
+        {"properties":{"stage":{"const":"geometry"}},"required":["operationId"]},
+        {"properties":{"stage":{"const":"material"}},"not":{"required":["operationId"]}}
+    ]);
+    result
+}
+
 fn return_submit_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1004,32 +1022,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_return_submit",
-            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, use one exact shared-prop source/item assignment and no operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
+            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, map one exact shared-prop source/item assignment and omit operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
             false,
             return_submit_schema(),
         ),
         tool(
             "asset_job_return_map",
-            "Read the exact owner of one registered Geometry module. Supply its source.id as the sole artifactIds entry, current workflow.revision and photo operationId. Check rows[0].blocked before returning; requiresMapping=false means ownership is known, not permission to submit. Never changes a draft, creates a candidate or approves a model.",
+            "Read the exact owner and blockers of one registered GLB. Use source.id as the sole artifactIds entry and the current workflow.revision; geometry requires the module photo operationId, material uses the exact shared prop without operationId. Neither mode writes, runs Blender or approves a model.",
             true,
-            schema(
-                json!({"projectId":{"type":"string"},"id":{"type":"string"},
-                    "stage":{"type":"string","enum":["geometry"]},
-                    "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "operationId":{"type":"string","format":"uuid"},
-                    "itemId":{"type":"string","format":"uuid"},
-                    "artifactIds":{"type":"array","minItems":1,"maxItems":1,
-                        "items":{"type":"string","format":"uuid"}}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "stage",
-                    "operationId",
-                    "itemId",
-                    "artifactIds",
-                ],
-            ),
+            return_map_schema(),
         ),
         tool(
             "asset_job_model_import",
@@ -2557,6 +2558,17 @@ impl Scope {
             );
         }
         if name == "asset_job_return_map" {
+            if args.get("stage").and_then(J::as_str) == Some("material") {
+                use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
+                    MaterialMapRequest, map_prop_material,
+                };
+                if args.contains_key("operationId") {
+                    return Err("Only Geometry module mapping uses the photo operationId.".into());
+                }
+                let req: MaterialMapRequest = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply one registered artifact and the exact shared prop scope.")?;
+                return map_prop_material(&self.root, &self.id, req);
+            }
             let req = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Supply one registered artifact and the exact Geometry scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::map_return(

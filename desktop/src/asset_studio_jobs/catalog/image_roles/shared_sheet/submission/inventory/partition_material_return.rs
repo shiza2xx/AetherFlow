@@ -93,6 +93,17 @@ pub(crate) struct MaterialRegisterRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MaterialMapRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    stage: MaterialRole,
+    item_id: String,
+    artifact_ids: [String; 1],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MaterialSubmitRequest {
     project_id: String,
     id: String,
@@ -1427,6 +1438,57 @@ pub(crate) fn submit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditA
     }))
 }
 
+fn active_material_return<'a>(
+    draft: &'a Draft,
+    item: Uuid,
+    source: &SourceRecord,
+) -> Option<&'a MaterialReturn> {
+    draft.shared_material_returns.0.iter().find(|r| {
+        r.item_id == item && r.lineage_sha256 == source.lineage_sha256 && r.reviewable_or_current()
+    })
+}
+
+/// Inspect exact registered ownership without acquiring a lease or running Blender.
+/// Submission must still pass its full audit at the same revision.
+pub(crate) fn map_prop_material(root: &Path, project: &str, req: MaterialMapRequest) -> R<Value> {
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let item = exact_uuid(&req.item_id)?;
+    let artifact = exact_uuid(&req.artifact_ids[0])?;
+    check_project(root, project)?;
+    let book = Book::load(root)?;
+    let draft = geometry(&book, project, &req.id, req.expected_revision)?;
+    let (source, _) = scoped(root, project, &book, draft, item, artifact)?;
+    let mut duplicate = None;
+    let blocker = if let Some(current) = active_material_return(draft, item, source) {
+        if current.source_sha256 == source.original.sha256 {
+            current.read(root, &current.folder(&draft.id), draft, source)?;
+            duplicate = Some(current.id);
+            None
+        } else if current.status == ReturnStatus::Pending {
+            Some("pending")
+        } else {
+            Some("accepted")
+        }
+    } else if draft.shared_material_returns.0.len() >= MAX_ROWS {
+        Some("history-full")
+    } else {
+        None
+    };
+    check_project(root, project)?;
+    if Book::load(root)? != book {
+        return Err(CHANGED.into());
+    }
+    let candidates = if blocker.is_some() { json!([]) } else { json!([{"itemId":item}]) };
+    Ok(json!({
+        "projectId":project,"jobId":draft.id,"workflowRevision":req.expected_revision,
+        "stage":req.stage,"requiresMapping":false,
+        "rows":[{"artifactId":artifact,"itemId":item,"blocked":blocker.is_some(),
+            "blocker":blocker,"duplicateCandidateId":duplicate,"candidates":candidates}]
+    }))
+}
+
 pub(crate) fn submit_prop_material(
     root: &Path,
     project: &str,
@@ -1473,9 +1535,7 @@ fn submit_bound_material(
     let snapshot = Book::load(root)?;
     let draft = geometry(&snapshot, project, target.job, target.revision)?;
     let (source, fbx) = scoped(root, project, &snapshot, draft, item, artifact)?;
-    let current = draft.shared_material_returns.0.iter().find(|r| {
-        r.item_id == item && r.lineage_sha256 == source.lineage_sha256 && r.reviewable_or_current()
-    });
+    let current = active_material_return(draft, item, source);
     if let Some(old) = current {
         if old.source_sha256 != source.original.sha256 {
             return Err(if old.status == ReturnStatus::Pending {

@@ -13,6 +13,7 @@ pub(in crate::asset_studio_jobs) use material_return::assembly_materials;
 mod prop_review;
 #[path = "partition_texture_handoff.rs"]
 mod texture_handoff;
+pub(crate) use material_return::{map_prop_material, MaterialMapRequest};
 pub(crate) use material_return::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};
 pub(crate) use material_return::{
     MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialPreviewRetryRequest, retry_material_preview_mcp, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest, MaterialReviewKey,

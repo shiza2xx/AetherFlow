@@ -12,6 +12,7 @@ pub(crate) use inventory::STORE as INVENTORY_STORE;
 pub(in crate::asset_studio_jobs) use inventory::assembly_materials;
 #[cfg(test)]
 pub(crate) use inventory::check_texture_handoff_current;
+pub(crate) use inventory::{map_prop_material, MaterialMapRequest};
 pub(crate) use inventory::{
     CheckedTextureFolder, TextureHandoffSummary, desktop_texture_handoff_latest,
     desktop_texture_handoff_open, desktop_texture_handoff_prepare,
