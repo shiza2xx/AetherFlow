@@ -557,6 +557,44 @@ cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
 test "$(studio_witness composition)" = "$studio_before"
 echo "Native Russian archive review opened and cancelled without changing the saved draft"
 
+# Exercise the real metadata mutations only on this disposable project.
+# Selecting the archived row is separate from restoring it.
+tap 321 87
+snap studio-archive-reconfirmed-ru
+studio_ru_line studio-archive-reconfirmed-ru 105x29+383+288 | grep -Ei 'Архивировать'
+tap 432 302
+snap studio-archived-list-ru
+grep -Ei 'Архив задач|в архиве' "$captures/studio-archived-list-ru.txt"
+python3 - "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json" <<'PY'
+import json, pathlib, sys
+before, after = [json.loads(pathlib.Path(f).read_bytes()) for f in sys.argv[1:]]
+assert after.get('drafts', []) == [], after
+assert len(after['archivedDrafts']) == 1, after
+record = after['archivedDrafts'][0]
+assert record['archivedAtUnixMs'] > 0, record
+draft = dict(record['draft'])
+assert draft.pop('lifecycleGeneration') == 1
+assert draft == before['drafts'][0], (draft, before)
+PY
+read -r x y < <(russian_position 'asset-studio-job-' 165 440)
+tap "$x" "$y"
+snap studio-archive-selected-ru
+read -r x y < <(russian_position '[Вв]осстановить' 210 590)
+tap "$x" "$y"
+snap studio-archive-restored-ru
+grep -Ei 'восстановлена|в архиве пока нет' "$captures/studio-archive-restored-ru.txt"
+python3 - "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json" <<'PY'
+import json, pathlib, sys
+before, after = [json.loads(pathlib.Path(f).read_bytes()) for f in sys.argv[1:]]
+assert after.get('archivedDrafts', []) == [], after
+assert len(after['drafts']) == 1, after
+actual = dict(after['drafts'][0])
+assert actual.pop('lifecycleGeneration') == 2, actual
+assert actual == before['drafts'][0], (actual, before)
+PY
+test "$(studio_witness composition)" = "$studio_before"
+echo "Native Russian archive and restore preserved the exact draft, workflow, plan binding, original PNG and preview"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch
