@@ -3405,7 +3405,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |
 | `asset_job_get` | Native manual job and Review slots, or exact active Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. Archived jobs must be restored explicitly through the UI or the checked archive tools. |
-| `asset_job_update` | Partial Source brief edit, exact-source crop update/reset, first image via `sourceGallery`, or separate explicit adjacent stage navigation. Transitions require exact job revision and prior stage and reuse native gates (source/reference plan, current accepted catalog, current accepted views). The saved stage is not build readiness. No source replacement, catalog proposal, approval, jumps or generation. |
+| `asset_job_update` | Partial Source brief edit, exact-source crop update/reset, image via `sourceGallery` (exact `replaceSourceSha256` permits replacement before any catalog or Planner link), or separate explicit adjacent stage navigation. Transitions require exact job revision and prior stage and reuse native gates (source/reference plan, current accepted catalog, current accepted views). The saved stage is not build readiness. No catalog proposal, approval, jumps or generation. |
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Native `mode:"manual-images"` for 1–8 exact project-inbox Color/Depth returns in one checked Book commit. Use current role pins from `asset_job_image_context`; prior paired Color must already be approved for Depth. Pending review only. Other legacy categories and provider returns remain separate. The original single-file `asset_job_image_stage` endpoint stays available. |
 | `asset_job_manual_image_prompts_save` | Manual Images text only: strict single Color Front by default; `mode:"batch"` for 1–8 supported required roles, partial results and one checked commit without overwriting current text. No terminal dispatch, generation, import or human review. |
@@ -3603,6 +3603,14 @@ the saved index; returning preserved the exact draft and original PNG.
 Images, Geometry and Assembly received localized primary controls but
 were not exercised in this specific click-through. Windows remained
 signed out; Unity Editor and a signed in-app update remain unverified.
+
+[CI 50510386458](https://github.com/shiza2xx/AetherFlow/actions/runs/50510386458)
+proved explicit Gallery source replacement over stdio on an unlinked native
+Source draft before cataloguing. A missing replacement digest, wrong digest,
+or stale job revision left the project unchanged. A same-image repeat kept
+the crop; distinct bytes switched the active source, cleared the crop and
+kept both original files in the working project. The job and workflow IDs
+and Source stage did not change. This is not a legacy workspace importer.
 
 [CI 50507723083](https://github.com/shiza2xx/AetherFlow/actions/runs/50507723083)
 verified over stdio that a Geometry export with an accepted shared sheet

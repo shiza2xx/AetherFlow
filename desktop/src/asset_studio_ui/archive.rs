@@ -1,5 +1,6 @@
 //! Metadata-only UI for the reversible lifetime of a saved Asset Studio job.
 use super::*;
+use crate::locale::Language;
 use asset_studio_jobs::archive as jobs;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -45,20 +46,20 @@ enum Change {
     Restore(Arc<jobs::Archived>, String),
 }
 
-fn mode(mode: Mode) -> &'static str {
+fn mode(mode: Mode, language: Language) -> &'static str {
     match mode {
-        Mode::Composite => "Composite",
-        Mode::PropSet => "Prop Set",
+        Mode::Composite => language.text("Composite", "Композиция"),
+        Mode::PropSet => language.text("Prop Set", "Набор объектов"),
     }
 }
 
-fn stage(stage: Stage) -> &'static str {
+fn stage(stage: Stage, language: Language) -> &'static str {
     match stage {
-        Stage::Source => "Source",
-        Stage::Composition => "Composition",
-        Stage::Images => "Images",
-        Stage::Geometry => "Geometry",
-        Stage::Assembly => "Assembly",
+        Stage::Source => language.text("Source", "Исходник"),
+        Stage::Composition => language.text("Composition", "Компоновка"),
+        Stage::Images => language.text("Images", "Изображения"),
+        Stage::Geometry => language.text("Geometry", "Геометрия"),
+        Stage::Assembly => language.text("Assembly", "Сборка"),
     }
 }
 
@@ -134,7 +135,8 @@ impl Studio {
         };
         if !self.studio_archive_idle() {
             self.asset_studio_ui.error = Some(
-                "Close the current card or finish its work before viewing archived jobs.".into(),
+                self.language.text("Close the current card or finish its work before viewing archived jobs.",
+                    "Закрой текущую карточку или дождись завершения операции, чтобы открыть архив.").into(),
             );
             cx.notify();
             return;
@@ -197,6 +199,7 @@ impl Studio {
             return;
         }
         let owner = self.studio_archive_owner();
+        let language = self.language;
         let Some(panel) = self.asset_studio_ui.archive_panel.as_mut() else {
             return;
         };
@@ -216,10 +219,10 @@ impl Studio {
             {
                 (
                     Change::Archive(prepared.clone()),
-                    format!(
-                        "Archived {}. Files, versions and any Planner link were kept.",
-                        prepared.job.name
-                    ),
+                    match language {
+                        Language::En => format!("Archived {}. Files, versions and any Planner link were kept.", prepared.job.name),
+                        Language::Ru => format!("Задача «{}» в архиве. Файлы, версии и связь с Планом сохранены.", prepared.job.name),
+                    },
                 )
             }
             View::Archived {
@@ -231,11 +234,10 @@ impl Studio {
                 };
                 (
                     Change::Restore(shown.clone(), id.clone()),
-                    format!(
-                        "Restored {} to {}. Open the saved job from the active list to continue.",
-                        row.job.name,
-                        stage(row.job.stage)
-                    ),
+                    match language {
+                        Language::En => format!("Restored {} to {}. Open the saved job from the active list to continue.", row.job.name, stage(row.job.stage, language)),
+                        Language::Ru => format!("Задача «{}» восстановлена на этапе «{}». Открой её из списка активных задач.", row.job.name, stage(row.job.stage, language)),
+                    },
                 )
             }
             _ => return,
@@ -326,7 +328,7 @@ impl Studio {
         let shown = self.asset_studio_ui.selected.clone()?;
         Some(button(
             "studio-archive-preview",
-            self.language.text("Preview archive", "Перед архивацией"),
+            self.language.text("Preview archive", "В архив…"),
             false,
             cx,
             move |s, cx| s.show_studio_archive_preview(&shown, cx),
@@ -338,6 +340,8 @@ impl Studio {
         panel: &Panel,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         let close = panel.session.clone();
         let submit = panel.session.clone();
         let busy = panel.action.is_some();
@@ -349,31 +353,31 @@ impl Studio {
         match &panel.view {
             View::Preview(prepared) => view
                 .id("studio-archive-panel")
-                .child(title("Archive this job?"))
-                .child(job_detail(&prepared.job))
-                .child(small("Archiving removes it from active work. It keeps its files, versions and any Planner link. You can restore the same job from Archived jobs."))
-                .child(small("This check is valid for two minutes. Archive job saves only this decision."))
+                .child(title(t("Archive this job?", "Перенести задачу в архив?")))
+                .child(job_detail(&prepared.job, language))
+                .child(small(t("Archiving removes it from active work. It keeps its files, versions and any Planner link. You can restore the same job from Archived jobs.", "Задача исчезнет из активных. Её файлы, версии и связь с Планом сохранятся. Задачу можно восстановить из архива.")))
+                .child(small(t("This check is valid for two minutes. Archive job saves only this decision.", "Подтверди архивацию в течение двух минут. Это не удалит файлы задачи.")))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("studio-archive-cancel", if busy { "Close" } else { "Cancel" }, false, cx,
+                    .child(button("studio-archive-cancel", if busy { t("Close", "Закрыть") } else { t("Cancel", "Отмена") }, false, cx,
                         move |s, cx| s.close_studio_archive(&close, cx)))
-                    .children((!busy).then(|| button("studio-archive-confirm","Archive job",true,cx,
+                    .children((!busy).then(|| button("studio-archive-confirm",t("Archive job", "Архивировать"),true,cx,
                         move |s,cx|s.change_studio_archive(submit.clone(),cx)))))
-                .children(busy.then(|| small("Saving the archive decision…"))),
+                .children(busy.then(|| small(t("Saving the archive decision…", "Переношу задачу в архив…")))),
             View::Archived { shown, selected } => {
-                view = view.child(title("Archived jobs"))
-                    .child(small("Archived jobs do not appear in active work. Restore an exact job before opening it again."))
+                view = view.child(title(t("Archived jobs", "Архив задач")))
+                    .child(small(t("Archived jobs do not appear in active work. Restore an exact job before opening it again.", "Чтобы открыть задачу из архива, сначала восстанови её.")))
                     .child(div().flex().flex_wrap().gap_2()
-                        .child(button("studio-archive-back","Back to active jobs",false,cx,
+                        .child(button("studio-archive-back",t("Back to active jobs", "К активным задачам"),false,cx,
                             move |s,cx|s.close_studio_archive(&close,cx)))
-                        .children((!busy).then(|| button("studio-archive-refresh","Refresh archive",false,cx,
+                        .children((!busy).then(|| button("studio-archive-refresh",t("Refresh archive", "Обновить архив"),false,cx,
                             |s,cx|s.show_studio_archived_jobs(cx)))));
                 if shown.rows.is_empty() {
-                    view = view.child(small("No archived jobs in this project."));
+                    view = view.child(small(t("No archived jobs in this project.", "В архиве пока нет задач.")));
                 }
                 for row in &shown.rows {
                     let id = row.job.id.clone();
                     let session = panel.session.clone();
-                    let label = SharedString::from(format!("{} · {} · {}", row.job.name, stage(row.job.stage), id));
+                    let label = SharedString::from(format!("{} · {} · {}", row.job.name, stage(row.job.stage, language), id));
                     view = view.child(button(SharedString::from(format!("studio-archived-job-{id}")), label,
                         selected.as_ref() == Some(&id),cx,move |s,cx| {
                             if let Some(panel) = s.asset_studio_ui.archive_panel.as_mut()
@@ -388,18 +392,19 @@ impl Studio {
                         }));
                 }
                 if let Some(row) = shown.rows.iter().find(|r| selected.as_ref() == Some(&r.job.id)) {
-                    view = view.child(job_detail(&row.job))
-                        .children((!busy).then(||button("studio-restore-archived-job","Restore job",true,cx,
+                    view = view.child(job_detail(&row.job, language))
+                        .children((!busy).then(||button("studio-restore-archived-job",t("Restore job", "Восстановить задачу"),true,cx,
                             move |s,cx|s.change_studio_archive(submit.clone(),cx))));
                 }
                 div().id("studio-archived-panel").child(view)
-                    .children(busy.then(||small("Saving the restore decision…")))
+                    .children(busy.then(||small(t("Saving the restore decision…", "Восстанавливаю задачу…"))))
             }
         }
     }
 }
 
-fn job_detail(job: &jobs::Job) -> Div {
+fn job_detail(job: &jobs::Job, language: Language) -> Div {
+    let t = |en, ru| language.text(en, ru);
     div()
         .flex()
         .flex_col()
@@ -407,16 +412,17 @@ fn job_detail(job: &jobs::Job) -> Div {
         .child(small(format!(
             "{} · {} · {}",
             job.name,
-            mode(job.mode),
-            stage(job.stage)
+            mode(job.mode, language),
+            stage(job.stage, language)
         )))
-        .child(small(format!("Job ID: {}", job.id)))
+        .child(small(format!("{} {}", t("Job ID:", "ID задачи:"), job.id)))
         .child(small(format!(
-            "Retained catalog masters: {}",
+            "{} {}",
+            t("Retained catalog masters:", "Сохранённые мастера каталога:"),
             job.retained_masters
         )))
         .children(
             job.planner_linked
-                .then(|| small("Linked to a Planner task. The task keeps this exact job.")),
+                .then(|| small(t("Linked to a Planner task. The task keeps this exact job.", "Связь с задачей в Плане сохранится."))),
         )
 }
