@@ -501,7 +501,8 @@ pub(crate) fn read(
             "verified":true, "manifestSha256":anchor.manifest_sha256,
             "status":manifest.status, "fileCount":manifest.files.len(),
             "entries":entries, "waiting":slots(&manifest.waiting),
-            "sheetMapSha256":manifest.sheet_map.map(|sheet| sheet.sha256),
+            "sheetMapSha256":manifest.sheet_map.as_ref().map(|sheet| &sheet.sha256),
+            "sheetMapInputFingerprint":manifest.sheet_map.as_ref().map(|sheet| &sheet.sheet_input_fingerprint),
         }
     }))
 }

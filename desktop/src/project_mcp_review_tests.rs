@@ -2256,6 +2256,35 @@ fn scoped_shared_sheets_over_stdio_follows_current_inputs_and_accepted_catalog()
     assert!(exported["entries"].as_array().unwrap().iter().any(|e| {
         e["purpose"] == "shared-geometry-sheet" && e["sha256"] == expected[0]["hash"]
     }));
+    // A caller reconnecting with only the operation ID sees the verified old
+    // map lineage, not the current export's metadata or a filesystem path.
+    let mut saved_args = sheet_args(&s, &draft.id);
+    saved_args["operationId"] = exported["operationId"].clone();
+    let baseline = hashes(&s.root);
+    let primary = call(&s, "asset_job_photos_read", saved_args.clone(), None);
+    assert_eq!(hashes(&s.root), baseline);
+    assert_eq!(primary["receipt"]["sheetMapSha256"], map["sha256"]);
+    assert_eq!(
+        primary["receipt"]["sheetMapInputFingerprint"],
+        map["sheetInputFingerprint"]
+    );
+    assert!(!primary.to_string().contains("sheet-map.json"));
+    let later = call(&s, "asset_job_photos_export", sheet_args(&s, &draft.id), None);
+    let mut latest_args = saved_args.clone();
+    latest_args["operationId"] = later["operationId"].clone();
+    assert_ne!(saved_args["operationId"], latest_args["operationId"]);
+    let historical = call(&s, "asset_job_photos_read", saved_args.clone(), None);
+    assert_eq!(historical["status"], "outdated");
+    assert_eq!(historical["receipt"], primary["receipt"]);
+    let map_file = package.join("sheet-map.json");
+    fs::write(&map_file, b"wrong historical sheet map").unwrap();
+    let damaged = hashes(&s.root);
+    call(&s, "asset_job_photos_read", saved_args, Some("Photo export verification failed"));
+    let latest = call(&s, "asset_job_photos_read", latest_args, None);
+    assert_eq!(latest["current"], true);
+    assert_eq!(latest["receipt"]["sheetMapInputFingerprint"], later["sheetMap"]["sheetInputFingerprint"]);
+    assert_eq!(hashes(&s.root), damaged);
+    fs::write(&map_file, &bytes).unwrap();
     assert_eq!(fs::read(s.root.join("asset-studio-jobs.json")).unwrap(), index);
     let images = jobs::set_stage(&s.root, &s.id, &geometry, Stage::Images).unwrap();
     let off = set_depth(&s.root, &s.id, &images, false).unwrap();
@@ -2334,6 +2363,7 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
     assert_eq!(report["operationId"], args["operationId"]);
     assert_eq!(report["receipt"]["verified"], true);
     assert_eq!(report["receipt"]["fileCount"], 2);
+    assert!(report["receipt"]["sheetMapInputFingerprint"].is_null());
     let manifest = fs::read(first.directory.unwrap().join("photos.json")).unwrap();
     assert_eq!(
         report["receipt"]["manifestSha256"],
