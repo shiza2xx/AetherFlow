@@ -3577,7 +3577,10 @@ controls. The same disposable OBJ opened in English and Russian in
 [CI 50481819327](https://github.com/shiza2xx/AetherFlow/actions/runs/50481819327).
 The Russian render at 1040 × 650 was also inspected directly. This check
 covered the static inspector; motion labels compiled but were not
-exercised with an animated file in this localization check.
+exercised with an animated file in this localization check. Follow-up
+[CI 50483523092](https://github.com/shiza2xx/AetherFlow/actions/runs/50483523092)
+also verified the localized inspector title and the actual Materials tab in
+separately cropped regions at 1040 × 650. Model filenames are unchanged.
 
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
