@@ -30,6 +30,9 @@ snap() {
   identify "$captures/$1.png"
   convert "$captures/$1.png" -crop 1180x650+0+0 -resize 180% "$temp/ocr.png"
   tesseract "$temp/ocr.png" stdout -l eng+rus --psm 11 2>/dev/null >"$captures/$1.txt"
+  convert "$captures/$1.png" -crop 1180x44+0+0 +repage -resize 180% "$temp/top.png"
+  tesseract "$temp/top.png" stdout -l eng --psm 7 tsv 2>/dev/null >"$temp/top.tsv"
+  awk -F '\t' '$1==5 {printf "%s ",$12} END {print ""}' "$temp/top.tsv"
 }
 
 tap() { xdotool mousemove --window "$window" "$1" "$2" click 1; sleep 1; }
@@ -44,8 +47,9 @@ grep -i 'Workbench' "$captures/home-en.txt"
 # The native click and drag must change the painted top strip. Inspect the
 # real text coordinates in the screenshot, not the vector-order test.
 label_position() {
-  tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
-    awk -F '\t' -v word="$1" -v low="$2" -v high="$3" '
+  if [[ "$2" == 0 ]]; then cat "$temp/top.tsv"; else
+    tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null
+  fi | awk -F '\t' -v word="$1" -v low="$2" -v high="$3" '
       tolower($12)==tolower(word) && $8/1.8>=low && $8/1.8<high && !found++ {
         print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)
       }'
@@ -72,8 +76,7 @@ read -r new_work_x y < <(label_position Workbench 0 47)
 test "$new_note_x" -lt "$new_work_x"
 echo "Inspected real GPUI tabs before and after native pointer drag"
 
-read -r close_x close_y < <(tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
-  awk -F '\t' 'tolower($12)=="notebook" && $8/1.8<47 && !found++ {print int(($7+$9)/1.8)+26,int(($8+$10/2)/1.8)}')
+read -r close_x close_y < <(awk -F '\t' 'tolower($12)=="notebook" && $8/1.8<47 && !found++ {print int(($7+$9)/1.8)+26,int(($8+$10/2)/1.8)}' "$temp/top.tsv")
 tap "$close_x" "$close_y"
 snap tabs-after-close
 test -z "$(label_position Notebook 0 47)"
