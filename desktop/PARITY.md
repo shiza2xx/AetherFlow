@@ -3552,10 +3552,12 @@ squeezing the rows. The native before/after-scroll Russian captures and the
 English Home capture in 50449282430 were inspected after the fix: captions,
 lists, and descriptions are separate, and all six cards can be reached.
 
-Latest Windows preview check (50444825925) installed 0.1.16 over 0.1.5
-and passed fresh install, a distinct executable, exact Character reopen,
-the Start Menu link and native window. It includes the current Planner
-and Unity report forms. It is an installer overlay, not an in-app update.
+Latest Windows preview check (50450595200) installed 0.1.17 over 0.1.5
+in the same folder and passed fresh install, distinct executable, exact
+saved Character reopen, Start Menu link, native window and project
+preservation. This package includes the corrected Home card layout and
+the current Planner and Unity report forms. This is a manual installer
+overlay, not an in-app update.
 
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
