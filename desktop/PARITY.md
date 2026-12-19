@@ -3492,7 +3492,20 @@ hashes, and rejects missing or damaged references and a same-byte replacement
 of the paired file during resume. This is not a real provider run or a
 generated Depth image.
 
-## Remaining acceptance before the browser-tabs redesign
+## Remaining acceptance and functional parity
+
+These checks still gate a claim of complete Electron replacement, not the
+browser-tabs redesign. Keep Electron usable until the live workflows pass.
+The table above also records intentional scope limits and actual unported
+legacy modes; do not treat every `Partial` row as merely an unrun test.
+Distinguish an equivalent native UI workflow from an agent-accessible mode
+before deciding a remaining row is covered.
+
+Windows CI (50403033668) installed native 0.1.6 over 0.1.5 in the same
+custom folder and reopened the saved Character. This was a manual overlay.
+The native updater's signed staging and Windows handoff passed fixture tests
+(50400924527); a live update from the signed GitHub native feed is separate.
+
 
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy

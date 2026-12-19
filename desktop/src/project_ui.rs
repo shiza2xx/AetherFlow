@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub enum Work {
     Create(String),
     Open(PathBuf),
+    OpenRecent(projects::OpenedProject),
     SetHome(PathBuf),
     Backup(Option<PathBuf>),
     Restore(PathBuf),
@@ -152,9 +153,10 @@ impl Studio {
             cx.notify();
             return;
         }
+        let from_home = matches!(&work, Work::OpenRecent(_));
         let status = match &work {
             Work::Create(_) => self.language.text("Creating project…", "Создаю проект…"),
-            Work::Open(_) => self.language.text("Opening project…", "Открываю проект…"),
+            Work::Open(_) | Work::OpenRecent(_) => self.language.text("Opening project…", "Открываю проект…"),
             Work::SetHome(_) => self.language.text("Saving projects folder…", "Сохраняю папку проектов…"),
             Work::Backup(_) => self.language.text("Copying and verifying project files…", "Копирую и проверяю файлы проекта…"),
             Work::Restore(_) => self.language.text("Verifying the backup and restoring a separate project…", "Проверяю резервную копию и восстанавливаю отдельный проект…"),
@@ -169,6 +171,7 @@ impl Studio {
             match work {
                 Work::Create(name) => work_library.create(name.trim()).map(ResultValue::Open),
                 Work::Open(path) => projects::Project::open(&path).map(ResultValue::Open),
+                Work::OpenRecent(entry) => projects::Library::open_recent(&entry).map(ResultValue::Open),
                 Work::Restore(path) => work_library.restore(&path).map(ResultValue::Open),
                 Work::SetHome(path) => work_library.set_home(&path).map(|()| {
                     ResultValue::Note(
@@ -192,14 +195,25 @@ impl Studio {
                     Ok(ResultValue::Open(project)) => {
                         let name = project.info.name.clone();
                         let root = project.root.clone();
+                        let language = s.language;
+                        let t = |en, ru| language.text(en, ru);
                         match s.set_project(project) {
-                            Err(e) => format!("Could not open project: {e}"),
-                            Ok(()) => match library.remember(&root) {
-                                Err(e) => {
-                                    format!("Opened {name}. Could not save startup selection: {e}")
+                            Err(e) => format!("{}: {e}", t("Could not open project", "Не удалось открыть проект")),
+                            Ok(()) => {
+                                let opened = format!("{}: {name}.", t("Project opened", "Проект открыт"));
+                                // Both active and reopened rows lead to the same place.
+                                // Do not steal focus if the user changed tabs while waiting.
+                                if from_home && s.page == Page::Dashboard && s.entry.is_none() {
+                                    s.navigate(Page::Characters, cx);
                                 }
-                                Ok(()) => format!("Opened {name}."),
-                            },
+                                match library.remember(&root) {
+                                    Err(e) => format!("{opened} {}: {e}", t("Could not save startup selection", "Не удалось сохранить проект для следующего запуска")),
+                                    Ok(()) => match s.project.as_ref().map(|p| library.record_opened(p)) {
+                                        Some(Err(e)) => format!("{opened} {}: {e}", t("Could not update recent projects", "Не удалось обновить недавние проекты")),
+                                        _ => opened,
+                                    },
+                                }
+                            }
                         }
                     }
                     Err(e) => e,
