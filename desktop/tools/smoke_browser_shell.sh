@@ -366,7 +366,9 @@ source = pathlib.Path(incoming)
 digest = hashlib.sha256(source.read_bytes()).hexdigest()
 assert draft['source']['image']['name'] == source.name, draft
 assert draft['source']['image']['sha256'] == digest, draft
-assert (root / 'asset-studio-sources' / draft['id'] / digest).read_bytes() == source.read_bytes()
+home = root / 'asset-studio-sources' / draft['id'] / digest
+assert (home / ('original.' + draft['source']['image']['extension'])).read_bytes() == source.read_bytes()
+assert hashlib.sha256((home / 'preview.png').read_bytes()).hexdigest() == draft['source']['previewSha256']
 print(draft['id'], draft['workflowId'], digest)
 PY
 }
