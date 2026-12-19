@@ -1,6 +1,25 @@
 use super::*;
 use crate::asset_studio_jobs::Stage;
 
+fn studio_catalog_hint(language: crate::locale::Language, reason: &str) -> String {
+    if language != crate::locale::Language::Ru {
+        return reason.into();
+    }
+    match reason {
+        "Review the pending proposal before continuing to Images." =>
+            "Проверь предложенный каталог перед переходом к изображениям.",
+        "Accept the catalog before continuing to Images." =>
+            "Прими каталог перед переходом к изображениям.",
+        "The accepted catalog is out of date. Review a proposal for the current inputs." =>
+            "Принятый каталог устарел. Проверь предложение для текущих исходных данных.",
+        "The accepted catalog has no masters." => "В принятом каталоге нет основных моделей.",
+        "Accept a non-empty placement plan before continuing to Images." =>
+            "Перед переходом к изображениям прими план, в котором есть размещения.",
+        _ => reason,
+    }
+    .into()
+}
+
 impl Studio {
     pub(super) fn switch_studio_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         if self.import_busy
@@ -36,7 +55,7 @@ impl Studio {
         self.asset_studio_ui.foliage_atlas = None;
         self.asset_studio_ui.error = None;
         self.import_busy = true;
-        self.status = Some("Checking Asset Studio stage…".into());
+        self.status = Some(self.language.text("Checking Asset Studio stage…", "Проверяю переход между этапами…").into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let saved = asset_studio_jobs::set_stage(&root, &pid, &expected, stage)?;
@@ -95,6 +114,7 @@ impl Studio {
     }
 
     pub(super) fn studio_composition(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         use asset_studio_jobs::catalog::{self, Decision};
         let review = catalog::review_text(draft);
         let pending = review.as_ref().is_some_and(|r| r.pending);
@@ -103,20 +123,20 @@ impl Studio {
             .flex_col()
             .gap_2()
             .child(title(draft.name.clone()))
-            .child(small("02  COMPOSITION"))
+            .child(small(t("02  COMPOSITION", "02  КОМПОНОВКА")))
             .child(div().child(draft.target.clone()))
             .child(small(if draft.reference_plan.enabled {
-                "Reference plan enabled. Files must be verified before use."
+                t("Reference plan enabled. Files must be verified before use.", "План референсов включён. Перед использованием проверь файлы.")
             } else {
-                "Reference plan disabled. There is no active plan input."
+                t("Reference plan disabled. There is no active plan input.", "План референсов выключен.")
             }))
             .child(small(
-                "Catalog review does not generate images or advance the stage.",
+                t("Catalog review does not generate images or advance the stage.", "Проверка каталога не создаёт изображения и не меняет этап."),
             ));
         if !pending {
             page = page.child(button(
                 "studio-prepare-composition",
-                "Prepare composition request",
+                t("Prepare composition request", "Подготовить запрос на компоновку"),
                 true,
                 cx,
                 |s, cx| s.composition_request(false, cx),
@@ -124,7 +144,7 @@ impl Studio {
         }
         page = page.child(button(
             "studio-return-source",
-            "Back to Source",
+            t("Back to Source", "К исходнику"),
             false,
             cx,
             |s, cx| s.switch_studio_stage(Stage::Source, cx),
@@ -133,28 +153,28 @@ impl Studio {
             Ok(()) => {
                 page = page.child(button(
                     "studio-continue-images",
-                    "Continue to Images",
+                    t("Continue to Images", "К изображениям"),
                     true,
                     cx,
                     |s, cx| s.switch_studio_stage(Stage::Images, cx),
                 ));
             }
-            Err(reason) => page = page.child(small(reason)),
+            Err(reason) => page = page.child(small(studio_catalog_hint(self.language, &reason))),
         }
         if let Some(review) = review {
             page = page.child(title(if review.pending {
-                "Pending catalog proposal"
+                t("Pending catalog proposal", "Каталог на проверке")
             } else {
-                "Accepted catalog"
+                t("Accepted catalog", "Принятый каталог")
             }));
             if !review.current {
                 page = page.child(small(
-                    "This catalog was prepared for different saved inputs.",
+                    t("This catalog was prepared for different saved inputs.", "Этот каталог собран для другой версии исходных данных."),
                 ));
             }
             if review.unplaced_composite {
                 page = page.child(small(
-                    "No placements. This composite is not ready to assemble.",
+                    t("No placements. This composite is not ready to assemble.", "Нет размещений. Составной ассет не готов к сборке."),
                 ));
             }
             if review.pending {
@@ -163,7 +183,7 @@ impl Studio {
                 if review.current {
                     actions = actions.child(button(
                         "studio-accept-catalog",
-                        "Accept composition",
+                        t("Accept composition", "Принять компоновку"),
                         true,
                         cx,
                         move |s, cx| s.review_studio_catalog(shown.clone(), Decision::Accept, cx),
@@ -172,7 +192,7 @@ impl Studio {
                 let shown = draft.clone();
                 actions = actions.child(button(
                     "studio-reject-catalog",
-                    "Request changes",
+                    t("Request changes", "Запросить правки"),
                     false,
                     cx,
                     move |s, cx| s.review_studio_catalog(shown.clone(), Decision::Reject, cx),
@@ -344,12 +364,13 @@ impl Studio {
     }
 
     pub(super) fn studio_geometry(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let mut page = div()
             .flex()
             .flex_col()
             .gap_2()
             .child(title(draft.name.clone()))
-            .child(small("04  GEOMETRY"))
+            .child(small(t("04  GEOMETRY", "04  ГЕОМЕТРИЯ")))
             .child(
                 div()
                     .flex()
@@ -357,42 +378,42 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "studio-back-images",
-                        "Back to Images",
+                        t("Back to Images", "К изображениям"),
                         false,
                         cx,
                         |s, cx| s.switch_studio_stage(Stage::Images, cx),
                     ))
                     .child(button(
                         "studio-export-photos",
-                        "Export all photos",
+                        t("Export all photos", "Экспортировать все фото"),
                         true,
                         cx,
                         |s, cx| s.studio_photo_action(PhotoAction::Export, cx),
                     ))
                     .child(button(
                         "studio-continue-assembly",
-                        "Continue to Assembly",
+                        t("Continue to Assembly", "К сборке"),
                         false,
                         cx,
                         |s, cx| s.switch_studio_stage(Stage::Assembly, cx),
                     )),
             )
             .child(small(
-                "Photo handoff: export current accepted photos for geometry and texturing.",
+                t("Photo handoff: export current accepted photos for geometry and texturing.", "Экспортируй принятые изображения для работы с геометрией и текстурами."),
             ));
         if let Some(id)=self.asset_studio_ui.photo_restore_offer.filter(|_|!self.import_busy) {
             page=page.child(div().flex().flex_col().gap_1()
-                .child(small("The saved photo folder is missing. Its exact original inputs are still available."))
-                .child(button("studio-restore-photos","Restore saved photo export",false,cx,move |s,cx|
+                .child(small(t("The saved photo folder is missing. Its exact original inputs are still available.", "Папка экспорта недоступна, но исходные изображения сохранились.")))
+                .child(button("studio-restore-photos",t("Restore saved photo export", "Восстановить экспорт фото"),false,cx,move |s,cx|
                     s.studio_photo_action(PhotoAction::Recreate(id),cx))));
         }
         if let Some(report) = &self.asset_studio_ui.photo_export {
             page = page.child(title(
                 match (&report.directory, report.current, report.waiting.is_empty()) {
-                    (Some(_), false, _) => "Saved photo export is outdated",
-                    (Some(_), true, true) => "Photo export ready",
-                    (Some(_), true, false) => "Partial photo export",
-                    (None, _, _) => "No current photos to export",
+                    (Some(_), false, _) => t("Saved photo export is outdated", "Экспорт фото устарел"),
+                    (Some(_), true, true) => t("Photo export ready", "Экспорт фото готов"),
+                    (Some(_), true, false) => t("Partial photo export", "Часть фото экспортирована"),
+                    (None, _, _) => t("No current photos to export", "Нет актуальных фото для экспорта"),
                 },
             ));
             if let Some(dir) = &report.directory {
@@ -406,7 +427,7 @@ impl Studio {
             if let Some(id) = report.id {
                 page = page.child(div().flex().child(button(
                     "studio-open-photo-export",
-                    "Open folder",
+                    t("Open folder", "Открыть папку"),
                     false,
                     cx,
                     move |s, cx| s.studio_photo_action(PhotoAction::Open(id), cx),
@@ -442,6 +463,7 @@ impl Studio {
     }
 
     pub(super) fn studio_images(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         use asset_studio_jobs::catalog::{
             self,
             image_roles::{self, DepthSetting},
@@ -451,28 +473,28 @@ impl Studio {
             .flex_col()
             .gap_2()
             .child(title(draft.name.clone()))
-            .child(small("03  IMAGES"))
+            .child(small(t("03  IMAGES", "03  ИЗОБРАЖЕНИЯ")))
             .child(button(
                 "studio-back-composition",
-                "Back to Composition",
+                t("Back to Composition", "К компоновке"),
                 false,
                 cx,
                 |s, cx| s.switch_studio_stage(Stage::Composition, cx),
             ))
             .child(button(
                 "studio-continue-geometry",
-                "Continue to Geometry",
+                t("Continue to Geometry", "К геометрии"),
                 true,
                 cx,
                 |s, cx| s.switch_studio_stage(Stage::Geometry, cx),
             ))
             .child(small(if draft.image_generation_mode == ImageMode::Manual {
-                "Open a color view to prepare or import it. Depth requests need the accepted matching color."
+                t("Open a color view to prepare or import it. Depth requests need the accepted matching color.", "Открой цветной ракурс для подготовки или импорта. Для запроса глубины нужен принятый цветной ракурс.")
             } else {
-                "Required views only. Image generation is not available here yet."
+                t("Required views only. Image generation is not available here yet.", "Здесь показаны нужные ракурсы. Генерация пока недоступна.")
             }));
         if let Err(reason) = catalog::require_images_catalog(draft) {
-            return page.child(small(reason));
+            return page.child(small(studio_catalog_hint(self.language, &reason)));
         }
         if draft.image_generation_mode == ImageMode::Manual {
             page = page
@@ -491,25 +513,25 @@ impl Studio {
                     .child(button(
                         "studio-images-depth",
                         if enabled {
-                            "Disable depth maps"
+                            t("Disable depth maps", "Выключить карты глубины")
                         } else {
-                            "Enable depth maps"
+                            t("Enable depth maps", "Включить карты глубины")
                         },
                         enabled,
                         cx,
                         move |s, cx| s.set_studio_images_depth(shown.clone(), !enabled, cx),
                     ))
                     .child(small(match setting {
-                        DepthSetting::On => "Depth on for all solid masters",
-                        DepthSetting::Off => "Depth off",
-                        DepthSetting::Mixed => "Mixed depth settings",
+                        DepthSetting::On => t("Depth on for all solid masters", "Глубина включена для всех объёмных моделей"),
+                        DepthSetting::Off => t("Depth off", "Глубина выключена"),
+                        DepthSetting::Mixed => t("Mixed depth settings", "Настройки глубины различаются"),
                     })),
             );
         } else {
-            page = page.child(small("Foliage uses color views only."));
+            page = page.child(small(t("Foliage uses color views only.", "Для растительности нужны только цветные ракурсы.")));
         }
         page = page
-            .child(title("Required views"))
+            .child(title(t("Required views", "Нужные ракурсы")))
             .child(self.studio_image_readiness(draft, cx));
         page = page.child(self.studio_shared_sheet(draft, cx));
         let shown = Arc::new(draft.clone());
@@ -535,10 +557,10 @@ impl Studio {
             for role in row.color_roles {
                 let key = SharedString::from(format!("studio-request-{}-{role}", row.item_id));
                 let label = match role.split_once(':').map(|(_, view)| view) {
-                    Some("front") => "Front request",
-                    Some("side") => "Side request",
-                    Some("back") => "Back request",
-                    Some("top") => "Top request",
+                    Some("front") => t("Front request", "Запрос: спереди"),
+                    Some("side") => t("Side request", "Запрос: сбоку"),
+                    Some("back") => t("Back request", "Запрос: сзади"),
+                    Some("top") => t("Top request", "Запрос: сверху"),
                     _ => continue,
                 };
                 let target = image_request::Target {
@@ -554,8 +576,8 @@ impl Studio {
             for role in row.required_depth_roles {
                 let key = SharedString::from(format!("studio-request-{}-{role}", row.item_id));
                 let label = match role.as_str() {
-                    "depth:front" => "Depth front request",
-                    "depth:side" => "Depth side request",
+                    "depth:front" => t("Depth front request", "Глубина: спереди"),
+                    "depth:side" => t("Depth side request", "Глубина: сбоку"),
                     _ => continue,
                 };
                 let target = depth_request::Target {
@@ -651,7 +673,7 @@ impl Studio {
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone(), shown.id.clone());
         self.import_busy = true;
-        self.status = Some("Checking the displayed composition…".into());
+        self.status = Some(self.language.text("Checking the displayed composition…", "Проверяю компоновку…").into());
         cx.notify();
         let task = cx
             .background_executor()
@@ -719,7 +741,7 @@ impl Studio {
         let same_draft = expected.clone();
         let (root, pid) = (project.root.clone(), project.info.id.clone());
         let scope = (root.clone(), pid.clone());
-        self.status = Some("Checking saved composition inputs…".into());
+        self.status = Some(self.language.text("Checking saved composition inputs…", "Проверяю исходные данные для компоновки…").into());
         self.import_busy = true;
         cx.notify();
         let task = cx
@@ -739,7 +761,11 @@ impl Studio {
                         (Ok(text), None) => s.asset_studio_ui.composition_preview = Some(text),
                         (Ok(text), Some(shown)) if text == shown => {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                            s.status = Some("Composition request copied. Nothing sent.".into());
+                            s.status = Some(
+                                s.language
+                                    .text("Composition request copied. Nothing sent.", "Запрос скопирован. Ничего не отправлено.")
+                                    .into(),
+                            );
                         }
                         (Ok(_), Some(_)) => {
                             s.status = Some("Composition inputs changed. Nothing copied; prepare the request again.".into());
@@ -753,6 +779,7 @@ impl Studio {
     }
 
     pub(super) fn studio_composition_preview(&self, text: &str, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         div()
             .flex()
             .flex_col()
@@ -763,10 +790,10 @@ impl Studio {
                     .flex_wrap()
                     .gap_3()
                     .items_center()
-                    .child(title("Composition request"))
+                    .child(title(t("Composition request", "Запрос на компоновку")))
                     .child(button(
                         "studio-copy-composition",
-                        "Copy request",
+                        t("Copy request", "Скопировать запрос"),
                         true,
                         cx,
                         |s, cx| {
@@ -775,7 +802,7 @@ impl Studio {
                     ))
                     .child(button(
                         "studio-close-composition",
-                        "Back to Composition",
+                        t("Back to Composition", "К компоновке"),
                         false,
                         cx,
                         |s, cx| {
@@ -788,7 +815,7 @@ impl Studio {
                     )),
             )
             .child(small(
-                "Local preview only. Nothing has been submitted or generated.",
+                t("Local preview only. Nothing has been submitted or generated.", "Это локальный предпросмотр. Ничего не отправлено и не сгенерировано."),
             ))
             .child(div().min_w_0().child(text.to_owned()))
     }

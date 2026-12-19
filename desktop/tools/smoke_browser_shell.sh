@@ -402,6 +402,40 @@ test "$(studio_witness)" = "$studio_before"
 cmp "$temp/saved-studio-index.json" "$studio_root/asset-studio-jobs.json"
 echo "Native Russian Asset Studio rejected a missing source, then saved and reopened the same manual draft and PNG"
 
+# Follow the real Source -> Composition route, including the no-catalog
+# guard, and ensure the generated text preview never changes saved state.
+tap 584 129
+snap studio-composition-ru
+grep -Ei 'КОМПОНОВКА' "$captures/studio-composition-ru.txt"
+grep -Ei 'Прими каталог перед переходом к изображениям' "$captures/studio-composition-ru.txt"
+cp "$studio_root/asset-studio-jobs.json" "$temp/studio-composition-before-preview.json"
+python3 - "$temp/studio-composition-before-preview.json" <<'PY'
+import json, sys
+entry, = json.load(open(sys.argv[1]))['drafts']
+assert entry['stage'] == 'composition'
+PY
+# Crop to the content panel, then click the sole wide light action.
+convert "$captures/studio-composition-ru.png" -crop 680x230+320+175 +repage \
+  -colorspace Gray -threshold 80% -define connected-components:verbose=true \
+  -connected-components 4 null: >"$temp/studio-composition-components" 2>&1
+box="$(awk '$5=="gray(255)" && $4>=1800 && !found++ {print $2}' "$temp/studio-composition-components")"
+[[ "$box" =~ ^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$ ]]
+tap "$((320 + BASH_REMATCH[3] + BASH_REMATCH[1]/2))" "$((175 + BASH_REMATCH[4] + BASH_REMATCH[2]/2))"
+snap studio-composition-preview-ru
+grep -Ei 'локальный предпросмотр' "$captures/studio-composition-preview-ru.txt"
+cmp "$temp/studio-composition-before-preview.json" "$studio_root/asset-studio-jobs.json"
+read -r x y < <(russian_position 'компоновке' 90 200)
+tap "$x" "$y"
+snap studio-composition-after-preview-ru
+grep -Ei 'КОМПОНОВКА' "$captures/studio-composition-after-preview-ru.txt"
+read -r x y < <(russian_position 'исходнику' 160 500)
+tap "$x" "$y"
+snap studio-back-to-source-ru
+grep -Ei 'ИСХОДНИК' "$captures/studio-back-to-source-ru.txt"
+test "$(studio_witness)" = "$studio_before"
+cmp "$temp/saved-studio-index.json" "$studio_root/asset-studio-jobs.json"
+echo "Native Russian Source and Composition navigation, catalog guard and local preview verified"
+
 # Verify the preference through native Settings without --reduce-motion.
 # First explicitly turn motion off; then restart and read both the stored
 # Boolean and the visible button. The earlier visual tests used the switch
