@@ -417,3 +417,84 @@ fn scoped_shared_inspect_real_blender_checked_output_and_blank_batch_is_atomic()
         "current verified accepted shared sheet",
     );
 }
+
+#[test]
+#[ignore = "requires stock Blender 5.3 with a headless Workbench renderer"]
+fn scoped_shared_guide_preserves_exact_source_receipt_and_portable_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scope, project, draft, _, mut import) = shared_model_fixture(tmp.path());
+    import["expectedRevision"] = sheet_args(&scope, &draft.id)["expectedRevision"].clone();
+    let mut fake = sheet_args(&scope, &draft.id);
+    fake["mode"] = json!("guide");
+    fake["sharedSourceId"] = json!(uuid::Uuid::new_v4());
+    declines(&scope, fake, "exact human-accepted shared model");
+
+    let model = put_model(&scope, &import, "guide-source.glb", &textured_two_objects());
+    let source_path = managed_source(&scope, &model);
+    let source_bytes = fs::read(&source_path).unwrap();
+    let source_sha = format!("{:x}", Sha256::digest(&source_bytes));
+    let pending = call(&scope, "asset_job_shared_submit", submit_args(&scope, &draft, &model), None)["source"].clone();
+    let mut req = sheet_args(&scope, &draft.id);
+    req["mode"] = json!("guide");
+    req["sharedSourceId"] = pending["id"].clone();
+    declines(&scope, req, "exact human-accepted shared model");
+    let own = jobs::open_drafts(&scope.root, &scope.id).unwrap().remove(0);
+    let pending_id = uuid::Uuid::parse_str(pending["id"].as_str().unwrap()).unwrap();
+    let visible = shared_sheet::review_rows(&scope.root, &scope.id, &own).unwrap()
+        .into_iter().find(|r| r.key.id == pending_id).unwrap();
+    shared_sheet::review_source(&scope.root, &scope.id, &own, &visible.key, Decision::Accept).unwrap();
+
+    let mut req = sheet_args(&scope, &draft.id);
+    req["mode"] = json!("guide");
+    req["sharedSourceId"] = pending["id"].clone();
+    let mut stale = req.clone();
+    stale["expectedRevision"] = json!(req["expectedRevision"].as_u64().unwrap() ^ 1);
+    declines(&scope, stale, "workflow changed");
+    let mut wrong = req.clone();
+    wrong["sourcePath"] = json!("arbitrary.glb");
+    declines(&scope, wrong, "human-accepted shared source ID only");
+    let before = hashes(&scope.root);
+    let result = call(&scope, RUN, req.clone(), None);
+    assert_eq!(result["mode"], "guide");
+    assert_eq!(result["sourceSha256"], source_sha);
+    assert_eq!(result["workflowRevision"], req["expectedRevision"]);
+    assert_eq!(result["reused"], false);
+    assert_eq!(result["outputs"].as_array().unwrap().len(), 1);
+    let info = &result["outputs"][0];
+    let path = PathBuf::from(info["path"].as_str().unwrap());
+    assert!(path.starts_with(shared_sheet::GUIDE_STORE));
+    assert!(!path.is_absolute());
+    let png = fs::read(scope.root.join(&path)).unwrap();
+    assert_eq!(info["sha256"], format!("{:x}", Sha256::digest(&png)));
+    assert_eq!(info["foregroundPixels"], crate::production::verify_orthographic_png(&png, "guide").unwrap());
+    let receipt_path = path.with_file_name("receipt.json");
+    let receipt = fs::read(scope.root.join(&receipt_path)).unwrap();
+    assert_eq!(result["receiptSha256"], format!("{:x}", Sha256::digest(&receipt)));
+    let proof: J = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(proof["binding"]["sourceSha256"], source_sha);
+    assert_eq!(proof["binding"]["sharedSourceId"], pending["id"]);
+    assert_eq!(proof["pngSha256"], info["sha256"]);
+    let after = hashes(&scope.root);
+    let mut unrelated = after.clone();
+    unrelated.retain(|p,_| !p.starts_with(shared_sheet::GUIDE_STORE));
+    unrelated.insert(PathBuf::from(jobs::INDEX), before[Path::new(jobs::INDEX)].clone());
+    assert_eq!(unrelated, before);
+    let replayed = call(&scope, RUN, req.clone(), None);
+    assert_eq!(replayed["operationId"], result["operationId"]);
+    assert_eq!(replayed["reused"], true);
+    assert_eq!(hashes(&scope.root), after);
+
+    let backup_root = tmp.path().join("guide-backup");
+    fs::create_dir(&backup_root).unwrap();
+    let mut damaged = png.clone();
+    damaged[0] ^= 1;
+    fs::write(scope.root.join(&path), damaged).unwrap();
+    declines(&scope, req, "failed its size or SHA-256");
+    assert!(project.backup(&backup_root).is_err());
+    fs::write(scope.root.join(&path), &png).unwrap();
+    let zip = project.backup(&backup_root).unwrap();
+    let restored = projects::Library::at(tmp.path().join("guide-restored")).restore(&zip).unwrap();
+    assert_eq!(fs::read(restored.root.join(path)).unwrap(), png);
+    assert_eq!(fs::read(restored.root.join(receipt_path)).unwrap(), receipt);
+    assert_eq!(fs::read(source_path).unwrap(), source_bytes);
+}

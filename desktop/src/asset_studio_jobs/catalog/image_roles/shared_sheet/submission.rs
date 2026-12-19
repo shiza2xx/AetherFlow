@@ -18,14 +18,14 @@ pub(crate) use inventory::{
     desktop_texture_handoff_open, desktop_texture_handoff_prepare,
 };
 pub(crate) use inventory::{
-    ComponentPage, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
+    ComponentPage, GUIDE_STORE, GuideOperations, GuideRequest, INSPECTION_STORE, InspectRequest, InspectionOperations, InventoryOperations,
     InventoryRequest, MATERIAL_RETURNS_STORE, MATERIAL_SOURCES_STORE, MaterialPreviewRetryRequest, retry_material_preview_mcp, MaterialEditorRequest, MaterialEditorOffer, ConfirmedMaterialEditor, verify_material_editor_offer, MaterialEditContextRequest, MaterialEditBeginRequest, MaterialEditAuditRequest, audit_material_edit_mcp, submit_material_edit_mcp, material_edit_context_mcp, begin_material_edit_mcp, MaterialRegisterRequest,
     MaterialReviewKey, MaterialReviewRow, MaterialSubmitRequest, PARTITION_STORE,
     PartitionOperations, PartitionRequest, PartitionReviewKey, PartitionReviewRow,
     SharedGeometryReturns, SharedMaterialReturns, SharedMaterialSources, TEXTURE_HANDOFF_STORE,
     TextureHandoffRecords, TextureHandoffRequest, components_list, material_review_rows,
     partition_review_rows, prepare_texture_handoff, preview_partition_prop, preview_prop_material,
-    register_prop_material, review_partition_prop, review_prop_material, run_inspection,
+    register_prop_material, review_partition_prop, review_prop_material, run_guide, run_inspection,
     run_inventory, run_partition, submit_prop_material, texture_handoff_asset_name,
 };
 pub(crate) use inventory::{LocalMaterialResult, MaterialIntakeKey, intake_local_material};

@@ -364,6 +364,9 @@ struct Book {
         skip_serializing_if = "catalog::image_roles::shared_sheet::InspectionOperations::is_empty"
     )]
     shared_inspections: catalog::image_roles::shared_sheet::InspectionOperations,
+    #[serde(rename = "sharedGuides", default,
+        skip_serializing_if = "catalog::image_roles::shared_sheet::GuideOperations::is_empty")]
+    shared_guides: catalog::image_roles::shared_sheet::GuideOperations,
     #[serde(
         rename = "sharedPartitions",
         default,
@@ -566,6 +569,7 @@ impl Book {
                 .valid(&owned, self.module_sources.ids())
             || !self.shared_inventories.valid(&owned)
             || !self.shared_inspections.valid(&self.shared_inventories)
+            || !self.shared_guides.valid(&owned)
             || !self
                 .shared_partitions
                 .valid(&owned, &self.shared_inventories)
@@ -608,6 +612,7 @@ impl Book {
                 shared_model_sources: Default::default(),
                 shared_inventories: Default::default(),
                 shared_inspections: Default::default(),
+                shared_guides: Default::default(),
                 shared_partitions: Default::default(),
                 shared_texture_handoffs: Default::default(),
                 shared_material_sources: Default::default(),
@@ -647,6 +652,7 @@ pub(crate) fn backup_files(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let mut files = book.module_sources.backup_files(root)?;
     files.extend(book.shared_model_sources.backup_files(root)?);
     files.extend(book.shared_inventories.backup_files(root)?);
+    files.extend(book.shared_guides.backup_files(root)?);
     files.extend(
         book.shared_inspections
             .backup_files(root, &book.shared_inventories)?,

@@ -122,6 +122,8 @@ mod asset_delivery;
 mod asset_scene;
 pub(crate) use asset_delivery::{MAX_DELIVERY_FBX, MasterExportFormat, export_delivery_master};
 mod asset_shared_guide;
+pub(crate) use asset_shared_guide::render_guide;
+pub(crate) use asset_shared_inspection::verify_orthographic_png;
 mod asset_shared_inspection;
 mod asset_shared_inventory;
 mod asset_shared_material;
