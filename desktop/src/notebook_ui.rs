@@ -1318,6 +1318,8 @@ impl Studio {
     }
 
     pub fn notebook_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         if let Some(view) = self.notebook.visible.as_mut().filter(|v| v.focus_new) {
             view.focus_new = false;
             if let Some(edit) = view.editing.as_ref() {
@@ -1331,14 +1333,14 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|root| self.notebook.pending.contains_key(root));
             return panel().size_full().gap_3().p_7()
-                .child(small("PRIVATE SPACE"))
-                .child(title("Ideas stay here"))
-                .child(small("Open the notebook explicitly to show notes. Leaving this tab or window hides them again."))
-                .child(small("Notes are stored locally, not encrypted, and excluded from project search and assistant context. Keep project backups private."))
-                .children(preserved.then(|| small("There is an unsaved draft in this project.")))
+                .child(small(t("PRIVATE SPACE", "ЛИЧНОЕ ПРОСТРАНСТВО")))
+                .child(title(t("Ideas stay here", "Личные заметки")))
+                .child(small(t("Open the notebook explicitly to show notes. Leaving this tab or window hides them again.", "Покажи заметки вручную. При смене вкладки или окна они снова скроются.")))
+                .child(small(t("Notes are stored locally, not encrypted, and excluded from project search and assistant context. Keep project backups private.", "Заметки хранятся локально без шифрования и не попадают в поиск проекта или контекст ассистента. Не делись резервными копиями без необходимости.")))
+                .children(preserved.then(|| small(t("There is an unsaved draft in this project.", "В проекте есть несохранённый черновик."))))
                 .children(self.notebook.error.map(|err| small(err.message())))
-                .children(self.catalog_root.is_some().then(|| div().flex().child(button("reveal-notebook", "Reveal notebook", true, cx, |s, cx| s.reveal_notebook(cx)))))
-                .children(self.catalog_root.is_none().then(|| small("Open or create a project to use its notebook.")));
+                .children(self.catalog_root.is_some().then(|| div().flex().child(button("reveal-notebook", t("Reveal notebook", "Показать заметки"), true, cx, |s, cx| s.reveal_notebook(cx)))))
+                .children(self.catalog_root.is_none().then(|| small(t("Open or create a project to use its notebook.", "Открой или создай проект, чтобы добавлять заметки."))));
         };
         let query = view.query.read(cx).text.to_lowercase().trim().to_owned();
         let selected = view.editing.as_ref().map(|e| e.base.id.as_str());
@@ -1364,16 +1366,16 @@ impl Studio {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(small("YOUR NOTES"))
+                    .child(small(t("YOUR NOTES", "ТВОИ ЗАМЕТКИ")))
                     .child(button(
                         "new-private-note",
-                        "+ New note",
+                        t("+ New note", "+ Новая заметка"),
                         false,
                         cx,
                         |s, cx| s.create_notebook_note(false, cx),
                     )),
             )
-            .child(small("Find note by title"))
+            .child(small(t("Find note by title", "Поиск по заголовку")))
             .child(search);
         let mut rows = div()
             .id("notebook-rows")
@@ -1399,9 +1401,9 @@ impl Studio {
         }
         if !matched {
             rows = rows.child(small(if view.notes.is_empty() {
-                "No notes yet."
+                t("No notes yet.", "Заметок пока нет.")
             } else {
-                "No titles match."
+                t("No titles match.", "Заголовки не найдены.")
             }));
         }
         list = list.child(rows);
@@ -1418,9 +1420,9 @@ impl Studio {
             let italic = doc.mark_active(ITALIC);
             let dirty = self.notebook.dirty(cx);
             let status = self.notebook.error.map(Error::message).unwrap_or(if dirty {
-                "Unsaved changes"
+                t("Unsaved changes", "Есть несохранённые изменения")
             } else {
-                "Saved locally"
+                t("Saved locally", "Сохранено локально")
             });
             let tool = |id, label, active, key: u8, cx: &mut Context<Self>| {
                 div()
@@ -1455,10 +1457,10 @@ impl Studio {
             let toolbar = div()
                 .flex()
                 .gap_2()
-                .child(tool("nb-bold", "Bold", bold, BOLD, cx))
-                .child(tool("nb-italic", "Italic", italic, ITALIC, cx))
-                .child(tool("nb-undo", "Undo", false, 3, cx))
-                .child(tool("nb-redo", "Redo", false, 4, cx));
+                .child(tool("nb-bold", t("Bold", "Жирный"), bold, BOLD, cx))
+                .child(tool("nb-italic", t("Italic", "Курсив"), italic, ITALIC, cx))
+                .child(tool("nb-undo", t("Undo", "Отменить"), false, 3, cx))
+                .child(tool("nb-redo", t("Redo", "Повторить"), false, 4, cx));
             details = details
                 .child(
                     div()
@@ -1471,18 +1473,18 @@ impl Studio {
                             (self.notebook.error == Some(Error::Conflict) && dirty).then(|| {
                                 button(
                                     "nb-save-copy",
-                                    "Save draft as new note",
+                                    t("Save draft as new note", "Сохранить черновик как новую заметку"),
                                     false,
                                     cx,
                                     |s, cx| s.create_notebook_note(true, cx),
                                 )
                             }),
                         )
-                        .child(button("nb-save", "Save", false, cx, |s, cx| {
+                        .child(button("nb-save", t("Save", "Сохранить"), false, cx, |s, cx| {
                             s.flush_notebook(false, cx);
                         })),
                 )
-                .child(small("NOTE TITLE"))
+                .child(small(t("NOTE TITLE", "ЗАГОЛОВОК")))
                 .child(
                     div()
                         .id("private-notebook-title")
@@ -1516,8 +1518,8 @@ impl Studio {
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(small("Permanently delete this note?"))
-                        .child(button("nb-delete-cancel", "Cancel", false, cx, |s, cx| {
+                        .child(small(t("Permanently delete this note?", "Удалить заметку без возможности восстановления?")))
+                        .child(button("nb-delete-cancel", t("Cancel", "Отмена"), false, cx, |s, cx| {
                             if let Some(v) = s.notebook.visible.as_mut() {
                                 v.confirm_delete = false;
                             }
@@ -1525,7 +1527,7 @@ impl Studio {
                         }))
                         .child(button(
                             "nb-delete-confirm",
-                            "Delete permanently",
+                            t("Delete permanently", "Удалить навсегда"),
                             false,
                             cx,
                             |s, cx| s.delete_notebook_note(cx),
@@ -1533,7 +1535,7 @@ impl Studio {
                 } else {
                     div()
                         .flex()
-                        .child(button("nb-delete", "Delete note", false, cx, |s, cx| {
+                        .child(button("nb-delete", t("Delete note", "Удалить заметку"), false, cx, |s, cx| {
                             if let Some(v) = s.notebook.visible.as_mut() {
                                 v.confirm_delete = true;
                             }
@@ -1542,8 +1544,8 @@ impl Studio {
                 });
         } else {
             details = details
-                .child(title("No note selected"))
-                .child(small("Create a note for the first idea."));
+                .child(title(t("No note selected", "Заметка не выбрана")))
+                .child(small(t("Create a note for the first idea.", "Создай заметку, чтобы записать первую идею.")));
             if let Some(error) = self.notebook.error {
                 details = details.child(small(error.message()));
             }
@@ -1577,7 +1579,7 @@ impl Studio {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(small("PRIVATE SPACE"))
+                            .child(small(t("PRIVATE SPACE", "ЛИЧНОЕ ПРОСТРАНСТВО")))
                             .child(title("Notebook")),
                     )
                     .child(button("nb-hide", "Hide contents", false, cx, |s, cx| {
