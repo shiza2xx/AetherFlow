@@ -452,7 +452,7 @@ fn scoped_shared_guide_preserves_exact_source_receipt_and_portable_backup() {
     declines(&scope, stale, "workflow changed");
     let mut wrong = req.clone();
     wrong["sourcePath"] = json!("arbitrary.glb");
-    declines(&scope, wrong, "human-accepted shared source ID only");
+    declines(&scope, wrong, "Unknown argument: sourcePath");
     let before = hashes(&scope.root);
     let result = call(&scope, RUN, req.clone(), None);
     assert_eq!(result["mode"], "guide");
