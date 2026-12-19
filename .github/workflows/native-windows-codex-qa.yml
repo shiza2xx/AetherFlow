@@ -178,7 +178,7 @@ jobs:
           binary="$(realpath desktop/target/debug/aetherflow-desktop)"
           failed=0
           for smoke in smoke_project_mcp smoke_task_source_mcp smoke_task_prepare_mcp \
-              smoke_task_production_mcp smoke_asset_studio_drafts_mcp \
+              smoke_task_production_mcp smoke_asset_studio_drafts_mcp smoke_gallery_import_mcp \
               smoke_manual_color_prompts_mcp smoke_manual_depth_prompts_mcp \
               smoke_manual_texture_prompts_mcp; do
             echo "::group::$smoke"

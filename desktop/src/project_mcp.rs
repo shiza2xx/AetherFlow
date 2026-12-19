@@ -920,7 +920,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_update",
-            "Update one active Asset Studio draft: Source brief, exact sourceCrop, first sourceGallery attachment, or one separate adjacent stage transition. A transition requires stage and expectedStage and uses normal native readiness checks; it changes saved navigation only, not approval or build readiness. Use the exact project, draft ID and job.revision from asset_job_get. No jumps, source replacement, approval or generation.",
+            "Update one active Asset Studio draft: Source brief, exact sourceCrop, a sourceGallery attachment (or exact replaceSourceSha256 before cataloguing and Planner linking), or one separate adjacent stage transition. A transition requires stage and expectedStage and uses normal native readiness checks; it changes saved navigation only, not approval or build readiness. Use the exact project, draft ID and job.revision from asset_job_get. No jumps, automatic source replacement, approval or generation.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -934,7 +934,8 @@ fn catalog() -> Vec<Tool> {
                 "sourceGallery":{"type":"object","additionalProperties":false,
                     "required":["conceptId","conceptRevision","imageSha256"],"properties":{
                         "conceptId":{"type":"string"},"conceptRevision":{"type":"integer","minimum":1},
-                        "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+                        "imageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                        "replaceSourceSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
                     }},
                 "expectedSourceSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                 "sourceCrop":{"type":["object","null"],"additionalProperties":false,
@@ -3354,7 +3355,7 @@ impl Scope {
                 }
                 if args.contains_key("sourceGallery") {
                     let request = serde_json::from_value(J::Object(args.clone()))
-                        .map_err(|_| "Provide only the exact Gallery source for this empty Asset Studio draft.")?;
+                        .map_err(|_| "Provide only the exact Gallery source and, for replacement, the current replaceSourceSha256.")?;
                     return crate::asset_studio_jobs::attach_gallery(&self.root, &self.id, request)
                         .map_err(|error| {
                             error.replace(self.root.to_string_lossy().as_ref(), "<project>")

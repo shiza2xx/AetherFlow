@@ -82,6 +82,40 @@ def run(binary, parent):
     with Client(binary, alpha) as a, Client(binary, beta) as b:
         assert a.call("reference_list", {"query": "gate silhouette"}) == [concept]
         assert b.call("reference_list", {"query": "quiet study"})[0]["images"] == []
+        front, side = [image["sha256"] for image in concept["images"]]
+        draft = a.call("asset_job_create", dict(
+            projectId=p1, mode="prop-set", imageGenerationMode="manual",
+            name="Outer gate", target="Reconstruct both sides of the gate",
+        ))["job"]
+        state = lambda job: dict(projectId=p1, id=job["id"], expectedRevision=job["revision"])
+        select = lambda sha, **extra: dict(conceptId=g1, conceptRevision=2, imageSha256=sha, **extra)
+        def update(job, **changes):
+            return a.call("asset_job_update", state(job) | changes)["job"]
+        attach = update(draft, sourceGallery=select(front))
+        crop = dict(x=1, y=2, width=16, height=20)
+        cropped = update(attach, expectedSourceSha256=front, sourceCrop=crop)
+        assert cropped["sourceCrop"] == crop
+        checkpoint = snapshot(alpha)
+        a.call("asset_job_update", state(cropped) | dict(sourceGallery=select(side)),
+               fail="No source was replaced")
+        a.call("asset_job_update", state(cropped) | dict(sourceGallery=select(side, replaceSourceSha256=side)),
+               fail="exact current sourceArtifactId")
+        a.call("asset_job_update", state(attach) | dict(sourceGallery=select(side, replaceSourceSha256=front)),
+               fail="draft changed")
+        assert snapshot(alpha) == checkpoint
+        same = update(cropped, sourceGallery=select(front, replaceSourceSha256=front))
+        assert same == cropped
+        replaced = update(cropped, sourceGallery=select(side, replaceSourceSha256=front))
+        assert replaced["sourceArtifactId"] == side
+        assert replaced["sourceCrop"] is None and replaced["stage"] == "source"
+        assert replaced["workflowId"] == cropped["workflowId"] and replaced["catalogStatus"] == "idle"
+        for sha, name in [(front, "front.png"), (side, "side.png")]:
+            assert (alpha / "asset-studio-sources" / draft["id"] / sha / "original.png").read_bytes() == (
+                inbox / name
+            ).read_bytes()
+        assert a.call("asset_job_get", dict(projectId=p1, id=draft["id"]))["job"] == replaced
+        assert b.call("reference_list", {"query": "quiet study"})[0]["images"] == []
+    print("PASS: explicit Gallery source change preserved the draft and originals, guarded stale edits, and reset only the replaced crop.")
     print("PASS: staged gallery import added exactly two originals and previews, rejected invalid/foreign sources, and reopened without duplicates.")
 
 
