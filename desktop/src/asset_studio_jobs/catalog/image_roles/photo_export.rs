@@ -458,12 +458,16 @@ fn export_parent(root: &Path, job: &str) -> R<PathBuf> {
 }
 
 pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome> {
-    write_package(root, project, expected).map(|(outcome, _)| outcome)
+    write_package(root, project, expected).map(|(outcome, _, _)| outcome)
 }
 
 // Return the mapping from this exact publication, not a second read of "latest":
 // another explicit export can replace the anchor as soon as the lease is dropped.
-fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Vec<Entry>)> {
+fn write_package(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+) -> R<(Outcome, Vec<Entry>, Option<SheetMap>)> {
     if expected.stage != Stage::Geometry {
         return Err("Open Geometry before exporting photos.".into());
     }
@@ -477,7 +481,7 @@ fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Ve
             id: None,
             current: true,
         };
-        return Ok((empty, vec![]));
+        return Ok((empty, vec![], None));
     }
     let index = receipt::index_for_write(root, &expected.id)?;
     let parent = export_parent(root, &expected.id)?;
@@ -519,7 +523,7 @@ fn write_package(root: &Path, project: &str, expected: &Draft) -> R<(Outcome, Ve
         id: Some(id),
         current: true,
     };
-    Ok((outcome, planned.entries))
+    Ok((outcome, planned.entries, planned.sheet_map))
 }
 
 fn fill_staging(

@@ -431,7 +431,7 @@ pub(crate) fn export_for_mcp(
     expected_revision: u64,
 ) -> R<Value> {
     let draft = scoped_geometry(root, project, id, expected_revision)?;
-    let (outcome, entries) = write_package(root, project, &draft).map_err(
+    let (outcome, entries, sheet_map) = write_package(root, project, &draft).map_err(
         |_| "Photo export failed. Check the current inputs and managed folder in Geometry.",
     )?;
     let status = match outcome.id {
@@ -454,7 +454,7 @@ pub(crate) fn export_for_mcp(
         "workflowRevision":expected_revision, "operationId":outcome.id,
         "directory":outcome.id.map(|op| format!("{STORE}/{id}/{op}")),
         "current":outcome.current, "status":status, "fileCount":outcome.files,
-        "entries":entries, "waiting":slots(&outcome.waiting),
+        "entries":entries, "waiting":slots(&outcome.waiting), "sheetMap":sheet_map,
     }))
 }
 

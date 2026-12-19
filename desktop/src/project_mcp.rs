@@ -1111,7 +1111,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_photos_export",
-            "Export accepted Geometry photos into a new managed package. Use workflow.revision from asset_job_get. Returns project-relative directory, paths within that package, role hashes and waiting slots. Empty creates no operation. Each explicit export with files creates a new operation; use asset_job_photos_read to recheck the last one. No review, stage change, or external app.",
+            "Export accepted Geometry photos into a new managed package. Use workflow.revision from asset_job_get. Returns the project-relative directory, package-relative paths, role hashes, waiting slots and the optional exact shared sheet mapping receipt. Empty creates no operation. Each explicit export with files creates a new operation; use asset_job_photos_read with an exact retained operationId. No review, stage change, or external app.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
