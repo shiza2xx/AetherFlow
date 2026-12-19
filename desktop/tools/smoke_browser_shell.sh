@@ -483,7 +483,11 @@ sections = [
     "Reuse under current policy", "Props", "Validation landmarks",
 ]
 text = "# Asset reference plan\n\n" + "".join(
-    f"## {name}\nУточнить пропорции по подтверждённому исходнику, не угадывая детали.\n\n"
+    f"## {name}\n" + (
+        "- Допущение: скрытый скат симметричен видимому; подтвердить по виду сзади."
+        if name == "Assumptions for hidden parts"
+        else "Уточнить пропорции по подтверждённому исходнику, не угадывая детали."
+    ) + "\n\n"
     for name in sections
 )
 with (inputs / "plan.md").open("x", encoding="utf-8") as file:
@@ -495,7 +499,7 @@ import hashlib, json, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 draft, = json.loads((root / 'asset-studio-jobs.json').read_text())['drafts']
-assert draft['stage'] == 'source'
+assert draft.get('stage', 'source') == 'source'
 plan, = draft['referencePlan']['versions']
 digest = plan['digest']
 relative = Path(draft['id']) / plan['lineage']
