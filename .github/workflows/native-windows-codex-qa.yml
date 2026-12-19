@@ -130,6 +130,21 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             -- --test-threads=1 --skip production::asset_shared_worker::tests::
+      - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/native-blender-5.3"
+          mkdir -p "$fixture"
+          package="$fixture/blender.tar.xz"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz -o "$package"
+          printf '%s  %s\n' 'dacb8264197a3f7fda6001285a5a506fc97ee943881261c2c3bd63c882f22e05' "$package" | sha256sum --check
+          tar -xJf "$package" -C "$fixture" --strip-components=1
+          "$fixture/blender" --version | sed -n '1p'
+          export AETHERFLOW_BLENDER="$fixture/blender"
+          cargo test --locked --manifest-path desktop/Cargo.toml exact_material_review_revalidates_assets_then_preserves_human_history_and_backup -- --ignored --test-threads=1
+
       - name: Verify signed native update manifests with a test-only signing key
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
