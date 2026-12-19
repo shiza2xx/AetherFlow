@@ -788,47 +788,54 @@ impl Studio {
     }
 
     fn new_studio_job_form(&self, form: &NewJob, cx: &mut Context<Self>) -> Div {
-        let type_choices = [(Mode::Composite, "Composite"), (Mode::PropSet, "Prop Set")];
-        let image_choices = [(ImageMode::Codex, "Codex"), (ImageMode::Manual, "Manual")];
+        let t = |en, ru| self.language.text(en, ru);
+        let type_choices = [
+            (Mode::Composite, "Composite", t("Composite", "Составной ассет")),
+            (Mode::PropSet, "Prop Set", t("Prop Set", "Набор объектов")),
+        ];
+        let image_choices = [
+            (ImageMode::Codex, "Codex", "Codex"),
+            (ImageMode::Manual, "Manual", t("Manual", "Вручную")),
+        ];
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("New Job"))
-            .child(small("Name (required)"))
+            .child(title(t("New Job", "Новая задача")))
+            .child(small(t("Name (required)", "Название (обязательно)")))
             .child(div().child(if form.name.is_empty() {
-                "No name entered.".into()
+                t("No name entered.", "Без названия.").into()
             } else {
                 form.name.clone()
             }))
             .child(button(
                 "studio-new-name",
-                "Edit name",
+                t("Edit name", "Изменить название"),
                 false,
                 cx,
                 |s, cx| s.edit_studio_new_text(false, cx),
             ))
-            .child(small("Target (required)"))
+            .child(small(t("Target (required)", "Цель (обязательно)")))
             .child(div().child(if form.target.is_empty() {
-                "No target brief entered.".into()
+                t("No target brief entered.", "Цель не описана.").into()
             } else {
                 form.target.clone()
             }))
             .child(button(
                 "studio-new-target",
-                "Edit target",
+                t("Edit target", "Описать цель"),
                 false,
                 cx,
                 |s, cx| s.edit_studio_new_text(true, cx),
             ))
-            .child(small("Asset type"))
+            .child(small(t("Asset type", "Тип ассета")))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .children(type_choices.map(|(mode, label)| {
+                    .children(type_choices.map(|(mode, key, label)| {
                         button(
-                            SharedString::from(format!("studio-new-mode-{label}")),
+                            SharedString::from(format!("studio-new-mode-{key}")),
                             label,
                             form.mode == mode,
                             cx,
@@ -844,14 +851,14 @@ impl Studio {
                         .into_any_element()
                     })),
             )
-            .child(small("Image generation mode · preference only"))
+            .child(small(t("Image generation mode · preference only", "Режим генерации изображений (настройка)")))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .children(image_choices.map(|(mode, label)| {
+                    .children(image_choices.map(|(mode, key, label)| {
                         button(
-                            SharedString::from(format!("studio-new-image-{label}")),
+                            SharedString::from(format!("studio-new-image-{key}")),
                             label,
                             form.image_mode == mode,
                             cx,
@@ -867,7 +874,7 @@ impl Studio {
                         .into_any_element()
                     })),
             )
-            .child(small("Source image (required) · PNG, JPEG or WebP"))
+            .child(small(t("Source image (required) · PNG, JPEG or WebP", "Референс (обязательно) · PNG, JPEG или WebP")))
             .child(small(
                 form.source
                     .as_ref()
@@ -876,12 +883,14 @@ impl Studio {
                     .or_else(|| {
                         form.gallery.as_ref().map(|(selection, _)| {
                             format!(
-                                "Gallery · {} · {}",
-                                selection.reference.concept_name, selection.reference.image.name
+                                "{} · {} · {}",
+                                t("Gallery", "Галерея"),
+                                selection.reference.concept_name,
+                                selection.reference.image.name
                             )
                         })
                     })
-                    .unwrap_or_else(|| "No reference selected.".into()),
+                    .unwrap_or_else(|| t("No reference selected.", "Референс не выбран.").into()),
             ))
             .children(form.gallery.as_ref().map(|(_, photo)| {
                 img(photo.clone())
@@ -896,7 +905,7 @@ impl Studio {
                     .gap_2()
                     .child(button(
                         "studio-new-pick",
-                        "Choose reference…",
+                        t("Choose reference…", "Выбрать референс…"),
                         false,
                         cx,
                         |s, cx| {
@@ -907,7 +916,7 @@ impl Studio {
                     ))
                     .child(button(
                         "studio-new-path",
-                        "Paste path",
+                        t("Paste path", "Вставить путь"),
                         false,
                         cx,
                         |s, cx| {
@@ -924,9 +933,9 @@ impl Studio {
                     .child(button(
                         "studio-new-save",
                         if self.import_busy {
-                            "Creating…"
+                            t("Creating…", "Создаётся…")
                         } else {
-                            "Create job"
+                            t("Create job", "Создать задачу")
                         },
                         true,
                         cx,
@@ -934,7 +943,7 @@ impl Studio {
                     ))
                     .child(button(
                         "studio-new-cancel",
-                        "Cancel new job",
+                        t("Cancel new job", "Отмена"),
                         false,
                         cx,
                         |s, cx| {
@@ -950,7 +959,8 @@ impl Studio {
     }
 
     pub(crate) fn asset_studio_page(&self, cx: &mut Context<Self>) -> Div {
-        let back = button("asset-studio-back", "Back to Assets", false, cx, |s, cx| {
+        let t = |en, ru| self.language.text(en, ru);
+        let back = button("asset-studio-back", t("Back to Assets", "К ассетам"), false, cx, |s, cx| {
             if s.asset_studio_ui.picker.is_some()
                 || s.import_busy
                 || !s.can_leave_studio_color_prompt(cx)
@@ -973,8 +983,8 @@ impl Studio {
         for row in &self.asset_studio_ui.rows {
             let id = row.id.clone();
             let mode = match row.mode {
-                Mode::Composite => "Composite",
-                Mode::PropSet => "Prop Set",
+                Mode::Composite => t("Composite", "Составной ассет"),
+                Mode::PropSet => t("Prop Set", "Набор объектов"),
             };
             list = list.child(button(
                 SharedString::from(format!("studio-job-{id}")),
@@ -988,7 +998,7 @@ impl Studio {
             ));
         }
         if self.asset_studio_ui.rows.is_empty() {
-            list = list.child(small("No saved production drafts."));
+            list = list.child(small(t("No saved production drafts.", "Нет сохранённых черновиков.")));
         }
         let mut detail = div()
             .id("asset-studio-source")
@@ -1049,7 +1059,7 @@ impl Studio {
                         .child(title(draft.name.clone()))
                         .child(button(
                             "studio-edit-brief",
-                            "Edit brief",
+                            t("Edit brief", "Изменить описание"),
                             false,
                             cx,
                             |s, cx| {
@@ -1058,7 +1068,7 @@ impl Studio {
                         ))
                         .child(button(
                             "studio-continue-composition",
-                            "Continue",
+                            t("Continue", "Продолжить"),
                             true,
                             cx,
                             |s, cx| {
@@ -1066,18 +1076,18 @@ impl Studio {
                             },
                         )),
                 )
-                .child(small("01  SOURCE"))
+                .child(small(t("01  SOURCE", "01  ИСХОДНИК")))
                 .child(div().child(draft.target.clone()))
                 .child(small(match draft.image_generation_mode {
-                    ImageMode::Codex => "Image mode: Codex",
-                    ImageMode::Manual => "Image mode: Manual",
+                    ImageMode::Codex => t("Image mode: Codex", "Изображения: Codex"),
+                    ImageMode::Manual => t("Image mode: Manual", "Изображения: вручную"),
                 }))
                 .child(self.studio_reference_plan(draft, cx));
             if let Some(source) = &draft.source {
                 if let Some(view) = &self.asset_studio_ui.crop_view {
                     detail = detail
                         .child(small(
-                            "Drag on the image to select an area. Esc cancels an active drag.",
+                            t("Drag on the image to select an area. Esc cancels an active drag.", "Выделите область на изображении. Esc отменяет выделение в процессе."),
                         ))
                         .child(self.crop_canvas(view, draft, cx));
                     if let Some(crop) = &draft.crop {
@@ -1088,12 +1098,13 @@ impl Studio {
                                 .gap_2()
                                 .items_center()
                                 .child(small(format!(
-                                    "Selected pixels: x {} · y {} · {} × {}",
+                                    "{}: x {} · y {} · {} × {}",
+                                    t("Selected pixels", "Область в пикселях"),
                                     crop.rect.x, crop.rect.y, crop.rect.width, crop.rect.height
                                 )))
                                 .child(button(
                                     "studio-clear-crop",
-                                    "Clear selection",
+                                    t("Clear selection", "Снять выделение"),
                                     false,
                                     cx,
                                     move |s, cx| {
@@ -1104,24 +1115,34 @@ impl Studio {
                     }
                 }
                 detail = detail
-                    .child(small(format!("Saved reference: {}", source.image.name)))
+                    .child(small(format!(
+                        "{}: {}",
+                        t("Saved reference", "Сохранённый референс"),
+                        source.image.name
+                    )))
                     .children(
                         source
                             .gallery
                             .as_ref()
-                            .map(|origin| small(format!("From Gallery: {}", origin.concept_name))),
+                            .map(|origin| {
+                                small(format!(
+                                    "{}: {}",
+                                    t("From Gallery", "Из Галереи"),
+                                    origin.concept_name
+                                ))
+                            }),
                     );
             } else {
-                detail = detail.child(small("No source attached."));
+                detail = detail.child(small(t("No source attached.", "Референс не прикреплён.")));
             }
             let label = if self.asset_studio_ui.picker.is_some() {
-                "Choosing image…"
+                t("Choosing image…", "Выбор изображения…")
             } else if self.import_busy {
-                "Saving image…"
+                t("Saving image…", "Сохраняется…")
             } else if draft.source.is_some() {
-                "Replace reference…"
+                t("Replace reference…", "Заменить референс…")
             } else {
-                "Choose reference…"
+                t("Choose reference…", "Выбрать референс…")
             };
             detail = detail
                 .child(
@@ -1133,7 +1154,7 @@ impl Studio {
                         }))
                         .child(button(
                             "studio-paste-source",
-                            "Paste path",
+                            t("Paste path", "Вставить путь"),
                             false,
                             cx,
                             |s, cx| {
@@ -1146,11 +1167,11 @@ impl Studio {
                         )),
                 )
                 .child(small(
-                    "Saving a reference does not advance this draft to Composition.",
+                    t("Saving a reference does not advance this draft to Composition.", "Сохранение референса не переводит задачу на этап компоновки."),
                 ))
                 .child(Self::saved_studio_brief(draft));
         } else {
-            detail = detail.child(small("Choose a saved draft to open its source."));
+            detail = detail.child(small(t("Choose a saved draft to open its source.", "Выберите черновик, чтобы открыть исходник.")));
         }
         if let Some(err) = &self.asset_studio_ui.error {
             detail = detail.child(small(err.clone()));
@@ -1170,14 +1191,14 @@ impl Studio {
                     .children(self.studio_archive_preview_button(cx))
                     .child(button(
                         "studio-archived-jobs",
-                        "Archived jobs",
+                        t("Archived jobs", "Архив задач"),
                         false,
                         cx,
                         |s, cx| {
                             s.show_studio_archived_jobs(cx);
                         },
                     ))
-                    .child(button("studio-new", "New Job", false, cx, |s, cx| {
+                    .child(button("studio-new", t("New Job", "Новая задача"), false, cx, |s, cx| {
                         if s.studio_form_editable()
                             && s.asset_studio_ui.new_job.is_none()
                             && s.can_leave_studio_color_prompt(cx)
