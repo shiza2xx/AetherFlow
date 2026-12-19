@@ -1929,13 +1929,18 @@ impl Studio {
         for (i, (entry, name)) in list.opened.iter().enumerate() {
             let selected = self.project.as_ref().is_some_and(|p| p.root == entry.root && p.info.id == entry.id);
             let entry = entry.clone();
-            let location = entry.root.display().to_string();
+            let location = entry.root.file_name()
+                .map(|leaf| leaf.to_string_lossy().into_owned())
+                .unwrap_or_else(|| entry.root.display().to_string());
+            let parent = entry.root.parent().map(|root| root.display().to_string());
             row = row.child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                 .child(div().id(("home-recent-project", i))
-                    .px_2().py_1().border_1().border_color(rgb(LINE))
-                    .truncate().cursor_pointer()
+                    .px_2().py_1().border_1().border_color(rgb(if selected { MUTED } else { LINE }))
+                    .flex().items_center().justify_between().gap_2().cursor_pointer()
                     .hover(|node| node.bg(rgb(0x252525)))
-                    .child(name.clone())
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .children(selected.then(|| div().flex_shrink_0()
+                        .child(small(t("Active", "Открыт")))))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if selected {
                             s.navigate(Page::Characters, cx);
@@ -1943,7 +1948,9 @@ impl Studio {
                             s.project_work(project_ui::Work::OpenRecent(entry.clone()), cx);
                         }
                     })))
-                .child(div().truncate().child(small(location))));
+                .child(div().flex().gap_2()
+                    .child(div().flex_shrink_0().max_w(px(150.)).truncate().child(small(location)))
+                    .children(parent.map(|parent| div().min_w_0().truncate().child(small(parent))))));
         }
         section.child(row)
     }
