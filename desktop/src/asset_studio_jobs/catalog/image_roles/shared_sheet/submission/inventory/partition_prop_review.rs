@@ -204,6 +204,85 @@ fn bound<'a>(
     })
 }
 
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in super::super) struct PartitionGuidePin {
+    pub(in super::super) job_id: String,
+    pub(in super::super) item_id: Uuid,
+    pub(in super::super) partition_geometry_id: Uuid,
+    pub(in super::super) source_sha256: String,
+    pub(in super::super) source_bytes: u64,
+    partition_operation_id: Uuid,
+    shared_source_id: Uuid,
+    sheet_artifact_id: Uuid,
+    partition_receipt_sha256: String,
+    review: HumanReview,
+}
+
+impl PartitionGuidePin {
+    // Historical guides remain backed up after a later separately reviewed return.
+    pub(in super::super) fn binds(&self, draft: &Draft) -> bool {
+        self.job_id == draft.id
+            && (1..=crate::glb::MAX_FILE).contains(&self.source_bytes)
+            && valid_digest(&self.partition_receipt_sha256)
+            && draft.shared_geometry_returns.0.iter().any(|row| {
+                row.id == self.partition_geometry_id
+                    && row.item_id == self.item_id
+                    && row.operation_id == self.partition_operation_id
+                    && row.shared_source_id == self.shared_source_id
+                    && row.sheet_artifact_id == self.sheet_artifact_id
+                    && row.status == ReturnStatus::Accepted
+                    && row.glb_sha256 == self.source_sha256
+                    && row.review.as_ref() == Some(&self.review)
+            })
+    }
+}
+
+pub(in super::super) fn is_partition_geometry(draft: &Draft, id: Uuid) -> bool {
+    draft.shared_geometry_returns.0.iter().any(|row| row.id == id)
+}
+
+pub(in super::super) fn partition_guide_pin(
+    root: &Path,
+    project: &str,
+    book: &Book,
+    draft: &Draft,
+    item: Uuid,
+    id: Uuid,
+    sha: &str,
+) -> R<(PartitionGuidePin, std::fs::File)> {
+    let row = draft.shared_geometry_returns.0.iter()
+        .find(|row| row.id == id && row.item_id == item && row.active
+            && row.status == ReturnStatus::Accepted && row.glb_sha256 == sha)
+        .ok_or("Select the exact current human-accepted separated prop geometry and SHA-256.")?;
+    let review = row.review.clone().ok_or("The separated prop has no human approval.")?;
+    let partition = exact_partition(book, draft, row)?;
+    let shown = row.key(partition, revision(draft, project, b"workflow"));
+    let binding = bound(root, project, book, draft, &shown)?;
+    let receipt = binding.verify(root)?;
+    let (index, group) = receipt.evidence.groups.iter().enumerate()
+        .find(|(_, group)| group.item_id == item)
+        .filter(|(index, group)| partition.candidate_ids.get(*index) == Some(&id)
+            && group.glb.sha256 == sha)
+        .ok_or("The separated prop guide source does not match the partition receipt.")?;
+    let relative = partition.folder().join(PartitionFormat::Glb.file_name(index));
+    let file = projects::open_regular_member(root, &relative)
+        .map_err(|_| "Cannot open the verified separated prop GLB.")?;
+    Ok((PartitionGuidePin {
+        job_id: draft.id.clone(),
+        item_id: item,
+        partition_geometry_id: id,
+        source_sha256: sha.to_owned(),
+        source_bytes: group.glb.bytes,
+        partition_operation_id: row.operation_id,
+        shared_source_id: row.shared_source_id,
+        sheet_artifact_id: row.sheet_artifact_id,
+        partition_receipt_sha256: partition.receipt_sha256.clone(),
+        review,
+    }, file))
+}
+
 pub(crate) fn preview_partition_prop(
     root: &Path,
     project: &str,

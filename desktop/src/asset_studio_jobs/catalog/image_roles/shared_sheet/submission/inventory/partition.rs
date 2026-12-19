@@ -11,6 +11,7 @@ mod material_return;
 pub(in crate::asset_studio_jobs) use material_return::assembly_materials;
 #[path = "partition_prop_review.rs"]
 mod prop_review;
+pub(super) use prop_review::{PartitionGuidePin, is_partition_geometry, partition_guide_pin};
 #[path = "partition_texture_handoff.rs"]
 mod texture_handoff;
 pub(crate) use material_return::{map_prop_material, MaterialMapRequest};
