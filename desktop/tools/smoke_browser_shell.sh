@@ -352,16 +352,16 @@ for attempt in $(seq 1 14); do
   sleep .5
 done
 studio_witness() {
-  python3 - "$studio_root" "$studio_name" "$studio_target" "$temp/asset-validation-reference.png" <<'PY'
+  python3 - "$studio_root" "$studio_name" "$studio_target" "$temp/asset-validation-reference.png" "${1:-source}" <<'PY'
 import hashlib, json, pathlib, sys
-root, name, target, incoming = sys.argv[1:]
+root, name, target, incoming, expected_stage = sys.argv[1:]
 root = pathlib.Path(root)
 jobs = json.loads((root / 'asset-studio-jobs.json').read_bytes())['drafts']
 assert len(jobs) == 1, jobs
 draft = jobs[0]
 assert (draft['name'], draft['target']) == (name, target), draft
 assert (draft['mode'], draft['imageGenerationMode']) == ('prop-set', 'manual'), draft
-assert draft.get('stage', 'source') == 'source', draft
+assert draft.get('stage', 'source') == expected_stage, draft
 source = pathlib.Path(incoming)
 digest = hashlib.sha256(source.read_bytes()).hexdigest()
 assert draft['source']['image']['name'] == source.name, draft
@@ -554,7 +554,7 @@ tap 342 302
 snap studio-archive-cancelled-ru
 studio_ru_line studio-archive-cancelled-ru 160x23+305+147 | grep -Ei 'ОМПОНОВКА'
 cmp "$temp/studio-before-archive.json" "$studio_root/asset-studio-jobs.json"
-test "$(studio_witness)" = "$studio_before"
+test "$(studio_witness composition)" = "$studio_before"
 echo "Native Russian archive review opened and cancelled without changing the saved draft"
 
 # Verify the preference through native Settings without --reduce-motion.
