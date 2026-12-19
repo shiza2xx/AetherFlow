@@ -189,12 +189,17 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
     assert_eq!(decision_a["active"], true);
     assert_eq!(decision_a["review"]["reviewedBy"], "human");
     let retry="model_workbench_asset_preview_retry";
+    let status="model_workbench_asset_preview_status";
     let retry_args=json!({"source":{"projectId":scope.id,"assetJobId":job,"assetItemId":zinc,
         "expectedRevision":now["workflow"]["revision"],"artifactId":src_a,
         "expectedCandidateId":m_a,"expectedSourceHash":decision_a["sourceSha256"]},
         "expectedPreviewSha256":decision_a["preview"]["sha256"]});
     let expected_preview=fs::read(&preview_path).unwrap();
     let exact_tree=hashes(&scope.root);
+    let preview = call(&scope,status,retry_args.clone(),None);
+    assert_eq!(preview["status"],"verifiedSavedPreview");
+    assert_eq!(preview["blenderRan"],false);
+    assert_eq!(hashes(&scope.root),exact_tree);
     let ready=call(&scope,retry,retry_args.clone(),None);
     assert_eq!(ready["restored"],false);
     assert_eq!(ready["blenderRan"],false);
@@ -206,9 +211,16 @@ fn exact_material_review_revalidates_assets_then_preserves_human_history_and_bac
         assert_eq!(raw["isError"],true,"{raw}");
     };
     err(retry_args.clone());
+    let invalid=rpc(&scope,"tools/call",json!({"name":status,"arguments":retry_args.clone()}));
+    assert_eq!(invalid["isError"],true,"{invalid}");
     assert_eq!(fs::read(&preview_path).unwrap(),damaged);
     fs::remove_file(&preview_path).unwrap();
     let missing_tree=hashes(&scope.root);
+    let preview=call(&scope,status,retry_args.clone(),None);
+    assert_eq!(preview["status"],"missingSavedPreview");
+    assert_eq!(preview["restored"],false);
+    assert_eq!(preview["blenderRan"],false);
+    assert_eq!(hashes(&scope.root),missing_tree);
     let mut wrong=retry_args.clone();
     wrong["source"]["expectedCandidateId"]=m_other.clone();err(wrong);
     let mut wrong=retry_args.clone();

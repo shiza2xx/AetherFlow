@@ -115,6 +115,34 @@ fn annotation_prepare_schema()->J {
     shape
 }
 
+fn material_preview_request_schema() -> J {
+    schema(json!({"source":{"type":"object","additionalProperties":false,
+                "required":["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
+                "properties":{"projectId":{"type":"string","maxLength":96},"assetJobId":{"type":"string","maxLength":160},
+                    "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+                    "artifactId":{"type":"string","format":"uuid"},"expectedCandidateId":{"type":"string","format":"uuid"},
+                    "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
+                "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["source","expectedPreviewSha256"])
+}
+
+fn asset_workbench_preview_status_schema() -> J {
+    let mut material = material_preview_request_schema();
+    let mut module = schema(json!({"projectId":{"type":"string"},"assetJobId":{"type":"string","maxLength":160},
+        "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
+        "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+        &["projectId","assetJobId","assetItemId","expectedRevision","artifactId"]);
+    let mut properties = module["properties"].as_object_mut().expect("module schema properties").clone();
+    properties.extend(material["properties"].as_object_mut().expect("material schema properties").clone());
+    let mut shape = schema(J::Object(properties), &[]);
+    shape["oneOf"] = json!([
+        {"required":module["required"],"not":{"anyOf":[{"required":["source"]},{"required":["expectedPreviewSha256"]}]}},
+        {"required":material["required"],"not":{"anyOf":[{"required":["projectId"]},{"required":["assetJobId"]},
+            {"required":["assetItemId"]},{"required":["expectedRevision"]},{"required":["artifactId"]}]}}
+    ]);
+    shape
+}
+
 fn plan_start_schema() -> J {
     let mut result = schema(
         json!({"projectId":{"type":"string"},"id":{"type":"string"},"kind":{"enum":["plan"]},
@@ -1394,23 +1422,13 @@ fn catalog() -> Vec<Tool> {
             "model_workbench_asset_preview_retry",
             "Restore only the missing exact registered Shared Prop material proxy. Requires the active approved original GLB and saved preview SHA-256; never overwrites, edits or approves geometry.",
             false,
-            schema(json!({"source":{"type":"object","additionalProperties":false,
-                "required":["projectId","assetJobId","assetItemId","expectedRevision","artifactId","expectedCandidateId","expectedSourceHash"],
-                "properties":{"projectId":{"type":"string","maxLength":96},"assetJobId":{"type":"string","maxLength":160},
-                    "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
-                    "artifactId":{"type":"string","format":"uuid"},"expectedCandidateId":{"type":"string","format":"uuid"},
-                    "expectedSourceHash":{"type":"string","pattern":"^[a-f0-9]{64}$"}}},
-                "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &["source","expectedPreviewSha256"]),
+            material_preview_request_schema(),
         ),
         tool(
             "model_workbench_asset_preview_status",
-            "Verify the exact active accepted Module GLB and check that it decodes as a native preview. Use the Module Workbench context's previewStatus arguments. Does not open a window, write files or start Blender.",
+            "Verify the exact active accepted Module GLB or inspect the exact saved Shared Prop material preview with source and expectedPreviewSha256 from its accepted material record. A verified missing Shared Prop preview can be retried separately. No window, file write or Blender.",
             true,
-            schema(json!({"projectId":{"type":"string"},"assetJobId":{"type":"string","maxLength":160},
-                "assetItemId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},
-                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &["projectId","assetJobId","assetItemId","expectedRevision","artifactId"]),
+            asset_workbench_preview_status_schema(),
         ),
         tool(
             "model_workbench_prepare_request",
@@ -2897,6 +2915,13 @@ impl Scope {
             ).map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "model_workbench_asset_preview_status" {
+            if args.contains_key("source") || args.contains_key("expectedPreviewSha256") {
+                let request: crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MaterialPreviewRetryRequest =
+                    serde_json::from_value(J::Object(args.clone()))
+                        .map_err(|_|"Use the exact accepted Shared Prop original and saved preview hash.")?;
+                return request.status_mcp(&self.root, &self.id)
+                    .map_err(|error|error.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+            }
             let request=serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_|"Use the exact accepted Module GLB and Geometry revision.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::workbench::preview_status_mcp(
