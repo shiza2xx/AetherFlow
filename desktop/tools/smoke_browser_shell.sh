@@ -576,8 +576,10 @@ draft = dict(record['draft'])
 assert draft.pop('lifecycleGeneration') == 1
 assert draft == before['drafts'][0], (draft, before)
 PY
-read -r x y < <(russian_position 'asset-studio-job-' 165 440)
-tap "$x" "$y"
+# Read the visible archived row by its Cyrillic title and stage. Sparse OCR
+# splits the technical ID differently across font hinting and runner builds.
+studio_ru_line studio-archived-list-ru 160x29+313+239 | grep -Ei 'Фонарь.*Компоновка'
+tap 383 253
 snap studio-archive-selected-ru
 read -r x y < <(russian_position '[Вв]осстановить' 210 590)
 tap "$x" "$y"
