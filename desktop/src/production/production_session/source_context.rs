@@ -391,6 +391,20 @@ pub(super) fn expected_draft_request(proof:&Proof,binding:&Header)->R<String>{
     Ok(sha(&plan(proof,binding,true)?.json))
 }
 
+pub(super) fn reopen_source_note(
+    proof: &Proof, binding: &Header, work: &Path,
+) -> R<Option<Snapshot>> {
+    let plan = plan(proof, binding, false)?;
+    let digest = sha(&plan.json);
+    let name = format!("source-context-{digest}");
+    if projects::checked(work, Path::new(&name)).map_err(|_| CANNOT)?.is_none() {
+        return Ok(None);
+    }
+    let snapshot = read_snapshot(plan, work.join(name), digest).map_err(|_| CANNOT)?;
+    snapshot.recheck()?;
+    Ok(Some(snapshot))
+}
+
 pub(super) fn restore_draft_snapshot(proof:&Proof,binding:&Header,work:&Path,request:&str)
     ->R<Snapshot>{
     let plan=plan(proof,binding,true)?;

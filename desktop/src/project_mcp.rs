@@ -1445,6 +1445,15 @@ fn catalog() -> Vec<Tool> {
                     "expectedPartitionSha256","slot","expectedApprovedSha256","fileName","expectedSha256","note"]),
         ),
         tool(
+            "guided_context_get",
+            "Read the native Source-note context already saved for the exact Character revision and artwork. Verifies the saved request and skill-closure hashes without opening Codex, returning paths or prompt bodies, or acknowledging on the user's behalf. Other stages are not covered.",
+            true,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array",
+                    "minItems":1,"maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s"]),
+        ),
+        tool(
             "guided_session_binding_get",
             "Inspect only the app-owned saved Codex binding metadata for one exact Character revision and source set. Does not launch Codex, verify any account or backend thread, read conversation content, expose a path, or repair the binding.",
             true,
@@ -2997,6 +3006,13 @@ impl Scope {
             return crate::production::stage_texture_correction(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
+        if name == "guided_context_get" {
+            let request = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply the exact Character Source revision and artwork hashes.")?;
+            return crate::production::production_session::source_context_status_mcp(
+                &self.root, &self.id, request,
+            ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
         if name == "guided_session_binding_get" {
             let request=serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_|"Supply the exact Character revision and saved reference hashes.")?;
@@ -3833,6 +3849,12 @@ impl Scope {
                         "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
                             "artifactId":model,"expectedPreviewSha256":preview},
                         "onlyRestoresMissingExactPreview":true});
+                }
+                if route.completed == 0 && !references.is_empty() && route.check_source(&references).is_ok() {
+                    out["savedSourceContextRead"] = json!({"tool":"guided_context_get",
+                        "arguments":{"projectId":self.id,"characterId":ch.id,"expectedRevision":route.revision,
+                            "expectedSourceSha256s":references},
+                        "startsCodex":false,"createsContext":false});
                 }
                 if route.check_source(&references).is_ok() {
                     out["localSessionBindingStatus"]=json!({"tool":"guided_session_binding_get",
