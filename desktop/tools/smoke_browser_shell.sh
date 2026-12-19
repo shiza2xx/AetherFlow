@@ -470,8 +470,9 @@ tap 565 252
 snap studio-plan-copied-ru
 grep -Ei 'скопирован|отправлено' "$captures/studio-plan-copied-ru.txt"
 cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
-snap studio-plan-before-missing-ru
-tap 774 252
+# Copy and error banners shift the action row down. The import label is
+# legible in the full snapshot; locate it again in the current window.
+studio_plan_click studio-plan-before-missing-ru '^импортировать$'
 snap studio-plan-missing-ru
 grep -Ei 'не удалось прочитать|папке подготовленных' "$captures/studio-plan-missing-ru.txt"
 cmp "$temp/studio-plan-prepared.json" "$studio_root/asset-studio-jobs.json"
@@ -500,8 +501,7 @@ text = "# Asset reference plan\n\n" + "".join(
 with (inputs / "plan.md").open("x", encoding="utf-8") as file:
     file.write(text)
 PY
-snap studio-plan-before-import-ru
-tap 774 252
+studio_plan_click studio-plan-before-import-ru '^импортировать$'
 python3 - "$studio_root" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
@@ -518,7 +518,7 @@ PY
 cp "$studio_root/asset-studio-jobs.json" "$temp/studio-plan-accepted.json"
 # The Source page also has general open actions; start at the actual word
 # "принятый" in the translated reference-plan preview button.
-studio_plan_click studio-plan-accepted-ru '^принятый$'
+studio_plan_click studio-plan-accepted-ru '^приняты[йи]$'
 snap studio-plan-preview-ru
 grep -Ei 'текущий исходник|принятая версия' "$captures/studio-plan-preview-ru.txt"
 cmp "$temp/studio-plan-accepted.json" "$studio_root/asset-studio-jobs.json"
