@@ -2855,7 +2855,10 @@ geometry and texture budgets still apply. This does not expand simultaneous
 two-model comparison or optional editing/Blender worker budgets. Original
 bytes are retained, not downsampled on import.
 
-## What still gates retiring Electron
+## Earlier cutover checklist
+
+This checklist records the original acceptance plan. For the latest results
+and open gates, see [Remaining acceptance and functional parity](#remaining-acceptance-and-functional-parity).
 
 Use end-to-end workflows, not the number of MCP tool names. A native helper
 is not parity unless a user can start or continue the workflow in the app,
@@ -2867,13 +2870,12 @@ inspect the result, and recover it without recreating unrelated work.
 | Asset: import → review → delivery | Scoped manual intake, Current/Candidate, texture and local mesh correction paths, Geometry Modules, Shared Props, Composite, Foliage, saved masters, exact accepted scene exports | Repeat formerly supported special cases with real assets, including version/repair/playback and recovery across cold starts. Classify actual missing operations individually; partial MCP alternatives are not blanket parity. |
 | Planner and Unity Report | Saved plans/tasks and exact links, report drafts, staged evidence and controlled reports, explicit approval gates | A complete Unity-side edit → capture/report → planner follow-up in a clean test project. No assertion Unity ran from Rust based on a synthetic report fixture. |
 | Codex and agent-assisted work | Separate Review and Production chat, stock Linux adapter for the exact saved thread, offline continuation and exact Source/Color/Depth and selected texture-group context fixtures | Verify an authenticated stock round trip. Port and verify remaining stage-specific actions and result handoffs. Never adopt a thread by name or search the user's private history. |
-| Windows desktop | Existing GPUI layout, native file/dialog workflows exercised on Linux | Build and test the actual Windows runtime on a clean test environment when available. No installer distribution requested for this phase. |
+| Windows desktop | At the time of this checklist, native GPUI and file dialogs had been exercised on Linux | Windows installation and limited runtime checks are now recorded below. Authenticated production Codex and live in-app update are separate gates. |
 | Existing project data | Native portable backup and restore of verified data | Automatic conversion of old Electron project stores is not required for the Rust functional port. Keep both stores intact. This exclusion does not waive proof that users can reopen, back up, restore, and continue native projects. |
 
-After functional parity is established, apply the agreed browser-like
-tab layout with no redundant sidebar, English and Russian interface
-text, visible step order and recovery actions. Do not start this redesign
-or advertise transfer completion based on Linux unit tests alone.
+After this checklist, the browser-style redesign proceeded before the live
+acceptance gates. The redesigned shell and main RU/EN flows were exercised
+in the native app; that does not establish complete Electron replacement.
 
 ### Codex review history
 
@@ -3425,8 +3427,8 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_asset_preview_retry` | Partial: restore a wholly missing returned-rig or active Texture repair rest GLB only if the audited lineage, exact BLEND, workflow revision and regenerated preview all match. No overwrite, new approval or live deformation checks. Other preview kinds are separate. |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
-| `model_workbench_asset_preview_status` | Native direct approved Module GLB preview readiness with exact geometry lineage and fresh decoded scene. Does not start a conversion, confirm a rendered window or alter selection. |
-| `model_workbench_asset_preview_retry` | Not yet |
+| `model_workbench_asset_preview_status` | Native: exact approved Module GLB preview readiness, or read-only status of the saved proxy of an exact active accepted Shared Prop material (`source`, `expectedPreviewSha256`). Reports an intact registered preview or a verified missing file; damaged bytes are refused. Does not run Blender, write files, or confirm a rendered window. |
+| `model_workbench_asset_preview_retry` | Partial: retries only the missing saved proxy of an exact active accepted Shared Prop material. Rebuild must match the saved preview hash and audit; damaged or existing different bytes are not overwritten. No approval, new candidate, or stage change. Does not cover arbitrary legacy Workbench sources. |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
 | `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |
 | `model_workbench_open` | Native approved Module panel in already-open Asset Studio Geometry only. Temporary navigation access and exact job/revision/item/GLB digest required. Confirms the matching panel paint, not a 3D render. No Blender, model edit or project write. |
@@ -3556,8 +3558,9 @@ Latest Windows preview check (50450595200) installed 0.1.17 over 0.1.5
 in the same folder and passed fresh install, distinct executable, exact
 saved Character reopen, Start Menu link, native window and project
 preservation. This package includes the corrected Home card layout and
-the current Planner and Unity report forms. This is a manual installer
-overlay, not an in-app update.
+the current Planner and Unity report forms. This build was unsigned and used
+`windows-codex-preview` (opt-in, not the default Windows build). This is a
+manual installer overlay, not an in-app update or authenticated Codex test.
 
 The Linux fixture suite is not a Windows or Unity acceptance run. Keep the
 Electron version usable until the following scenarios are proved; legacy
