@@ -252,5 +252,8 @@ pid=""
 launch
 tap 1122 24
 snap motion-off-reopened
-grep -i 'Motion: off' "$captures/motion-off-reopened.txt"
+# Full-window OCR can split the two words or drop punctuation. Use the
+# button hit position the real Settings screen reported before the click.
+motion_crop="150x34+12+$((y - 17))"
+crop_label motion-off-reopened "$motion_crop" | grep -Eiq 'Motion[^[:alpha:]]+off'
 echo "Native Settings saved motion off and restored it after restart"
