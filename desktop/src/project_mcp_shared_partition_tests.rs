@@ -515,6 +515,55 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
     assert!(error.contains("already separated"), "{error}");
     assert_eq!(hashes(&scope.root), before);
 
+    // The local guide must use the explicitly approved per-prop output,
+    // not its shared ancestor or the other pending prop in the partition.
+    let chosen = &rows[1];
+    let mut guide = sheet_args(&scope, &first.id);
+    guide["mode"] = json!("guide");
+    guide["itemId"] = chosen["itemId"].clone();
+    guide["sourceArtifactId"] = chosen["id"].clone();
+    guide["expectedSourceSha256"] = chosen["glbSha256"].clone();
+    refuse(&scope, guide.clone(), "current human-accepted separated prop geometry");
+    let chosen_id = uuid::Uuid::parse_str(chosen["id"].as_str().unwrap()).unwrap();
+    let review = shared_sheet::partition_review_rows(&scope.root, &scope.id, &latest)
+        .unwrap().into_iter().flat_map(|row| row.pending)
+        .find(|row| row.id == chosen_id).unwrap();
+    shared_sheet::review_partition_prop(&scope.root, &scope.id, &latest, &review, Decision::Accept).unwrap();
+    guide["expectedRevision"] = sheet_args(&scope, &first.id)["expectedRevision"].clone();
+    let mut wrong = guide.clone();
+    wrong["itemId"] = rows[0]["itemId"].clone();
+    refuse(&scope, wrong, "current human-accepted separated prop geometry");
+    let mut wrong = guide.clone();
+    wrong["expectedSourceSha256"] = rows[0]["glbSha256"].clone();
+    refuse(&scope, wrong, "current human-accepted separated prop geometry");
+    let mut wrong = guide.clone();
+    wrong["sharedSourceId"] = source.clone();
+    refuse(&scope, wrong, "Supply either");
+    let before_guide = hashes(&scope.root);
+    let output = call(&scope, RUN, guide.clone(), None);
+    assert_eq!(output["sourceArtifactId"], chosen["id"]);
+    assert_eq!(output["sourceSha256"], chosen["glbSha256"]);
+    let guide_path = PathBuf::from(output["outputs"][0]["path"].as_str().unwrap());
+    let guide_receipt = guide_path.with_file_name("receipt.json");
+    let proof: J = serde_json::from_slice(&fs::read(scope.root.join(&guide_receipt)).unwrap()).unwrap();
+    assert_eq!(proof["binding"]["partitionGeometryId"], chosen["id"]);
+    assert_eq!(proof["binding"]["partitionReceiptSha256"], result["receiptSha256"]);
+    let image = fs::read(scope.root.join(&guide_path)).unwrap();
+    assert_eq!(output["outputs"][0]["sha256"], format!("{:x}", Sha256::digest(&image)));
+    assert!(crate::production::verify_orthographic_png(&image, "guide").is_ok());
+    let guide_after = hashes(&scope.root);
+    let mut unmodified = guide_after.clone();
+    unmodified.retain(|p, _| !p.starts_with(shared_sheet::GUIDE_STORE));
+    unmodified.insert(PathBuf::from(jobs::INDEX), before_guide[Path::new(jobs::INDEX)].clone());
+    assert_eq!(unmodified, before_guide);
+    let replay = call(&scope, RUN, guide.clone(), None);
+    assert_eq!(replay["operationId"], output["operationId"]);
+    assert_eq!(replay["reused"], true);
+    assert_eq!(hashes(&scope.root), guide_after);
+    // Refresh partition's revision following the separate native approval.
+    let mut repeat = repeat;
+    repeat["expectedRevision"] = guide["expectedRevision"].clone();
+
     let glb = scope.root.join(outputs[3]["path"].as_str().unwrap());
     let bytes = fs::read(&glb).unwrap();
     let mut bad = bytes.clone();
@@ -549,7 +598,7 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
     );
     assert_eq!(
         &job_get(&copy, &first.id)["workflow"]["sharedGeometryReturns"],
-        &json!(rows)
+        &job_get(&scope, &first.id)["workflow"]["sharedGeometryReturns"]
     );
     for row in outputs {
         let file = Path::new(row["path"].as_str().unwrap());
@@ -557,6 +606,9 @@ fn scoped_shared_partition_real_blender_exact_split_pending_and_backup() {
             fs::read(scope.root.join(file)).unwrap(),
             fs::read(copy.root.join(file)).unwrap()
         );
+    }
+    for file in [guide_path, guide_receipt] {
+        assert_eq!(fs::read(scope.root.join(&file)).unwrap(), fs::read(copy.root.join(&file)).unwrap());
     }
     let mut req = repeat;
     req["projectId"] = json!(copy.id);

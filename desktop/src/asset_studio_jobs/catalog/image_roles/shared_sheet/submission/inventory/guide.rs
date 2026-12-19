@@ -1,5 +1,6 @@
 //! A whole-model guide for a current, independently approved shared Geometry return.
 use super::*;
+use super::partition::{PartitionGuidePin, is_partition_geometry, partition_guide_pin};
 use crate::asset_studio_jobs::catalog::image_roles::module_return::{ModuleGuidePin, module_guide_pin};
 
 pub(crate) const GUIDE_STORE: &str = "asset-studio-shared-guides";
@@ -38,21 +39,23 @@ struct Receipt {
 enum GuideBinding {
     Shared(Pin),
     Module(ModuleGuidePin),
+    Partition(PartitionGuidePin),
 }
 
 impl GuideBinding {
     fn job_id(&self) -> &str {
-        match self { Self::Shared(p) => &p.job_id, Self::Module(p) => &p.job_id }
+        match self { Self::Shared(p) => &p.job_id, Self::Module(p) => &p.job_id, Self::Partition(p) => &p.job_id }
     }
 
     fn source_sha256(&self) -> &str {
-        match self { Self::Shared(p) => &p.source_sha256, Self::Module(p) => &p.source_sha256 }
+        match self { Self::Shared(p) => &p.source_sha256, Self::Module(p) => &p.source_sha256, Self::Partition(p) => &p.source_sha256 }
     }
 
-    fn key(&self) -> (bool, &str, Uuid) {
+    fn key(&self) -> (u8, &str, Uuid) {
         match self {
-            Self::Shared(pin) => (false, &pin.job_id, pin.shared_source_id),
-            Self::Module(pin) => (true, &pin.job_id, pin.geometry_id),
+            Self::Shared(pin) => (0, &pin.job_id, pin.shared_source_id),
+            Self::Module(pin) => (1, &pin.job_id, pin.geometry_id),
+            Self::Partition(pin) => (2, &pin.job_id, pin.partition_geometry_id),
         }
     }
 
@@ -62,6 +65,8 @@ impl GuideBinding {
                 && drafts.iter().any(|d| d.id == pin.job_id && d.shared_sources.0.iter()
                     .any(|row| row.id == pin.shared_source_id && Pin::for_accepted(d,row).as_ref() == Some(pin))),
             Self::Module(pin) => ![pin.item_id,pin.geometry_id].contains(&operation_id)
+                && drafts.iter().any(|draft| pin.binds(draft)),
+            Self::Partition(pin) => ![pin.item_id,pin.partition_geometry_id].contains(&operation_id)
                 && drafts.iter().any(|draft| pin.binds(draft)),
         }
     }
@@ -135,6 +140,10 @@ impl Operation {
                 reply["itemId"] = json!(pin.item_id);
                 reply["sourceArtifactId"] = json!(pin.geometry_id);
             }
+            GuideBinding::Partition(pin) => {
+                reply["itemId"] = json!(pin.item_id);
+                reply["sourceArtifactId"] = json!(pin.partition_geometry_id);
+            }
         }
         reply
     }
@@ -176,11 +185,16 @@ pub(crate) fn run_guide(root: &Path, project: &str, req: GuideRequest) -> R<Valu
                 Ok((GuideBinding::Shared(pin), model.open(root)?, model.bytes))
             }
             (None, Some(item), Some(id), Some(sha)) if !item.is_nil() && !id.is_nil() && valid_digest(sha) => {
+                if is_partition_geometry(draft, id) {
+                    let (pin, file) = partition_guide_pin(root, project, book, draft, item, id, sha)?;
+                    let bytes = pin.source_bytes;
+                    return Ok((GuideBinding::Partition(pin), file, bytes));
+                }
                 let pin = module_guide_pin(root, project, draft, item, id, sha)?;
                 let (file, bytes) = (pin.file(root)?, pin.source_bytes);
                 Ok((GuideBinding::Module(pin), file, bytes))
             }
-            _ => Err("Supply either the accepted shared source ID or one Module item, geometry ID and SHA-256.".into()),
+            _ => Err("Supply either the accepted shared source ID or one item, approved geometry ID and SHA-256.".into()),
         }
     };
     check_project(root, project)?;
