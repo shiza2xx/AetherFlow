@@ -3635,12 +3635,13 @@ labels. In [CI 50517171564](https://github.com/shiza2xx/AetherFlow/actions/runs/
 native Linux input at 1040 × 650 opened the Russian confirmation and
 cancelled it. Cancelling preserved the exact draft index, returned to
 Composition, and kept the original PNG and saved preview digest.
-[CI 50517242031](https://github.com/shiza2xx/AetherFlow/actions/runs/50517242031)
-then confirmed archive on the same kind of disposable draft and verified
-that it moved from the active list to the archive with the saved Reference
-Plan binding and the same draft payload. That run stopped before Restore
-because OCR split the technical job ID; the complete native restore
-check is separate. The Windows job was signed out.
+[CI 50520091881](https://github.com/shiza2xx/AetherFlow/actions/runs/50520091881)
+passed the complete native Russian archive/restore flow at 1040 × 650:
+explicit archive removed the disposable Composition draft from the active
+list, Restore returned it to the active list at the same stage, and the
+draft/workflow IDs, Reference Plan binding, original PNG, and preview
+stayed exact. The lifecycle generation advanced only on archive and restore.
+The Windows job was signed out.
 
 The Character rig route now localizes FBX preparation, the manual Tripo
 package, returned FBX import, material restoration, independent audit and
