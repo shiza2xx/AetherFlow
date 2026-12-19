@@ -58,7 +58,28 @@ click_label 03-list 'Return one module'
 click_label 04-geometry 'Review saved guides' scroll
 click_label 05-saved '^Open$' scroll
 cmp "$home/untouched.json" "$root/asset-studio-jobs.json"
-click_label 06-preview 'Accept guide' scroll
+# The selected button has dark text on a white fill. Sparse full-window
+# OCR recognizes only its first letter; read the actual contrasting button
+# from the row anchored by the adjacent confirmed Reject control.
+accepted_label=0
+for try in $(seq 1 8); do
+  snap 06-preview
+  xy="$(awk -F '\t' '$1==5 && tolower($12)=="reject" && !found++ {print int($7/2),int($8/2)}' "$shots/06-preview.tsv")"
+  if read -r rx ry <<<"$xy" && [[ -n "${ry:-}" ]] && ((rx > 126 && ry > 13)); then
+    ax=$((rx - 126)); ay=$((ry - 13))
+    convert "$shots/06-preview.png" -crop "112x34+${ax}+${ay}" +repage -resize 300% "$shots/06-accept-label.png"
+    if tesseract "$shots/06-accept-label.png" stdout -l eng --psm 7 2>/dev/null | grep -Eiq '^Accept guide[[:space:]]*$'; then
+      tap "$((ax+56))" "$((ay+17))"
+      accepted_label=1
+      break
+    fi
+  fi
+  xdotool mousemove --window "$window" 600 536 click 5
+  sleep .5
+done
+if (( accepted_label == 0 )); then
+  echo "Missing isolated native control: Accept guide"; cat "$shots/06-preview.tsv"; exit 1
+fi
 for try in $(seq 1 15); do
   if grep -q '"decision"[[:space:]]*:[[:space:]]*"accept"' "$root/asset-studio-jobs.json"; then
     snap 07-accepted
