@@ -2148,20 +2148,40 @@ impl Studio {
     }
 
     pub fn production_page(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let Some((root, name, source)) = self.production_scope() else {
             return panel()
                 .size_full()
                 .p_4()
-                .child(title("Production route"))
-                .child(small("Open a character inside a managed project first."))
+                .child(title(t("Production route", "Этапы работы")))
+                .child(small(t("Open a character inside a managed project first.", "Сначала открой персонажа в проекте AetherFlow.")))
                 .child(button(
                     "production-back",
-                    "← Characters",
+                    t("← Characters", "← Персонажи"),
                     true,
                     cx,
                     |s, cx| s.navigate(Page::Characters, cx),
                 ));
         };
+        let stage_label = |key: &str, en: &'static str| t(en, match key {
+            "source" => "Исходные изображения",
+            "views" => "Цвет и глубина",
+            "review-images" => "Проверка изображений",
+            "generate-mesh" => "Пакет для генерации сетки",
+            "receive-mesh" => "Приём головы и тела",
+            "segment-mesh" => "Пакет для сегментации",
+            "receive-segments" => "Проверка сегментов",
+            "prepare-groups" => "Подготовка групп",
+            "texture-references" => "Референсы текстур",
+            "receive-materials" => "Сборка и подгонка головы",
+            "export-rig-source" => "Экспорт основы для рига",
+            "rig-manual" => "Риг в Tripo Studio",
+            "receive-rig" => "Проверка рига",
+            "texture-repair" => "Исправление текстур",
+            "weight-cleanup" => "Правка весов",
+            "finish" => "Проверка и экспорт",
+            _ => en,
+        });
         let ui = &self.production_ui;
         let phase = ui.chosen.min(production::STEPS.len() - 1);
         let stage = production::STEPS[phase];
@@ -2176,7 +2196,7 @@ impl Studio {
             .gap_1()
             .min_h_0()
             .overflow_y_scroll();
-        for (i, (_, label, owner)) in production::STEPS.iter().enumerate() {
+        for (i, (key, label, owner)) in production::STEPS.iter().enumerate() {
             let status = if i < ui.route.completed {
                 "✓"
             } else if i == ui.route.completed {
@@ -2194,13 +2214,13 @@ impl Studio {
                     .bg(rgb(if i == phase { 0x242424 } else { 0x111111 }))
                     .child(button(
                         ("guided-step", i),
-                        format!("{status} {:02} {label}", i + 1),
+                        format!("{status} {:02} {}", i + 1, stage_label(key, label)),
                         i == phase,
                         cx,
                         move |s, cx| s.select_production_stage(i, cx),
                     ))
                     .child(small(if i >= production::IMPLEMENTED {
-                        "Pending port"
+                        t("Pending port", "Ещё не перенесено")
                     } else {
                         *owner
                     })),
@@ -2215,7 +2235,7 @@ impl Studio {
             .flex_col()
             .gap_2()
             .overflow_y_scroll()
-            .child(title(stage.1))
+            .child(title(stage_label(stage.0, stage.1)))
             .child(small(format!("{} / {}", stage.2, stage.0)))
             .children(depth_blocker.as_ref().map(|why| {
                 let next = if phase == 2 { " Reopen Color and depth views to fix this pair." } else { "" };
@@ -2227,7 +2247,7 @@ impl Studio {
                     .map(|n| panel().p_2().flex_shrink_0().child(small(n.clone()))),
             );
         if phase >= production::IMPLEMENTED {
-            stage_view=stage_view.child(small("This later step is listed for orientation; its production operations are not ported yet."));
+            stage_view=stage_view.child(small(t("This later step is listed for orientation; its production operations are not ported yet.", "Этот этап показан для ориентира; его операции ещё не перенесены.")));
         } else if phase == 0 {
             stage_view = stage_view
                 .child(small(format!(
@@ -2246,8 +2266,8 @@ impl Studio {
             }))
             .children(depth_blocker.as_ref().map(|note|small(format!("{note} Reopen Color and depth views to fix this pair."))))
             .children((active && depth_blocker.is_none()).then(|| div().flex().gap_2()
-                .child(button("guided-handoff","Create Tripo handoff",true,cx,|s,cx|s.production_picker(None,cx)))
-                .child(button("guided-handoff-path","Choose folder by path",false,cx,|s,cx|s.show_path(PathAction::ProductionHandoff,cx)))));
+                .child(button("guided-handoff",t("Create Tripo handoff", "Подготовить пакет для Tripo"),true,cx,|s,cx|s.production_picker(None,cx)))
+                .child(button("guided-handoff-path",t("Choose folder by path", "Указать путь к папке"),false,cx,|s,cx|s.show_path(PathAction::ProductionHandoff,cx)))));
         } else if phase == 7 {
             stage_view = stage_view.child(self.partition_stage(&root, active, cx));
         } else if phase == 8 {
@@ -2277,7 +2297,7 @@ impl Studio {
                         .child(small(zip.label.clone()))
                         .child(button(
                             "guided-zip-cancel",
-                            "Cancel ZIP import",
+                            t("Cancel ZIP import", "Отменить импорт ZIP"),
                             false,
                             cx,
                             |s, cx| {
@@ -2317,7 +2337,7 @@ impl Studio {
                         .flex_shrink_0()
                         .child(button(
                             "refresh-view-prompts",
-                            "Refresh saved prompts",
+                            t("Refresh saved prompts", "Обновить сохранённые промпты"),
                             false,
                             cx,
                             |s, cx| {
@@ -2740,7 +2760,7 @@ impl Studio {
                             .child(title(format!("Production route · {name}")))
                             .child(button(
                                 "guided-back",
-                                "← Characters",
+                                t("← Characters", "← Персонажи"),
                                 false,
                                 cx,
                                 |s, cx| s.navigate(Page::Characters, cx),
@@ -2863,9 +2883,9 @@ impl Studio {
                                 button(
                                     "approve-rig-return",
                                     if ui.confirm {
-                                        "Confirm this exact rig candidate"
+                                        t("Confirm this exact rig candidate", "Подтвердить именно этот риг")
                                     } else {
-                                        "Approve verified rig"
+                                        t("Approve verified rig", "Одобрить проверенный риг")
                                     },
                                     true,
                                     cx,
@@ -2883,9 +2903,9 @@ impl Studio {
                                 button(
                                     "approve-texture-repair",
                                     if ui.confirm {
-                                        "Confirm this texture decision"
+                                        t("Confirm this texture decision", "Подтвердить решение по текстурам")
                                     } else {
-                                        "Approve texture candidate"
+                                        t("Approve texture candidate", "Одобрить предложенные текстуры")
                                     },
                                     true,
                                     cx,
@@ -2903,9 +2923,9 @@ impl Studio {
                                 button(
                                     "approve-weight-candidate",
                                     if ui.confirm {
-                                        "Confirm this weight decision"
+                                        t("Confirm this weight decision", "Подтвердить решение по весам")
                                     } else {
-                                        "Approve weight candidate"
+                                        t("Approve weight candidate", "Одобрить предложенные веса")
                                     },
                                     true,
                                     cx,
@@ -2923,9 +2943,9 @@ impl Studio {
                                 button(
                                     "approve-final-candidate",
                                     if ui.confirm {
-                                        "Confirm this exact final GLB"
+                                        t("Confirm this exact final GLB", "Подтвердить именно этот финальный GLB")
                                     } else {
-                                        "Approve final GLB"
+                                        t("Approve final GLB", "Одобрить финальный GLB")
                                     },
                                     true,
                                     cx,
@@ -2943,9 +2963,9 @@ impl Studio {
                                 button(
                                     "guided-reopen",
                                     if ui.confirm {
-                                        "Confirm reopen and reset later stages"
+                                        t("Confirm reopen and reset later stages", "Подтвердить возврат и сброс следующих этапов")
                                     } else {
-                                        "Reopen completed stage"
+                                        t("Reopen completed stage", "Открыть завершённый этап заново")
                                     },
                                     false,
                                     cx,
