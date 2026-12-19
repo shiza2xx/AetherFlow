@@ -3630,6 +3630,18 @@ and closed the accepted preview on Source without changing the saved index
 or source image, and advanced only after a separate Continue. The Windows job
 checked the signed-out adapter, not this window flow.
 
+Asset Studio archive controls and notices now have Russian and English
+labels. In [CI 50517171564](https://github.com/shiza2xx/AetherFlow/actions/runs/50517171564),
+native Linux input at 1040 × 650 opened the Russian confirmation and
+cancelled it. Cancelling preserved the exact draft index, returned to
+Composition, and kept the original PNG and saved preview digest.
+[CI 50517242031](https://github.com/shiza2xx/AetherFlow/actions/runs/50517242031)
+then confirmed archive on the same kind of disposable draft and verified
+that it moved from the active list to the archive with the saved Reference
+Plan binding and the same draft payload. That run stopped before Restore
+because OCR split the technical job ID; the complete native restore
+check is separate. The Windows job was signed out.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
