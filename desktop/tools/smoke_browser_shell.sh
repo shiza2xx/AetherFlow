@@ -140,3 +140,25 @@ pid=""
 launch
 snap projects-ru-reopened
 grep -i 'Проекты' "$captures/projects-ru-reopened.txt"
+
+# At the minimum test size the narrow native page still exposes its recent
+# projects section and lets the user scroll to the last row of Home cards.
+xdotool windowsize "$window" 1040 650
+sleep 1
+tap 42 24
+snap home-ru-narrow
+test "$(identify -format '%wx%h' "$captures/home-ru-narrow.png")" = 1040x650
+grep -i 'Недавние' "$captures/home-ru-narrow.txt"
+xdotool mousemove --window "$window" 815 530 click --repeat 12 --delay 50 5
+sleep 1
+snap home-ru-narrow-scrolled
+grep -i 'отч' "$captures/home-ru-narrow-scrolled.txt"
+before="$captures/home-ru-narrow.png"
+after="$captures/home-ru-narrow-scrolled.png"
+for state in before after; do
+  convert "${!state}" -crop 750x450+80+95 +repage "rgb:$temp/narrow-$state.rgb"
+done
+if cmp -s "$temp/narrow-before.rgb" "$temp/narrow-after.rgb"; then
+  echo "The narrow Home viewport did not scroll"; exit 1
+fi
+echo "Real 1040x650 Home showed recents and scrolled to the bottom cards"
