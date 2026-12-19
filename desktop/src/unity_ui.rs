@@ -37,20 +37,21 @@ enum Input {
 }
 
 impl Input {
-    fn title(&self) -> &'static str {
+    fn title(&self, language: crate::locale::Language) -> &'static str {
+        let t = |en, ru| language.text(en, ru);
         match self {
-            Self::New => "New Unity report",
-            Self::Search => "Search Unity reports",
-            Self::Name => "Report title",
-            Self::Summary => "Report summary",
-            Self::UnityFolder => "Unity project folder",
-            Self::Checks => "Reported checks · one per line",
-            Self::Links => "Planner task IDs · comma or newline separated",
-            Self::Replace(_, _) => "Evidence file",
-            Self::Reason(_, _, _) => "Reason for replacing evidence",
-            Self::Missing(_) => "Reason this evidence is missing",
-            Self::Manifest => "Unity report manifest JSON",
-            Self::Export => "Export report to folder",
+            Self::New => t("New Unity report", "Новый отчёт Unity"),
+            Self::Search => t("Search Unity reports", "Поиск отчётов Unity"),
+            Self::Name => t("Report title", "Название отчёта"),
+            Self::Summary => t("Report summary", "Краткое описание"),
+            Self::UnityFolder => t("Unity project folder", "Папка проекта Unity"),
+            Self::Checks => t("Reported checks · one per line", "Проверки, по одной на строку"),
+            Self::Links => t("Planner task IDs · comma or newline separated", "ID задач: через запятую или по одному на строку"),
+            Self::Replace(_, _) => t("Evidence file", "Файл с результатом проверки"),
+            Self::Reason(_, _, _) => t("Reason for replacing evidence", "Причина замены файла"),
+            Self::Missing(_) => t("Reason this evidence is missing", "Почему файл отсутствует"),
+            Self::Manifest => t("Unity report manifest JSON", "Манифест отчёта Unity (JSON)"),
+            Self::Export => t("Export report to folder", "Экспортировать отчёт в папку"),
         }
     }
     fn multiline(&self) -> bool {
@@ -557,6 +558,7 @@ impl Studio {
     }
 
     fn unity_entry_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = |en, ru| self.language.text(en, ru);
         let e = self.unity_ui.entry.as_ref()?;
         let excerpt = if e.value.chars().count() > 500 {
             let tail = e
@@ -570,26 +572,26 @@ impl Studio {
                 .collect::<String>();
             format!("…{tail}")
         } else if e.value.is_empty() {
-            "Type or paste…".into()
+            t("Type or paste…", "Введи или вставь…").into()
         } else {
             e.value.clone()
         };
         let mut actions = div()
             .flex()
             .gap_2()
-            .child(button("unity-entry-paste", "Paste", false, cx, |s, cx| {
+            .child(button("unity-entry-paste", t("Paste", "Вставить"), false, cx, |s, cx| {
                 s.unity_paste(cx)
             }))
             .child(button(
                 "unity-entry-confirm",
-                "Confirm",
+                t("Confirm", "Подтвердить"),
                 true,
                 cx,
                 |s, cx| s.unity_submit(cx),
             ))
             .child(button(
                 "unity-entry-cancel",
-                "Cancel",
+                t("Cancel", "Отменить"),
                 false,
                 cx,
                 |s, cx| {
@@ -600,7 +602,7 @@ impl Studio {
         if e.field.picker().is_some() {
             actions = actions.child(button(
                 "unity-entry-browse",
-                "Browse…",
+                t("Browse…", "Обзор…"),
                 false,
                 cx,
                 |s, cx| s.unity_pick(cx),
@@ -610,11 +612,11 @@ impl Studio {
             panel()
                 .p_3()
                 .gap_2()
-                .child(title(e.field.title()))
+                .child(title(e.field.title(self.language)))
                 .child(small(if e.field.multiline() {
-                    "Enter saves · Shift+Enter adds a line · Esc cancels"
+                    t("Enter saves · Shift+Enter adds a line · Esc cancels", "Enter сохраняет, Shift+Enter добавляет строку, Esc отменяет")
                 } else {
-                    "Enter confirms · Esc cancels"
+                    t("Enter confirms · Esc cancels", "Enter подтверждает, Esc отменяет")
                 }))
                 .child(
                     div()
@@ -830,6 +832,7 @@ impl Studio {
         r: &Report,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let ui = &self.unity_ui;
         let archived = r.archived;
         let mut content = div().flex().flex_col().gap_3().child(
@@ -840,10 +843,11 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
+                        .flex_wrap()
                         .gap_2()
                         .child(button(
                             "unity-list",
-                            "← All reports",
+                            t("← All reports", "← Все отчёты"),
                             false,
                             cx,
                             |s, cx| {
@@ -855,7 +859,7 @@ impl Studio {
                         ))
                         .child(button(
                             "unity-export",
-                            "Export HTML bundle",
+                            t("Export HTML bundle", "Экспорт HTML"),
                             false,
                             cx,
                             |s, cx| s.unity_begin(Input::Export, cx),
@@ -863,31 +867,32 @@ impl Studio {
                         .child(button(
                             "unity-archive-doc",
                             if archived {
-                                "Restore report"
+                                t("Restore report", "Восстановить отчёт")
                             } else {
-                                "Archive report"
+                                t("Archive report", "Архивировать отчёт")
                             },
                             false,
                             cx,
                             move |s, cx| s.unity_edit(Edit::Archive(!archived), cx),
                         ))
                         .children(r.draft.then(|| {
-                            button("unity-record", "Mark recorded", true, cx, |s, cx| {
+                            button("unity-record", t("Mark recorded", "Завершить отчёт"), true, cx, |s, cx| {
                                 s.unity_edit(Edit::Record, cx)
                             })
                         })),
                 )
                 .child(div().text_size(px(27.)).child(r.name.clone()))
                 .child(small(format!(
-                    "{} / {} / revision {}",
+                    "{} / {} / {} {}",
                     r.category.label(),
-                    if r.draft { "DRAFT" } else { "RECORDED" },
+                    if r.draft { t("DRAFT", "ЧЕРНОВИК") } else { t("RECORDED", "ЗАВЕРШЁН") },
+                    t("revision", "версия"),
                     r.revision
                 )))
                 .children(
                     r.unity_project_path
                         .as_ref()
-                        .map(|p| small(format!("Unity project: {}", p.display()))),
+                        .map(|p| small(format!("{}: {}", t("Unity project", "Проект Unity"), p.display()))),
                 )
                 .children((!r.summary.is_empty()).then(|| div().child(r.summary.clone())))
                 .child(
@@ -895,29 +900,29 @@ impl Studio {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(button("unity-edit-name", "Title", false, cx, |s, cx| {
+                        .child(button("unity-edit-name", t("Title", "Название"), false, cx, |s, cx| {
                             s.unity_begin(Input::Name, cx)
                         }))
                         .child(button(
                             "unity-edit-summary",
-                            "Summary",
+                            t("Summary", "Описание"),
                             false,
                             cx,
                             |s, cx| s.unity_begin(Input::Summary, cx),
                         ))
                         .child(button(
                             "unity-edit-folder",
-                            "Unity folder",
+                            t("Unity folder", "Папка Unity"),
                             false,
                             cx,
                             |s, cx| s.unity_begin(Input::UnityFolder, cx),
                         ))
-                        .child(button("unity-edit-checks", "Checks", false, cx, |s, cx| {
+                        .child(button("unity-edit-checks", t("Checks", "Проверки"), false, cx, |s, cx| {
                             s.unity_begin(Input::Checks, cx)
                         }))
                         .child(button(
                             "unity-edit-links",
-                            "Link planner tasks",
+                            t("Link planner tasks", "Привязать задачи"),
                             false,
                             cx,
                             |s, cx| s.unity_begin(Input::Links, cx),
@@ -929,7 +934,7 @@ impl Studio {
             .gap_2()
             .flex_row()
             .flex_wrap()
-            .child(small("CATEGORY"));
+            .child(small(t("CATEGORY", "КАТЕГОРИЯ")));
         for cat in Category::ALL {
             cats = cats.child(button(
                 ("unity-category", cat as usize),
@@ -945,7 +950,7 @@ impl Studio {
                 panel()
                     .p_3()
                     .gap_1()
-                    .child(title("Reported checks"))
+                    .child(title(t("Reported checks", "Проверки")))
                     .children(r.checks.iter().map(|c| small(format!("[·] {c}")))),
             );
         }
@@ -973,7 +978,7 @@ impl Studio {
                 panel()
                     .p_3()
                     .gap_1()
-                    .child(title("Planner tasks"))
+                    .child(title(t("Planner tasks", "Задачи плана")))
                     .children(links),
             );
         }
@@ -981,7 +986,7 @@ impl Studio {
         for (i, (mode, label)) in [
             (Mode::Images, "Before / after"),
             (Mode::Video, "Video views"),
-            (Mode::History, "Evidence history"),
+            (Mode::History, t("Evidence history", "История файлов отчёта")),
         ]
         .into_iter()
         .enumerate()
@@ -1031,9 +1036,9 @@ impl Studio {
             }
             Mode::Video => content = content.child(self.unity_video_document(r, cx)),
             Mode::History => {
-                let mut history = panel().p_3().gap_2().child(title("Evidence history"));
+                let mut history = panel().p_3().gap_2().child(title(t("Evidence history", "История файлов отчёта")));
                 if r.history.is_empty() {
-                    history = history.child(small("No evidence revisions."));
+                    history = history.child(small(t("No evidence revisions.", "Нет предыдущих версий файлов.")));
                 }
                 for edit in r.history.iter().rev() {
                     history = history.child(
