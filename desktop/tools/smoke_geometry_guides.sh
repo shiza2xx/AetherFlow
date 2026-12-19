@@ -49,7 +49,23 @@ PY
   done
   echo "Missing native control: $needle"; cat "$shots/$checkpoint.tsv"; return 1
 }
+# This fresh workspace intentionally starts without a loaded project.
+# Open the specific restored row before navigating to the Assets page.
 sleep 1
+snap 00-projects
+xy="$(python3 - "$shots/00-projects.tsv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1]), delimiter="\t"))
+module = next((r for r in rows if r["level"] == "5" and r["text"] == "Module"), None)
+assert module is not None, "Disposable Module project was not listed"
+index = int(module["top"])
+match = next(r for r in rows if r["level"] == "5" and r["text"] == "Open"
+             and int(r["left"]) > 1600 and abs(int(r["top"])-index) < 70)
+print((int(match["left"])+int(match["width"])//2)//2, (int(match["top"])+int(match["height"])//2)//2)
+PY
+)"
+read -r x y <<<"$xy"
+tap "$x" "$y"
 tap 42 24
 click_label 01-home '^Assets$'
 click_label 02-assets 'Asset Studio'
