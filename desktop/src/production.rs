@@ -121,6 +121,7 @@ pub(crate) use asset_geometry_candidate::submit_geometry_candidate;
 mod asset_delivery;
 mod asset_scene;
 pub(crate) use asset_delivery::{MAX_DELIVERY_FBX, MasterExportFormat, export_delivery_master};
+mod asset_shared_guide;
 mod asset_shared_inspection;
 mod asset_shared_inventory;
 mod asset_shared_material;
