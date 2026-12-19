@@ -1771,12 +1771,13 @@ fn scoped_photo_export_over_stdio_publishes_only_managed_accepted_files() {
     assert_ne!(second["operationId"], ready["operationId"]);
     assert_eq!(second["entries"], ready["entries"]);
     assert_eq!(hashes(&folder), first);
-    call(
-        &s,
-        "asset_job_photos_read",
-        read,
-        Some("Not the registered"),
-    );
+    let after_second = hashes(&s.root);
+    let retained = call(&s, "asset_job_photos_read", read, None);
+    assert_eq!(retained["receipt"], checked["receipt"]);
+    assert_eq!(retained["status"], "outdated");
+    assert_eq!(retained["current"], false);
+    assert_eq!(retained["latest"], false);
+    assert_eq!(hashes(&s.root), after_second);
     let mut production = hashes(&s.root);
     production.retain(|p, _| {
         !p.starts_with("asset-studio-photo-exports")
@@ -2351,7 +2352,7 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
         (
             "operationId",
             json!(uuid::Uuid::new_v4()),
-            "Not the registered",
+            "Not a retained registered",
         ),
         ("directory", json!("not-allowed"), "Unknown argument"),
     ] {
@@ -2377,7 +2378,10 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
     assert_eq!(old["waiting"][0]["role"], "image:side");
     assert_eq!(old["receipt"]["waiting"], json!([]));
     let second = photo_export::export(&s.root, &s.id, &draft).unwrap();
-    call(&s, TOOL, args.clone(), Some("Not the registered"));
+    let retained = call(&s, TOOL, args.clone(), None);
+    assert_eq!(retained["receipt"], report["receipt"]);
+    assert_eq!(retained["status"], "outdated");
+    assert_eq!(retained["latest"], false);
     args["operationId"] = json!(second.id);
     let partial = call(&s, TOOL, args.clone(), None);
     assert_eq!(partial["status"], "partial");
@@ -2404,7 +2408,7 @@ fn scoped_photo_read_over_stdio_verifies_only_the_exact_registered_geometry_expo
     )
     .unwrap();
     assert_eq!(get()["workflow"]["photoExport"], J::Null);
-    call(&s, TOOL, args, Some("Not the registered"));
+    call(&s, TOOL, args, Some("No photo exports are registered"));
 }
 
 #[test]
