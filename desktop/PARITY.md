@@ -3535,6 +3535,16 @@ binary, 0 failures. The ordinary command left 127 opt-in tests ignored;
 separate jobs ran the synthetic Codex, update, and application scenarios
 listed above. No account or real Unity Editor was used.
 
+Native project MCP acceptance (50448323053): all eight standalone smoke
+scripts ran against the built Rust executable over real stdio with
+disposable projects. Covered Planner and saved MP4 evidence, exact Gallery
+source and Character task preparation, task-to-Production links, Composite
+and Prop Set drafts, and separate manual Color, Depth and Texture prompts.
+The scripts also confirmed wrong-project plan/export requests did not
+change either project, and the project export tool could not deliver an
+unbound FBX without the live application’s consent. These are local fixture
+checks, not live Codex, provider generation or Unity Editor acceptance.
+
 Latest Windows preview check (50444825925) installed 0.1.16 over 0.1.5
 and passed fresh install, a distinct executable, exact Character reopen,
 the Start Menu link and native window. It includes the current Planner
