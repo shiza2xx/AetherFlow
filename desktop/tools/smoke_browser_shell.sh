@@ -121,6 +121,52 @@ read -r still_open_x y < <(label_position Workbench 0 47)
 test "$still_open_x" -gt 70
 echo "Closing one native tab kept the other tab open"
 
+# Create two real native projects and reopen the non-active one from Home
+# after restarting. The saved active path and visible destination must agree.
+active_project() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["active"])' \
+    "$XDG_DATA_HOME/aetherflow-native/project-library.json"
+}
+new_project() {
+  snap "projects-before-$1"
+  read -r x y < <(label_position New 75 220)
+  tap "$x" "$y"
+  snap "project-entry-$1"
+  read -r x y < <(label_position Name 50 620)
+  tap "$x" "$y"
+  xdotool type --clearmodifiers -- "$1"
+  xdotool key Return
+  for i in $(seq 1 14); do
+    if active_project 2>/dev/null | grep -iq "$1"; then return; fi
+    sleep .5
+  done
+  echo "Project creation did not select $1"; exit 1
+}
+tap 42 24
+snap home-before-projects
+read -r x y < <(label_position create 90 250)
+tap "$x" "$y"
+new_project Harborproof
+first="$(active_project)"
+new_project Towerproof
+second="$(active_project)"
+test "$second" != "$first"
+old="$pid"
+kill "$old"
+wait "$old" || true
+pid=""
+launch
+test "$(active_project)" = "$second"
+tap 42 24
+snap home-recent-two
+read -r x y < <(label_position Harborproof 220 490)
+tap "$x" "$y"
+test "$(active_project)" = "$first"
+snap home-recent-characters
+read -r x y < <(label_position Characters 0 47)
+test "$x" -gt 70
+echo "Native Home reopened the correct non-active project after restart"
+
 tap 1122 24
 snap settings-en
 grep -i 'Language' "$captures/settings-en.txt"
