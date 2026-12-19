@@ -2032,7 +2032,7 @@ impl Studio {
             .unwrap_or_else(|| t("rest pose", "исходная поза").into());
         let model_panel = panel().p_2().gap_2().flex_1().min_w_0().min_h_0()
             .child(div().min_w_0().overflow_hidden().child(title(ui.name.clone())))
-            .child(small(if self.language == locale::Language::Ru {
+            .child(small(if self.language == crate::locale::Language::Ru {
                 format!("Меши: {} · Треугольники: {} · {pose_label}",
                     proof.visible_meshes, proof.triangles)
             } else {
@@ -2488,7 +2488,7 @@ impl Studio {
             .child(small(if ui.asset_origin.is_some() {
                 format!("{} embedded images", proof.preflight.packed_file_images)
             } else if let Some(obj) = &proof.obj {
-                if self.language == locale::Language::Ru {
+                if self.language == crate::locale::Language::Ru {
                     format!("Вершины: {} · UV: {} · Нормали: {} · Ссылки MTL пропущены: {}",
                         obj.source_vertices, obj.source_uvs, obj.source_normals, obj.library_records_ignored)
                 } else {
