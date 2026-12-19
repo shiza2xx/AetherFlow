@@ -2112,6 +2112,54 @@ fn check_sheet(s: &Scope, args: &J, error: Option<&str>) -> J {
 }
 
 #[test]
+fn scoped_surface_sheet_prepares_exact_pending_png_without_granting_review() {
+    use crate::asset_studio_jobs::{
+        self as jobs, Stage,
+        catalog::{Decision, image_roles::{readiness, shared_sheet}},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (project, draft, _) = readiness::ready_geometry_fixture(temp.path());
+    let s = Scope { root: project.root, id: project.info.id };
+    let detail = call(&s, "asset_job_get", json!({"projectId":s.id,"id":draft.id}), None);
+    let item = &detail["workflow"]["items"][0]["id"];
+    let mut args = sheet_args(&s, &draft.id);
+    args["mode"] = json!("sheet");
+    args["items"] = json!([{"itemId":item,"role":"depth:front"}]);
+    let baseline = hashes(&s.root);
+    let mut wrong = args.clone();
+    wrong["items"][0]["role"] = json!("image:front");
+    call(&s, "asset_job_surface_run", wrong, Some("every exact accepted shared prop Front"));
+    let mut wrong = args.clone();
+    wrong["items"].as_array_mut().unwrap().push(args["items"][0].clone());
+    call(&s, "asset_job_surface_run", wrong, Some("every exact accepted shared prop Front"));
+    assert_eq!(hashes(&s.root), baseline);
+    let prepared = call(&s, "asset_job_surface_run", args.clone(), None);
+    assert_eq!(prepared["status"], "pending");
+    assert_eq!(prepared["created"], true);
+    assert!(!prepared.to_string().contains("prop-sheet.png"));
+    let pending = jobs::open_drafts(&s.root, &s.id).unwrap().remove(0);
+    assert_eq!(pending.stage, Stage::Images);
+    assert_eq!(check_sheet(&s, &sheet_args(&s, &draft.id), None), json!([]));
+    assert!(jobs::set_stage(&s.root, &s.id, &pending, Stage::Geometry).is_err());
+    let pending_baseline = hashes(&s.root);
+    args["expectedRevision"] = prepared["workflowRevision"].clone();
+    let replay = call(&s, "asset_job_surface_run", args.clone(), None);
+    assert_eq!(replay["created"], false);
+    assert_eq!(replay["artifactId"], prepared["artifactId"]);
+    assert_eq!(hashes(&s.root), pending_baseline);
+    let key = shared_sheet::open(&s.root, &s.id, &pending).unwrap().pending.unwrap().key;
+    let (accepted, _) = shared_sheet::review_pending(&s.root, &s.id, &pending, &key, Decision::Accept).unwrap();
+    let next = check_sheet(&s, &sheet_args(&s, &draft.id), None);
+    assert_eq!(next[0]["artifactId"], prepared["artifactId"]);
+    assert_eq!(next[0]["hash"], prepared["hash"]);
+    args["expectedRevision"] = sheet_args(&s, &draft.id)["expectedRevision"].clone();
+    let accepted_baseline = hashes(&s.root);
+    call(&s, "asset_job_surface_run", args, Some("current accepted shared sheet already exists"));
+    assert_eq!(hashes(&s.root), accepted_baseline);
+    assert!(jobs::set_stage(&s.root, &s.id, &accepted, Stage::Geometry).is_ok());
+}
+
+#[test]
 fn scoped_shared_sheets_over_stdio_only_lists_verified_fronts_without_a_lease() {
     use crate::asset_studio_jobs::{
         self as jobs,
