@@ -498,3 +498,69 @@ fn scoped_shared_guide_preserves_exact_source_receipt_and_portable_backup() {
     assert_eq!(fs::read(restored.root.join(receipt_path)).unwrap(), receipt);
     assert_eq!(fs::read(source_path).unwrap(), source_bytes);
 }
+
+#[test]
+#[ignore = "requires stock Blender 5.3 with a headless Workbench renderer"]
+fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, geometry, glb) = readiness::module_fixture(tmp.path());
+    let scope = Scope { root: project.root.clone(), id: project.info.id.clone() };
+    photo_export::export(&scope.root, &scope.id, &geometry).unwrap();
+    let rows = module_return::rows(&scope.root, &scope.id, &geometry).unwrap();
+    let binding = rows.iter().find_map(|r| r.binding.as_ref()).unwrap();
+    let (pending, _) = module_return::import(&scope.root, &scope.id, &geometry, binding, &glb).unwrap();
+    let stored = index(&scope);
+    let source = &stored["drafts"][0]["moduleReturns"][0];
+    let mut args = sheet_args(&scope, &geometry.id);
+    args["mode"] = json!("guide");
+    args["itemId"] = source["itemId"].clone();
+    args["sourceArtifactId"] = source["id"].clone();
+    args["expectedSourceSha256"] = source["sha256"].clone();
+    declines(&scope, args.clone(), "Review the pending Module");
+
+    let rows = module_return::rows(&scope.root, &scope.id, &pending).unwrap();
+    let key = rows.iter().find_map(|r| r.review.as_ref()).unwrap();
+    module_return::review_pending(&scope.root, &scope.id, &pending, key, Decision::Accept).unwrap();
+    args["expectedRevision"] = sheet_args(&scope, &geometry.id)["expectedRevision"].clone();
+    let mut wrong = args.clone();
+    wrong["sourceArtifactId"] = json!(uuid::Uuid::new_v4());
+    declines(&scope, wrong, "exact current accepted Module geometry ID");
+    let mut wrong = args.clone();
+    wrong["expectedSourceSha256"] = json!("c".repeat(64));
+    declines(&scope, wrong, "exact current accepted Module geometry ID");
+    let mut wrong = args.clone();
+    wrong["itemId"] = json!(uuid::Uuid::new_v4());
+    declines(&scope, wrong, "Module with current verified Geometry references");
+
+    let before = hashes(&scope.root);
+    let guide = call(&scope, RUN, args.clone(), None);
+    assert_eq!(guide["itemId"], args["itemId"]);
+    assert_eq!(guide["sourceArtifactId"], args["sourceArtifactId"]);
+    assert_eq!(guide["sourceSha256"], args["expectedSourceSha256"]);
+    assert_eq!(guide["workflowRevision"], args["expectedRevision"]);
+    assert!(guide.get("sharedSourceId").is_none());
+    let output = &guide["outputs"][0];
+    let path = PathBuf::from(output["path"].as_str().unwrap());
+    assert!(path.starts_with(shared_sheet::GUIDE_STORE));
+    let bytes = fs::read(scope.root.join(&path)).unwrap();
+    assert_eq!(output["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+    assert_eq!(output["foregroundPixels"], crate::production::verify_orthographic_png(&bytes, "guide").unwrap());
+    let receipt_path = path.with_file_name("receipt.json");
+    let receipt = fs::read(scope.root.join(&receipt_path)).unwrap();
+    let proof: J = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(proof["binding"]["geometryId"], args["sourceArtifactId"]);
+    assert_eq!(proof["binding"]["humanReview"]["reviewedBy"], "human");
+    let after = hashes(&scope.root);
+    let mut unrelated = after.clone();
+    unrelated.retain(|p,_| !p.starts_with(shared_sheet::GUIDE_STORE));
+    unrelated.insert(PathBuf::from(jobs::INDEX), before[Path::new(jobs::INDEX)].clone());
+    assert_eq!(unrelated, before);
+    assert_eq!(call(&scope, RUN, args, None)["operationId"], guide["operationId"]);
+    assert_eq!(after, hashes(&scope.root));
+    let backups = tmp.path().join("module-guide-backup");
+    fs::create_dir(&backups).unwrap();
+    let zip = project.backup(&backups).unwrap();
+    let restored = projects::Library::at(tmp.path().join("module-guide-restored")).restore(&zip).unwrap();
+    assert_eq!(fs::read(restored.root.join(path)).unwrap(), bytes);
+    assert_eq!(fs::read(restored.root.join(receipt_path)).unwrap(), receipt);
+}

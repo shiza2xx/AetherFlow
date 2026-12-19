@@ -344,10 +344,14 @@ fn surface_schema() -> J {
             "else":{"properties":{"sourceArtifactId":{"format":"uuid"}}},
             "not":{"anyOf":[{"required":["items"]},{"required":["size"]},{"required":["sharedSourceId"]},
                            {"required":["inventoryOperationId"]},{"required":["componentIds"]},{"required":["assignments"]}]}},
-        {"properties":{"mode":{"const":"guide"}},"required":["sharedSourceId"],
-            "not":{"anyOf":[{"required":["sourceKind"]},{"required":["sourceRole"]},{"required":["sourceArtifactId"]},
-                           {"required":["expectedSourceSha256"]},{"required":["rect"]},{"required":["role"]},
-                           {"required":["items"]},{"required":["itemId"]},{"required":["size"]},{"required":["inventoryOperationId"]},
+        {"properties":{"mode":{"const":"guide"}},
+            "oneOf":[
+                {"required":["sharedSourceId"],"not":{"anyOf":[{"required":["itemId"]},{"required":["sourceArtifactId"]},{"required":["expectedSourceSha256"]}]}},
+                {"required":["itemId","sourceArtifactId","expectedSourceSha256"],
+                  "properties":{"sourceArtifactId":{"format":"uuid"}},"not":{"required":["sharedSourceId"]}}
+            ],
+            "not":{"anyOf":[{"required":["sourceKind"]},{"required":["sourceRole"]},{"required":["rect"]},{"required":["role"]},
+                           {"required":["items"]},{"required":["size"]},{"required":["inventoryOperationId"]},
                            {"required":["componentIds"]},{"required":["assignments"]}]}},
         {"properties":{"mode":{"const":"normalize"}},"required":["itemId","views"],
             "not":{"anyOf":[{"required":["sourceKind"]},{"required":["sourceRole"]},{"required":["sourceArtifactId"]},
@@ -1140,7 +1144,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_surface_run",
-            "Run a bounded local surface operation, never approve or advance. Sheet uses the Images stage and every accepted shared-prop Front itemId and role in catalog order; the native size is 2048 and only a pending local PNG and map are prepared. Crop uses a proper pixel rectangle on one current accepted color view, pinned to its candidate ID and hash, and creates a separate Pending PNG. Omit sourceRole for the same slot, or give the exact accepted source role on the same item. For a job original, explicitly set sourceKind to job-original, omit sourceRole and pin the job's sourceArtifactId and SHA-256. Normalize pins each accepted Color role and pixel bounds, then prepares one common-canvas Pending batch. Guide renders one exact accepted shared Geometry source to a local 512-pixel orthographic PNG and receipt without reviewing or advancing. Inventory, inspect and partition use one exact current human-accepted whole-sheet submission ID (workflow.sharedSources), not the registered artifact ID. Inspect needs the exact inventoryOperationId and 1–8 distinct componentIds. Partition needs that inventory and explicit assignments to accepted sheet itemIds (at most 10,000 rows, 100,000 faces per row, 200,000 total, every source face exactly once). Assemble uses only projectId, id and expectedRevision on a Composite draft in Assembly, checks every retained master and prepares a pending scene; Prop Sets do not build scenes. Foliage adds one exact Foliage itemId in Geometry, checks four accepted original alpha images and prepares a paired pending atlas and local cards. It does not launch Unity or use a provider.",
+            "Run a bounded local surface operation, never approve or advance. Sheet uses the Images stage and every accepted shared-prop Front itemId and role in catalog order; the native size is 2048 and only a pending local PNG and map are prepared. Crop uses a proper pixel rectangle on one current accepted color view, pinned to its candidate ID and hash, and creates a separate Pending PNG. Omit sourceRole for the same slot, or give the exact accepted source role on the same item. For a job original, explicitly set sourceKind to job-original, omit sourceRole and pin the job's sourceArtifactId and SHA-256. Normalize pins each accepted Color role and pixel bounds, then prepares one common-canvas Pending batch. Guide renders one exact accepted shared Geometry source or independently approved Module GLB to a local 512-pixel orthographic PNG and receipt without reviewing or advancing. Inventory, inspect and partition use one exact current human-accepted whole-sheet submission ID (workflow.sharedSources), not the registered artifact ID. Inspect needs the exact inventoryOperationId and 1–8 distinct componentIds. Partition needs that inventory and explicit assignments to accepted sheet itemIds (at most 10,000 rows, 100,000 faces per row, 200,000 total, every source face exactly once). Assemble uses only projectId, id and expectedRevision on a Composite draft in Assembly, checks every retained master and prepares a pending scene; Prop Sets do not build scenes. Foliage adds one exact Foliage itemId in Geometry, checks four accepted original alpha images and prepares a paired pending atlas and local cards. It does not launch Unity or use a provider.",
             false,
             surface_schema(),
         ),
@@ -2693,7 +2697,7 @@ impl Scope {
                 Some("guide") => {
                     use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{GuideRequest, run_guide};
                     let request: GuideRequest = serde_json::from_value(J::Object(args.clone()))
-                        .map_err(|_| "Supply the exact job scope and the human-accepted shared source ID only.")?;
+                        .map_err(|_| "Supply the exact job scope and an accepted shared source ID or Module item, geometry ID and hash.")?;
                     return run_guide(&self.root, &self.id, request)
                         .map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
                 }

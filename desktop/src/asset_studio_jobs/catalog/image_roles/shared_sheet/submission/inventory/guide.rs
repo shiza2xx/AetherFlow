@@ -1,5 +1,6 @@
 //! A whole-model guide for a current, independently approved shared Geometry return.
 use super::*;
+use crate::asset_studio_jobs::catalog::image_roles::module_return::{ModuleGuidePin, module_guide_pin};
 
 pub(crate) const GUIDE_STORE: &str = "asset-studio-shared-guides";
 const GUIDE: &str = "guide.png";
@@ -25,11 +26,45 @@ struct Operation {
 struct Receipt {
     schema_version: u32,
     operation_id: Uuid,
-    binding: Pin,
+    binding: GuideBinding,
     report_sha256: String,
     png_sha256: String,
     png_bytes: u64,
     foreground_pixels: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum GuideBinding {
+    Shared(Pin),
+    Module(ModuleGuidePin),
+}
+
+impl GuideBinding {
+    fn job_id(&self) -> &str {
+        match self { Self::Shared(p) => &p.job_id, Self::Module(p) => &p.job_id }
+    }
+
+    fn source_sha256(&self) -> &str {
+        match self { Self::Shared(p) => &p.source_sha256, Self::Module(p) => &p.source_sha256 }
+    }
+
+    fn key(&self) -> (bool, &str, Uuid) {
+        match self {
+            Self::Shared(pin) => (false, &pin.job_id, pin.shared_source_id),
+            Self::Module(pin) => (true, &pin.job_id, pin.geometry_id),
+        }
+    }
+
+    fn binds(&self, drafts: &[&Draft], operation_id: Uuid) -> bool {
+        match self {
+            Self::Shared(pin) => ![pin.shared_source_id,pin.artifact_id,pin.sheet_artifact_id].contains(&operation_id)
+                && drafts.iter().any(|d| d.id == pin.job_id && d.shared_sources.0.iter()
+                    .any(|row| row.id == pin.shared_source_id && Pin::for_accepted(d,row).as_ref() == Some(pin))),
+            Self::Module(pin) => ![pin.item_id,pin.geometry_id].contains(&operation_id)
+                && drafts.iter().any(|draft| pin.binds(draft)),
+        }
+    }
 }
 
 impl GuideOperations {
@@ -41,17 +76,14 @@ impl GuideOperations {
         self.0.len() <= MAX_GUIDES && self.0.iter().all(|op| {
             let r = &op.body;
             let id = r.operation_id;
-            let pin = &r.binding;
             r.schema_version == 1 && !id.is_nil() && ids.insert(id)
-                && id != pin.shared_source_id && id != pin.artifact_id && id != pin.sheet_artifact_id
-                && owners.insert((&pin.job_id, pin.shared_source_id))
+                && owners.insert(r.binding.key())
                 && valid_digest(&r.report_sha256) && valid_digest(&r.png_sha256)
                 && valid_digest(&op.receipt_sha256)
                 && (1..=MAX_RECEIPT).contains(&op.receipt_bytes)
                 && (1..=MAX_PNG).contains(&r.png_bytes)
                 && (32..512*512).contains(&r.foreground_pixels)
-                && drafts.iter().any(|d| d.id == pin.job_id && d.shared_sources.0.iter()
-                    .any(|row| row.id == pin.shared_source_id && Pin::for_accepted(d,row).as_ref() == Some(pin)))
+                && r.binding.binds(drafts, id)
         })
     }
 
@@ -69,7 +101,7 @@ impl GuideOperations {
 
 impl Operation {
     fn dir(&self) -> PathBuf {
-        Path::new(GUIDE_STORE).join(&self.body.binding.job_id)
+        Path::new(GUIDE_STORE).join(self.body.binding.job_id())
             .join(self.body.operation_id.to_string())
     }
 
@@ -88,16 +120,23 @@ impl Operation {
 
     fn reply(&self, project: &str, rev: u64, reused: bool) -> Value {
         let r = &self.body;
-        let pin = &r.binding;
-        let dir = format!("{GUIDE_STORE}/{}/{}",pin.job_id,r.operation_id);
-        json!({
-            "projectId":project,"jobId":pin.job_id,"workflowRevision":rev,"mode":"guide",
-            "operationId":r.operation_id,"sharedSourceId":pin.shared_source_id,
-            "sourceSha256":pin.source_sha256,"reportSha256":r.report_sha256,
+        let job = r.binding.job_id();
+        let dir = format!("{GUIDE_STORE}/{job}/{}",r.operation_id);
+        let mut reply = json!({
+            "projectId":project,"jobId":job,"workflowRevision":rev,"mode":"guide",
+            "operationId":r.operation_id,"sourceSha256":r.binding.source_sha256(),"reportSha256":r.report_sha256,
             "receiptSha256":self.receipt_sha256,"reused":reused,
             "outputs":[{"format":"png","path":format!("{dir}/{GUIDE}"),"sha256":r.png_sha256,
                 "width":512,"height":512,"bytes":r.png_bytes,"foregroundPixels":r.foreground_pixels}],
-        })
+        });
+        match &r.binding {
+            GuideBinding::Shared(pin) => { reply["sharedSourceId"] = json!(pin.shared_source_id); }
+            GuideBinding::Module(pin) => {
+                reply["itemId"] = json!(pin.item_id);
+                reply["sourceArtifactId"] = json!(pin.geometry_id);
+            }
+        }
+        reply
     }
 }
 
@@ -119,28 +158,49 @@ pub(crate) struct GuideRequest {
     id: String,
     expected_revision: u64,
     mode: String,
-    shared_source_id: String,
+    shared_source_id: Option<String>,
+    item_id: Option<Uuid>,
+    source_artifact_id: Option<Uuid>,
+    expected_source_sha256: Option<String>,
 }
 
 pub(crate) fn run_guide(root: &Path, project: &str, req: GuideRequest) -> R<Value> {
     if req.project_id != project || req.mode != "guide" {
         return Err("The requested project or guide mode does not match this session.".into());
     }
-    let shared_id = exact_uuid(&req.shared_source_id)?;
+    let resolve = |book: &Book, draft: &Draft| -> R<(GuideBinding, std::fs::File, u64)> {
+        match (req.shared_source_id.as_deref(), req.item_id, req.source_artifact_id, req.expected_source_sha256.as_deref()) {
+            (Some(shared), None, None, None) => {
+                let (model, pin) = accepted_source(root, project, book, draft, exact_uuid(shared)?)?;
+                model.verify(root)?;
+                Ok((GuideBinding::Shared(pin), model.open(root)?, model.bytes))
+            }
+            (None, Some(item), Some(id), Some(sha)) if !item.is_nil() && !id.is_nil() && valid_digest(sha) => {
+                let pin = module_guide_pin(root, project, draft, item, id, sha)?;
+                let (file, bytes) = (pin.file(root)?, pin.source_bytes);
+                Ok((GuideBinding::Module(pin), file, bytes))
+            }
+            _ => Err("Supply either the accepted shared source ID or one Module item, geometry ID and SHA-256.".into()),
+        }
+    };
     check_project(root, project)?;
     let index = Book::load(root)?;
     let draft = geometry(&index, project, &req.id, req.expected_revision)?;
-    let (model, pin) = accepted_source(root, project, &index, draft, shared_id)?;
+    let (pin, input, input_bytes) = resolve(&index, draft)?;
     if let Some(old) = index.shared_guides.0.iter().find(|row| row.body.binding == pin) {
         old.verify(root)?;
-        model.verify(root)?;
+        let latest = Book::load(root)?;
+        let reopened = geometry(&latest, project, &req.id, req.expected_revision)?;
+        if resolve(&latest, reopened)?.0 != pin || &latest != &index {
+            return Err("The job changed before reopening the saved guide.".into());
+        }
         check_project(root, project)?;
         return Ok(old.reply(project, req.expected_revision, true));
     }
     if index.shared_guides.0.len() >= MAX_GUIDES {
         return Err("This project reached its shared guide history limit.".into());
     }
-    let image = crate::production::render_guide(model.open(root)?, model.bytes, &model.sha256)?;
+    let image = crate::production::render_guide(input, input_bytes, pin.source_sha256())?;
     let receipt = Receipt {
         schema_version: 1, operation_id: Uuid::new_v4(), binding: pin.clone(),
         report_sha256: image.report_sha256, png_sha256: image.png_sha256,
@@ -151,11 +211,10 @@ pub(crate) fn run_guide(root: &Path, project: &str, req: GuideRequest) -> R<Valu
                          receipt_bytes:bytes.len() as u64 };
     let (_lease, mut current, fresh) = lock_geometry(root, project, &req.id, req.expected_revision)?;
     let recheck = |book: &Book, draft_after: &Draft| -> R<()> {
-        let (source, after) = accepted_source(root, project, book, draft_after, shared_id)?;
-        if draft_after != draft || source != model || after != pin {
+        let (after, _, size) = resolve(book, draft_after)?;
+        if draft_after != draft || after != pin || size != input_bytes {
             return Err("The reviewed source changed before saving the guide.".into());
         }
-        source.verify(root)?;
         check_project(root, project)
     };
     recheck(&current, &fresh)?;

@@ -170,6 +170,9 @@ jobs:
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_shared_guide_preserves_exact_source_receipt_and_portable_backup -- --ignored --test-threads=1
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original -- --ignored --test-threads=1
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_material_return_real_blender_custody_warnings_replay_and_backup -- --ignored --test-threads=1

@@ -148,6 +148,57 @@ fn digest(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleGuidePin {
+    pub(crate) job_id: String,
+    pub(crate) workflow_id: String,
+    pub(crate) item_id: Uuid,
+    pub(crate) geometry_id: Uuid,
+    pub(crate) source_sha256: String,
+    lineage_sha256: String,
+    pub(crate) source_bytes: u64,
+    human_review: HumanReview,
+}
+
+impl ModuleGuidePin {
+    fn new(job: &str, workflow: &str, row: &Record) -> Option<Self> {
+        (row.status == Status::Accepted && row.inherited_from.is_none()).then_some(())?;
+        Some(Self {job_id:job.into(), workflow_id:workflow.into(), item_id:row.item_id, geometry_id:row.id,
+            source_sha256:row.sha256.clone(), lineage_sha256:row.lineage_sha256.clone(),
+            source_bytes:row.bytes, human_review:row.review.clone()?})
+    }
+
+    pub(crate) fn file(&self, root: &Path) -> R<std::fs::File> {
+        let path = storage_path(&self.job_id, self.item_id, self.geometry_id);
+        verify_file(root, &path, self.source_bytes, &self.source_sha256)?;
+        projects::open_regular_member(root, &path)
+    }
+
+    pub(crate) fn binds(&self, draft: &Draft) -> bool {
+        draft.id == self.job_id && draft.workflow_id == self.workflow_id
+            && draft.module_returns.0.iter().any(|r| r.id == self.geometry_id
+                && Self::new(&draft.id, &draft.workflow_id, r).as_ref() == Some(self))
+    }
+}
+
+pub(crate) fn module_guide_pin(
+    root: &Path, project: &str, draft: &Draft, item: Uuid, geometry: Uuid, sha: &str,
+) -> R<ModuleGuidePin> {
+    let lineages = photo_export::current_module_lineages(root, project, draft)?;
+    let Some(lineage) = lineages.get(&item) else { return Err("Choose a Module with current verified Geometry references.".into()); };
+    let falls_under = |r: &&Record| r.item_id == item && &r.lineage_sha256 == lineage;
+    let records = &draft.module_returns.0;
+    if records.iter().filter(falls_under).any(|r| r.status == Status::Pending) {
+        return Err("Review the pending Module before rendering its guide.".into());
+    }
+    let row = records.iter().filter(falls_under).find(|r| {
+        r.status == Status::Accepted && r.active && r.id == geometry && r.sha256 == sha
+    }).ok_or("Pass the exact current accepted Module geometry ID and SHA-256.")?;
+    ModuleGuidePin::new(&draft.id, &draft.workflow_id, row)
+        .ok_or_else(|| "The Module must be independently approved before rendering its guide.".into())
+}
+
 impl Records {
     pub(in crate::asset_studio_jobs::catalog) fn valid_inherited(
         &self,
