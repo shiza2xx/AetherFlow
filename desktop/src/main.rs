@@ -1064,6 +1064,7 @@ impl Studio {
 
     fn path_entry(&self, cx: &mut Context<Self>) -> Option<Div> {
         let entry = self.entry.as_ref()?;
+        let t = |en, ru| self.language.text(en, ru);
         let label = match entry.action {
             PathAction::Open => "Open local model",
             PathAction::Export => "Export GLB copy",
@@ -1171,7 +1172,7 @@ impl Studio {
                 .gap_2()
                 .child(title(label))
                 .child(small(if is_name {
-                    "Enter a name. Enter confirms; Esc cancels."
+                    t("Enter a name. Enter confirms; Esc cancels.", "Введи название. Enter подтверждает, Esc отменяет.")
                 } else if entry.action == PathAction::AssetStudioNewText(true) {
                     "Enter the target brief or paste several lines. Enter confirms; Esc cancels."
                 } else if entry.action == PathAction::AssetJobGoal {
@@ -1198,9 +1199,9 @@ impl Studio {
                         PathAction::PropBatchScan | PathAction::PropBatchExport | PathAction::AssetFbxExport | PathAction::AssetJobExport | PathAction::ProductionHandoff | PathAction::ProductionGroups(true) | PathAction::ProductionAssemblyEvidence | PathAction::ProductionRigEvidence | PathAction::ProductionTextureEvidence | PathAction::CharacterWorkbenchCopy | PathAction::CharacterWorkbenchSubmit | PathAction::ProductionWeightsEvidence | PathAction::ProductionFinalExport | PathAction::RecoverFinalBundle | PathAction::ProductionFinalFbx | PathAction::ProductionFinalObj | PathAction::AssetSetExport | PathAction::AssetLayoutExport | PathAction::AssetSceneGlbExport | PathAction::WorkbenchReviewExport | PathAction::WorkbenchTaskExport
                     )
                 {
-                    "Paste an absolute folder path. Enter confirms; Esc cancels."
+                    t("Paste an absolute folder path. Enter confirms; Esc cancels.", "Вставь полный путь к папке. Enter подтверждает, Esc отменяет.")
                 } else {
-                    "Paste a full file path. Enter confirms; Esc cancels."
+                    t("Paste a full file path. Enter confirms; Esc cancels.", "Вставь полный путь к файлу. Enter подтверждает, Esc отменяет.")
                 }))
                 .children(self.asset_job_brief_hint(entry.action))
                 .child(
@@ -1218,7 +1219,7 @@ impl Studio {
                         .overflow_hidden()
                         .child(if entry.value.is_empty() {
                             if is_name {
-                                "Name…".to_string()
+                                t("Name…", "Название…").to_string()
                             } else if entry.action == PathAction::AssetStudioNewText(true) {
                                 "Target brief…".to_string()
                             } else if entry.action == PathAction::AssetJobGoal {
@@ -1230,7 +1231,7 @@ impl Studio {
                             } else if is_frame {
                                 "Frame number…".to_string()
                             } else {
-                                "Path…".to_string()
+                                t("Path…", "Путь…").to_string()
                             }
                         } else {
                             entry
@@ -1281,7 +1282,7 @@ impl Studio {
                         .gap_2()
                         .child(button(
                             "paste-path",
-                            if is_mark || is_texture_issue { "Paste note" } else if is_frame { "Paste frame" } else if fit { "Paste values" } else if is_name || is_geometry_object { "Paste name" } else { "Paste path" },
+                            if is_mark || is_texture_issue { t("Paste note", "Вставить заметку") } else if is_frame { t("Paste frame", "Вставить номер кадра") } else if fit { t("Paste values", "Вставить значения") } else if is_name || is_geometry_object { t("Paste name", "Вставить название") } else { t("Paste path", "Вставить путь") },
                             false,
                             cx,
                             |s, cx| {
@@ -1292,7 +1293,7 @@ impl Studio {
                                         s.status = None;
                                     }
                                     (_, None) => {
-                                        s.status = Some("Clipboard has no text.".into())
+                                        s.status = Some(s.language.text("Clipboard has no text.", "В буфере обмена нет текста.").into())
                                     }
                                     _ => {}
                                 }
@@ -1311,22 +1312,22 @@ impl Studio {
                             })
                         }))
                         .children(is_project_folder.then(|| {
-                            button("browse-project-path", "Browse…", false, cx, |s, cx| {
+                            button("browse-project-path", t("Browse…", "Обзор…"), false, cx, |s, cx| {
                                 s.browse_project_path(cx)
                             })
                         }))
                         .children((entry.action == PathAction::RecoverFinalBundle).then(|| {
-                            button("browse-final-copy-destination", "Browse…", false, cx, |s, cx| {
+                            button("browse-final-copy-destination", t("Browse…", "Обзор…"), false, cx, |s, cx| {
                                 s.browse_final_copy_destination(cx)
                             })
                         }))
                         .children(is_texture_folder.then(|| {
-                            button("browse-texture-destination", "Browse…", false, cx, |s, cx| {
+                            button("browse-texture-destination", t("Browse…", "Обзор…"), false, cx, |s, cx| {
                                 s.browse_texture_destination(cx)
                             })
                         }))
                         .children(is_asset_copy_folder.then(|| {
-                            button("browse-blender-copy-destination", "Browse…", false, cx, |s, cx| {
+                            button("browse-blender-copy-destination", t("Browse…", "Обзор…"), false, cx, |s, cx| {
                                 s.browse_asset_copy_folder(cx)
                             })
                         }))
@@ -1335,10 +1336,10 @@ impl Studio {
                             s.head_fit_values_changed(cx);
                             cx.notify();
                         })))
-                        .child(button("submit-path", if fit { "Save fit candidate" } else { "Confirm" }, true, cx, |s, cx| {
+                        .child(button("submit-path", if fit { "Save fit candidate" } else { t("Confirm", "Подтвердить") }, true, cx, |s, cx| {
                             s.submit_path(cx)
                         }))
-                        .child(button("cancel-path", "Cancel", false, cx, |s, cx| {
+                        .child(button("cancel-path", t("Cancel", "Отменить"), false, cx, |s, cx| {
                             s.cancel_path_entry(cx);
                         })),
                 ),
