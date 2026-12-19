@@ -4036,21 +4036,23 @@ impl Studio {
         view
     }
     fn rig_stage(&self, phase: usize, active: bool, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         let ui = &self.production_ui;
         let mut view = div().flex().flex_col().gap_2().flex_shrink_0();
         if phase == 10 {
-            view=view.child(small("Export a mesh-only FBX from the exact approved fit using local Blender 5.3. The app reopens the FBX and independently verifies every world-space triangle. The original fitted BLEND remains unchanged."));
+            view=view.child(small(t("Export a mesh-only FBX from the exact approved fit using local Blender 5.3. The app reopens the FBX and independently verifies every world-space triangle. The original fitted BLEND remains unchanged.", "Создай FBX без скелета из утверждённой модели в Blender 5.3. Приложение заново откроет FBX и сверит все треугольники в мировых координатах. Исходный BLEND не изменится.")));
             if active {
                 view = view.child(button(
                     "build-rig-source",
-                    "Generate verified rig-source FBX",
+                    t("Generate verified rig-source FBX", "Создать и проверить FBX для рига"),
                     true,
                     cx,
                     |s, cx| s.production_job(Job::PrepareRigSource, cx),
                 ));
             }
         } else {
-            view=view.child(small("Create a folder for manual rigging. Upload only rig-source.fbx to Tripo Studio and keep handoff.json locally. Creating the package does not submit a job."));
+            view=view.child(small(t("Create a folder for manual rigging. Upload only rig-source.fbx to Tripo Studio and keep handoff.json locally. Creating the package does not submit a job.", "Подготовь пакет для ручного рига. В Tripo Studio загрузи только rig-source.fbx, а handoff.json оставь у себя. Приложение само ничего не отправит.")));
             if active && ui.route.rig_source().is_some() {
                 view = view.child(
                     div()
@@ -4060,9 +4062,9 @@ impl Studio {
                         .child(button(
                             "make-rig-handoff",
                             if ui.route.rig_handoff_receipt().is_some() {
-                                "Copy Tripo rig package"
+                                t("Copy Tripo rig package", "Скопировать пакет для Tripo")
                             } else {
-                                "Create Tripo rig package"
+                                t("Create Tripo rig package", "Создать пакет для Tripo")
                             },
                             ui.route.rig_handoff_receipt().is_none(),
                             cx,
@@ -4070,7 +4072,7 @@ impl Studio {
                         ))
                         .child(button(
                             "rig-handoff-path",
-                            "Destination by path",
+                            t("Destination by path", "Указать папку по пути"),
                             false,
                             cx,
                             |s, cx| s.show_path(PathAction::ProductionHandoff, cx),
@@ -4078,11 +4080,11 @@ impl Studio {
                 );
             }
             if ui.route.rig_handoff_receipt().is_some() {
-                view=view.child(small("Local package ready. Finish the rig manually in Tripo, then continue. The app has not submitted or verified a rig."));
+                view=view.child(small(t("Local package ready. Finish the rig manually in Tripo, then continue. The app has not submitted or verified a rig.", "Пакет готов. Сделай риг в Tripo вручную, затем переходи к импорту. Приложение ещё не отправляло и не проверяло риг.")));
                 if active {
                     view = view.child(button(
                         "continue-manual-rig",
-                        "Continue to rig import",
+                        t("Continue to rig import", "Перейти к импорту рига"),
                         true,
                         cx,
                         |s, cx| s.production_job(Job::Advance, cx),
@@ -4092,20 +4094,25 @@ impl Studio {
         }
         if let Some(source) = ui.route.rig_source() {
             view=view.child(panel().p_3().gap_2()
-                .child(title("Verified rig source"))
-                .child(small(format!("{} matched triangles · {} groups · no armature, materials or animation in the FBX",source.triangles,source.groups)))
-                .child(small("Geometry report and textured surface baseline saved with the project.")));
+                .child(title(t("Verified rig source", "Проверенный исходник для рига")))
+                .child(small(match language {
+                    crate::locale::Language::En => format!("{} matched triangles · {} groups · no armature, materials or animation in the FBX", source.triangles, source.groups),
+                    crate::locale::Language::Ru => format!("Треугольников сверено: {} · Группы: {} · FBX без скелета, материалов и анимации", source.triangles, source.groups),
+                }))
+                .child(small(t("Geometry report and textured surface baseline saved with the project.", "Отчёт геометрии и исходная модель с текстурами сохранены в проекте."))));
         } else if !active {
             view = view.child(small(
-                "Complete the approved fit and rig-source export first.",
+                t("Complete the approved fit and rig-source export first.", "Сначала утверди подгонку модели и подготовь FBX для рига."),
             ));
         }
         view
     }
     fn returned_rig_stage(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let t = |en, ru| language.text(en, ru);
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
-            .child(small("Import the binary FBX returned for this exact rig handoff. Import only saves the file. Restoring materials and checking the rig are a separate action. GLB and ZIP are not accepted."));
+            .child(small(t("Import the binary FBX returned for this exact rig handoff. Import only saves the file. Restoring materials and checking the rig are a separate action. GLB and ZIP are not accepted.", "Выбери бинарный FBX, полученный для этого пакета. Импорт только сохраняет файл. Затем восстанови материалы и запусти проверку рига. GLB и ZIP не подходят.")));
         if active {
             view = view.child(
                 div()
@@ -4116,9 +4123,9 @@ impl Studio {
                         "receive-skeletal-fbx",
                         if ui.route.staged_rig_fbx().is_some() || ui.route.returned_rig().is_some()
                         {
-                            "Replace returned FBX"
+                            t("Replace returned FBX", "Заменить полученный FBX")
                         } else {
-                            "Import returned FBX"
+                            t("Import returned FBX", "Импортировать полученный FBX")
                         },
                         true,
                         cx,
@@ -4126,7 +4133,7 @@ impl Studio {
                     ))
                     .child(button(
                         "receive-skeletal-fbx-path",
-                        "By path",
+                        t("By path", "Указать путь к FBX"),
                         false,
                         cx,
                         |s, cx| s.show_path(PathAction::ProductionRigReturn, cx),
@@ -4137,19 +4144,19 @@ impl Studio {
             if let Some(fbx) = ui.route.staged_rig_fbx() {
                 let sha = fbx.sha256.clone();
                 view = view.child(panel().p_3().gap_2()
-                    .child(title("Returned FBX saved"))
+                    .child(title(t("Returned FBX saved", "Полученный FBX сохранён")))
                     .child(small(fbx.original.clone()))
                     .child(small(if ui.route.rig_restoration().is_some() {
-                        "Restored BLEND and surface-mapping proof saved. Independent audit still pending."
-                    } else { "Awaiting material restoration. Not approved." }))
+                        t("Restored BLEND and surface-mapping proof saved. Independent audit still pending.", "BLEND с восстановленными материалами сохранён. Теперь запусти независимую проверку рига.")
+                    } else { t("Awaiting material restoration. Not approved.", "Сначала восстанови материалы. Риг ещё не утверждён.") }))
                     .children(active.then(|| {
                         let button = if let Some(saved) = ui.route.rig_restoration() {
                             let proof=saved.proof.sha256.clone();
-                            button("audit-returned-rig","Run independent rig audit",true,cx,move |s,cx| {
+                            button("audit-returned-rig",t("Run independent rig audit", "Запустить независимую проверку рига"),true,cx,move |s,cx| {
                                 s.production_job(Job::AuditRigReturn(proof.clone()),cx)
                             }).into_any_element()
                         } else {
-                            button("restore-returned-materials","Restore rig materials",true,cx,move |s,cx| {
+                            button("restore-returned-materials",t("Restore rig materials", "Восстановить материалы рига"),true,cx,move |s,cx| {
                                 s.production_job(Job::RestoreRigReturn(sha.clone()),cx)
                             }).into_any_element()
                         };
@@ -4158,27 +4165,29 @@ impl Studio {
                 return view;
             }
             return view.child(small(
-                "No returned FBX saved. The rig-source upload itself does not contain a skeleton.",
+                t("No returned FBX saved. The rig-source upload itself does not contain a skeleton.", "Полученный FBX ещё не импортирован. В исходном файле для Tripo скелета нет."),
             ));
         };
         view=view.child(panel().p_3().gap_2()
-            .child(title(if ui.route.completed>12 {"Approved rig"}else{"Verified rig candidate"}))
+            .child(title(if ui.route.completed>12 {t("Approved rig", "Утверждённый риг")}else{t("Verified rig candidate", "Проверенный кандидат рига")}))
             .child(small(rig.input.original.clone()))
-            .child(small(format!("{} matched triangles · {} bones · {} weighted vertices · {} max influences · {} clips",
-                rig.triangles,rig.bones,rig.weighted_vertices,rig.max_influences,rig.actions)))
-            .child(small("Binding and preservation checks passed. This is not a deformation or posing approval."))
+            .child(small(match language {
+                crate::locale::Language::En => format!("{} matched triangles · {} bones · {} weighted vertices · {} max influences · {} clips", rig.triangles, rig.bones, rig.weighted_vertices, rig.max_influences, rig.actions),
+                crate::locale::Language::Ru => format!("Треугольников сверено: {} · Костей: {} · Вершин с весами: {} · Костей на вершину (макс.): {} · Клипов: {}", rig.triangles, rig.bones, rig.weighted_vertices, rig.max_influences, rig.actions),
+            }))
+            .child(small(t("Binding and preservation checks passed. This is not a deformation or posing approval.", "Проверка привязки и сохранности данных прошла. Позы и деформации нужно проверить отдельно.")))
             .child(div().flex().flex_wrap().gap_2()
-                .child(button("show-rig-preview","Preview rest pose",ui.rig_view,cx,|s,cx|s.production_job(Job::PreviewRig,cx)))
-                .child(button("export-rig-evidence","Export BLEND + rig audit",false,cx,|s,cx|s.show_path(PathAction::ProductionRigEvidence,cx)))));
+                .child(button("show-rig-preview",t("Preview rest pose", "Показать исходную позу"),ui.rig_view,cx,|s,cx|s.production_job(Job::PreviewRig,cx)))
+                .child(button("export-rig-evidence",t("Export BLEND + rig audit", "Экспортировать BLEND и отчёт о риге"),false,cx,|s,cx|s.show_path(PathAction::ProductionRigEvidence,cx)))));
         if ui.rig_view
             && let Some(surface) = &ui.preview
         {
             let mut cameras = div().flex().flex_wrap().gap_2();
             for (id, label, yaw) in [
-                ("rig-front", "Front", 0.),
-                ("rig-left", "Left", -std::f32::consts::FRAC_PI_2),
-                ("rig-right", "Right", std::f32::consts::FRAC_PI_2),
-                ("rig-back", "Back", std::f32::consts::PI),
+                ("rig-front", t("Front", "Спереди"), 0.),
+                ("rig-left", t("Left", "Слева"), -std::f32::consts::FRAC_PI_2),
+                ("rig-right", t("Right", "Справа"), std::f32::consts::FRAC_PI_2),
+                ("rig-back", t("Back", "Сзади"), std::f32::consts::PI),
             ] {
                 cameras = cameras.child(button(id, label, false, cx, move |s, cx| {
                     if let Some(surface) = &s.production_ui.preview {
