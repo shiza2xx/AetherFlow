@@ -986,6 +986,7 @@ fn module_registration_fixture(
     let mut args =
         json!({"projectId":s.id,"id":draft.id,"expectedRevision":get["workflow"]["revision"]});
     let export = call(&s, "asset_job_photos_export", args.clone(), None);
+    assert!(export["sheetMap"].is_null()); // Module-only package.
     let path = "production-model-inbox/model.glb";
     fs::create_dir(s.root.join("production-model-inbox")).unwrap();
     fs::copy(&model, s.root.join(path)).unwrap();
@@ -2242,6 +2243,20 @@ fn scoped_shared_sheets_over_stdio_follows_current_inputs_and_accepted_catalog()
     assert_eq!(expected.as_array().unwrap().len(), 1);
     let geometry = jobs::set_stage(&s.root, &s.id, &accepted, Stage::Geometry).unwrap();
     assert_eq!(read(None), expected); // no photo export required
+    let index = fs::read(s.root.join("asset-studio-jobs.json")).unwrap();
+    let exported = call(&s, "asset_job_photos_export", sheet_args(&s, &draft.id), None);
+    let package = s.root.join(exported["directory"].as_str().unwrap());
+    let saved: J = projects::read_json(&package.join("photos.json")).unwrap();
+    let map = &exported["sheetMap"];
+    assert_eq!(map, &saved["sheetMap"]);
+    assert_eq!(map["path"], "sheet-map.json");
+    assert_eq!(map["sheetInputFingerprint"], expected[0]["sheetInputFingerprint"]);
+    let bytes = fs::read(package.join("sheet-map.json")).unwrap();
+    assert_eq!(map["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+    assert!(exported["entries"].as_array().unwrap().iter().any(|e| {
+        e["purpose"] == "shared-geometry-sheet" && e["sha256"] == expected[0]["hash"]
+    }));
+    assert_eq!(fs::read(s.root.join("asset-studio-jobs.json")).unwrap(), index);
     let images = jobs::set_stage(&s.root, &s.id, &geometry, Stage::Images).unwrap();
     let off = set_depth(&s.root, &s.id, &images, false).unwrap();
     assert_eq!(read(None), json!([]));
