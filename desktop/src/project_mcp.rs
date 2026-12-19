@@ -1140,7 +1140,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_photos_read",
-            "Verify the last registered native Geometry photo export, not an arbitrary folder. Use workflow.revision and workflow.photoExport.operationId from asset_job_get. Returns the saved role hashes and waiting slots, current waiting slots, and ready/partial/outdated status. No paths or writes.",
+            "Verify the exact retained native Geometry photo export, not an arbitrary folder. Use workflow.revision from asset_job_get and an exact operationId from a saved export result (latest also appears in workflow.photoExport). Earlier operations remain outdated even if inputs match. Returns hashes and waiting slots, no paths or writes.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
