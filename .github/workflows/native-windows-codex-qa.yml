@@ -117,6 +117,10 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             first_explicit_fixture_note_uses_one_process_and_one_durable_attempt -- --ignored --nocapture
+      - name: Verify the full offline native test suite
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
       - name: Verify signed native update manifests with a test-only signing key
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
