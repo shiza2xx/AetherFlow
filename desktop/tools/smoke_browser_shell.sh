@@ -87,7 +87,7 @@ tap "$work_x" "$work_y"
 snap workbench-returned
 grep -i 'retention-witness' "$captures/workbench-returned.txt"
 for state in model turned returned; do
-  convert "$captures/workbench-$state.png" -crop 520x320+80+235 +repage "rgb:$temp/$state.rgb"
+  convert "$captures/workbench-$state.png" -crop 520x320+80+275 +repage "rgb:$temp/$state.rgb"
 done
 if cmp -s "$temp/model.rgb" "$temp/turned.rgb"; then
   echo "Oblique must change rendered model pixels"; exit 1
