@@ -811,6 +811,18 @@ fn current_preview_pins<'a>(
 /// Reproduce only a missing registered proxy. This is not a new candidate
 /// and never modifies the accepted model, approval, or workflow snapshot.
 pub(crate) fn retry_material_preview_mcp(root:&Path,project:&str,req:MaterialPreviewRetryRequest)->R<Value>{
+    inspect_or_retry_material_preview(root, project, req, true)
+}
+
+impl MaterialPreviewRetryRequest {
+    pub(crate) fn status_mcp(self, root: &Path, project: &str) -> R<Value> {
+        inspect_or_retry_material_preview(root, project, self, false)
+    }
+}
+
+fn inspect_or_retry_material_preview(
+    root: &Path, project: &str, req: MaterialPreviewRetryRequest, restore_missing: bool,
+) -> R<Value> {
     use std::io::Write;
     let ctx=&req.source;
     if ctx.project_id!=project || !valid_digest(&ctx.expected_source_hash)
@@ -842,10 +854,14 @@ pub(crate) fn retry_material_preview_mcp(root:&Path,project:&str,req:MaterialPre
         "status":if restored {"restoredExactSavedPreview"}else{"verifiedSavedPreview"},
         "approvalChanged":false,"stageAdvanced":false,"candidateCreated":false,
     });
-    if present {
+    if present || !restore_missing {
         reads.recheck(root)?;
         request::check_expected_read(root,project,draft)?;
-        return Ok(response(false,false));
+        let mut output = response(false,false);
+        if !present {
+            output["status"] = json!("missingSavedPreview");
+        }
+        return Ok(output);
     }
     let (_,baseline_size,baseline_sha)=source.binding.baseline();
     let verified=verify_material_return(source.original.open(root,&source.original())?,
