@@ -132,12 +132,17 @@ new_project() {
   read -r x y < <(label_position New 75 220)
   tap "$x" "$y"
   snap "project-entry-$1"
-  read -r x y < <(label_position Name 50 620)
+  read -r x y < <(tesseract "$temp/ocr.png" stdout -l eng --psm 11 tsv 2>/dev/null |
+    awk -F '\t' '$1==5 && $12 ~ /^Name[.…]+$/ && !found++ {print int(($7+$9/2)/1.8),int(($8+$10/2)/1.8)}')
   tap "$x" "$y"
   xdotool type --clearmodifiers -- "$1"
   xdotool key Return
   for i in $(seq 1 14); do
-    if active_project 2>/dev/null | grep -iq "$1"; then return; fi
+    local active name
+    active="$(active_project 2>/dev/null || true)"
+    name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' \
+        "$active/aetherflow-project.json" 2>/dev/null || true)"
+    if [[ "$name" == "$1" ]]; then return; fi
     sleep .5
   done
   echo "Project creation did not select $1"; exit 1
