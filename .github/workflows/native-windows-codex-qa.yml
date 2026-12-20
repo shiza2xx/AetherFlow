@@ -166,11 +166,49 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             exact_texture_note_sends_one_group_side_without_using_another_group -- --ignored --test-threads=1
       - name: Capture native Home and check the persisted language through the real window
+        id: native_home
         run: |
           mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1000x24" \
             bash desktop/tools/smoke_browser_shell.sh desktop/target/debug/aetherflow-desktop "$RUNNER_TEMP/aetherflow-native-screen"
+      - name: Verify signed native update manifests with a test-only signing key
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            native_update_manifest::tests:: -- --nocapture
+      - name: Verify interoperability with the offline native release signer
+        run: |
+          export AETHERFLOW_NATIVE_RELEASE_FIXTURE="$(mktemp -d)"
+          node desktop/tools/smoke_native_update_release.mjs "$AETHERFLOW_NATIVE_RELEASE_FIXTURE"
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            accepts_manifest_generated_by_native_release_tool -- --ignored --nocapture
+      - name: Verify the synthetic Unity report and next-task handoff
+        run: |
+          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
+          python3 desktop/tools/smoke_unity_draft_mcp.py desktop/target/debug/aetherflow-desktop
+
+      - name: Verify native project and manual asset workflows through real stdio
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)"
+          binary="$(realpath desktop/target/debug/aetherflow-desktop)"
+          failed=0
+          for smoke in smoke_project_mcp smoke_task_source_mcp smoke_task_prepare_mcp \
+              smoke_task_production_mcp smoke_asset_studio_drafts_mcp smoke_gallery_import_mcp \
+              smoke_manual_color_prompts_mcp smoke_manual_depth_prompts_mcp \
+              smoke_manual_texture_prompts_mcp; do
+            echo "::group::$smoke"
+            if ! python3 "desktop/tools/$smoke.py" "$binary"; then
+              echo "::error title=Native workflow failed::$smoke"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
       - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -208,42 +246,6 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_material_return_real_blender_custody_warnings_replay_and_backup -- --ignored --test-threads=1
           cargo test --locked --manifest-path desktop/Cargo.toml exact_material_review_revalidates_assets_then_preserves_human_history_and_backup -- --ignored --test-threads=1
-
-      - name: Verify signed native update manifests with a test-only signing key
-        run: |
-          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
-            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            native_update_manifest::tests:: -- --nocapture
-      - name: Verify interoperability with the offline native release signer
-        run: |
-          export AETHERFLOW_NATIVE_RELEASE_FIXTURE="$(mktemp -d)"
-          node desktop/tools/smoke_native_update_release.mjs "$AETHERFLOW_NATIVE_RELEASE_FIXTURE"
-          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
-            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            accepts_manifest_generated_by_native_release_tool -- --ignored --nocapture
-      - name: Verify the synthetic Unity report and next-task handoff
-        run: |
-          cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \
-            --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
-          python3 desktop/tools/smoke_unity_draft_mcp.py desktop/target/debug/aetherflow-desktop
-
-      - name: Verify native project and manual asset workflows through real stdio
-        run: |
-          export XDG_DATA_HOME="$(mktemp -d)"
-          binary="$(realpath desktop/target/debug/aetherflow-desktop)"
-          failed=0
-          for smoke in smoke_project_mcp smoke_task_source_mcp smoke_task_prepare_mcp \
-              smoke_task_production_mcp smoke_asset_studio_drafts_mcp smoke_gallery_import_mcp \
-              smoke_manual_color_prompts_mcp smoke_manual_depth_prompts_mcp \
-              smoke_manual_texture_prompts_mcp; do
-            echo "::group::$smoke"
-            if ! python3 "desktop/tools/$smoke.py" "$binary"; then
-              echo "::error title=Native workflow failed::$smoke"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$failed"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
