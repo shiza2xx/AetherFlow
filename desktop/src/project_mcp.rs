@@ -1991,7 +1991,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_register",
-            "Register one exact self-contained GLB from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
+            "Register one checksum-pinned GLB or single-model ZIP from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
             false,
             schema(json!({"projectId":{"type":"string"},"relativePath":{"type":"string"},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
@@ -3305,7 +3305,7 @@ impl Scope {
         }
         if name == "asset_register" {
             let request=serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_|"Use one exact scoped inbox GLB to create a new Prop or Modular Asset.")?;
+                .map_err(|_|"Use one exact scoped inbox GLB or single-model ZIP to create a new Prop or Modular Asset.")?;
             return crate::assets_catalog::registration::register(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
