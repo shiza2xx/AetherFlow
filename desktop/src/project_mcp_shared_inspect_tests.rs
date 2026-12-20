@@ -646,7 +646,7 @@ fn geometry_handoff_registers_bounded_manifest_and_recreates_exact_bytes() {
     let mut refused=request.clone();
     refused["path"]=json!("../unsafe");
     let before=hashes(&scope.root);
-    call(&scope,"asset_job_handoff_prepare",refused,Some("exact project"));
+    call(&scope,"asset_job_handoff_prepare",refused,Some("Unknown argument"));
     assert_eq!(hashes(&scope.root),before);
 
     let reply=call(&scope,"asset_job_handoff_prepare",request,None);
