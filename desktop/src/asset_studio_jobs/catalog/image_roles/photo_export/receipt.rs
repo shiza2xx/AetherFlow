@@ -24,6 +24,22 @@ pub(super) struct Anchor {
     manifest_bytes: u64,
     manifest_sha256: String,
     plan_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) handoff: Option<HandoffSeal>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct HandoffSeal {
+    workflow_revision: u64,
+    bytes: u64,
+    sha256: String,
+}
+
+impl HandoffSeal {
+    fn valid(&self) -> bool {
+        (1..=MAX_RECEIPT_BYTES).contains(&self.bytes) && valid_digest(&self.sha256)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +142,7 @@ impl Anchor {
         id: Uuid,
         staging: &Path,
         plan: &Plan,
+        handoff_revision: Option<u64>,
     ) -> R<Self> {
         let manifest = projects::open_regular_member(staging, Path::new("photos.json"))?;
         let limit = manifest.metadata().map_err(err)?.len();
@@ -133,6 +150,15 @@ impl Anchor {
             return Err("The photo export manifest is too large.".into());
         }
         let (manifest_bytes, manifest_sha256) = projects::stream(manifest, std::io::sink(), limit)?;
+        let handoff = handoff_revision.map(|workflow_revision| -> R<HandoffSeal> {
+            let file = projects::open_regular_member(staging, Path::new(HANDOFF))?;
+            let size = file.metadata().map_err(err)?.len();
+            if !(1..=MAX_RECEIPT_BYTES).contains(&size) {
+                return Err("The Geometry handoff manifest has an invalid size.".into());
+            }
+            let (bytes, sha256) = projects::stream(file, std::io::sink(), size)?;
+            Ok(HandoffSeal { workflow_revision, bytes, sha256 })
+        }).transpose()?;
         let anchor = Self {
             schema_version: 1,
             project_id: project.into(),
@@ -142,6 +168,7 @@ impl Anchor {
             manifest_bytes,
             manifest_sha256,
             plan_sha256: plan_digest(plan)?,
+            handoff,
         };
         // Verify the actual copies and mapping before the folder is visible.
         // Failure here discards only staging and keeps the previous receipt.
@@ -173,6 +200,7 @@ impl Anchor {
             && (1..=MAX_RECEIPT_BYTES).contains(&self.manifest_bytes)
             && valid_digest(&self.manifest_sha256)
             && valid_digest(&self.plan_sha256)
+            && self.handoff.as_ref().is_none_or(HandoffSeal::valid)
     }
 }
 
@@ -261,6 +289,13 @@ fn verify_package(root: &Path, relative: &Path, anchor: &Anchor) -> R<(PathBuf, 
     }
     let mut paths = BTreeSet::new();
     let mut base = BTreeSet::from(["photos.json".into(), "colored".into(), "depth-map".into()]);
+    if let Some(handoff) = &anchor.handoff {
+        let file = projects::open_regular_member(root, &relative.join(HANDOFF))?;
+        if projects::stream(file, std::io::sink(), handoff.bytes)?.1 != handoff.sha256 {
+            return Err("The saved Geometry handoff manifest changed.".into());
+        }
+        base.insert(HANDOFF.into());
+    }
     let mut colored = BTreeSet::new();
     let mut depth = BTreeSet::new();
     for row in &manifest.files {
@@ -431,7 +466,7 @@ pub(crate) fn export_for_mcp(
     expected_revision: u64,
 ) -> R<Value> {
     let draft = scoped_geometry(root, project, id, expected_revision)?;
-    let (outcome, entries, sheet_map) = write_package(root, project, &draft).map_err(
+    let (outcome, entries, sheet_map, _) = write_package(root, project, &draft, None).map_err(
         |_| "Photo export failed. Check the current inputs and managed folder in Geometry.",
     )?;
     let status = match outcome.id {
@@ -455,6 +490,37 @@ pub(crate) fn export_for_mcp(
         "directory":outcome.id.map(|op| format!("{STORE}/{id}/{op}")),
         "current":outcome.current, "status":status, "fileCount":outcome.files,
         "entries":entries, "waiting":slots(&outcome.waiting), "sheetMap":sheet_map,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GeometryHandoffRequest {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    kind: String,
+}
+
+pub(crate) fn prepare_geometry_handoff(
+    root:&Path, project:&str, request:GeometryHandoffRequest,
+) -> R<Value> {
+    if request.kind != "geometry" || request.project_id != project {
+        return Err("Use kind geometry and the current exact project.".into());
+    }
+    let draft = scoped_geometry(root, project, &request.id, request.expected_revision)?;
+    let (outcome, entries, sheet_map, handoff) =
+        write_package(root, project, &draft, Some(request.expected_revision))?;
+    let operation = outcome.id.ok_or("The Geometry handoff was not registered.")?;
+    let handoff = handoff.ok_or("The Geometry manifest was not registered.")?;
+    Ok(json!({
+        "projectId":project,"jobId":draft.id,"workflowRevision":request.expected_revision,
+        "operationId":operation,"kind":"geometry",
+        "directory":format!("{STORE}/{}/{operation}",draft.id),
+        "manifest":{"path":HANDOFF,"sha256":handoff.sha256,"bytes":handoff.bytes},
+        "entries":handoff_entries(&entries,&outcome.waiting,&sheet_map),
+        "waiting":slots(&outcome.waiting),
+        "status":if outcome.waiting.is_empty() {"ready"} else {"partial"}
     }))
 }
 
@@ -503,6 +569,7 @@ pub(crate) fn read(
             "entries":entries, "waiting":slots(&manifest.waiting),
             "sheetMapSha256":manifest.sheet_map.as_ref().map(|sheet| &sheet.sha256),
             "sheetMapInputFingerprint":manifest.sheet_map.as_ref().map(|sheet| &sheet.sheet_input_fingerprint),
+            "geometryHandoffSha256":anchor.handoff.as_ref().map(|seal| &seal.sha256),
         }
     }))
 }
@@ -543,7 +610,8 @@ pub(crate) fn recreate(
     let parent=export_parent(root,id)?;
     let folder=root.join(parent);
     let stage=tempfile::Builder::new().prefix(".restoring-").tempdir_in(&folder).map_err(err)?;
-    fill_staging(root,project,&draft,operation,&plan,stage.path())?;
+    fill_staging(root,project,&draft,operation,&plan,stage.path(),
+        anchor.handoff.as_ref().map(|handoff| handoff.workflow_revision))?;
     verify_package(root,stage.path().strip_prefix(root).map_err(err)?,&anchor)
         .map_err(|_|"Package bytes no longer match the exact receipt. Nothing was recreated.")?;
     request::check_expected_read(root,project,&draft)?;

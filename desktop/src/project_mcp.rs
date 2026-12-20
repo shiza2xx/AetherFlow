@@ -1186,12 +1186,12 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_handoff_prepare",
-            "Prepare a new local texture handoff for current human-accepted separated shared props in Geometry. Use workflow.revision from asset_job_get and kind texture. Copies each eligible prop's sealed single-mesh FBX and its own original accepted color Front and optional accepted Side. Returns the managed project-relative directory, relative entry paths and waiting props. A successful repeat creates a new package. No Blender, uploads, external provider, approval or stage change.",
+            "Prepare a local handoff in Geometry. Use workflow.revision from asset_job_get. Kind geometry materializes a sealed Geometry manifest for complete current inputs in the native photo package, without advancing the stage. Kind texture prepares current human-accepted separated shared props. Copies each eligible prop's sealed single-mesh FBX and its own original accepted color Front and optional accepted Side. Returns the managed project-relative directory, relative entry paths and waiting props. A successful repeat creates a new package. No Blender, uploads, external provider, approval or stage change.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
-                    "kind":{"type":"string","const":"texture"}}),
+                    "kind":{"type":"string","enum":["texture","geometry"]}}),
                 &["projectId", "id", "expectedRevision", "kind"],
             ),
         ),
@@ -2682,6 +2682,13 @@ impl Scope {
             );
         }
         if name == "asset_job_handoff_prepare" {
+            if args.get("kind").and_then(J::as_str) == Some("geometry") {
+                use crate::asset_studio_jobs::catalog::image_roles::photo_export::prepare_geometry_handoff;
+                let request = serde_json::from_value(J::Object(args.clone()))
+                    .map_err(|_| "Supply only exact project, job and workflow revision with kind geometry.")?;
+                return prepare_geometry_handoff(&self.root, &self.id, request)
+                    .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+            }
             use crate::asset_studio_jobs::catalog::image_roles::shared_sheet::{
                 TextureHandoffRequest, prepare_texture_handoff,
             };
