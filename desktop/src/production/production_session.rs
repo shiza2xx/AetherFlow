@@ -75,6 +75,12 @@ pub(crate) enum SourceContextKind {
     SourceNote,
     ReferencePlan,
     DepthPrompt,
+    ColorPrompt,
+}
+
+enum ViewContext {
+    Color(super::manual_view_prompts::ColorTurnContext),
+    Depth(super::manual_view_prompts::DepthTurnContext),
 }
 
 /// Nothing here creates a session, starts a turn, or trusts a caller to acknowledge it.
@@ -102,21 +108,26 @@ fn source_context_status(
         revision: req.expected_revision, sources: req.expected_source_sha256s,
     };
     let proof = owner.live()?;
-    let depth = match (kind, slot_id) {
-        (SourceContextKind::DepthPrompt, Some(id)) => {
-            let slot = super::slot_for(id).filter(|s| matches!(s, Slot::View(_, _, true)))
-                .ok_or("Use one exact Depth slot ID.")?;
-            Some(super::manual_view_prompts::ViewPromptScope {
+    let view = match (kind, slot_id) {
+        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, Some(id)) => {
+            let depth = matches!(kind, SourceContextKind::DepthPrompt);
+            let slot = super::slot_for(id)
+                .filter(|s| matches!(s, Slot::View(_, _, depth_slot) if *depth_slot == depth))
+                .ok_or("Use one exact Color or Depth slot ID matching contextKind.")?;
+            let scope = super::manual_view_prompts::ViewPromptScope {
                 root: owner.root.clone(),
                 project: owner.project.clone(),
                 card: owner.card.clone(),
                 revision: owner.revision,
                 source: owner.sources.clone(),
                 texture_group: None,
-            }.depth_turn_context(slot)?)
+            };
+            Some(if depth { ViewContext::Depth(scope.depth_turn_context(slot)?) }
+                 else { ViewContext::Color(scope.color_turn_context(slot)?) })
         }
-        (SourceContextKind::DepthPrompt, None) => return Err("Supply one exact Depth slot ID.".into()),
-        (_, Some(_)) => return Err("A slot ID is only accepted for Depth prompt context.".into()),
+        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, None) =>
+            return Err("Supply one exact Color or Depth slot ID.".into()),
+        (_, Some(_)) => return Err("A slot ID is only accepted for Color or Depth prompt context.".into()),
         (_, None) => {
             if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
                 return Err("This saved context is available only on the current Source step.".into());
@@ -125,10 +136,14 @@ fn source_context_status(
         }
     };
     let (state, snapshot, acknowledgment) = match store {
-        Some(store) => store.local_source_context(&proof, kind, depth.as_ref())?,
+        Some(store) => store.local_source_context(&proof, kind, view.as_ref())?,
         None => ("metadata-store-unavailable", None, false),
     };
-    if let Some(depth) = &depth { depth.recheck()?; }
+    match &view {
+        Some(ViewContext::Depth(depth)) => depth.recheck()?,
+        Some(ViewContext::Color(color)) => color.recheck()?,
+        None => {}
+    }
     proof.recheck()?;
     let request = snapshot.as_ref().map(|s| serde_json::json!({
         "requestSha256":s.request_sha(),"skillClosureSha256s":s.skill_hashes(),
@@ -136,7 +151,7 @@ fn source_context_status(
     }));
     Ok(serde_json::json!({
         "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
-        "stage":if depth.is_some() {"views"} else {"source"},"slotId":slot_id,
+        "stage":if view.is_some() {"views"} else {"source"},"slotId":slot_id,
         "contextKind":kind,"status":state,"context":request,
         "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
     }))
@@ -552,7 +567,7 @@ impl Store {
 
     fn local_source_context(
         &self, proof: &Proof, kind: SourceContextKind,
-        depth: Option<&super::manual_view_prompts::DepthTurnContext>,
+        view: Option<&ViewContext>,
     ) -> R<(&'static str, Option<source_context::Snapshot>, bool)>
     {
         let Some(slot) = self.slot(&proof.owner, false)? else {
@@ -569,11 +584,12 @@ impl Store {
         if seal_path(&work, true)? != header.work {
             return Err(UNSAFE.into());
         }
-        let snapshot = match depth {
-            Some(depth) => source_context::reopen_depth_context(proof, &header, &work, depth)?,
+        let snapshot = match view {
+            Some(ViewContext::Depth(depth)) => source_context::reopen_depth_context(proof, &header, &work, depth)?,
+            Some(ViewContext::Color(color)) => source_context::reopen_color_context(proof, &header, &work, color)?,
             None => source_context::reopen_source_context(proof, &header, &work, kind)?,
         };
-        let acknowledgment = match (&snapshot, depth) {
+        let acknowledgment = match (&snapshot, view) {
             (Some(snapshot), None) => snapshot.saved_ack_matches(proof, &slot, &header)?,
             _ => false,
         };
@@ -1657,6 +1673,13 @@ mod tests {
         let count=||fs::read_to_string(&trace).unwrap().matches("turn/start").count();
         let original=fs::read(&index).unwrap();
         let original_binding=fs::read(&binding).unwrap();
+        let status=|slot| source_context_status(&owner.root,&owner.project,BindingStatusRequest{
+            project_id:owner.project.clone(),character_id:owner.card.clone(),
+            expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
+        },SourceContextKind::ColorPrompt,Some(slot),Some(&store));
+        assert_eq!(status("reference-head-left").unwrap()["status"],"not-prepared");
+        assert!(status("reference-head-front").is_err());
+        assert!(status("depth-head-left").is_err());
 
         for wrong in [front,other,Slot::View(Part::Head,Face::Left,true),Slot::Mesh(Part::Head,false)] {
             assert!(check().suggest_color_prompt(wrong,&cancel,||panic!("wrong slot dispatched")).is_err());
@@ -1672,12 +1695,22 @@ mod tests {
         assert_eq!(manifest["target"]["references"][1]["sha256"],route.get(front).unwrap().sha256);
         assert_ne!(manifest["target"]["references"][1]["sha256"],route.get(other).unwrap().sha256);
         assert_eq!(manifest["target"]["slotId"],target.key());
+        let before_read=fs::read(&trace).unwrap();
+        let saved=status("reference-head-left").unwrap();
+        assert_eq!(saved["contextKind"],"color-prompt");
+        assert_eq!(saved["status"],"verified-saved-context");
+        assert_eq!(saved["slotId"],"reference-head-left");
+        assert_eq!(saved["context"]["requestSha256"],format!("{:x}",Sha256::digest(&request)));
+        assert_eq!(saved["acknowledgmentVerified"],false);
+        assert_eq!(status("reference-head-right").unwrap()["status"],"not-prepared");
+        assert_eq!(fs::read(&trace).unwrap(),before_read);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);
         fs::write(&fault,"tamper-color-context-on-resume").unwrap();
         assert!(check().suggest_color_prompt(target,&cancel,||panic!("a damaged Color pack dispatched")).is_err());
         assert_eq!(count(),1);
         assert_ne!(fs::read(context.join("request.json")).unwrap(),request);
+        assert!(status("reference-head-left").is_err());
         fs::remove_file(fault).unwrap();
         assert!(check().suggest_color_prompt(target,&cancel,||panic!("a pre-damaged Color pack dispatched")).is_err());
         assert_eq!(count(),1);
