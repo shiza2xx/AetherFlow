@@ -3841,3 +3841,7 @@ This exercises the local application and does not launch Unity Editor.
 The Assembly unique-instance dialog now uses RU/EN selection, progress and
 confirmation copy without changing model approval or save behavior. [CI 50580012703](https://github.com/shiza2xx/AetherFlow/actions/runs/50580012703)
 compiled the change; no manual bilingual click-through of this dialog was recorded.
+
+The texture package panel now uses RU/EN labels for preparing and opening the
+same native package, including ready/partial counts and stale-package recovery
+copy. This is a UI text change, not new custody or file behavior. [CI 50581286514](https://github.com/shiza2xx/AetherFlow/actions/runs/50581286514).
