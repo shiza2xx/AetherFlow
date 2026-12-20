@@ -49,7 +49,7 @@ pub(crate) struct FbxImport {
     pub model_bytes: u64,
 }
 impl FbxImport {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (40..=crate::production::STATIC_FBX_BYTES).contains(&self.source_bytes)
             && (1..=384 * 1024 * 1024).contains(&self.model_bytes)
             && valid_digest(&self.source_sha256)
@@ -1308,7 +1308,38 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(origin.source_sha256,sha);
         assert_eq!(fs::read(origin.source_path(&folder)).unwrap(),bytes);
         assert_eq!(glb::load(&origin.model_path(&folder)).unwrap().triangles,12);
+        let target=initial.entries.first().unwrap();
+        let target_folder=target.path(&project.root);
+        let parent=Review::open(&target_folder).unwrap().current.unwrap();
+        let as_version=|p:&crate::projects::Project,hash:&str|{
+            crate::project_mcp::call_over_test_stdio(p,"artifact_register_version",json!({
+                "projectId":p.info.id,"id":target.id,"parentArtifactId":parent.id(),
+                "relativePath":"production-model-inbox/Bench.fbx","expectedSha256":hash
+            }))
+        };
+        assert!(as_version(&project,&"a".repeat(64)).unwrap_err().contains("SHA-256"));
+        assert!(Review::open(&target_folder).unwrap().candidate.is_none());
+        let version=as_version(&project,&sha).unwrap();
+        assert_eq!(version["approved"],false);
+        assert_eq!(version["sourceSha256"],sha);
+        assert_eq!(version["parentArtifactId"],parent.id());
+        let current_review=Review::open(&target_folder).unwrap();
+        assert_eq!(current_review.current.as_ref().unwrap().id(),parent.id());
+        let candidate=current_review.candidate.as_ref().unwrap();
+        assert_eq!(candidate.id(),version["artifactId"].as_str().unwrap());
+        let recorded=candidate.manual_version.as_ref().unwrap().fbx_source.as_ref().unwrap();
+        assert_eq!(fs::read(recorded.source_path(&target_folder)).unwrap(),bytes);
+        let portable=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        let restored_target=target.path(&portable.root);
+        assert_eq!(fs::read(recorded.source_path(&restored_target)).unwrap(),bytes);
+        assert_eq!(as_version(&portable,&sha).unwrap()["idempotent"],true);
+        fs::write(recorded.source_path(&restored_target),b"damaged original").unwrap();
+        assert!(as_version(&portable,&sha).unwrap_err().contains("bytes have changed"));
+        assert!(Review::open(&restored_target).unwrap().candidate.is_some());
+        assert_eq!(Catalog::open(&project.root).unwrap().active,initial.active);
         fs::remove_file(&path).unwrap();
+        assert_eq!(as_version(&project,&sha).unwrap()["idempotent"],true);
+        current_review.accept(&target_folder).unwrap();
         assert_eq!(call(&project, &sha).unwrap()["replayed"],true);
         let evolved=review.stage(&folder,"Later bench.glb",&triangle(11.)).unwrap().0.accept(&folder).unwrap();
         assert_eq!(evolved.previous.as_ref().unwrap().id(),origin.model_sha256);

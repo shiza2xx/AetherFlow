@@ -14,6 +14,8 @@ pub(crate) struct ManualVersion {
     pub(crate) static_transform: Option<super::static_transform::Receipt>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) static_join: Option<super::static_join::Receipt>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) fbx_source: Option<assets_catalog::FbxImport>,
 }
 
 impl ManualVersion {
@@ -22,6 +24,8 @@ impl ManualVersion {
             && self.static_transform.as_ref().is_none_or(|receipt|receipt.valid())
             && self.static_join.as_ref().is_none_or(|receipt|receipt.valid())
             && !(self.static_join.is_some() && self.static_transform.is_some())
+            && self.fbx_source.as_ref().is_none_or(|fbx|fbx.valid()
+                && self.static_join.is_none() && self.static_transform.is_none())
     }
 }
 
@@ -36,6 +40,9 @@ pub(crate) struct Request {
 }
 
 pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, String> {
+    if Path::new(&req.relative_path).extension().is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
+        return stage_binary_fbx(root,project,req);
+    }
     if req.project_id != project
         || !assets_catalog::valid_id(&req.id)
         || !characters::valid_digest(&req.parent_artifact_id)
@@ -56,7 +63,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let saved = viewer_inspect::review(root, &folder)?;
     let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
         .ok_or("Current changed; refresh the exact parent artifact.")?;
-    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None};
+    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None};
     let replay = saved.candidate.as_ref().is_some_and(|c| c.id()==req.expected_sha256
         && c.manual_version.as_ref()==Some(&origin));
     if saved.candidate.is_some() && !replay {
@@ -114,4 +121,123 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     Ok(json!({"projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
         "artifactId":req.expected_sha256,"slot":"candidate","status":"pending-review",
         "idempotent":replay,"approved":false,"productionAuditRecorded":false}))
+}
+
+
+fn verify_fbx_member(root:&Path,path:&Path,len:u64,sha:&str,label:&str)->Result<(),String>{
+    let file=projects::open_regular_member(root,path)?;
+    if file.metadata().map_err(|e|e.to_string())?.len()!=len
+        || projects::stream(file,std::io::sink(),len)?.1!=sha {
+        return Err(format!("The exact {label} bytes have changed."));
+    }
+    Ok(())
+}
+
+fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
+    use sha2::{Digest,Sha256};
+    use crate::production::FbxSourceSnapshot;
+    if req.project_id!=project || !assets_catalog::valid_id(&req.id)
+        || !characters::valid_digest(&req.parent_artifact_id)
+        || !characters::valid_digest(&req.expected_sha256) {
+        return Err("Use an exact Asset, Current and binary inbox FBX checksum.".into());
+    }
+    let member=crate::production::inbox_model_path(&req.relative_path,"fbx")?;
+    let name=member.file_name().and_then(|n|n.to_str()).ok_or("Missing valid FBX source name.")?;
+    let card=Path::new("assets").join(&req.id);
+    let folder=root.join(&card);
+    let scope=||viewer_inspect::check_card_path(root,project,&req.id,&folder);
+    let catalog=||projects::open_regular_member(root,Path::new(assets_catalog::INDEX))
+        .and_then(assets_catalog::Catalog::from_stream);
+    scope()?;
+    let before_catalog=catalog()?;
+    let saved=viewer_inspect::review(root,&folder)?;
+    let current=saved.current.as_ref().filter(|r|r.id()==req.parent_artifact_id)
+        .ok_or("Current changed; refresh the exact parent artifact.")?;
+    let baseline=current.path(&card);
+    let opened=projects::open_regular_member(root,&baseline)?;
+    let len=opened.metadata().map_err(|e|e.to_string())?.len();
+    if len==0 || len>glb::MAX_FILE || projects::stream(opened,std::io::sink(),len)?.1!=current.id(){
+        return Err("The saved Current GLB is changed or oversized.".into());
+    }
+    let recheck=||->Result<(),String>{
+        scope()?;
+        if catalog()?!=before_catalog || viewer_inspect::review(root,&folder)?!=saved {
+            return Err("The asset catalog or Review changed. Refresh before registering.".into());
+        }
+        verify_fbx_member(root,&baseline,len,current.id(),"Current GLB")
+    };
+    let reply=|origin:&assets_catalog::FbxImport,replayed:bool|json!({
+        "projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
+        "artifactId":origin.model_sha256,"sourceFormat":"fbx","sourceSha256":origin.source_sha256,
+        "slot":"candidate","status":"pending-review","idempotent":replayed,
+        "approved":false,"productionAuditRecorded":false
+    });
+    if let Some(candidate)=saved.candidate.as_ref(){
+        let origin=candidate.manual_version.as_ref()
+            .filter(|o|o.asset_id==req.id && o.baseline_sha256==req.parent_artifact_id)
+            .and_then(|o|o.fbx_source.as_ref())
+            .filter(|f|f.model_sha256==candidate.id() && f.source_sha256==req.expected_sha256 && f.original==name)
+            .ok_or("Resolve the existing Candidate before registering a different version.")?;
+        verify_fbx_member(root,&origin.source_path(&card),origin.source_bytes,&origin.source_sha256,"saved original FBX")?;
+        verify_fbx_member(root,&candidate.path(&card),origin.model_bytes,candidate.id(),"saved Candidate GLB")?;
+        recheck()?;
+        return Ok(reply(origin,true));
+    }
+    let snapshot=FbxSourceSnapshot::from_inbox(root,member,crate::production::STATIC_FBX_BYTES,&req.expected_sha256)?;
+    let scene=snapshot.scene()?;
+    let model_sha=format!("{:x}",Sha256::digest(&*scene.bytes));
+    if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len()>384*1024*1024 {
+        return Err("The derived FBX preview is empty or exceeds the supported model budget.".into());
+    }
+    if model_sha==current.id() {
+        return Err("The derived FBX model is identical to Current.".into());
+    }
+    if saved.previous.as_ref().is_some_and(|r|r.id()==model_sha)
+        || saved.archived().iter().any(|r|r.id()==model_sha) {
+        return Err("That derived version already exists in Review history. Restore it explicitly.".into());
+    }
+    let origin=assets_catalog::FbxImport{
+        original:name.into(), source_sha256:snapshot.original.sha256.clone(),
+        source_bytes:snapshot.original.bytes, model_sha256:model_sha.clone(), model_bytes:scene.bytes.len() as u64,
+    };
+    if !origin.valid(){return Err("The exact FBX Candidate receipt is invalid.".into());}
+    let _catalog=projects::lease(root,".assets.lock")?;
+    let _review=saved.lock(&folder)?;
+    recheck()?;
+    snapshot.check_source()?;
+    let original=origin.source_path(&card);
+    let sources=original.parent().ok_or("Missing managed source directory.")?;
+    let known=projects::checked(root,sources)?;
+    if known.as_ref().is_some_and(|m|!m.is_dir()){
+        return Err("The managed source folder is not a regular directory.".into());
+    }
+    if known.is_none(){fs::create_dir(root.join(sources)).map_err(|e|e.to_string())?;}
+    if !projects::checked(root,sources)?.is_some_and(|m|m.is_dir()){
+        return Err("The managed source folder changed.".into());
+    }
+    let mut installed=false;
+    if projects::checked(root,&original)?.is_none(){
+        let temp=tempfile::Builder::new().prefix(".af-fbx-candidate-").tempdir_in(root.join(sources))
+            .map_err(|e|e.to_string())?;
+        let frozen=temp.path().join("original.fbx");
+        snapshot.copy_original(&frozen)?;
+        snapshot.check_source()?;
+        fs::hard_link(&frozen,root.join(&original)).map_err(|e|format!("Cannot retain the original FBX safely: {e}"))?;
+        installed=true;
+    }
+    let result=(||{
+        verify_fbx_member(root,&original,origin.source_bytes,&origin.source_sha256,"retained original FBX")?;
+        recheck()?;
+        snapshot.check_source()?;
+        let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
+            manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
+                static_transform:None,static_join:None,fbx_source:Some(origin.clone())})};
+        saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
+        Ok(reply(&origin,false))
+    })();
+    if result.is_err() && installed
+        && verify_fbx_member(root,&original,origin.source_bytes,&origin.source_sha256,"new source FBX").is_ok() {
+        let _=fs::remove_file(root.join(&original));
+    }
+    result
 }
