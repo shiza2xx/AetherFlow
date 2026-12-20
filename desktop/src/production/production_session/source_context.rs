@@ -44,7 +44,70 @@ pub(super) struct Snapshot {
     guidance: Option<crate::production::character_reference_plan::Guidance>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedAck {
+    kind: String,
+    feature: String,
+    character_id: String,
+    project_id: String,
+    workflow_revision: u64,
+    stage: String,
+    binding_sha256: String,
+    attempt_id: uuid::Uuid,
+    thread_id: uuid::Uuid,
+    turn_id: String,
+    request_sha256: String,
+    note_sha256: String,
+    skill_hashes: BTreeMap<String, String>,
+}
+
 impl Snapshot {
+    /// Read only app-owned receipts written by the successful native Source
+    /// turn path. This is local evidence, not a live account/thread check.
+    pub(super) fn saved_ack_matches(&self, proof: &Proof, slot: &Path, header: &Header) -> R<bool> {
+        use std::io::Read;
+        let binding = sha(&serde_json::to_vec(header).map_err(err)?);
+        let owner = &proof.owner;
+        let invalid = "Unable to verify a saved Source acknowledgment receipt.";
+        let (matched, reads) = projects::capture_delivery_reads(slot, || {
+            let mut matched = false;
+            for (index, entry) in fs::read_dir(slot).map_err(|_| invalid)?.enumerate() {
+                if index >= 512 {
+                    return Err("Too many saved entries to verify Source acknowledgment.".into());
+                }
+                let name = entry.map_err(|_| invalid)?.file_name();
+                let Some(id) = name.to_str().and_then(|n| n.strip_prefix("source-ack-"))
+                    .and_then(|n| n.strip_suffix(".json")) else { continue };
+                let attempt = uuid::Uuid::parse_str(id).map_err(|_| invalid)?;
+                if attempt.is_nil() || attempt.to_string() != id {
+                    return Err(invalid.into());
+                }
+                let file = projects::open_regular_member(slot, Path::new(&name)).map_err(|_| invalid)?;
+                let mut bytes = Vec::new();
+                file.take(8193).read_to_end(&mut bytes).map_err(|_| invalid)?;
+                if bytes.len() > 8192 { return Err(invalid.into()); }
+                let row: SavedAck = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+                if row.kind != "native-source-context-ack-v1"
+                    || row.feature != "explicit model acknowledgment, not source inspection"
+                    || row.attempt_id != attempt || row.stage != "source"
+                    || row.turn_id.is_empty() || row.turn_id.len() > 512
+                    || !valid_digest(&row.note_sha256)
+                {
+                    return Err(invalid.into());
+                }
+                matched |= row.character_id == owner.card && row.project_id == owner.project
+                    && row.workflow_revision == owner.revision && row.binding_sha256 == binding
+                    && row.thread_id == header.thread.id && row.request_sha256 == self.request_sha
+                    && row.skill_hashes == self.skill_hashes;
+            }
+            Ok(matched)
+        })?;
+        reads.recheck(slot).map_err(|_| invalid)?;
+        self.recheck()?;
+        Ok(matched)
+    }
+
     pub(super) fn artwork(&self)->&[PathBuf] {&self.artwork}
     pub(super) fn request_sha(&self)->&str {&self.request_sha}
     pub(super) fn skill_hashes(&self)->&BTreeMap<String,String> {&self.skill_hashes}

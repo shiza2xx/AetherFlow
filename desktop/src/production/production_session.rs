@@ -95,9 +95,9 @@ fn source_context_status(
     if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
         return Err("This saved context is available only on the current Source step.".into());
     }
-    let (state, snapshot) = match store {
+    let (state, snapshot, acknowledgment) = match store {
         Some(store) => store.local_source_context(&proof)?,
-        None => ("metadata-store-unavailable", None),
+        None => ("metadata-store-unavailable", None, false),
     };
     proof.recheck()?;
     let request = snapshot.as_ref().map(|s| serde_json::json!({
@@ -107,7 +107,7 @@ fn source_context_status(
     Ok(serde_json::json!({
         "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
         "stage":"source","status":state,"context":request,
-        "acknowledgmentVerified":false,"startsCodex":false,"mutatesProject":false,
+        "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
     }))
 }
 
@@ -520,14 +520,14 @@ impl Store {
     }
 
     fn local_source_context(&self, proof: &Proof)
-        -> R<(&'static str, Option<source_context::Snapshot>)>
+        -> R<(&'static str, Option<source_context::Snapshot>, bool)>
     {
         let Some(slot) = self.slot(&proof.owner, false)? else {
-            return Ok(("no-saved-binding", None));
+            return Ok(("no-saved-binding", None, false));
         };
         let key = seal_path(&slot, true)?;
         let Some(header) = Header::read(&slot)? else {
-            return Ok(("no-saved-binding", None));
+            return Ok(("no-saved-binding", None, false));
         };
         if header.owner != proof.key {
             return Err("The saved production session belongs to another project or character.".into());
@@ -537,13 +537,17 @@ impl Store {
             return Err(UNSAFE.into());
         }
         let snapshot = source_context::reopen_source_note(proof, &header, &work)?;
+        let acknowledgment = match &snapshot {
+            Some(snapshot) => snapshot.saved_ack_matches(proof, &slot, &header)?,
+            None => false,
+        };
         if seal_path(&work, true)? != header.work || seal_path(&slot, true)? != key
             || Header::read(&slot)?.as_ref() != Some(&header)
         {
             return Err(UNSAFE.into());
         }
         proof.recheck()?;
-        Ok((if snapshot.is_some() { "verified-saved-context" } else { "not-prepared" }, snapshot))
+        Ok((if snapshot.is_some() { "verified-saved-context" } else { "not-prepared" }, snapshot, acknowledgment))
     }
 
     /// Called only by an explicit first Send. Remains unhooked from native
@@ -1390,7 +1394,30 @@ mod tests {
         assert_eq!(checked["status"],"verified-saved-context");
         assert_eq!(checked["context"]["requestSha256"],initial[0]["requestSha256"]);
         assert_eq!(checked["context"]["skillClosureSha256s"],initial[0]["skillHashes"]);
-        assert_eq!(checked["acknowledgmentVerified"],false);
+        assert_eq!(checked["acknowledgmentVerified"],true);
+        let ack_file = slot.join(format!("source-ack-{}.json",initial[0]["attemptId"].as_str().unwrap()));
+        let receipt = fs::read(&ack_file).unwrap();
+        let mut wrong = initial[0].clone();
+        for (key, replacement) in [
+            ("bindingSha256",serde_json::json!("a".repeat(64))),
+            ("requestSha256",serde_json::json!("b".repeat(64))),
+            ("workflowRevision",serde_json::json!(a.revision + 1)),
+            ("threadId",serde_json::json!(uuid::Uuid::new_v4())),
+        ] {
+            wrong[key]=replacement;
+            let bytes=serde_json::to_vec(&wrong).unwrap();
+            fs::write(&ack_file,&bytes).unwrap();
+            let mismatch=context().unwrap();
+            assert_eq!(mismatch["status"],"verified-saved-context");
+            assert_eq!(mismatch["acknowledgmentVerified"],false,"{key}");
+            assert_eq!(fs::read(&ack_file).unwrap(),bytes);
+            wrong=initial[0].clone();
+        }
+        fs::write(&ack_file,b"not a receipt").unwrap();
+        assert!(context().unwrap_err().contains("acknowledgment receipt"));
+        assert_eq!(fs::read(&ack_file).unwrap(),b"not a receipt");
+        fs::write(&ack_file,&receipt).unwrap();
+        assert_eq!(context().unwrap(),checked);
         for private in ["threadId","turnId","bindingSha256","account","profile","requestFile"] {
             assert!(!checked.to_string().contains(private));
         }
