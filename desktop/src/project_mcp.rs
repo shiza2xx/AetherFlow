@@ -1992,6 +1992,20 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_texture_return_batch_stage",
+            "Stage two to eight exact pending texture-group GLBs together at Character Assembly and head fit. Read textureReturnStaging for group, partition and revision. No overwrite, approval, Blender or stage advance.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "returns":{"type":"array","minItems":2,"maxItems":8,"items":schema(json!({
+                    "group":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"},
+                    "relativePath":{"type":"string","maxLength":183},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+                }),&["group","relativePath","expectedSha256"])}}),
+                &["projectId","characterId","expectedRevision","expectedPartitionSha256","returns"]),
+        ),
+        tool(
             "guided_mesh_pair_stage",
             "Store two distinct self-contained GLBs from production-model-inbox, one for head and one for body, in empty slots of the active receive-mesh stage. No approval or progression.",
             false,
@@ -3344,6 +3358,12 @@ impl Scope {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid single mesh slot staging arguments.")?;
             return crate::production::stage_mesh_slot(&self.root, &self.id, request);
+        }
+        if name == "guided_texture_return_batch_stage" {
+            let req:crate::production::TextureReturnBatch=serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_|"Use the exact Stage 10 partition and distinct scoped GLB inputs.")?;
+            return crate::production::stage_texture_return_batch(&self.root,&self.id,req)
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if name == "guided_texture_return_stage" {
             let request: crate::production::TextureReturnStaging = serde_json::from_value(

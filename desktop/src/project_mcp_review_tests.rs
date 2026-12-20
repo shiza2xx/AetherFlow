@@ -169,6 +169,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_return_stage"
+            | "guided_texture_return_batch_stage"
             | "plan_update"
     ) {
         assert!(!text.contains("never/expose"), "{text}");
@@ -868,6 +869,63 @@ fn scoped_texture_handoff_directory_is_separate_and_reissues_only_exact_approved
     let bad_copy=hashes(&s.root);
     call(&s,tool,d,Some("No files were overwritten"));
     assert_eq!(hashes(&s.root),bad_copy);
+}
+
+#[test]
+fn scoped_texture_return_batch_records_only_exact_pending_groups_together() {
+    use crate::production::{self as p, Face, Slot, texture_handoff_fixture, textured_triangle};
+    let (_temp,mut view,mut route)=texture_handoff_fixture();
+    let s=Scope{root:view.root.clone(),id:view.project.clone()};
+    let card=s.root.join("characters").join(&view.card);
+    let partition=route.group_run().unwrap().manifest.sha256.clone();
+    for (n,key) in ["upper_body","lower_body"].iter().enumerate(){
+        view.texture_group=Some((*key).into());
+        for face in [Face::Front,Face::Back]{
+            let slot=Slot::Texture((n+1) as u8,face);
+            let (i,a)=route.pending_texture(slot).unwrap();
+            route=view.accept_texture_version(slot,i,&a.sha256,&partition).unwrap();
+            view.revision=route.revision;
+        }
+    }
+    let args=call(&s,"guided_workflow_get",json!({"id":view.card}),None)
+        ["textureHandoffInspection"]["batchPreparationArguments"].clone();
+    call(&s,HANDOFF_PREPARE,args,None);
+    route=view.continue_after_texture_packages().unwrap();
+    let source=s.root.join("production-model-inbox");
+    fs::create_dir_all(&source).unwrap();
+    let entries=["head","upper_body","lower_body"].iter().enumerate().map(|(i,key)|{
+        let data=textured_triangle([10+i as u8,20,30]);
+        let name=format!("{key}.glb");
+        fs::write(source.join(&name),&data).unwrap();
+        json!({"group":key,"relativePath":format!("production-model-inbox/{name}"),"expectedSha256":p::digest(&data)})
+    }).collect::<Vec<_>>();
+    let tool="guided_texture_return_batch_stage";
+    let args=json!({"projectId":s.id,"characterId":view.card,"expectedRevision":route.revision,
+        "expectedPartitionSha256":partition,"returns":entries});
+    assert_eq!(call(&s,"guided_workflow_get",json!({"id":view.card}),None)["textureReturnStaging"]["batchTool"],tool);
+    let frozen=hashes(&s.root);
+    let mut bad=args.clone();bad["returns"][2]["expectedSha256"]=json!("0".repeat(64));
+    call(&s,tool,bad,Some("Group lower_body needs the exact"));
+    let mut dup=args.clone();dup["returns"][2]["group"]=json!("head");
+    call(&s,tool,dup,Some("at most once"));
+    assert_eq!(hashes(&s.root),frozen);
+    let returned=call(&s,tool,args.clone(),None);
+    assert_eq!(returned["status"],"pending");
+    assert_eq!(returned["reviewApproved"],false);
+    assert_eq!(returned["stageAdvanced"],false);
+    let saved=p::Route::open(&card).unwrap();
+    assert_eq!(saved.completed,route.completed);
+    assert_eq!(saved.revision,route.revision+1);
+    for i in 0..3{
+        let slot=Slot::Return(i);
+        assert_eq!(saved.get(slot).unwrap().sha256,args["returns"][i as usize]["expectedSha256"].as_str().unwrap());
+        assert!(!saved.return_accepted(slot));
+    }
+    let snapshot=hashes(&s.root);
+    call(&s,tool,args.clone(),Some("revision changed"));
+    let mut current=args;current["expectedRevision"]=json!(saved.revision);
+    call(&s,tool,current,Some("No replacement"));
+    assert_eq!(hashes(&s.root),snapshot);
 }
 
 #[test]

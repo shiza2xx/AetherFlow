@@ -272,9 +272,9 @@ pub use assembly::FitTransform;
 mod groups;
 pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
 pub(crate) use groups::{
-    ComponentList, HandoffInspection, HandoffPreparation, TextureReturnStaging, inspect_handoff,
+    ComponentList, HandoffInspection, HandoffPreparation, TextureReturnBatch, TextureReturnStaging, inspect_handoff,
     TextureArchivePreparation, TextureDeliveryBatch, export_texture_group, export_texture_group_batch, prepare_texture_archive,
-    list_components, prepare_handoff, stage_texture_return, texture_return_staging,
+    list_components, prepare_handoff, stage_texture_return, stage_texture_return_batch, texture_return_staging,
 };
 
 pub const STEPS: [(&str, &str, &str); 16] = [
