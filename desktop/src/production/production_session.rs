@@ -1520,7 +1520,7 @@ mod tests {
         assert_eq!(saved["contextKind"],"reference-plan");
         assert_eq!(saved["status"],"verified-saved-context");
         assert_eq!(saved["acknowledgmentVerified"],true);
-        assert_eq!(status(SourceContextKind::SourceNote).unwrap()["status"],"not-prepared");
+        assert!(status(SourceContextKind::SourceNote).unwrap_err().contains("Save a current reference plan"));
         assert_eq!(fs::read(&trace).unwrap(),before_read);
         let cold=Store::fixture(store.data.clone());
         assert_eq!(cold.list_source_drafts(&active).unwrap(),vec![key.clone()]);
