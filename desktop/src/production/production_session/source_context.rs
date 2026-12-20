@@ -311,13 +311,27 @@ pub(super) fn prepare_color(
 pub(super) fn prepare_depth(
     checked: &Checked, cancel: &AtomicBool, depth: &DepthTurnContext,
 ) -> R<Snapshot> {
-    use serde_json::json;
     checked.recheck()?;
     if checked.previous.is_none() {
         return Err("Check the verified conversation before sending Depth context.".into());
     }
     depth.recheck()?;
-    let owner = &checked.proof.owner;
+    let plan = depth_plan(&checked.proof, &checked.exact, depth)?;
+    publish_plan(checked,cancel,plan,"depth-context",||depth.recheck())
+}
+
+pub(super) fn reopen_depth_context(
+    proof: &Proof, binding: &Header, work: &Path, depth: &DepthTurnContext,
+) -> R<Option<Snapshot>> {
+    depth.recheck()?;
+    let snapshot = reopen_plan(depth_plan(proof, binding, depth)?, work, "depth-context")?;
+    depth.recheck()?;
+    Ok(snapshot)
+}
+
+fn depth_plan<'a>(proof:&'a Proof, binding:&Header, depth:&DepthTurnContext) -> R<Plan<'a>> {
+    use serde_json::json;
+    let owner = &proof.owner;
     let f = &depth.parent;
     let source = vec![OriginFile {
         source:f.member.clone(),target:f.target.clone(),bytes:f.bytes,sha:f.sha256.clone(),
@@ -327,13 +341,12 @@ pub(super) fn prepare_depth(
     let json = serde_json::to_vec_pretty(&json!({
         "kind":"character-depth-slot-v1","stage":"views","projectId":owner.project,
         "characterId":owner.card,"workflowRevision":owner.revision,"sourceSha256s":owner.sources,
-        "sessionBindingSha256":binding_hash(&checked.exact)?,"target":depth.description,
+        "sessionBindingSha256":binding_hash(binding)?,"target":depth.description,
         "resultScope":"Text suggestion only; no provider dispatch, asset intake, prompt save, acceptance or stage advance."
     })).map_err(err)?;
     if json.len()>256*1024 {return Err("The Depth context exceeds its local capture budget.".into());}
-    let plan = Plan{root:&owner.root,source,static_files,embedded_artwork:vec![style_member],
-        json,skill_hashes:BTreeMap::new(),guidance:None};
-    publish_plan(checked,cancel,plan,"depth-context",||depth.recheck())
+    Ok(Plan{root:&owner.root,source,static_files,embedded_artwork:vec![style_member],
+        json,skill_hashes:BTreeMap::new(),guidance:None})
 }
 
 pub(super) fn prepare_texture(
@@ -457,9 +470,13 @@ pub(super) fn expected_draft_request(proof:&Proof,binding:&Header)->R<String>{
 pub(super) fn reopen_source_context(
     proof: &Proof, binding: &Header, work: &Path, kind: SourceContextKind,
 ) -> R<Option<Snapshot>> {
-    let plan = plan(proof, binding, matches!(kind, SourceContextKind::ReferencePlan))?;
+    reopen_plan(plan(proof, binding, matches!(kind, SourceContextKind::ReferencePlan))?,
+        work, "source-context")
+}
+
+fn reopen_plan(plan: Plan<'_>, work: &Path, prefix: &str) -> R<Option<Snapshot>> {
     let digest = sha(&plan.json);
-    let name = format!("source-context-{digest}");
+    let name = format!("{prefix}-{digest}");
     if projects::checked(work, Path::new(&name)).map_err(|_| CANNOT)?.is_none() {
         return Ok(None);
     }
