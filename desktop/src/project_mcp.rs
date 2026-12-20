@@ -1388,20 +1388,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_prepare",
-            "Prepare or reverify one project-local texture reference package at the active character texture stage. Use guided_workflow_get for the revision, group and partition SHA-256. Copies the saved FBX and two accepted paint references only. No external destination, Blender, review, stage change or delivery.",
+            "Prepare or reverify one project-local texture reference package, or explicitly prepare all ready groups in the exact active partition. Use guided_workflow_get for the revision, group and partition SHA-256. Copies only saved FBX files and accepted paint references; no writes if initial batch preflight finds a blocker. No external destination, Blender, review, stage change or delivery.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "group":{"type":"string","minLength":1,"maxLength":48},
+                    "allGroups":{"type":"boolean","description":"True for the whole verified partition. Omit group when true."},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "group",
-                    "expectedPartitionSha256",
-                ],
+                &["projectId","id","expectedRevision","expectedPartitionSha256"],
             ),
         ),
         tool(
@@ -1447,7 +1442,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_asset_preview_retry",
-            "Recover a wholly missing rest-pose GLB for the current returned Character rig, active audited Texture repair, or separate unjoined Weight cleanup. Uses the saved audit and the original preview SHA-256; a differing export or existing corrupt file is refused. No stage or approval change.",
+            "Recover a wholly missing rest-pose GLB for the current returned Character rig or active audited Texture repair. Uses the saved audit and the original preview SHA-256; a differing export or existing corrupt file is refused. No stage or approval change.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
@@ -3022,7 +3017,7 @@ impl Scope {
         if name == "guided_handoff_prepare" {
             let request: crate::production::HandoffPreparation =
                 serde_json::from_value(J::Object(args.clone())).map_err(
-                    |_| "Supply an exact texture handoff group, partition and workflow revision.",
+                    |_| "Supply one exact texture group or allGroups, the partition and workflow revision.",
                 )?;
             return crate::production::prepare_handoff(&self.root, &self.id, request);
         }
@@ -3932,13 +3927,6 @@ impl Scope {
                             "artifactId":model,"expectedPreviewSha256":preview},
                         "onlyRestoresMissingExactPreview":true});
                 }
-                if route.check_source(&references).is_ok()
-                    && let Some((model,preview))=route.saved_weight_preview_retry_pins() {
-                    out["savedWeightPreviewRetry"]=json!({"tool":"guided_asset_preview_retry",
-                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
-                            "artifactId":model,"expectedPreviewSha256":preview},
-                        "onlyRestoresMissingExactPreview":true});
-                }
                 if route.completed == 0 && !references.is_empty() && route.check_source(&references).is_ok() {
                     out["savedSourceContextRead"] = json!({"tool":"guided_context_get",
                         "arguments":{"projectId":self.id,"characterId":ch.id,"expectedRevision":route.revision,
@@ -3989,6 +3977,8 @@ impl Scope {
                         "tool":"guided_handoff_inspect","prepareTool":"guided_handoff_prepare",
                         "byteVerification":"notChecked",
                         "groupKeys":run.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                        "batchPreparationArguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256,"allGroups":true},
                         "commonArguments":{"projectId":self.id,"id":ch.id,
                             "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256},
                     });

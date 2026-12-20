@@ -42,9 +42,6 @@ impl WeightCandidate {
     pub(super) fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
         [&self.model, &self.preview, &self.report].into_iter()
     }
-    pub(super) fn has_unjoined_rest_preview(&self)->bool {
-        self.join_audit.is_none()
-    }
     pub(super) fn check_preview_audit_binding(&self,audit:&Value,rig_proof:&str)->R<()> {
         if audit["sourceHash"]!=self.source || audit["outputHash"]!=self.model.sha256
             || audit["previewHash"]!=self.preview.sha256
@@ -523,26 +520,11 @@ impl Route {
     }
 
     pub(super) fn verify_weights(&self, dir: &Path) -> R<()> {
-        self.verify_weights_inner(dir,None)
-    }
-    pub(super) fn verify_weights_for_missing_preview(&self,dir:&Path,missing:&Artifact)->R<()> {
-        let weight=self.weight_candidate().ok_or("No active Weight cleanup candidate.")?;
-        if &weight.preview!=missing || !weight.has_unjoined_rest_preview() {
-            return Err("Cannot exempt anything but the exact separate unjoined Weight preview.".into());
-        }
-        match fs::symlink_metadata(missing.path(dir)) {
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
-            _=>return Err("The exact Weight preview must be wholly missing.".into()),
-        }
-        self.verify_weights_inner(dir,Some(missing))
-    }
-    fn verify_weights_inner(&self, dir: &Path, missing:Option<&Artifact>) -> R<()> {
         self.verify_texture(dir)?;
         let w = self
             .weight_candidate()
             .ok_or("Create or audit a four-influence weight candidate before approval.")?;
         for a in w.artifacts() {
-            if missing.is_some_and(|pin|std::ptr::eq(a,&w.preview) && pin==a) {continue;}
             check_artifact(dir, a)?;
         }
         if let Some(key)=&w.join_audit {

@@ -701,7 +701,6 @@ fn scoped_texture_handoff_prepare_over_stdio_materializes_one_group_and_reuses_i
             "projectId",
             "id",
             "expectedRevision",
-            "group",
             "expectedPartitionSha256"
         ])
     );
@@ -811,6 +810,78 @@ fn scoped_texture_handoff_prepare_over_stdio_materializes_one_group_and_reuses_i
 }
 
 #[test]
+fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_package() {
+    use crate::production::{self as p, Face, Slot, texture_handoff_fixture};
+    let (_temp,mut view,mut route)=texture_handoff_fixture();
+    let s=Scope{root:view.root.clone(),id:view.project.clone()};
+    let character=s.root.join("characters").join(&view.card);
+    let keys=["head","upper_body","lower_body"];
+    let partition=route.group_run().unwrap().manifest.sha256.clone();
+    let args=||call(&s,"guided_workflow_get",json!({"id":view.card}),None)
+        ["textureHandoffInspection"]["batchPreparationArguments"].clone();
+    let initial=args();
+    assert_eq!(initial["allGroups"],true);
+    assert_eq!(initial["expectedPartitionSha256"],partition);
+    let before=hashes(&s.root);
+    call(&s,HANDOFF_PREPARE,initial.clone(),Some("upper_body, lower_body"));
+    let mut both=initial.clone();
+    both["group"]=json!("head");
+    call(&s,HANDOFF_PREPARE,both,Some("not both"));
+    assert_eq!(hashes(&s.root),before);
+    for (n,key) in keys.iter().enumerate().skip(1){
+        view.texture_group=Some((*key).into());
+        for face in [Face::Front,Face::Back]{
+            let slot=Slot::Texture(n as u8,face);
+            let (i,a)=route.pending_texture(slot).unwrap();
+            route=view.accept_texture_version(slot,i,&a.sha256,&partition).unwrap();
+            view.revision=route.revision;
+        }
+    }
+    let fresh=args();
+    assert_eq!(fresh["expectedRevision"],route.revision);
+    call(&s,HANDOFF_PREPARE,initial,Some("revision changed"));
+    let target=route.get(Slot::Texture(2,Face::Back)).unwrap().path(&character);
+    let pristine=fs::read(&target).unwrap();
+    let mut damaged=pristine.clone();
+    damaged[0]^=1;
+    fs::write(&target,&damaged).unwrap();
+    let bad=hashes(&s.root);
+    call(&s,HANDOFF_PREPARE,fresh.clone(),Some("lower_body"));
+    assert_eq!(hashes(&s.root),bad);
+    assert!(!character.join("texture-handoffs").exists());
+    fs::write(&target,&pristine).unwrap();
+    let result=call(&s,HANDOFF_PREPARE,fresh.clone(),None);
+    assert_eq!(result["status"],"verified");
+    assert_eq!(result["verifiedCount"],3);
+    assert_eq!(result["stageAdvanced"],false);
+    assert_eq!(p::Route::open(&character).unwrap(),route);
+    let groups=result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(),3);
+    for (n,(row,key)) in groups.iter().zip(keys).enumerate(){
+        assert_eq!(row["group"],key);
+        let package=&row["localPackage"];
+        let directory=s.root.join(package["directory"].as_str().unwrap());
+        let group=&route.group_run().unwrap().groups[n];
+        assert_eq!(package["files"][0]["sha256"],group.model.sha256);
+        for (i,a) in [&group.model,route.get(Slot::Texture(n as u8,Face::Front)).unwrap(),
+            route.get(Slot::Texture(n as u8,Face::Back)).unwrap()].into_iter().enumerate(){
+            let file=directory.join(package["files"][i]["name"].as_str().unwrap());
+            assert_eq!(fs::read(file).unwrap(),fs::read(a.path(&character)).unwrap());
+        }
+    }
+    let parked=hashes(&s.root);
+    assert_eq!(call(&s,HANDOFF_PREPARE,fresh.clone(),None),result);
+    assert_eq!(hashes(&s.root),parked);
+    let last=&groups[2]["localPackage"];
+    let dir=s.root.join(last["directory"].as_str().unwrap());
+    let model=dir.join(last["files"][0]["name"].as_str().unwrap());
+    fs::write(&model,b"damaged third saved package").unwrap();
+    let parked_bad=hashes(&s.root);
+    call(&s,HANDOFF_PREPARE,fresh,Some("lower_body"));
+    assert_eq!(hashes(&s.root),parked_bad);
+}
+
+#[test]
 fn scoped_texture_handoff_prepare_over_stdio_refuses_stale_or_damaged_data_without_repair() {
     use crate::production::{self as p, Face, Slot, texture_handoff_fixture};
     let (_temp, mut view, route) = texture_handoff_fixture();
@@ -857,10 +928,10 @@ fn scoped_texture_handoff_prepare_over_stdio_refuses_stale_or_damaged_data_witho
         invalid[key] = value;
         refuse(invalid, why);
     }
-    for key in ["group", "expectedPartitionSha256"] {
+    for (key,why) in [("group","explicitly set allGroups"),("expectedPartitionSha256","Missing argument")] {
         let mut missing = args.clone();
         missing.as_object_mut().unwrap().remove(key).unwrap();
-        refuse(missing, "Missing argument");
+        refuse(missing, why);
     }
     let index = character.join(p::INDEX);
     let initial = fs::read(&index).unwrap();
