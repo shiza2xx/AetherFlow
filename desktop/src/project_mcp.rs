@@ -6005,6 +6005,38 @@ mod tests {
     }
 
     #[test]
+    fn first_send_repair_stdio_refuses_closed_window_and_a_supplied_session(){
+        let temp=tempfile::tempdir().unwrap();
+        let project=projects::Library::at(temp.path().join("projects")).create("No live recovery window").unwrap();
+        let contents=||std::fs::read_dir(&project.root).unwrap().map(|entry|entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        let before=contents();
+        let args=json!({"projectId":project.info.id,"characterId":"character-abc123","expectedRevision":0,
+            "expectedSourceSha256s":[],"commandId":uuid::Uuid::new_v4(),
+            "navigationTarget":{"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
+                "screen":"characters","screenProof":uuid::Uuid::new_v4()}});
+        let mut claimed=args.clone();
+        claimed["sessionId"]=json!(uuid::Uuid::new_v4());
+        let frames=[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guided_session_binding_repair","arguments":args}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guided_session_binding_repair","arguments":claimed}}),
+        ];
+        let input=frames.iter().map(|frame|frame.to_string()+"\n").collect::<String>();
+        let mut output=Vec::new();
+        run(scope(&project),input.as_bytes(),&mut output).unwrap();
+        let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
+            .map(|line|serde_json::from_str::<J>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replies.len(),2);
+        for (reply,error) in replies.iter().zip(["Enable navigation in the exact native Characters window first","Unknown argument: sessionId"]) {
+            assert_eq!(reply["result"]["isError"],true,"{reply}");
+            assert!(reply.to_string().contains(error),"{reply}");
+        }
+        assert_eq!(contents(),before);
+    }
+
+    #[test]
     fn separate_blender_export_over_stdio_never_writes_without_live_native_confirmation() {
         let root=tempfile::tempdir().unwrap();
         let lib=projects::Library::at(root.path().join("projects"));
