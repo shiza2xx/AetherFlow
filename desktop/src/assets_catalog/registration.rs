@@ -1,4 +1,4 @@
-//! Headless native counterpart of registering a new GLB Asset.
+//! Headless native registration of a byte-pinned model or single-model archive.
 use super::*;
 use crate::{production, projects, viewer_inspect, workspace::Slot};
 use serde_json::{Value, json};
@@ -37,9 +37,11 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     }
     if !valid_digest(&req.expected_sha256) || !(8..=160).contains(&req.idempotency_key.len())
         || req.idempotency_key.trim()!=req.idempotency_key || req.idempotency_key.chars().any(char::is_control) {
-        return Err("Supply the exact GLB SHA-256 and a nonempty idempotency key.".into());
+        return Err("Supply the exact inbox file SHA-256 and a nonempty idempotency key.".into());
     }
-    let relative=production::inbox_glb_path(&req.relative_path)?;
+    let zip = Path::new(&req.relative_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let relative = if zip { production::inbox_model_path(&req.relative_path, "zip")? }
+        else { production::inbox_glb_path(&req.relative_path)? };
     let mut pending=PendingAsset::from_path(root.join(relative),req.kind)?;
     if let Some(name)=&req.name {pending.rename(name)?;}
     let key=hash(req.idempotency_key.as_bytes());
@@ -53,7 +55,7 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     };
     let catalog=scope()?;
     if let Some(receipt)=catalog.registered_imports.get(&key) {
-        if receipt.request_sha256!=fingerprint || receipt.original_sha256!=req.expected_sha256 {
+        if receipt.request_sha256!=fingerprint || (!zip && receipt.original_sha256!=req.expected_sha256) {
             return Err("The idempotency key belongs to a different exact Asset import.".into());
         }
         let asset=catalog.get(&receipt.asset_id).ok_or("The original Asset card is missing.")?;
@@ -64,9 +66,20 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
             .chain(saved.archived()).find(|r|r.id()==receipt.original_sha256)
             .ok_or("The registered import no longer has that original Review revision.")?;
         let member=folder.strip_prefix(root).map_err(|_|"The registered Asset is outside this project.")?;
+        if zip {
+            let archive = asset.zip_import.as_ref().filter(|origin|
+                origin.archive_sha256 == req.expected_sha256 && origin.model_sha256 == receipt.original_sha256)
+                .ok_or("The saved ZIP no longer matches the original Asset registration.")?;
+            let file = projects::open_regular_member(root, &archive.archive_path(member))?;
+            if file.metadata().map_err(|e|e.to_string())?.len() != archive.archive_bytes
+                || projects::stream(file, std::io::sink(), archive.archive_bytes)?.1 != archive.archive_sha256 {
+                return Err("The registered ZIP archive changed. Nothing was recreated.".into());
+            }
+        }
         let file=projects::open_regular_member(root,&exact.path(member))?;
         let len=file.metadata().map_err(|e|e.to_string())?.len();
-        if len==0 || len>glb::ASSET_INBOX_FILE
+        let max_model_bytes = if zip { 384 * 1024 * 1024 } else { glb::ASSET_INBOX_FILE };
+        if len==0 || len>max_model_bytes
             || projects::stream(file,std::io::sink(),len)?.1!=receipt.original_sha256
             || scope()?!=catalog || viewer_inspect::review(root,&folder)?!=saved {
             return Err("The registered Asset, its model or saved Review changed. Nothing was recreated.".into());
@@ -76,17 +89,25 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     if catalog.entries.len()>=MAX_ENTRIES {
         return Err("This catalog can contain up to 200 assets.".into());
     }
-    let file=projects::open_regular_member(root,relative)?;
-    let size=file.metadata().map_err(|e|e.to_string())?.len();
-    if size==0 || size>glb::ASSET_INBOX_FILE {
-        return Err("Use a nonempty inbox GLB no larger than 128 MiB.".into());
-    }
-    let bytes=glb::sized_verified_bytes(file,size,&req.expected_sha256)?;
-    let scene=glb::parse_staged_bytes(pending.path.clone(),bytes)?;
+    let (scene, source) = if zip {
+        let (source, scene) = production::AssetZipSnapshot::from_inbox(
+            root, relative, MAX_BATCH_BYTES, &req.expected_sha256,
+        )?;
+        (scene, Some(SourceSnapshot::Zip(source)))
+    } else {
+        let file=projects::open_regular_member(root,relative)?;
+        let size=file.metadata().map_err(|e|e.to_string())?.len();
+        if size==0 || size>glb::ASSET_INBOX_FILE {
+            return Err("Use a nonempty inbox GLB no larger than 128 MiB.".into());
+        }
+        let bytes=glb::sized_verified_bytes(file,size,&req.expected_sha256)?;
+        (glb::parse_staged_bytes(pending.path.clone(),bytes)?, None)
+    };
     if scene.triangles==0 {
         return Err("The registered GLB has no renderable triangles.".into());
     }
-    let pin=Pin{project_id:project.to_owned(),key:key.clone(),request_sha256:fingerprint,original_sha256:req.expected_sha256,scene:Some(scene)};
+    let original_sha256 = if zip { hash(&scene.bytes) } else { req.expected_sha256 };
+    let pin=Pin{project_id:project.to_owned(),key:key.clone(),request_sha256:fingerprint,original_sha256,prepared:Some((scene, source))};
     let (next,_)=catalog.import_batch_scoped(root,&[pending],Some(pin))?;
     let receipt=next.registered_imports.get(&key).ok_or("The Asset registration receipt was not saved.")?;
     Ok(receipt_reply(project,receipt,false))
@@ -106,11 +127,11 @@ pub(super) struct Pin {
     pub(super) key: String,
     pub(super) request_sha256: String,
     pub(super) original_sha256: String,
-    scene: Option<glb::Scene>,
+    prepared: Option<(glb::Scene, Option<SourceSnapshot>)>,
 }
 
 impl Pin {
-    pub(super) fn take_scene(&mut self) -> Option<glb::Scene> { self.scene.take() }
+    pub(super) fn take_prepared(&mut self) -> Option<(glb::Scene, Option<SourceSnapshot>)> { self.prepared.take() }
 }
 
 fn receipt_reply(project:&str,receipt:&Receipt,replayed:bool)->Value {

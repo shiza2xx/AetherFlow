@@ -26,18 +26,24 @@ pub(crate) struct Request {
 }
 
 pub(crate) fn mesh_path(path: &str) -> R<&Path> {
+    inbox_model_path(path, "glb")
+}
+
+pub(crate) fn inbox_model_path<'a>(path: &'a str, format: &str) -> R<&'a Path> {
     let relative = Path::new(path);
     let prefix = "production-model-inbox/";
     let name = path
         .strip_prefix(prefix)
         .and_then(plain_basename)
-        .ok_or("Use a relative path production-model-inbox/<filename>.glb in this project.")?;
+        .ok_or_else(|| format!("Use a relative path production-model-inbox/<filename>.{format} in this project."))?;
     if !name
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(format))
     {
-        return Err("The selected slot input must be a self-contained GLB.".into());
+        return Err(if format == "glb" {
+            "The selected slot input must be a self-contained GLB.".into()
+        } else { format!("The selected inbox input must have a .{format} extension.") });
     }
     Ok(relative)
 }

@@ -597,10 +597,21 @@ impl AssetZipSnapshot {
         let parent = projects::directory(path.parent().ok_or("Missing ZIP directory.")?)?;
         let path = parent.join(filename);
         let file = open_user_file(&path)?;
+        Self::from_file(file, path, budget, None)
+    }
+
+    pub(crate) fn from_inbox(
+        root: &Path, relative: &Path, budget: u64, expected: &str,
+    ) -> R<(Self, glb::Scene)> {
+        let file = projects::open_regular_member(root, relative)?;
+        Self::from_file(file, root.join(relative), budget, Some(expected))
+    }
+
+    fn from_file(file: File, path: PathBuf, budget: u64, expected: Option<&str>) -> R<(Self, glb::Scene)> {
         if file.metadata().map_err(|e| e.to_string())?.len() > budget {
             return Err("The combined imported and derived asset files exceed 1 GiB.".into());
         }
-        let archive = read_archive(file, path, None)?;
+        let archive = read_archive(file, path, expected)?;
         check_asset_namespace(&archive.reader)?;
         let entries = archive.reader.file().entries();
         let models = entries

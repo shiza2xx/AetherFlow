@@ -550,7 +550,7 @@ impl Catalog {
         &self,root:&Path,entries:&[PendingAsset],mut pin:Option<registration::Pin>,
     )->Result<(Self,ReviewIndex),String> {
         if pin.is_some() && entries.len()!=1 {
-            return Err("Register one exact initial GLB at a time.".into());
+            return Err("Register one exact initial inbox model at a time.".into());
         }
         if entries.is_empty()
             || entries.len() > MAX_BATCH
@@ -599,11 +599,16 @@ impl Catalog {
                     return Err("Invalid asset name.".to_string());
                 }
                 PendingAsset::from_path(entry.path.clone(), entry.kind)?;
-                let prepared=pin.as_mut().and_then(registration::Pin::take_scene);
-                let (model, snapshot) = if let Some(scene)=prepared {
-                    (scene,None)
+                let prepared=pin.as_mut().and_then(registration::Pin::take_prepared);
+                let (model, snapshot) = if let Some((scene, snapshot))=prepared {
+                    if let Some(SourceSnapshot::Zip(source)) = snapshot.as_ref() {
+                        total += source.bytes().len() as u64
+                            + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64)
+                            + source.obj.as_ref().map_or(0, |obj| obj.encoded_size());
+                    }
+                    (scene, snapshot)
                 } else if pin.is_some() {
-                    return Err("The immutable staged GLB is missing.".into());
+                    return Err("The immutable staged model is missing.".into());
                 } else if entry.has_extension("fbx") {
                     let source = crate::production::FbxSourceSnapshot::from_path(
                         &entry.path,
@@ -1195,6 +1200,59 @@ bar"
             }
             writer.close().await.unwrap()
         })
+    }
+
+
+    #[test]
+    fn register_exact_model_zip_preserves_archive_selection_and_replay() {
+        use crate::assets_catalog::registration;
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Pinned ZIP registration").unwrap();
+        let (initial, _) = Catalog::default()
+            .add(&project.root, "Existing.glb", Kind::Prop, &triangle(1.))
+            .unwrap();
+        let selection = initial.active.clone();
+        let inbox = project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let bytes = triangle(5.);
+        let zip = make_zip(&[("nested/mesh.glb", &bytes), ("readme.txt", b"asset")]);
+        let path = inbox.join("Shelf.zip");
+        fs::write(&path,&zip).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&zip));
+        let call = |p: &crate::projects::Project, sha: &str, path: &str| {
+            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+                "projectId":p.info.id,"relativePath":path,"expectedSha256":sha,
+                "kind":"modular","idempotencyKey":"register-shelf-archive"
+            })).unwrap())
+        };
+        let rel = "production-model-inbox/Shelf.zip";
+        assert!(call(&project, &"a".repeat(64), rel).is_err());
+        assert!(call(&project, &sha, "production-model-inbox/../Shelf.zip").is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),initial);
+        let created = call(&project, &sha, rel).unwrap();
+        assert_eq!(created["created"],true);
+        let actual = Catalog::open(&project.root).unwrap();
+        assert_eq!(actual.active,selection);
+        let asset = actual.get(created["assetId"].as_str().unwrap()).unwrap();
+        let folder = asset.path(&project.root);
+        let review = Review::open(&folder).unwrap();
+        let origin = asset.zip_import.as_ref().unwrap();
+        assert!(!asset.export_ready(&review));
+        assert_eq!(origin.archive_sha256,sha);
+        assert_eq!(origin.entry,"nested/mesh.glb");
+        assert_eq!(fs::read(origin.archive_path(&folder)).unwrap(),zip);
+        assert_eq!(fs::read(origin.model_path(&folder)).unwrap(),bytes);
+        fs::remove_file(&path).unwrap();
+        let replay = call(&project, &sha, rel).unwrap();
+        assert_eq!(replay["replayed"],true);
+        assert_eq!(replay["assetId"],created["assetId"]);
+        let restored = lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        assert_eq!(call(&restored,&sha,rel).unwrap()["assetId"],created["assetId"]);
+        fs::write(origin.archive_path(&folder), vec![0;zip.len()]).unwrap();
+        assert!(call(&project, &sha, rel).is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),actual);
     }
 
     #[test]
