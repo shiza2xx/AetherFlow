@@ -3345,7 +3345,7 @@ copies never overwrite an existing folder. No provider is started.
 | `project_get_status` | Native endpoint (see scope below) |
 | `asset_list` | Native endpoint (see scope below) |
 | `asset_get` | Native endpoint (see scope below) |
-| `asset_register` | Partial: register one byte-pinned GLB from the project model inbox as an unapproved Prop or Modular baseline. Exact idempotency receipt, no active selection change. Manual FBX/OBJ/ZIP imports remain separate. |
+| `asset_register` | Partial: register one byte-pinned GLB, static binary FBX, loose OBJ with exact digest-bound sidecars, or guarded single-model ZIP from the project model inbox as an unapproved Prop or Modular baseline. Replay verifies the saved model and the original FBX, ZIP, or complete OBJ dependency set when applicable. Active selection is not changed. |
 | `reference_import` | Exact new Gallery concept from one project-inbox image: checksum and idempotency key pin original and preview. Current native `gallery_import` adds to existing concepts. No outside path, batch creation or implicit Character. |
 | `reference_list` | Native endpoint (see scope below) |
 | `reference_update` | Native endpoint (see scope below) |
@@ -3357,7 +3357,7 @@ copies never overwrite an existing folder. No provider is started.
 | `task_update` | Native endpoint (see scope below) |
 | `task_link` | Native endpoint (see scope below) |
 | `task_update_progress` | Native endpoint (see scope below) |
-| `artifact_register_version` | Partial: one exact standalone GLB from the project model inbox into a saved Asset Candidate, with its verified Current parent preserved in portable backups. No unrelated path, acceptance, Character stage change or production audit. |
+| `artifact_register_version` | Partial: one exact standalone GLB, static binary FBX, or loose OBJ with all exact sidecars from the project inbox into a saved Asset Candidate with verified Current as parent. Binary FBX and loose OBJ retain exact originals and a separate derived GLB in portable backup. Repeat verifies retained originals and model without rerunning Blender. No approval, selection change, or version import from a ZIP. |
 | `artifact_list_versions` / `artifact_get_manifest` | Partial native Asset Review support. List only retained relatives linked by registered manual import receipts, not adjacent slots or same-name assets. Compacted ancestors are marked incomplete, not fabricated. The exact selected GLB manifest verifies bytes; dependencies describe saved relationships only. Explicit character-stage mode reads one indexed Character input slot, pinned to the route and ordered sources; generated package artifacts outside slot history and legacy generic IDs are separate. |
 | `blender_assembly_transform` | Partial: stage an independently parseable Candidate for one native static Asset and its exact named GLB leaf nodes contributing triangles to the active scene, with unchanged binary payload and protected Current. Explicit local glTF translation, XYZ Euler rotation and positive scale only. Matrix nodes, children, rigged/animated assets, arbitrary Blender files and automatic approval are not supported. |
 | `operation_begin` | Partial: exact native Character Texture Workbench only; creates or reuses the real protected source checkpoint and separate editable BLEND. No Blender, acceptance, or advance. |
@@ -3393,9 +3393,9 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
 | `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Foliage also gets its exact loose atlas and a bundle README. Only Composite copies the current human-accepted scene. No approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
-| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. Pending only; no inferred mapping, approval or stage advance. |
-| `asset_job_handoff_prepare` | Partial: `kind: "texture"` only. Local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. |
-| `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths, not legacy operation records. |
+| `asset_job_surface_run` | Partial: `inventory`, `inspect` or explicit `partition` on one exact human-accepted whole-sheet source. `assemble` builds one local Composite scene from exact accepted masters and placements; `foliage` builds one exact Geometry item's paired local atlas and cards from four accepted originals. The `sheet` mode prepares one native 2048 PNG and map from every exact accepted shared-prop Front in Images. The `crop` mode copies one proper rectangle of the current accepted Color original to a separate Pending PNG for the same item. Omit `sourceRole` for the same role or explicitly pin another accepted Color role of that item with its exact candidate ID and hash. Use `sourceKind: "job-original"` and the job's digest-valued `sourceArtifactId` to explicitly use the job original, without a source role. `normalize` prepares one atomic Pending batch of exact current accepted Color roles on a common transparent canvas, preserving the original files and approval pointers. `guide` on Geometry renders one exact independently approved shared source, or one current independently approved Module or separated Shared Prop GLB, to a 512 × 512 orthographic PNG. For an individual item, specify its item ID, accepted Geometry candidate ID and exact digest instead of the shared source ID. Repeat verifies and reuses the scoped receipt and output. No mode approves results or advances the stage. Geometry can now open a checked native guide preview and record an explicit human decision. This adds native review, not legacy `guide:front` slot IDs, automatic review, or downstream dependencies. |
+| `asset_job_handoff_prepare` | Partial: `kind: "texture"` prepares a local per-shared-prop package of the exact human-approved one-mesh FBX and original color Front/optional Side, with checked relative paths, hashes and waiting items. No Blender, upload, material return or stage change. Geometry (`kind:"geometry"`) writes a sealed `handoff.json` in a new managed native photo operation for complete exact Geometry inputs. The manifest and physical package are verified together; an intact registered package is never overwritten. A wholly missing latest eligible package can be recreated from the same current sources. No approval, provider, stage change or legacy registry import. [Module fixture and 391 offline tests, signed-out Windows](https://github.com/shiza2xx/AetherFlow/actions/runs/50572404939). The exact retained operation can be reread through `asset_job_photos_read.receipt.geometryHandoff`, including historical entries. Shared-prop fixtures verify one physical sheet and map indexed for each named member. [393 offline tests and Windows signed out](https://github.com/shiza2xx/AetherFlow/actions/runs/50575367159). Assembly can discover and read those exact retained operations as historical only. Export and recreate still require Geometry. [394 offline tests, signed-out Windows](https://github.com/shiza2xx/AetherFlow/actions/runs/50576932526). |
+| `asset_job_photos_export` | Scoped native Geometry export. Revision-checked; writes the same local package as the UI and returns relative paths and, when included, the verified shared sheet map path/hash/source fingerprint. No legacy operation record or external-wait mutation. |
 | `asset_job_photos_recreate` | Restore a wholly missing registered Geometry photo folder from exact still-current source bytes and detached receipt. Same operation, manifest, and files; no overwrite, new operation, or route changes. The native Geometry view offers the same explicit recovery only while those conditions hold. |
 | `asset_job_photos_read` | Native: verifies the exact selected retained Geometry package by operation ID. Earlier operations are always outdated; no paths, writes, folder scan or fallback. |
 | `asset_job_model_import` | Partial: one verified inbox GLB for a Geometry module or an exact shared-prop `material` baseline. Registration only, no candidate or review. |
@@ -3405,7 +3405,7 @@ copies never overwrite an existing folder. No provider is started.
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |
 | `asset_job_get` | Native manual job and Review slots, or exact active Asset Studio draft. Optional exact Manual Images prompt metadata (single Color Front default, explicit batch-mode required role); unverified Geometry photo export pointer; saved whole-sheet submissions, prop partitions, material review and scene decision summaries with the saved accepted scene ID. Archived jobs must be restored explicitly through the UI or the checked archive tools. |
-| `asset_job_update` | Partial Source brief edit, exact-source crop update/reset, first image via `sourceGallery`, or separate explicit adjacent stage navigation. Transitions require exact job revision and prior stage and reuse native gates (source/reference plan, current accepted catalog, current accepted views). The saved stage is not build readiness. No source replacement, catalog proposal, approval, jumps or generation. |
+| `asset_job_update` | Partial Source brief edit, exact-source crop update/reset, image via `sourceGallery` (exact `replaceSourceSha256` permits replacement before any catalog or Planner link), or separate explicit adjacent stage navigation. Transitions require exact job revision and prior stage and reuse native gates (source/reference plan, current accepted catalog, current accepted views). The saved stage is not build readiness. No catalog proposal, approval, jumps or generation. |
 | `asset_job_catalog_submit` | Saves a Pending Composition proposal or an exact same-instance transform correction in verified Composite Assembly; human review is separate in GPUI. |
 | `asset_job_submit_outputs` | Native `mode:"manual-images"` for 1–8 exact project-inbox Color/Depth returns in one checked Book commit. Use current role pins from `asset_job_image_context`; prior paired Color must already be approved for Depth. Pending review only. Other legacy categories and provider returns remain separate. The original single-file `asset_job_image_stage` endpoint stays available. |
 | `asset_job_manual_image_prompts_save` | Manual Images text only: strict single Color Front by default; `mode:"batch"` for 1–8 supported required roles, partial results and one checked commit without overwriting current text. No terminal dispatch, generation, import or human review. |
@@ -3425,35 +3425,35 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_inspect` | Native read-only checks for current mesh-generation (16 color/depth inputs), segmentation (two original GLBs), or one exact texture-reference group. Reports verified bytes and blockers. Checks only the matching project-local package (missing, verified, unverified); does not attest external exports or delivery. Separate `guided_rig_handoff_prepare` verifies or prepares one local mesh-only FBX package at Manual Rig Handoff, with the same exact receipt as the native export. It does not submit, choose an external destination or advance. `guided_rig_handoff_verify` checks managed rig receipts; early external export and delivery are not checked. |
 | `guided_handoff_export_directory` | Partial: reissue exact saved Rig files or current verified early Mesh/Segmentation in a project-managed folder without overwrite. The native Stage 9 group copy remains separate; no generic ZIP or legacy registry lookup. |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. No legacy artifact IDs or replay |
-| `guided_color_view_revise` | One checked revision of a pending Character Color view at Views before that slot has a Depth input. Use exact version/SHA from `guided_workflow_get.colorViewRevision`. Previous image and unrelated pairs stay intact; all Views still need the usual native confirmation. No correction of approved downstream inputs. |
+| `guided_color_view_revise` | One checked revision of a pending Character Color view at Views before that slot has a Depth input. Use exact version/SHA from `guided_workflow_get.colorViewRevision`. Previous image and unrelated pairs stay intact; all Views still need the usual native confirmation. No correction of approved downstream inputs. The real stdio fixture in CI 50478278353 verified reopen/history, neighboring Depth bindings and refusal of stale or paired requests. |
 | `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
-| `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group package, without ZIP, delivery or stage changes. |
+| `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group folder. For Depth Head/Body, segmentation, one texture group or manual rig ZIP preparation, use the separate scoped `guided_handoff_archive_prepare` and the matching receipt. This does not implement legacy no-group batch preparation, legacy artifact registration, delivery or stage changes. |
 | `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |
 | `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). Does not use legacy artifact IDs. Separate `guided_rig_return_stage` files the exact binary rig FBX from the local model inbox at Receive rig, pinning the handoff; filing does not replace a different saved return, run Blender, audit or advance. |
-| `guided_context_get` | Not yet |
-| `guided_context_ack` | Not yet |
+| `guided_context_get` | Partial: read a verified native Source note, explicit Reference Plan context, or an exact empty Color, Depth or Texture prompt slot for the current Character revision and artwork. Source and the exact Color, Depth or Texture prompt report a matching previously recorded native acknowledgment, not a validated draft, accepted prompt, or approval. Texture checks the exact group and Front/Back side against the current guide and accepted Color. [Offline CI 50569087006](https://github.com/shiza2xx/AetherFlow/actions/runs/50569087006). No Codex launch, paths, bodies, backend identifiers or writes. |
+| `guided_context_ack` | Partial native equivalent: Source and exact Color, Depth or Texture prompts persist acknowledgments only from the app-owned completed turn and read them through `guided_context_get`. No separate generic MCP write, no caller-supplied acknowledgment. |
 | `guided_surface_run` | Partial: build `inventory` or `prepare-groups` at native Character Prepare component groups from the exact active segmented Head/Body SHA pair. Grouping requires the same saved inventory SHA and complete component assignments. `assemble-returns` prepares one separate native Assembly candidate from the exact accepted GLB of each named group and the same partition. After explicit human acceptance of the fit, `rig-source` generates the verified mesh-only FBX and local baselines and records the next native Handoff stage. With an already-filed native returned FBX, `restore-rig-materials` restores one mapping candidate from the exact current handoff and FBX; separate audit and human review remain required. No arbitrary paths, external upload, approval or real rigging. Other legacy surface modes are separate. |
 | `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
 | `guided_validate` | Partial: native independent local Receive rig audit for one exact saved mapping proof, stage 13. Produces or re-verifies exact structural audit and separate rest-pose GLB without approval or stage advance. Does not verify deformation visually or run Unity. Also supports explicit `texture-repair` / `keep` on the exact approved texture base, generating a separate read-back audit and GLB without changing materials. Neither mode approves or advances. Other legacy steps are not yet exposed here; read-only saved rig audit remains `guided_rig_return_verify`. |
 | `guided_correction_submit` | Partial: exact accepted native Texture reference, with a distinct checksum-bound inbox image and retained correction note and prior approved image history. Human review is separate. The exact note is visible on the current native review row and matching Versions history. Color, Depth and mesh corrections have separate native workflows. |
 | `guided_weight_prepare` | Native stage 15: explicitly keep compliant weights or cap a separate candidate to four influences from the exact approved texture master. Independent local structural audit and rest-pose GLB preview; no human approval or advance. |
 | `guided_export_prepare` | Native stage 16 candidate only: prepares and independently reopens one exact GLB from the approved weight master, with an audit report. Get exact arguments from `guided_workflow_get.finalExportPrepare`. Does not approve, issue a delivery, or run Unity. |
-| `guided_session_binding_get` | Partial: exact native local-only Character binding diagnostic; verifies app-owned header and work/profile ownership, omits paths and identifiers, and neither starts Codex nor verifies provider/account/thread/running state. |
-| `guided_session_binding_repair` | Not yet |
-| `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig or Texture repair BLEND. No live conversion, legacy processing identity or general artifact job status. |
+| `guided_session_binding_get` | Partial: exact native local-only Character binding diagnostic; verifies the app-owned header or exact first-send receipt and work/profile ownership, omits paths and identifiers, and never verifies provider/account/thread/running state. Shows the native recovery action only for a pending receipt that still matches the current route; nothing is resent. |
+| `guided_session_binding_repair` | Partial: open Source for the exact app-owned pending first-send in the selected Character of an opted-in live native Characters window. Requires the current route, artwork pins and a fresh window navigation target. Opening waits for native paint and does not restore a binding or contact Codex. The user can explicitly choose Verify without resending; the existing recovery separately checks the exact provider thread and owner. Arbitrary legacy session replacement is not implemented. |
+| `guided_asset_preview_status` | Partial: verifies saved native preview bytes and source binding for the active returned-rig, Texture repair, or Weight cleanup BLEND. No live conversion, legacy processing identity or general artifact job status. |
 | `guided_asset_preview_retry` | Partial: restore a wholly missing returned-rig or active Texture repair rest GLB only if the audited lineage, exact BLEND, workflow revision and regenerated preview all match. No overwrite, new approval or live deformation checks. Other preview kinds are separate. |
 | `guided_material_audit` | Partial: verifies saved native Texture repair evidence for the exact active BLEND (recorded Base Color/Normal targets and saved repair report). Original broader derived-preview audit of all channels, UVs and dependencies is not covered; no new scan or Blender run. |
 | `mcp_diagnostics_get` | Native stdio liveness for this verified scoped request. Client, previous tools/list delivery, and external provider readiness are not inferred. |
 | `model_workbench_asset_preview_status` | Native: exact approved Module GLB preview readiness, or read-only status of the saved proxy of an exact active accepted Shared Prop material (`source`, `expectedPreviewSha256`). Reports an intact registered preview or a verified missing file; damaged bytes are refused. Does not run Blender, write files, or confirm a rendered window. |
 | `model_workbench_asset_preview_retry` | Partial: retries only the missing saved proxy of an exact active accepted Shared Prop material. Rebuild must match the saved preview hash and audit; damaged or existing different bytes are not overwritten. No approval, new candidate, or stage change. Does not cover arbitrary legacy Workbench sources. |
 | `ui_get_context` | Exact live project window with explicit temporary read-only config, fresh paint acknowledgment, no saved-state fallback. A verified Character Review frame identifies the actual displayed slot and hash. |
-| `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved early-stage Asset Studio job. Confirms paint and protects drafts; no role/artifact or workbench routing yet. |
+| `ui_navigate` | Partial: opt-in for top-level screens, exact current/earlier Character step and exact saved Asset Studio job including Geometry and Assembly. Confirms paint and protects drafts; opening a saved stage does not start readiness workers; no role/artifact or workbench routing yet. |
 | `model_workbench_open` | Native approved Module panel in already-open Asset Studio Geometry only. Temporary navigation access and exact job/revision/item/GLB digest required. Confirms the matching panel paint, not a 3D render. No Blender, model edit or project write. |
 | `model_workbench_get_context` | Read-only context for the exact Character Texture repair source or approved Geometry Module. Checks saved source and lineage without reading arbitrary paths or opening a renderer. |
 | `model_workbench_prepare_request` | For a native Character at Texture repair, creates a portable local inspection/texture Markdown brief for the exact approved BLEND, exact original color images, eight Color views and verified accepted texture references. Repeating the same brief reuses the saved bytes. No depth-as-color, temporary paths, Blender, edits, agent launch or approval. Asset Studio Module geometry/inspection briefs remain ephemeral and read-only; shared-prop variants are separate. Native Texture repair can save an inspection-only brief with the same exact source binding. The action neither sends the request nor launches an agent. Separately, **Inspect model and maps** opens the verified Texture repair BLEND in local, read-only Workbench; **Back to Texture repair** returns to the same Character without writing the source or stage. For a verified Base Color or tangent Normal binding, **Paint area** and **Erase area** mark the packed image, and **Export marked map** saves an exact original, marked preview, binary full-size PNG mask and binding manifest in an explicitly chosen external folder. Strokes are saved against the exact Character, approved BLEND and packed image, can be reopened or recovered in a native backup, and stale brush revisions cannot publish. **Prepare texture request** saves a local request.md that pins the exported original, marked preview and binary mask alongside the exact original artwork, eight Color views and accepted texture references. **Copy prompt** rechecks the exact saved packet, Color references, map and active Character draft before copying to the local clipboard; refusal does not replace the clipboard. It does not start Codex, send the request, edit the model or finish Texture repair. Mask output is limited to 16,777,216 pixels at original dimensions (a 4096 × 4096 map meets the area limit, subject to the other budgets); larger inspectable maps keep their brush drafts and cannot export a mask. |
 | `model_workbench_begin_correction` | Native texture-only scoped checkpoint and editable copy for exact mesh names in the verified preview. Does not run Blender or submit. |
 | `model_workbench_submit_correction` | Character Texture repair only: audit one exact saved Workbench operation with local Blender and stage a separate Pending BLEND + GLB preview. Requires original operation ID and revision. No path, rig/geometry update, approval or advance. The native Stage 14 folder action remains separate. |
-| `model_workbench_open_blender` | Not registered. Native Stage 14 can explicitly launch Blender for its freshly saved working copy only. |
+| `model_workbench_open_blender` | Registered for the exact live Character Texture repair window. An opted-in MCP client can request a visible confirmation for a registered working BLEND pinned by operation ID and SHA-256. The request itself cannot launch Blender or open a caller path; explicit native approval is required. Assets use their separate Module and Shared Prop confirmation commands. |
 | `character_delete_preview` | Native exact state proof over one Character and its saved Route and Review; explicit archive or restore mode. No writes. |
 | `character_delete` | Reversible archive of one exact Character with matching proof; retains all files. |
 | `character_restore` | Explicit restore of one exact Character with matching proof; retires obsolete write authority without opening the card. |
@@ -3571,6 +3571,222 @@ squeezing the rows. The native before/after-scroll Russian captures and the
 English Home capture in 50449282430 were inspected after the fix: captions,
 lists, and descriptions are separate, and all six cards can be reached.
 
+The native 3D Workbench now localizes the inspector navigation (Objects,
+Materials, Bones, Clips, Marks), primary inspection/map controls, and motion
+controls. The same disposable OBJ opened in English and Russian in
+[CI 50481819327](https://github.com/shiza2xx/AetherFlow/actions/runs/50481819327).
+The Russian render at 1040 × 650 was also inspected directly. This check
+covered the static inspector; motion labels compiled but were not
+exercised with an animated file in this localization check. Follow-up
+[CI 50483523092](https://github.com/shiza2xx/AetherFlow/actions/runs/50483523092)
+also verified the localized inspector title and the actual Materials tab in
+separately cropped regions at 1040 × 650. Model filenames are unchanged.
+
+Asset Studio localizes its draft list, new-job form, and primary Source
+controls in Russian while retaining English and the same draft and action
+IDs. In [CI 50485885998](https://github.com/shiza2xx/AetherFlow/actions/runs/50485885998),
+native input opened Assets → Asset Studio → New Job in a 1040 × 650 Linux
+window. The captured unsaved form was also inspected directly: required
+fields, type options, and both bottom actions were visible without overlap.
+Follow-up [CI 50491675775](https://github.com/shiza2xx/AetherFlow/actions/runs/50491675775)
+used the localized name, target and reference dialogs in the same native
+Linux window. It rejected a missing reference before creating an index or
+source directory, saved Cyrillic text in one Manual Prop Set, and restarted
+to reopen the exact draft on Source. The saved index stayed byte-identical
+on reopen; original PNG bytes and the registered preview digest matched.
+The Windows job used signed-out adapter tests, not this native form flow.
+Follow-up [CI 50496588281](https://github.com/shiza2xx/AetherFlow/actions/runs/50496588281)
+clicked through Source → Composition in the same Russian native Linux
+window, checked the catalog gate, opened and closed the local prompt
+preview, then returned to Source. Opening the preview did not change
+the saved index; returning preserved the exact draft and original PNG.
+Images, Geometry and Assembly received localized primary controls but
+were not exercised in this specific click-through. Windows remained
+signed out; Unity Editor and a signed in-app update remain unverified.
+
+[CI 50510386458](https://github.com/shiza2xx/AetherFlow/actions/runs/50510386458)
+proved explicit Gallery source replacement over stdio on an unlinked native
+Source draft before cataloguing. A missing replacement digest, wrong digest,
+or stale job revision left the project unchanged. A same-image repeat kept
+the crop; distinct bytes switched the active source, cleared the crop and
+kept both original files in the working project. The job and workflow IDs
+and Source stage did not change. This is not a legacy workspace importer.
+
+[CI 50507723083](https://github.com/shiza2xx/AetherFlow/actions/runs/50507723083)
+verified over stdio that a Geometry export with an accepted shared sheet
+returns the existing map's package-relative path, hash and input
+fingerprint. The test matched the on-disk manifest and actual map bytes,
+matched the published sheet hash, and confirmed the draft index did not
+change. A Module-only export returns no shared map. This does not register
+the legacy Geometry handoff tool or set external-wait state.
+
+[CI 50526600343](https://github.com/shiza2xx/AetherFlow/actions/runs/50526600343)
+verified native MCP preparation of a shared prop sheet from the Images
+stage: exact accepted Fronts in catalog order, a fixed 2048 × 2048 PNG
+and its map, Pending for manual review. Incorrect roles and duplicate
+items leave the project unchanged. A retry reuses that Pending sheet,
+and Geometry requires an independent human acceptance. The full Linux
+suite and signed-out Windows job passed. Arbitrary sheet dimensions,
+legacy IDs and crop/normalize modes are not covered by this port.
+
+[CI 50533375624](https://github.com/shiza2xx/AetherFlow/actions/runs/50533375624)
+passed the isolated crop regression and full offline Linux test step.
+The native MCP command resolves the exact accepted Color candidate by
+item, role, workflow revision, ID and digest. The test read the saved PNG
+by its returned digest and matched every pixel at the expected source
+offset. The prior accepted file remained unchanged. A bad rectangle or
+digest made no changes; an exact repeat with the returned revision
+reused the same pending result; accepting it required a separate native
+review. This does not read the composited UI preview, crop a job original
+or sibling role, or cover batch normalization, guide generation, or a
+legacy operation registry. The signed-out Windows job passed separately.
+
+[CI 50534411713](https://github.com/shiza2xx/AetherFlow/actions/runs/50534411713)
+extended the Linux offline regression to an explicit Front-to-Side
+crop on the same item. Omitting `sourceRole` could not select the
+other original and made no changes. The accepted Front crop gave an
+exact second crop when named; the Side slot's earlier approval and
+image dimensions were preserved and the new Side PNG was Pending
+with the Front candidate and its saved color context recorded.
+The signed-out Windows check passed separately. Job-original crops are
+still not covered.
+
+[CI 50535481386](https://github.com/shiza2xx/AetherFlow/actions/runs/50535481386)
+verified the explicit job-original crop in the Linux offline suite.
+It cannot switch to the job source implicitly when presented with a digest.
+A mismatched expected hash left all files unchanged. The selected rectangle
+was saved as an exact-color PNG in the requested Pending Front role,
+without changing the original, its preview, or the prior accepted Front.
+The signed-out Windows check passed separately. This does not write the
+job's Source-stage crop or register a legacy operation.
+
+[CI 50537824192](https://github.com/shiza2xx/AetherFlow/actions/runs/50537824192)
+verified native whole-batch view normalization over stdio in the Linux
+offline suite, and the independent signed-out Windows checks passed.
+Two different accepted gradient Color originals produced centered
+silhouettes of common height. Every stored color and alpha value and
+the transparent margin matched the expected sampling. The earlier
+accepted IDs and files survived; both new views were Pending.
+A stale source hash, out-of-bounds second view or repeat while Pending
+left the project unchanged. Typed per-view provenance and common batch
+fingerprint are saved in native candidate records; this is not the old
+`image-map.json` operation registry or an automatic review.
+
+[CI 50541991918](https://github.com/shiza2xx/AetherFlow/actions/runs/50541991918)
+verified the shared Geometry guide end to end using stock Blender 5.3
+and native stdio. Pending/wrong sources, stale revision and caller file
+paths were refused. The accepted GLB and job state did not change.
+The 512 × 512 transparent guide and its receipt survived portable restore
+byte-for-byte; damaged PNGs prevented both replay and backup. Repeating an
+unchanged source verified the saved output and did not add another operation.
+The Windows job was a separate signed-out check.
+
+[CI 50543976720](https://github.com/shiza2xx/AetherFlow/actions/runs/50543976720)
+passed the native Module guide through real stdio and stock Blender 5.3.
+Pending, foreign, or wrong-digest input could not replace the exact
+independently accepted Geometry candidate. The job revision and geometry
+were not changed. The 512 × 512 guide and its typed receipt survived
+portable restore byte-for-byte, and an exact repeat reused both.
+The original shared-source guide test also passed.
+
+[CI 50545466128](https://github.com/shiza2xx/AetherFlow/actions/runs/50545466128)
+verified a separately approved Shared Prop GLB from an actual Blender
+partition. It refused a pending result, the other item's ID and the
+wrong digest. The guide receipt named the exact reviewed candidate and
+partition receipt, rather than the whole shared model. Replay reused
+the same PNG; the guide and receipt survived portable restore without
+changing the GLB or any sibling. The whole-source and Module tests also
+passed; Windows separately checked the signed-out adapter.
+
+[CI 50547293359](https://github.com/shiza2xx/AetherFlow/actions/runs/50547293359)
+verified the native review backend on a real Blender-produced Module
+guide: preview pixels exactly matched the recorded PNG, a wrong receipt
+or corrupted PNG blocked review, and one explicit decision survived
+backup and restore without modifying the model, guide PNG, receipt,
+job revision, or stage. The new GPUI controls compiled in this run.
+[CI 50553587368](https://github.com/shiza2xx/AetherFlow/actions/runs/50553587368)
+reopened a disposable project in the native Linux GPUI window at 1040 × 650,
+clicked through Assets and Geometry, opened the exact Blender-produced guide,
+and clicked the visible Accept guide control. The saved decision matched the
+same guide, while the PNG and receipt remained byte-identical. This was a real
+Linux click-through; the separate Windows job did not test this UI.
+
+[CI 50563516064](https://github.com/shiza2xx/AetherFlow/actions/runs/50563516064)
+repeated the real 1040 × 650 preview and Accept click after adding catalog
+names to Geometry guide review. The persisted fixture independently matched
+North wall in the saved guide list and exact opened preview; the same
+operation ID and receipt controlled acceptance. The signed-out Windows job
+passed separately; it did not exercise the UI.
+
+The dedicated Source-context check in [CI 50550568027](https://github.com/shiza2xx/AetherFlow/actions/runs/50550568027)
+passed with a network-denied fixture peer. It distinguished missing binding,
+unsaved and verified context, rejected tampered request bytes without
+rewriting them, and proved that reopening did not start a turn. The unrelated
+X11 navigation assertion for Guide review failed later in that run.
+This does not verify a live Codex account or implement generic acknowledgment.
+
+[CI 50565519294](https://github.com/shiza2xx/AetherFlow/actions/runs/50565519294)
+verified readback of an already-recorded native Source acknowledgment.
+A different saved session binding, request, Character revision or thread
+cannot establish acknowledgment. Malformed receipts are refused. Reading
+does not send another turn or write the project.
+
+[CI 50567098106](https://github.com/shiza2xx/AetherFlow/actions/runs/50567098106)
+verified explicit Reference Plan context and exact empty Depth-slot context.
+Reference Plan readback does not select or approve a draft, and an
+acknowledged context does not imply that valid Markdown was returned.
+Depth revalidates the matching Color parent and bundled style image; a
+sibling slot cannot reuse the saved target's context.
+
+[CI 50567993941](https://github.com/shiza2xx/AetherFlow/actions/runs/50567993941)
+verified the same guarantees for an exact empty Color slot, including
+saved artwork, the same-part conditioning image, rejection of an
+occupied or incorrect target, and rejection of damaged context bytes.
+All four dedicated tests ran with a network-denied fixture. The
+separate Windows job was signed-out; no live account was exercised.
+
+[CI 50523024788](https://github.com/shiza2xx/AetherFlow/actions/runs/50523024788)
+verified the shared sheet input fingerprint on exact retained Geometry
+photo receipts over stdio. A second export did not replace the first
+operation's verified map evidence. Corruption of the older map failed
+only that receipt, and the newly exported operation remained readable.
+A Module-only receipt reports no sheet map fingerprint. Reads add no
+files and expose no paths; this is not the legacy Geometry handoff mode.
+
+[CI 50504788368](https://github.com/shiza2xx/AetherFlow/actions/runs/50504788368)
+also exercised the Russian Reference Plan controls with native clicks in a
+1040 × 650 Linux window. It enabled the plan, prepared local inputs, and
+copied the prompt without submitting it. It refused Import when `plan.md`
+was missing, showed Russian guidance and left the index unchanged. It then
+imported the exact valid UTF-8 bytes and verified the stored digest, opened
+and closed the accepted preview on Source without changing the saved index
+or source image, and advanced only after a separate Continue. The Windows job
+checked the signed-out adapter, not this window flow.
+
+Asset Studio archive controls and notices now have Russian and English
+labels. In [CI 50517171564](https://github.com/shiza2xx/AetherFlow/actions/runs/50517171564),
+native Linux input at 1040 × 650 opened the Russian confirmation and
+cancelled it. Cancelling preserved the exact draft index, returned to
+Composition, and kept the original PNG and saved preview digest.
+[CI 50520091881](https://github.com/shiza2xx/AetherFlow/actions/runs/50520091881)
+passed the complete native Russian archive/restore flow at 1040 × 650:
+explicit archive removed the disposable Composition draft from the active
+list, Restore returned it to the active list at the same stage, and the
+draft/workflow IDs, Reference Plan binding, original PNG, and preview
+stayed exact. The lifecycle generation advanced only on archive and restore.
+The Windows job was signed out.
+
+The Character rig route now localizes FBX preparation, the manual Tripo
+package, returned FBX import, material restoration, independent audit and
+rest-pose controls. [CI 50518500880](https://github.com/shiza2xx/AetherFlow/actions/runs/50518500880)
+compiled that change, passed 384 main Linux tests and 7 memory-supervisor
+tests, and passed the Windows signed-out job. The same run's native
+archive scenario stopped before Restore because sparse OCR did not see
+the painted Restore button. The updated archive notice was seen in
+the live Linux window and correctly omitted a Planner link for an
+unlinked draft. That run does not exercise the localized rig controls
+in a native window, generate a new rig in Tripo, or validate deformation.
+
 Shared Prop preview status and recovery passed with stock Blender 5.3.0
 in 50456979863. The targeted test checked a present accepted proxy, refused
 a damaged proxy, diagnosed the deliberately removed file without launching
@@ -3612,3 +3828,30 @@ project migration is not part of this cutover.
   the deformation encoded in the same GLB; it does not reproduce Blender-only
   Preserve Volume. Do not use a passing preview as approval of a delivery
   or remove corrective forms to make a join or validation pass.
+
+### Offline Unity Report → Planner regression
+
+The disposable-project MCP fixture publishes byte-exact PNG evidence to the selected
+Planner task even when another task shares its title. Report publication does not
+complete the task; the dependent task remains blocked until an explicit Done update.
+The paired Assembly fixture distinguishes the live revision from the original sealed
+Geometry revision. [CI 50578691849](https://github.com/shiza2xx/AetherFlow/actions/runs/50578691849).
+This exercises the local application and does not launch Unity Editor.
+
+The Assembly unique-instance dialog now uses RU/EN selection, progress and
+confirmation copy without changing model approval or save behavior. [CI 50580012703](https://github.com/shiza2xx/AetherFlow/actions/runs/50580012703)
+compiled the change; no manual bilingual click-through of this dialog was recorded.
+
+The texture package panel now uses RU/EN labels for preparing and opening the
+same native package, including ready/partial counts and stale-package recovery
+copy. This is a UI text change, not new custody or file behavior. [CI 50581286514](https://github.com/shiza2xx/AetherFlow/actions/runs/50581286514).
+
+Shared GLB and material intake, review controls and Geometry status lists now
+follow RU/EN for primary actions and progress. Import without a queued version
+stays distinct from Pending review. Existing save and cancellation semantics
+are unchanged. [CI 50583928377](https://github.com/shiza2xx/AetherFlow/actions/runs/50583928377);
+not a manual bilingual UI run.
+
+Component-mapping controls and copy feedback now use RU/EN. The generated
+request text, exact source check and clipboard-only behavior are unchanged.
+[CI 50585874884](https://github.com/shiza2xx/AetherFlow/actions/runs/50585874884).

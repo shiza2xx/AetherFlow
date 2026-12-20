@@ -81,7 +81,7 @@ pub(crate) struct ObjImport {
     pub model_bytes: u64,
 }
 impl ObjImport {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (1..=384 * 1024 * 1024).contains(&self.model_bytes)
             && valid_digest(&self.model_sha256)
             && crate::production::valid_obj_originals(&self.originals)
@@ -1392,6 +1392,31 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(created["created"],true);
         let catalog=Catalog::open(&project.root).unwrap();
         assert_eq!(catalog.active,initial.active);
+        let target=catalog.get(initial.active.as_ref().unwrap()).unwrap();
+        let target_dir=target.path(&project.root);
+        let before=Review::open(&target_dir).unwrap();
+        let parent=before.current.as_ref().unwrap().id().to_owned();
+        let version=|p:&crate::projects::Project, files:serde_json::Value|{
+            crate::project_mcp::call_over_test_stdio(p,"artifact_register_version",json!({
+                "projectId":p.info.id,"id":target.id,"parentArtifactId":parent,
+                "relativePath":"production-model-inbox/Bench.obj","expectedSha256":sha(obj),"expectedSidecars":files
+            }))
+        };
+        assert!(version(&project,json!([mtl_arg.clone()])).unwrap_err().contains("not pinned"));
+        assert_eq!(Review::open(&target_dir).unwrap(),before);
+        let receipt=version(&project,json!([mtl_arg.clone(),png_arg.clone()])).unwrap();
+        assert_eq!(receipt["approved"],false);
+        assert_eq!(receipt["sidecarCount"],2);
+        let staged=Review::open(&target_dir).unwrap();
+        assert_eq!(staged.current,before.current);
+        let candidate=staged.candidate.as_ref().unwrap();
+        assert_eq!(candidate.id(),receipt["artifactId"].as_str().unwrap());
+        let obj_version=candidate.manual_version.as_ref().unwrap().obj_source.as_ref().unwrap();
+        assert_eq!(glb::load(&obj_version.model_path(&target_dir)).unwrap().images.len(),1);
+        for f in &obj_version.originals {
+            assert_eq!(fs::read(ObjImport::path_for(&target_dir,f)).unwrap(),fs::read(inbox.join(&f.original)).unwrap());
+        }
+        assert_eq!(Catalog::open(&project.root).unwrap(),catalog);
         let asset=catalog.get(created["assetId"].as_str().unwrap()).unwrap();
         let card=asset.path(&project.root);
         let origin=asset.obj_import.as_ref().unwrap();
@@ -1409,6 +1434,14 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(call(&project,inputs.clone()).unwrap()["assetId"],created["assetId"]);
         let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
         assert_eq!(call(&restored,inputs.clone()).unwrap()["replayed"],true);
+        assert_eq!(version(&restored,inputs.clone()).unwrap()["idempotent"],true);
+        let restored_target=target.path(&restored.root);
+        assert_eq!(Review::open(&restored_target).unwrap(),staged);
+        let restored_map=obj_version.originals.iter().find(|f|f.extension=="png").unwrap();
+        fs::write(ObjImport::path_for(&restored_target,restored_map),vec![0;png.len()]).unwrap();
+        assert!(version(&restored,inputs.clone()).unwrap_err().contains("bytes have changed"));
+        assert_eq!(Review::open(&restored_target).unwrap(),staged);
+        assert_eq!(version(&project,inputs.clone()).unwrap()["idempotent"],true);
         let image=origin.originals.iter().find(|f|f.extension=="png").unwrap();
         fs::write(ObjImport::path_for(&card,image),vec![0;png.len()]).unwrap();
         assert!(call(&project,inputs).is_err());

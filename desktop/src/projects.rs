@@ -1299,6 +1299,12 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
             safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
             add(plan,root,&fbx.source_path(folder),false,Some(&fbx.source_sha256))?;
         }
+        if let Some(obj)=&origin.obj_source {
+            safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
+            for a in &obj.originals {
+                add(plan,root,&crate::assets_catalog::ObjImport::path_for(folder,a),false,Some(&a.sha256))?;
+            }
+        }
         if let Some(join)=&origin.static_join{
             for (path,sha) in join.paths(folder,artifact)?{
                 add(plan,root,&path,false,Some(sha))?;
