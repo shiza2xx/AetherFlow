@@ -1327,6 +1327,12 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(current_review.current.as_ref().unwrap().id(),parent.id());
         let candidate=current_review.candidate.as_ref().unwrap();
         assert_eq!(candidate.id(),version["artifactId"].as_str().unwrap());
+        let inspect=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":target.id,
+                "slot":"candidate","artifactId":candidate.id(),"verifyOriginalSource":true}));
+        assert_eq!(inspect(&project).unwrap()["verifiedOriginalSource"]["files"],json!([{
+            "format":"binary-fbx","sha256":sha,"sizeBytes":bytes.len()
+        }]));
         let recorded=candidate.manual_version.as_ref().unwrap().fbx_source.as_ref().unwrap();
         assert_eq!(fs::read(recorded.source_path(&target_folder)).unwrap(),bytes);
         let portable=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
@@ -1335,6 +1341,7 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(as_version(&portable,&sha).unwrap()["idempotent"],true);
         fs::write(recorded.source_path(&restored_target),b"damaged original").unwrap();
         assert!(as_version(&portable,&sha).unwrap_err().contains("bytes have changed"));
+        assert!(inspect(&portable).unwrap_err().contains("saved checksum"));
         assert!(Review::open(&restored_target).unwrap().candidate.is_some());
         assert_eq!(Catalog::open(&project.root).unwrap().active,initial.active);
         fs::remove_file(&path).unwrap();
@@ -1411,6 +1418,14 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(staged.current,before.current);
         let candidate=staged.candidate.as_ref().unwrap();
         assert_eq!(candidate.id(),receipt["artifactId"].as_str().unwrap());
+        let inspect=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":target.id,
+                "slot":"candidate","artifactId":candidate.id(),"verifyOriginalSource":true}));
+        let evidence=inspect(&project).unwrap();
+        assert_eq!(evidence["verifiedOriginalSource"]["kind"],"loose-obj");
+        let files=evidence["verifiedOriginalSource"]["files"].as_array().unwrap();
+        assert_eq!(files.len(),3);
+        assert!(files.contains(&json!({"format":"png","sha256":sha(&png),"sizeBytes":png.len()})));
         let obj_version=candidate.manual_version.as_ref().unwrap().obj_source.as_ref().unwrap();
         assert_eq!(glb::load(&obj_version.model_path(&target_dir)).unwrap().images.len(),1);
         for f in &obj_version.originals {
@@ -1440,6 +1455,7 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         let restored_map=obj_version.originals.iter().find(|f|f.extension=="png").unwrap();
         fs::write(ObjImport::path_for(&restored_target,restored_map),vec![0;png.len()]).unwrap();
         assert!(version(&restored,inputs.clone()).unwrap_err().contains("bytes have changed"));
+        assert!(inspect(&restored).unwrap_err().contains("saved checksum"));
         assert_eq!(Review::open(&restored_target).unwrap(),staged);
         assert_eq!(version(&project,inputs.clone()).unwrap()["idempotent"],true);
         let image=origin.originals.iter().find(|f|f.extension=="png").unwrap();
@@ -1521,6 +1537,19 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         let pin=c.manual_version.as_ref().unwrap().zip_source.as_ref().unwrap();
         assert_eq!(fs::read(pin.archive_path(&folder)).unwrap(),zip);
         assert_eq!(fs::read(pin.model_path(&folder)).unwrap(),bytes);
+        let manifest=|p:&crate::projects::Project,verify:bool|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":asset.id,"slot":"candidate",
+                "artifactId":c.id(),"verifyOriginalSource":verify}));
+        assert!(manifest(&p,false).unwrap().get("verifiedOriginalSource").is_none());
+        let verified=manifest(&p,true).unwrap();
+        assert_eq!(verified["verifiedOriginalSource"]["kind"],"single-model-zip");
+        assert_eq!(verified["verifiedOriginalSource"]["files"],json!([{
+            "format":"zip","sha256":hash(&zip),"sizeBytes":zip.len()
+        }]));
+        assert_eq!(verified["dependencies"][0]["byteVerification"],"notChecked");
+        assert!(crate::project_mcp::call_over_test_stdio(&p,"artifact_get_manifest",json!({
+            "projectId":p.info.id,"id":asset.id,"slot":"current","artifactId":parent,"verifyOriginalSource":true
+        })).unwrap_err().contains("no exact managed"));
         assert_eq!(Catalog::open(&p.root).unwrap(),cat);
         fs::remove_file(&file).unwrap();
         let restored=lib.restore(&lib.backup(&p,None).unwrap()).unwrap();
@@ -1531,6 +1560,8 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         bad[0]^=1;
         fs::write(pin.archive_path(&restore_dir),bad).unwrap();
         assert!(call(&restored,&zip).unwrap_err().contains("bytes have changed"));
+        assert!(manifest(&restored,true).unwrap_err().contains("saved checksum"));
+        assert_eq!(manifest(&restored,false).unwrap()["object"]["byteVerification"],"sha256Matched");
         assert_eq!(Review::open(&restore_dir).unwrap(),review);
     }
 

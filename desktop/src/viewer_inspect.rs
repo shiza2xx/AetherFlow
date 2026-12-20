@@ -252,12 +252,71 @@ pub(crate) fn get_manifest(
     slot: ManifestSlot,
     digest: &str,
 ) -> Result<Value, String> {
+    get_manifest_snapshot(root,project_id,id,slot,digest,false)
+}
+
+fn verified_registered_sources(
+    root:&Path, card:&Path, revision:&Revision,
+)->Result<(Value,Vec<(PathBuf,Metadata)>),String>{
+    let o=revision.manual_version.as_ref()
+        .ok_or("This revision has no exact managed FBX, OBJ or ZIP origin to verify.")?;
+    let mut files=Vec::<(PathBuf,&str,u64,&str)>::new();
+    let kind=if let Some(fbx)=&o.fbx_source {
+        files.push((fbx.source_path(card),&fbx.source_sha256,fbx.source_bytes,"binary-fbx"));
+        "binary-fbx"
+    } else if let Some(obj)=&o.obj_source {
+        files.extend(obj.originals.iter().map(|a|(
+            assets_catalog::ObjImport::path_for(card,a),a.sha256.as_str(),a.bytes,a.extension.as_str()
+        )));
+        "loose-obj"
+    } else if let Some(zip)=&o.zip_source {
+        files.push((zip.archive_path(card),&zip.archive_sha256,zip.archive_bytes,"zip"));
+        if let Some(fbx)=zip.fbx_path(card){
+            files.push((fbx,&zip.member_sha256,zip.member_bytes,"binary-fbx"));
+        }
+        files.extend(zip.obj_originals.iter().map(|a|(
+            assets_catalog::ObjImport::path_for(card,a),a.sha256.as_str(),a.bytes,a.extension.as_str()
+        )));
+        "single-model-zip"
+    } else {
+        return Err("This revision has no exact managed FBX, OBJ or ZIP origin to verify.".into());
+    };
+    let mut result=Vec::with_capacity(files.len());
+    let mut stamps=Vec::with_capacity(files.len());
+    let mut checked=std::collections::BTreeMap::<PathBuf,(&str,u64)>::new();
+    for (path,sha,len,format) in files {
+        if let Some((old_sha,old_len))=checked.get(&path){
+            if *old_sha!=sha || *old_len!=len {
+                return Err("Conflicting source pins in the saved version.".into());
+            }
+        } else {
+            let f=projects::open_regular_member(root,&path)
+                .map_err(|_|"The exact original source is missing or is not a regular project file.")?;
+            let stamp=f.metadata().map_err(|_|"Cannot read the original source metadata.")?;
+            if stamp.len()!=len || projects::stream(f,io::sink(),len)
+                .map_err(|_|"Cannot verify the original source bytes.")?.1!=sha
+            {
+                return Err("The original source no longer matches this version's saved checksum.".into());
+            }
+            checked.insert(path.clone(),(sha,len));
+            stamps.push((path,stamp));
+        }
+        result.push(json!({"format":format,"sha256":sha,"sizeBytes":len}));
+    }
+    Ok((json!({"kind":kind,"byteVerification":"sha256Matched","files":result}),stamps))
+}
+
+fn get_manifest_snapshot(
+    root: &Path, project_id: &str, id: &str, slot: ManifestSlot,
+    digest: &str, verify_source: bool,
+) -> Result<Value,String> {
     if !characters::valid_digest(digest) {
         return Err("Pass the exact 64-character revision SHA-256.".into());
     }
     let card = Card::open(root, id)?;
     let revision = slot.resolve(&recorded(root, &card)?, digest)?;
-    let relative = revision.path(card.relative(root)?);
+    let member=card.relative(root)?;
+    let relative = revision.path(member);
     let open = || {
         projects::open_regular_member(root, &relative)
             .map_err(|_| "Cannot open the saved Review object as a regular project file.")
@@ -274,6 +333,16 @@ pub(crate) fn get_manifest(
     if verified != digest {
         return Err("The saved Review object does not match its SHA-256.".into());
     }
+    let source=if verify_source{Some(verified_registered_sources(root,member,&revision)?)}else{None};
+    if let Some((_,stamps))=&source{
+        for (path,stamp) in stamps{
+            let f=projects::open_regular_member(root,path)
+                .map_err(|_|"An original source changed during verification.")?;
+            if !same_object(stamp,&f.metadata().map_err(|_|"Cannot recheck an original source.")?){
+                return Err("An original source changed during verification.".into());
+            }
+        }
+    }
     if !is_current_project(root, project_id)
         || Card::open(root, id)? != card
         || slot.resolve(&recorded(root, &card)?, digest).ok().as_ref() != Some(&revision)
@@ -287,11 +356,15 @@ pub(crate) fn get_manifest(
         return Err("The card, slot, or object changed during verification.".into());
     }
 
-    Ok(json!({
+    let mut result=json!({
         "scope":"savedReviewRevision","projectId":project_id,"card":card_binding(&card),
         "revision":revision_metadata(slot.label(),&revision),
         "object":{"format":"glb","sizeBytes":bytes,"byteVerification":"sha256Matched"},
-    }))
+    });
+    if let Some((verified,_))=source{
+        result["verifiedOriginalSource"]=verified;
+    }
+    Ok(result)
 }
 
 /// Retained native Asset version family. Only the explicit manual import
@@ -364,10 +437,10 @@ pub(crate) fn native_asset_family(
 /// Verify the selected GLB and report its recorded manual provenance, if any.
 /// The parent edge is receipt metadata and never claims a second file audit.
 pub(crate) fn native_asset_manifest(
-    root:&Path,project_id:&str,id:&str,slot:ManifestSlot,artifact:&str,
+    root:&Path,project_id:&str,id:&str,slot:ManifestSlot,artifact:&str,verify_source:bool,
 )->Result<Value,String>{
     if !crate::assets_catalog::valid_id(id){return Err("Supply the exact native Asset card ID.".into());}
-    let mut result=get_manifest(root,project_id,id,slot,artifact)?;
+    let mut result=get_manifest_snapshot(root,project_id,id,slot,artifact,verify_source)?;
     result["scope"]=json!("nativeAssetArtifactManifest");
     result["artifactId"]=json!(artifact);
     let origin=&result["revision"]["manualVersion"];

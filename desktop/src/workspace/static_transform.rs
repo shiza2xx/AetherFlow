@@ -371,7 +371,7 @@ fn native_static_transform_stages_distinct_candidate_without_moving_sibling_or_c
     assert_eq!(result_doc["nodes"][idx],doc["nodes"][idx]);
     assert_eq!(stage(&project.root,&project.info.id,request()).unwrap()["idempotent"],true);
     let manifest=crate::viewer_inspect::native_asset_manifest(&project.root,&project.info.id,&card.id,
-        crate::viewer_inspect::ManifestSlot::parse("candidate").unwrap(),candidate.id()).unwrap();
+        crate::viewer_inspect::ManifestSlot::parse("candidate").unwrap(),candidate.id(),false).unwrap();
     assert_eq!(manifest["revision"]["manualVersion"]["provenance"],"native-static-node-transform");
     assert_eq!(manifest["dependencies"][0]["kind"],"transformBaseline");
     if let Some(path)=std::env::var_os("AETHERFLOW_QA_TRANSFORM_FIXTURES"){
