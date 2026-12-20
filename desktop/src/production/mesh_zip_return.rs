@@ -721,6 +721,12 @@ impl AssetZipSnapshot {
         self.archive.reader.data()
     }
 
+    pub(crate) fn check_inbox_source(&self) -> R<()> {
+        let current=open_user_file(&self.archive.path)?.metadata()
+            .map_err(|_|"Cannot recheck the selected ZIP.")?;
+        if !same_object(&self.archive.stamp,&current){return Err("The selected ZIP changed. Choose it again.".into());}
+        Ok(())
+    }
     pub fn into_check(self) -> AssetZipCheck {
         AssetZipCheck {
             path: self.archive.path,

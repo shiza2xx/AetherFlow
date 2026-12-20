@@ -1305,6 +1305,16 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
                 add(plan,root,&crate::assets_catalog::ObjImport::path_for(folder,a),false,Some(&a.sha256))?;
             }
         }
+        if let Some(zip)=&origin.zip_source{
+            safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
+            add(plan,root,&zip.archive_path(folder),false,Some(&zip.archive_sha256))?;
+            if let Some(fbx)=zip.fbx_path(folder){
+                add(plan,root,&fbx,false,Some(&zip.member_sha256))?;
+            }
+            for a in &zip.obj_originals{
+                add(plan,root,&crate::assets_catalog::ObjImport::path_for(folder,a),false,Some(&a.sha256))?;
+            }
+        }
         if let Some(join)=&origin.static_join{
             for (path,sha) in join.paths(folder,artifact)?{
                 add(plan,root,&path,false,Some(sha))?;

@@ -18,6 +18,8 @@ pub(crate) struct ManualVersion {
     pub(crate) fbx_source: Option<assets_catalog::FbxImport>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) obj_source: Option<assets_catalog::ObjImport>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) zip_source: Option<assets_catalog::ZipImport>,
 }
 
 impl ManualVersion {
@@ -30,6 +32,8 @@ impl ManualVersion {
                 && self.static_join.is_none() && self.static_transform.is_none())
             && self.obj_source.as_ref().is_none_or(|obj|obj.valid()
                 && self.fbx_source.is_none() && self.static_join.is_none() && self.static_transform.is_none())
+            && self.zip_source.as_ref().is_none_or(|zip|zip.valid() && self.fbx_source.is_none()
+                && self.obj_source.is_none() && self.static_join.is_none() && self.static_transform.is_none())
     }
 }
 
@@ -59,6 +63,9 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     if req.expected_sidecars.is_some() {
         return Err("expectedSidecars is only supported for a loose OBJ.".into());
     }
+    if extension.is_some_and(|e|e.eq_ignore_ascii_case("zip")) {
+        return stage_zip(root,project,req);
+    }
     if extension.is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
         return stage_binary_fbx(root,project,req);
     }
@@ -82,7 +89,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let saved = viewer_inspect::review(root, &folder)?;
     let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
         .ok_or("Current changed; refresh the exact parent artifact.")?;
-    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None,obj_source:None};
+    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None,obj_source:None,zip_source:None};
     let replay = saved.candidate.as_ref().is_some_and(|c| c.id()==req.expected_sha256
         && c.manual_version.as_ref()==Some(&origin));
     if saved.candidate.is_some() && !replay {
@@ -250,7 +257,7 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
         snapshot.check_source()?;
         let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:Some(origin.clone()),obj_source:None})};
+                static_transform:None,static_join:None,fbx_source:Some(origin.clone()),obj_source:None,zip_source:None})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
         Ok(reply(&origin,false))
     })();
@@ -371,7 +378,7 @@ fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> 
         snapshot.check_input_members()?;
         let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:None,obj_source:Some(origin.clone())})};
+                static_transform:None,static_join:None,fbx_source:None,obj_source:Some(origin.clone()),zip_source:None})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
         Ok(reply(&origin,false))
     })();
@@ -380,6 +387,126 @@ fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> 
             if verify_model_member(root,&path,len,&sha,"new OBJ member").is_ok(){
                 let _=fs::remove_file(root.join(&path));
             }
+        }
+    }
+    result
+}
+
+fn verify_retained_zip(root:&Path,card:&Path,origin:&assets_catalog::ZipImport)->Result<(),String>{
+    verify_model_member(root,&origin.archive_path(card),origin.archive_bytes,&origin.archive_sha256,"saved ZIP archive")?;
+    if let Some(fbx)=origin.fbx_path(card){
+        verify_model_member(root,&fbx,origin.member_bytes,&origin.member_sha256,"saved ZIP FBX member")?;
+    }
+    for file in &origin.obj_originals {
+        verify_model_member(root,&assets_catalog::ObjImport::path_for(card,file),file.bytes,&file.sha256,"saved ZIP OBJ member or sidecar")?;
+    }
+    Ok(())
+}
+
+fn stage_zip(root:&Path,project:&str,req:Request)->Result<Value,String>{
+    use crate::production::AssetZipSnapshot;
+    use sha2::{Digest,Sha256};
+    use std::io::Write;
+    if req.project_id!=project || !assets_catalog::valid_id(&req.id)
+        || !characters::valid_digest(&req.parent_artifact_id) || !characters::valid_digest(&req.expected_sha256)
+    {
+        return Err("Use an exact Asset, Current and inbox ZIP checksum.".into());
+    }
+    let member=crate::production::inbox_model_path(&req.relative_path,"zip")?;
+    let name=member.file_name().and_then(|n|n.to_str()).ok_or("Invalid inbox ZIP name.")?;
+    let card=Path::new("assets").join(&req.id);
+    let folder=root.join(&card);
+    let scope=||viewer_inspect::check_card_path(root,project,&req.id,&folder);
+    let catalog=||projects::open_regular_member(root,Path::new(assets_catalog::INDEX))
+        .and_then(assets_catalog::Catalog::from_stream);
+    scope()?;
+    let before_catalog=catalog()?;
+    let saved=viewer_inspect::review(root,&folder)?;
+    let current=saved.current.as_ref().filter(|r|r.id()==req.parent_artifact_id)
+        .ok_or("Current changed; refresh the exact parent artifact.")?;
+    let baseline=current.path(&card);
+    let len=projects::open_regular_member(root,&baseline)?.metadata().map_err(|e|e.to_string())?.len();
+    if len==0 || len>glb::MAX_FILE {return Err("The saved Current GLB is empty or oversized.".into());}
+    verify_model_member(root,&baseline,len,current.id(),"Current GLB")?;
+    let recheck=||->Result<(),String>{
+        scope()?;
+        if catalog()?!=before_catalog || viewer_inspect::review(root,&folder)?!=saved {
+            return Err("The asset catalog or Review changed. Refresh before registering.".into());
+        }
+        verify_model_member(root,&baseline,len,current.id(),"Current GLB")
+    };
+    let reply=|origin:&assets_catalog::ZipImport,idempotent:bool|json!({
+        "projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
+        "artifactId":origin.model_sha256,"sourceFormat":"zip","sourceSha256":origin.archive_sha256,
+        "memberSha256":origin.member_sha256,"memberFormat":crate::production::asset_zip_model_format(&origin.entry),
+        "slot":"candidate","status":"pending-review","idempotent":idempotent,"approved":false,"productionAuditRecorded":false
+    });
+    if let Some(candidate)=&saved.candidate{
+        let origin=candidate.manual_version.as_ref().filter(|o|o.asset_id==req.id && o.baseline_sha256==req.parent_artifact_id)
+            .and_then(|o|o.zip_source.as_ref())
+            .filter(|z|z.archive_sha256==req.expected_sha256 && z.model_sha256==candidate.id() && candidate.name==name)
+            .ok_or("Resolve the existing Candidate before registering a different version.")?;
+        verify_retained_zip(root,&card,origin)?;
+        verify_model_member(root,&candidate.path(&card),origin.model_bytes,candidate.id(),"saved Candidate GLB")?;
+        recheck()?;
+        return Ok(reply(origin,true));
+    }
+    let (snapshot,scene)=AssetZipSnapshot::from_inbox(root,member,1024*1024*1024,&req.expected_sha256)?;
+    let model_sha=format!("{:x}",Sha256::digest(&*scene.bytes));
+    if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len()>384*1024*1024 {
+        return Err("The ZIP preview is empty or exceeds the supported model budget.".into());
+    }
+    if model_sha==current.id() || saved.previous.as_ref().is_some_and(|r|r.id()==model_sha)
+        || saved.archived().iter().any(|r|r.id()==model_sha) {
+        return Err("That ZIP model already exists in Review.".into());
+    }
+    let origin=assets_catalog::ZipImport{
+        entry:snapshot.entry.clone(), archive_sha256:snapshot.archive_sha256.clone(),
+        archive_bytes:snapshot.bytes().len() as u64, member_sha256:snapshot.member_sha256.clone(), member_bytes:snapshot.member_bytes,
+        model_sha256:model_sha.clone(),model_bytes:scene.bytes.len() as u64,
+        obj_originals:snapshot.obj.as_ref().map_or_else(Vec::new,|obj|obj.originals().map(|(a,_)|a.clone()).collect()),
+    };
+    if !origin.valid(){return Err("The exact ZIP Candidate receipt is invalid.".into());}
+    let _catalog=projects::lease(root,".assets.lock")?;
+    let _review=saved.lock(&folder)?;
+    recheck()?;
+    snapshot.check_inbox_source()?;
+    let sources=card.join(assets_catalog::SOURCES);
+    let known=projects::checked(root,&sources)?;
+    if known.as_ref().is_some_and(|m|!m.is_dir()){return Err("The managed source folder is not a regular directory.".into());}
+    if known.is_none(){fs::create_dir(root.join(&sources)).map_err(|e|e.to_string())?;}
+    if !projects::checked(root,&sources)?.is_some_and(|m|m.is_dir()){return Err("The managed source folder changed.".into());}
+    let temp=tempfile::Builder::new().prefix(".af-zip-candidate-").tempdir_in(root.join(&sources)).map_err(|e|e.to_string())?;
+    let mut installed=Vec::new();
+    let result=(||{
+        let mut keep=|target:PathBuf,bytes:&[u8],sha:&str|->Result<(),String>{
+            let len=bytes.len() as u64;
+            if projects::checked(root,&target)?.is_none(){
+                let mut copy=tempfile::NamedTempFile::new_in(temp.path()).map_err(|e|e.to_string())?;
+                copy.write_all(bytes).and_then(|_|copy.as_file().sync_all()).map_err(|e|e.to_string())?;
+                drop(copy.persist_noclobber(root.join(&target)).map_err(|e|format!("Cannot retain a ZIP source safely: {e}"))?);
+                installed.push((target.clone(),len,sha.to_owned()));
+            }
+            verify_model_member(root,&target,len,sha,"retained ZIP source")
+        };
+        keep(origin.archive_path(&card),snapshot.bytes(),&origin.archive_sha256)?;
+        if let Some(fbx)=&snapshot.fbx {
+            keep(origin.fbx_path(&card).ok_or("Missing exact ZIP FBX receipt.")?,fbx,&origin.member_sha256)?;
+        }
+        if let Some(obj)=&snapshot.obj{
+            for (a,bytes) in obj.originals(){keep(assets_catalog::ObjImport::path_for(&card,a),bytes,&a.sha256)?;}
+        }
+        recheck()?;
+        snapshot.check_inbox_source()?;
+        let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
+            manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
+                static_transform:None,static_join:None,fbx_source:None,obj_source:None,zip_source:Some(origin.clone())})};
+        saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
+        Ok(reply(&origin,false))
+    })();
+    if result.is_err(){
+        for (path,len,sha) in installed{
+            if verify_model_member(root,&path,len,&sha,"new ZIP source").is_ok(){let _=fs::remove_file(root.join(&path));}
         }
     }
     result
