@@ -354,14 +354,15 @@ fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> 
     let temp = tempfile::Builder::new().prefix(".af-obj-candidate-").tempdir_in(root.join(&sources)).map_err(|e|e.to_string())?;
     let mut installed = Vec::new();
     let result = (||{
-        for (i,(a,bytes)) in snapshot.originals().enumerate(){
+        for (a,bytes) in snapshot.originals(){
             let target = assets_catalog::ObjImport::path_for(&card,a);
             if projects::checked(root,&target)?.is_none(){
-                let staged=temp.path().join(i.to_string());
-                let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&staged).map_err(|e|e.to_string())?;
-                file.write_all(bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
-                drop(file);
-                fs::hard_link(staged,root.join(&target)).map_err(|e|format!("Cannot retain an original OBJ member safely: {e}"))?;
+                let mut staged=tempfile::NamedTempFile::new_in(temp.path()).map_err(|e|e.to_string())?;
+                staged.write_all(bytes).and_then(|_|staged.as_file().sync_all()).map_err(|e|e.to_string())?;
+                // Install a regular copy before running the project member verifier:
+                // the temporary name must no longer share its inode.
+                drop(staged.persist_noclobber(root.join(&target))
+                    .map_err(|e|format!("Cannot retain an original OBJ member safely: {e}"))?);
                 installed.push((target.clone(),a.bytes,a.sha256.clone()));
             }
             verify_model_member(root,&target,a.bytes,&a.sha256,"retained OBJ or sidecar")?;
