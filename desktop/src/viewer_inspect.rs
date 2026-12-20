@@ -128,8 +128,12 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
     if let Some(version)=&rev.manual_version {
         data["manualVersion"]=json!({"assetId":version.asset_id,"parentArtifactId":version.baseline_sha256,
             "provenance":if version.static_join.is_some(){"native-static-assembly-join"}
-                else if version.static_transform.is_some(){"native-static-node-transform"}else{"project-inbox-glb"},
+                else if version.static_transform.is_some(){"native-static-node-transform"}
+                else if version.fbx_source.is_some(){"project-inbox-binary-fbx"}else{"project-inbox-glb"},
             "productionAuditRecorded":false});
+        if let Some(fbx)=&version.fbx_source {
+            data["manualVersion"]["sourceSha256"]=json!(fbx.source_sha256);
+        }
         if let Some(transform)=&version.static_transform {
             data["manualVersion"]["transformReceipt"]=json!(transform);
         }

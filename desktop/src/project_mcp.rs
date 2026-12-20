@@ -2081,7 +2081,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "artifact_register_version",
-            "Register one exact self-contained local production-model-inbox GLB as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
+            "Register one exact self-contained production-model-inbox GLB or static binary FBX as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "parentArtifactId":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -3376,7 +3376,7 @@ impl Scope {
         }
         if name == "artifact_register_version" {
             let request = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB.")?;
+                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB or binary FBX.")?;
             return crate::workspace::manual_versions::stage(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
@@ -5282,12 +5282,17 @@ fn run(scope: Scope, reader: impl BufRead, writer: impl Write) -> R<()> {
 
 #[cfg(test)]
 pub(crate) fn register_asset_over_test_stdio(p: &projects::Project, args: J) -> R<J> {
+    call_over_test_stdio(p,"asset_register",args)
+}
+
+#[cfg(test)]
+pub(crate) fn call_over_test_stdio(p:&projects::Project,tool_name:&str,args:J)->R<J>{
     let scope=Scope{root:p.root.clone(),id:p.info.id.clone()};
     let frames=[
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-               "params":{"name":"asset_register","arguments":args}}),
+               "params":{"name":tool_name,"arguments":args}}),
     ];
     let input=frames.iter().map(|v|v.to_string()+"\n").collect::<String>();
     let mut output=Vec::new();
