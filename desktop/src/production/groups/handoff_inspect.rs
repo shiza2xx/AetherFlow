@@ -230,6 +230,12 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
                 "projectId":project,"id":req.id,"expectedRevision":route.revision,
                 "expectedPartitionSha256":partition,"allGroups":true}});
         }
+        if let Some(pins) = verified_delivery_pins(result["groups"].as_array().ok_or("Missing group status.")?) {
+            let receipt = batch_delivery_receipt(project,&req.id,route.revision,partition,&pins)?;
+            result["batchDirectoryExport"] = json!({"tool":"guided_handoff_export_directory","arguments":{
+                "mode":"texture-groups","projectId":project,"id":req.id,"expectedRevision":route.revision,
+                "expectedPartitionSha256":partition,"expectedReceiptSha256":receipt}});
+        }
         return Ok(result);
     }
     if let Some(inputs) = early_handoff_slots(route.completed) {
@@ -463,6 +469,56 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
 pub(crate) struct TextureArchivePreparation {
     project_id:String,id:String,expected_revision:u64,group:String,
     expected_partition_sha256:String,expected_receipt_sha256:String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct TextureDeliveryBatch {
+    project_id:String,id:String,expected_revision:u64,
+    expected_partition_sha256:String,expected_receipt_sha256:String,
+}
+
+fn verified_delivery_pins(rows:&[Value])->Option<Vec<(&str,&str)>>{
+    rows.iter().map(|row|{
+        if row["inputsReady"]!=true || row["localPackage"]["status"]!="verified" {return None;}
+        Some((row["group"].as_str()?,row["localPackage"]["lineage"].as_str()?))
+    }).collect()
+}
+
+fn batch_delivery_receipt(project:&str,id:&str,revision:u64,partition:&str,pins:&[(&str,&str)])->R<String>{
+    serde_json::to_vec(&json!({"kind":"stage9-texture-batch-receipt","projectId":project,"id":id,
+        "revision":revision,"partition":partition,"orderedGroups":pins}))
+        .map(|bytes|digest(&bytes)).map_err(err)
+}
+
+pub(crate) fn export_texture_group_batch(root:&Path,project:&str,req:TextureDeliveryBatch)->R<Value>{
+    if req.project_id!=project || !valid_digest(&req.expected_receipt_sha256) {
+        return Err("Use this project and the verified texture batch receipt.".into());
+    }
+    let checked=inspect_handoff(root,project,HandoffInspection{project_id:project.into(),id:req.id.clone(),
+        expected_revision:req.expected_revision,group:None,all_groups:true,
+        expected_partition_sha256:Some(req.expected_partition_sha256.clone())})?;
+    let rows=checked["groups"].as_array().ok_or("Missing group status.")?;
+    let pins=verified_delivery_pins(rows).ok_or("Verify every prepared texture group before exporting. No group was exported.")?;
+    let receipt=batch_delivery_receipt(project,&req.id,req.expected_revision,&req.expected_partition_sha256,&pins)?;
+    if receipt!=req.expected_receipt_sha256 {
+        return Err("The exact batch delivery receipt changed. Inspect all groups again.".into());
+    }
+    let mut delivered=Vec::with_capacity(pins.len());
+    for (group,lineage) in &pins {
+        match export_texture_group(root,project,TextureArchivePreparation{project_id:project.into(),
+            id:req.id.clone(),expected_revision:req.expected_revision, group:(*group).into(),
+            expected_partition_sha256:req.expected_partition_sha256.clone(),expected_receipt_sha256:(*lineage).into()}) {
+            Ok(row)=>delivered.push(row),
+            Err(reason)=>return Ok(json!({"projectId":project,"characterId":req.id,
+                "workflowRevision":req.expected_revision,"batchReceiptSha256":receipt,"status":"interrupted",
+                "failedGroup":group,"reason":reason,"verifiedCount":delivered.len(),"groupCount":pins.len(),
+                "groups":delivered,"stageAdvanced":false,"uploaded":false})),
+        }
+    }
+    Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":req.expected_revision,
+        "batchReceiptSha256":receipt,"status":"verified","verifiedCount":delivered.len(),"groupCount":pins.len(),
+        "groups":delivered,"stageAdvanced":false,"uploaded":false}))
 }
 
 pub(crate) fn export_texture_group(root:&Path, project:&str, req:TextureArchivePreparation)->R<Value>{
