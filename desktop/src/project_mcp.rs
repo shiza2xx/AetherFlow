@@ -46,6 +46,7 @@ fn scoped_artifact_read_schema(verify:bool)->J{
     });
     if verify {
         properties["slot"]=json!({"enum":["current","candidate","previous","archived"]});
+        properties["verifyOriginalSource"]=json!({"type":"boolean","description":"For native Asset versions only, also verify the exact managed FBX, OBJ or ZIP source of this revision."});
     } else {
         properties["query"]=json!({"type":"string","maxLength":100});
         properties["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
@@ -56,7 +57,7 @@ fn scoped_artifact_read_schema(verify:bool)->J{
         {"required":["expectedSourceSha256s"]},{"required":["stageSlot"]},{"required":["version"]}]}});
     if verify {asset["required"]=json!(["slot"]);}
     let mut character=json!({"required":["mode","expectedRevision","expectedSourceSha256s","stageSlot","version"]});
-    character["not"]=if verify {json!({"required":["slot"]})}
+    character["not"]=if verify {json!({"anyOf":[{"required":["slot"]},{"required":["verifyOriginalSource"]}]})}
         else {json!({"anyOf":[{"required":["query"]},{"required":["limit"]},{"required":["offset"]}]})};
     shape["oneOf"]=json!([asset,character]);
     shape
@@ -1271,7 +1272,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "artifact_get_manifest",
-            "Verify one exact registered GLB or a mode character-stage slot version by SHA-256. Returns metadata only for that selected artifact; does not validate linked bytes, mutate files or receive arbitrary paths.",
+            "Verify one exact registered GLB or a mode character-stage slot version by SHA-256. With verifyOriginalSource for a native Asset only, also verifies the saved FBX, OBJ or ZIP source members of that exact version. No unrelated link traversal, writes or arbitrary paths.",
             true,scoped_artifact_read_schema(true),
         ),
         tool(
@@ -3443,7 +3444,12 @@ impl Scope {
             }
             let slot=crate::viewer_inspect::ManifestSlot::parse(required(args,"slot")?)
                 .ok_or("Choose the exact saved Asset Review slot.")?;
-            return crate::viewer_inspect::native_asset_manifest(&self.root,&self.id,id,slot,artifact);
+            let verify_original=match args.get("verifyOriginalSource"){
+                None=>false,
+                Some(J::Bool(value))=>*value,
+                Some(_)=>return Err("verifyOriginalSource must be a boolean.".into()),
+            };
+            return crate::viewer_inspect::native_asset_manifest(&self.root,&self.id,id,slot,artifact,verify_original);
         }
         if matches!(name, "review_list_versions" | "review_get_manifest") {
             if required(args, "projectId")? != self.id {
