@@ -481,6 +481,32 @@ fn playback_tool(name:&'static str,description:&'static str,option:Option<&str>)
     tool(name,description,false,schema(fields,&keys))
 }
 
+fn first_send_recovery_navigation(a:&serde_json::Map<String,J>)->Result<crate::ui_context_live::NavigationCommand,String>{
+    if a.keys().any(|key|!matches!(key.as_str(),"projectId"|"characterId"|"expectedRevision"
+        |"expectedSourceSha256s"|"commandId"|"navigationTarget")) || a["navigationTarget"]["screen"]!="characters" {
+        return Err("Supply only the exact pending Character and a current Characters navigation target.".into());
+    }
+    serde_json::from_value(json!({"id":a["commandId"],"target":"characters","from":a["navigationTarget"],
+        "production":{"characterId":a["characterId"],"expectedRevision":a["expectedRevision"],"stepKey":"source"}}))
+        .map_err(|_| "Pass an exact Character and live Characters navigation target.".into())
+}
+
+#[test]
+fn first_send_repair_only_builds_fixed_source_navigation(){
+    let args=json!({"projectId":"project-own","characterId":"character-abc123","expectedRevision":3,
+        "expectedSourceSha256s":[],"commandId":"c941770f-d59e-41da-822d-a55d6d23985b",
+        "navigationTarget":{"projectId":"project-own","windowInstance":"4b01b576-6071-4e18-bf54-aa7f66d3c635",
+            "screen":"characters","screenProof":"8b66c853-5b39-4334-ae83-22aa231ddee8"}});
+    let value=serde_json::to_value(first_send_recovery_navigation(args.as_object().unwrap()).unwrap()).unwrap();
+    assert_eq!(value["production"],json!({"characterId":"character-abc123","expectedRevision":3,"stepKey":"source"}));
+    let mut foreign=args.clone();
+    foreign["navigationTarget"]["screen"]=json!("notebook");
+    assert!(first_send_recovery_navigation(foreign.as_object().unwrap()).is_err());
+    let mut injected=args;
+    injected["sessionId"]=json!("synthetic-other-session");
+    assert!(first_send_recovery_navigation(injected.as_object().unwrap()).is_err());
+}
+
 fn playback_milli(value:&J, max:u32) -> R<u32> {
     let value=value.as_f64().map(|v|v*1000.)
         .filter(|n| n.is_finite() && *n>=0. && *n<=f64::from(max) && (*n - n.round()).abs()<=0.000_001)
@@ -1461,6 +1487,22 @@ fn catalog() -> Vec<Tool> {
                 "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array",
                     "maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s"]),
+        ),
+        tool(
+            "guided_session_binding_repair",
+            "Open Source for one exact pending first-send in the opted-in native Characters window. Pass the current navigationTarget, Character revision and artwork pins. Only offers recovery in the app; the user must choose Verify without resending. Never starts Codex, sends a note, changes a project, or accepts a proposed session ID.",
+            false,
+            schema(json!({"projectId":{"type":"string","maxLength":96},"characterId":{"type":"string","pattern":"^character-[A-Za-z0-9]{6}$"},
+                "expectedRevision":{"type":"integer","minimum":0},
+                "expectedSourceSha256s":{"type":"array","maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "commandId":{"type":"string","format":"uuid"},
+                "navigationTarget":{"type":"object","additionalProperties":false,
+                    "required":["projectId","windowInstance","screen","screenProof"],
+                    "properties":{"projectId":{"type":"string","maxLength":96},
+                        "windowInstance":{"type":"string","format":"uuid"},
+                        "screen":{"type":"string","const":"characters"},
+                        "screenProof":{"type":"string","format":"uuid"}}}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","commandId","navigationTarget"]),
         ),
         tool(
             "guided_material_audit",
@@ -5380,7 +5422,7 @@ fn run_with_ui(
                             let (payload, failed) =
                                 match checked.and_then(|a| {
                                     if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_asset_material_open_blender" | "model_workbench_open_blender"
-                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel") {
+                                        | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel" | "guided_session_binding_repair") {
                                         return scope.call(t.name, a);
                                     }
                                     if required(a, "projectId")? != scope.id {
@@ -5461,6 +5503,25 @@ fn run_with_ui(
                                             json!({"commandId":a["commandId"],"geometry":a["moduleGeometryTarget"],"itemId":a["assetItemId"],"artifactId":a["artifactId"]})
                                         ).map_err(|_| "Pass the exact authorized Geometry target and approved Module digest.".to_string())?;
                                         return crate::ui_context_live::request_module_panel(ui, &scope.root, &scope.id, command);
+                                    }
+                                    if t.name == "guided_session_binding_repair" {
+                                        let command = first_send_recovery_navigation(a)?;
+                                        if ui.is_none() {
+                                            return Err("Enable navigation in the exact native Characters window first.".into());
+                                        }
+                                        let request = serde_json::from_value(json!({"projectId":a["projectId"],
+                                            "characterId":a["characterId"],"expectedRevision":a["expectedRevision"],
+                                            "expectedSourceSha256s":a["expectedSourceSha256s"]}))
+                                            .map_err(|_| "Supply the exact Character revision and saved reference hashes.")?;
+                                        let evidence = crate::production::production_session::binding_status_mcp(&scope.root,&scope.id,request)
+                                            .map_err(|e|e.replace(scope.root.to_string_lossy().as_ref(),"<project>"))?;
+                                        if evidence["nativeRecoveryAction"] != "verify-first-send-in-app" {
+                                            return Err("There is no exact pending first-send to recover for this Character revision.".into());
+                                        }
+                                        let opened=crate::ui_context_live::request_navigation(ui,&scope.root,&scope.id,command)?;
+                                        return Ok(json!({"status":"source-opened",
+                                            "nativeAction":"verify-first-send-in-app","requiresNativeUserAction":true,
+                                            "navigation":opened,"opensProvider":false,"resendsNote":false,"repairsBinding":false}));
                                     }
                                     if t.name == "ui_navigate" {
                                         let command = serde_json::from_value::<crate::ui_context_live::NavigationCommand>(
