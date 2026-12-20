@@ -819,10 +819,18 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     let partition=route.group_run().unwrap().manifest.sha256.clone();
     let args=||call(&s,"guided_workflow_get",json!({"id":view.card}),None)
         ["textureHandoffInspection"]["batchPreparationArguments"].clone();
+    let inspect=||call(&s,"guided_workflow_get",json!({"id":view.card}),None)
+        ["textureHandoffInspection"]["batchInspectionArguments"].clone();
     let initial=args();
+    let initial_inspect=inspect();
     assert_eq!(initial["allGroups"],true);
     assert_eq!(initial["expectedPartitionSha256"],partition);
     let before=hashes(&s.root);
+    let check=call(&s,"guided_handoff_inspect",initial_inspect.clone(),None);
+    assert_eq!(check["readyForPreparation"],false);
+    assert_eq!(check["blockedGroupKeys"],json!(["upper_body","lower_body"]));
+    assert!(check.get("batchPrepare").is_none());
+    assert_eq!(check["groups"][0]["localPackage"]["status"],"missing");
     call(&s,HANDOFF_PREPARE,initial.clone(),Some("upper_body, lower_body"));
     let mut both=initial.clone();
     both["group"]=json!("head");
@@ -839,7 +847,12 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     }
     let fresh=args();
     assert_eq!(fresh["expectedRevision"],route.revision);
+    let fresh_inspect=inspect();
     call(&s,HANDOFF_PREPARE,initial,Some("revision changed"));
+    call(&s,"guided_handoff_inspect",initial_inspect,Some("revision changed"));
+    let mut mixed=fresh_inspect.clone();
+    mixed["group"]=json!("head");
+    call(&s,"guided_handoff_inspect",mixed,Some("not both"));
     let target=route.get(Slot::Texture(2,Face::Back)).unwrap().path(&character);
     let pristine=fs::read(&target).unwrap();
     let mut damaged=pristine.clone();
@@ -850,6 +863,11 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     assert_eq!(hashes(&s.root),bad);
     assert!(!character.join("texture-handoffs").exists());
     fs::write(&target,&pristine).unwrap();
+    let ready_before=hashes(&s.root);
+    let ready=call(&s,"guided_handoff_inspect",fresh_inspect.clone(),None);
+    assert_eq!(ready["readyForPreparation"],true);
+    assert_eq!(ready["batchPrepare"]["arguments"],fresh);
+    assert_eq!(hashes(&s.root),ready_before);
     let result=call(&s,HANDOFF_PREPARE,fresh.clone(),None);
     assert_eq!(result["status"],"verified");
     assert_eq!(result["verifiedCount"],3);
@@ -877,6 +895,11 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     let model=dir.join(last["files"][0]["name"].as_str().unwrap());
     fs::write(&model,b"damaged third saved package").unwrap();
     let parked_bad=hashes(&s.root);
+    let check=call(&s,"guided_handoff_inspect",fresh_inspect,None);
+    assert_eq!(check["blockedGroupKeys"],json!(["lower_body"]));
+    assert_eq!(check["groups"][0]["localPackage"]["status"],"verified");
+    assert_eq!(check["groups"][2]["localPackage"]["status"],"unverified");
+    assert!(check.get("batchPrepare").is_none());
     call(&s,HANDOFF_PREPARE,fresh,Some("lower_body"));
     assert_eq!(hashes(&s.root),parked_bad);
 }

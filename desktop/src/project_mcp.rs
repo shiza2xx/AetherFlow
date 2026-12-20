@@ -1376,12 +1376,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_inspect",
-            "Check the exact current early mesh handoff inputs, or an exact texture group and its current project-local package. Get the revision and, for textures only, the group and partition SHA-256 from guided_workflow_get. Read only: does not check external delivery, create a package, or launch Blender.",
+            "Check the exact current early mesh handoff inputs, or inspect one exact texture group or all groups of the active partition and their current project-local packages. Get the revision and, for textures only, the group and partition SHA-256 from guided_workflow_get. Read only: does not check external delivery, create a package, or launch Blender.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "group":{"type":"string","maxLength":48},
+                    "allGroups":{"type":"boolean","description":"True for the whole Stage 9 partition. Omit group when true."},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId", "id", "expectedRevision"],
             ),
@@ -3977,6 +3978,8 @@ impl Scope {
                         "tool":"guided_handoff_inspect","prepareTool":"guided_handoff_prepare",
                         "byteVerification":"notChecked",
                         "groupKeys":run.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                        "batchInspectionArguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256,"allGroups":true},
                         "batchPreparationArguments":{"projectId":self.id,"id":ch.id,
                             "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256,"allGroups":true},
                         "commonArguments":{"projectId":self.id,"id":ch.id,
