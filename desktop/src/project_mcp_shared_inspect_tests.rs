@@ -686,3 +686,44 @@ fn geometry_handoff_registers_bounded_manifest_and_recreates_exact_bytes() {
     assert_eq!(fs::read(path).unwrap(),raw);
     assert_eq!(fs::read(scope.root.join(jobs::INDEX)).unwrap(),index_before);
 }
+
+#[test]
+fn geometry_handoff_shared_sheet_keeps_its_exact_map_and_lineage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (scope, _, draft, sheet, _) = shared_model_fixture(tmp.path());
+    let mut args = sheet_args(&scope, &draft.id);
+    args["kind"] = json!("geometry");
+    let reply = call(&scope, "asset_job_handoff_prepare", args, None);
+    let entries = reply["entries"].as_array().unwrap();
+    let sheets: Vec<_> = entries.iter().filter(|row| row["role"] == "sheet").collect();
+    assert_eq!(sheets.len(), 1);
+    let row = sheets[0];
+    assert_eq!(row["artifactId"], sheet["artifactId"]);
+    assert_eq!(row["hash"], sheet["hash"]);
+    let package = scope.root.join(reply["directory"].as_str().unwrap());
+    let png = fs::read(package.join(row["path"].as_str().unwrap())).unwrap();
+    assert_eq!(row["hash"], format!("{:x}", Sha256::digest(&png)));
+
+    let map_path = package.join("sheet-map.json");
+    let map = fs::read(&map_path).unwrap();
+    let hash = format!("{:x}", Sha256::digest(&map));
+    assert_eq!(row["dependencies"], json!([{"path":"sheet-map.json","hash":hash}]));
+    let manifest = fs::read(package.join("handoff.json")).unwrap();
+    let decoded: J = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(decoded["entries"], reply["entries"]);
+    let mut read = sheet_args(&scope, &draft.id);
+    read["operationId"] = reply["operationId"].clone();
+    let verified = call(&scope, "asset_job_photos_read", read.clone(), None);
+    assert_eq!(verified["receipt"]["sheetMapInputFingerprint"], sheet["sheetInputFingerprint"]);
+    assert_eq!(verified["receipt"]["sheetMapSha256"], hash);
+
+    fs::write(&map_path, b"not the accepted sheet map").unwrap();
+    let tampered = hashes(&scope.root);
+    call(&scope, "asset_job_photos_read", read.clone(), Some("Photo export verification failed"));
+    call(&scope, "asset_job_photos_recreate", read.clone(), Some("not overwritten"));
+    assert_eq!(hashes(&scope.root), tampered);
+    fs::remove_dir_all(&package).unwrap();
+    assert_eq!(call(&scope, "asset_job_photos_recreate", read, None)["status"], "recreated");
+    assert_eq!(fs::read(map_path).unwrap(), map);
+    assert_eq!(fs::read(package.join("handoff.json")).unwrap(), manifest);
+}
