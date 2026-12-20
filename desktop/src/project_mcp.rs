@@ -1446,10 +1446,10 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_context_get",
-            "Read the native Source-note context (default) or Reference Plan context (contextKind: reference-plan), already saved for the exact Character revision and artwork. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
+            "Read the native Source-note context (default) Reference Plan context, or an exact still-empty Depth prompt slot with its matching Color parent. Use contextKind depth-prompt and slotId for Depth. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
             true,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
-                "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan"]},"expectedSourceSha256s":{"type":"array",
+                "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan","depth-prompt"]},"slotId":{"type":"string","pattern":"^depth-(head|body)-(front|back|left|right)$"},"expectedSourceSha256s":{"type":"array",
                     "minItems":1,"maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s"]),
         ),
@@ -3011,13 +3011,18 @@ impl Scope {
             let mut params = args.clone();
             let kind: SourceContextKind = match params.remove("contextKind") {
                 Some(value) => serde_json::from_value(value)
-                    .map_err(|_| "Use contextKind source-note or reference-plan.")?,
+                    .map_err(|_| "Use contextKind source-note, reference-plan or depth-prompt.")?,
                 None => SourceContextKind::default(),
             };
+            let slot = match params.remove("slotId") {
+                Some(J::String(value)) => Some(value),
+                Some(_) => return Err("Use one exact Depth slot ID.".into()),
+                None => None,
+            };
             let request = serde_json::from_value(J::Object(params))
-                .map_err(|_| "Supply the exact Character Source revision and artwork hashes.")?;
+                .map_err(|_| "Supply the exact Character revision and artwork hashes.")?;
             return source_context_status_mcp(
-                &self.root, &self.id, request, kind,
+                &self.root, &self.id, request, kind, slot.as_deref(),
             ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_session_binding_get" {

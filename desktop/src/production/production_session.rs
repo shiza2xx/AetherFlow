@@ -74,17 +74,20 @@ pub(crate) enum SourceContextKind {
     #[default]
     SourceNote,
     ReferencePlan,
+    DepthPrompt,
 }
 
 /// Nothing here creates a session, starts a turn, or trusts a caller to acknowledge it.
 pub(crate) fn source_context_status_mcp(
     root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
+    slot: Option<&str>,
 ) -> R<serde_json::Value> {
-    source_context_status(root, project, req, kind, Store::native().as_ref())
+    source_context_status(root, project, req, kind, slot, Store::native().as_ref())
 }
 
 fn source_context_status(
-    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind, store: Option<&Store>,
+    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
+    slot_id: Option<&str>, store: Option<&Store>,
 ) -> R<serde_json::Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
@@ -99,13 +102,33 @@ fn source_context_status(
         revision: req.expected_revision, sources: req.expected_source_sha256s,
     };
     let proof = owner.live()?;
-    if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
-        return Err("This saved context is available only on the current Source step.".into());
-    }
+    let depth = match (kind, slot_id) {
+        (SourceContextKind::DepthPrompt, Some(id)) => {
+            let slot = super::slot_for(id).filter(|s| matches!(s, Slot::View(_, _, true)))
+                .ok_or("Use one exact Depth slot ID.")?;
+            Some(super::manual_view_prompts::ViewPromptScope {
+                root: owner.root.clone(),
+                project: owner.project.clone(),
+                card: owner.card.clone(),
+                revision: owner.revision,
+                source: owner.sources.clone(),
+                texture_group: None,
+            }.depth_turn_context(slot)?)
+        }
+        (SourceContextKind::DepthPrompt, None) => return Err("Supply one exact Depth slot ID.".into()),
+        (_, Some(_)) => return Err("A slot ID is only accepted for Depth prompt context.".into()),
+        (_, None) => {
+            if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
+                return Err("This saved context is available only on the current Source step.".into());
+            }
+            None
+        }
+    };
     let (state, snapshot, acknowledgment) = match store {
-        Some(store) => store.local_source_context(&proof, kind)?,
+        Some(store) => store.local_source_context(&proof, kind, depth.as_ref())?,
         None => ("metadata-store-unavailable", None, false),
     };
+    if let Some(depth) = &depth { depth.recheck()?; }
     proof.recheck()?;
     let request = snapshot.as_ref().map(|s| serde_json::json!({
         "requestSha256":s.request_sha(),"skillClosureSha256s":s.skill_hashes(),
@@ -113,7 +136,8 @@ fn source_context_status(
     }));
     Ok(serde_json::json!({
         "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
-        "stage":"source","contextKind":kind,"status":state,"context":request,
+        "stage":if depth.is_some() {"views"} else {"source"},"slotId":slot_id,
+        "contextKind":kind,"status":state,"context":request,
         "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
     }))
 }
@@ -526,8 +550,10 @@ impl Store {
         Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
     }
 
-    fn local_source_context(&self, proof: &Proof, kind: SourceContextKind)
-        -> R<(&'static str, Option<source_context::Snapshot>, bool)>
+    fn local_source_context(
+        &self, proof: &Proof, kind: SourceContextKind,
+        depth: Option<&super::manual_view_prompts::DepthTurnContext>,
+    ) -> R<(&'static str, Option<source_context::Snapshot>, bool)>
     {
         let Some(slot) = self.slot(&proof.owner, false)? else {
             return Ok(("no-saved-binding", None, false));
@@ -543,10 +569,13 @@ impl Store {
         if seal_path(&work, true)? != header.work {
             return Err(UNSAFE.into());
         }
-        let snapshot = source_context::reopen_source_context(proof, &header, &work, kind)?;
-        let acknowledgment = match &snapshot {
-            Some(snapshot) => snapshot.saved_ack_matches(proof, &slot, &header)?,
-            None => false,
+        let snapshot = match depth {
+            Some(depth) => source_context::reopen_depth_context(proof, &header, &work, depth)?,
+            None => source_context::reopen_source_context(proof, &header, &work, kind)?,
+        };
+        let acknowledgment = match (&snapshot, depth) {
+            (Some(snapshot), None) => snapshot.saved_ack_matches(proof, &slot, &header)?,
+            _ => false,
         };
         if seal_path(&work, true)? != header.work || seal_path(&slot, true)? != key
             || Header::read(&slot)?.as_ref() != Some(&header)
@@ -1371,7 +1400,7 @@ mod tests {
         let context = || source_context_status(&a.root, &a.project, BindingStatusRequest {
             project_id:a.project.clone(), character_id:a.card.clone(),
             expected_revision:a.revision, expected_source_sha256s:a.sources.clone(),
-        }, SourceContextKind::SourceNote, Some(&store));
+        }, SourceContextKind::SourceNote, None, Some(&store));
         assert_eq!(context().unwrap()["status"],"no-saved-binding");
         let first=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
         let slot=first.slot.clone();
@@ -1502,7 +1531,7 @@ mod tests {
         let status=|kind| source_context_status(&active.root,&active.project,BindingStatusRequest{
             project_id:active.project.clone(),character_id:active.card.clone(),
             expected_revision:active.revision,expected_source_sha256s:active.sources.clone(),
-        },kind,Some(&store));
+        },kind,None,Some(&store));
         assert_eq!(status(SourceContextKind::ReferencePlan).unwrap()["status"],"not-prepared");
         assert_eq!(enabled.character_plan_versions(),0);
 
@@ -1697,6 +1726,13 @@ mod tests {
         let row=scope.edit_target(target).unwrap();
         route=scope.save_edit(&row,"Manual prompt for the exact left Depth slot.").unwrap();
         let owner=Owner{revision:route.revision,..a.clone()};
+        let status=|slot| source_context_status(&owner.root,&owner.project,BindingStatusRequest{
+            project_id:owner.project.clone(),character_id:owner.card.clone(),
+            expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
+        },SourceContextKind::DepthPrompt,Some(slot),Some(&store));
+        assert_eq!(status("depth-head-left").unwrap()["status"],"not-prepared");
+        assert!(status("reference-head-left").is_err());
+        assert!(status("depth-head-back").is_err());
         for wrong in [paired,Slot::View(Part::Head,Face::Back,true),Slot::Mesh(Part::Head,false)] {
             assert!(check(&owner).suggest_depth_prompt(wrong,&cancel,||panic!("wrong slot dispatched")).is_err());
         }
@@ -1716,6 +1752,16 @@ mod tests {
         let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
             .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("depth-context-")).unwrap();
         let manifest:serde_json::Value=serde_json::from_slice(&fs::read(context.join("request.json")).unwrap()).unwrap();
+        let after_send=fs::read(&trace).unwrap();
+        let saved=status("depth-head-left").unwrap();
+        assert_eq!(saved["stage"],"views");
+        assert_eq!(saved["slotId"],"depth-head-left");
+        assert_eq!(saved["status"],"verified-saved-context");
+        assert_eq!(saved["context"]["requestSha256"],
+            format!("{:x}",Sha256::digest(fs::read(context.join("request.json")).unwrap())));
+        assert_eq!(saved["acknowledgmentVerified"],false);
+        assert_eq!(status("depth-head-front").unwrap()["status"],"not-prepared");
+        assert_eq!(fs::read(&trace).unwrap(),after_send);
         let refs=manifest["target"]["references"].as_array().unwrap();
         assert_eq!(refs.len(),2);
         assert_eq!(refs[0]["sha256"],route.get(paired).unwrap().sha256);
@@ -1730,6 +1776,7 @@ mod tests {
         fs::write(&fault,"tamper-depth-style-on-resume").unwrap();
         assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("damaged style dispatched")).is_err());
         fs::remove_file(fault).unwrap();
+        assert!(status("depth-head-left").is_err());
         assert!(check(&owner).suggest_depth_prompt(target,&cancel,||panic!("pre-damaged style dispatched")).is_err());
         let style=context.join(refs[1]["file"].as_str().unwrap());
         fs::remove_file(style).unwrap();
