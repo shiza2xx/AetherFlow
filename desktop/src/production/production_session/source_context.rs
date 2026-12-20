@@ -63,12 +63,16 @@ struct SavedAck {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum AckScope { Source, Color }
+pub(super) enum AckScope { Source, Color, Depth, Texture }
 
 impl AckScope {
-    fn prefix(self)->&'static str { match self {Self::Source=>"source-ack-",Self::Color=>"color-ack-"} }
-    fn kind(self)->&'static str { match self {Self::Source=>"native-source-context-ack-v1",Self::Color=>"native-color-context-ack-v1"} }
-    fn stage(self)->&'static str { match self {Self::Source=>"source",Self::Color=>"views"} }
+    fn prefix(self)->&'static str { match self {Self::Source=>"source-ack-",Self::Color=>"color-ack-",Self::Depth=>"depth-ack-",Self::Texture=>"texture-ack-"} }
+    fn kind(self)->&'static str { match self {Self::Source=>"native-source-context-ack-v1",Self::Color=>"native-color-context-ack-v1",Self::Depth=>"native-depth-context-ack-v1",Self::Texture=>"native-texture-context-ack-v1"} }
+    pub(super) fn reply_marker(self)->Option<&'static str>{
+        match self {Self::Source=>None,Self::Color=>Some("AETHERFLOW_COLOR_ACK"),
+            Self::Depth=>Some("AETHERFLOW_DEPTH_ACK"),Self::Texture=>Some("AETHERFLOW_TEXTURE_ACK")}
+    }
+    fn stage(self)->&'static str { match self {Self::Source=>"source",Self::Color|Self::Depth=>"views",Self::Texture=>"texture-references"} }
 }
 
 impl Snapshot {
@@ -128,25 +132,31 @@ impl Snapshot {
             slot.key(),self.request_sha))
     }
 
-    pub(super) fn color_acknowledgment_body<'a>(&self,attempt:uuid::Uuid,final_text:&'a str)->Option<&'a str>{
-        if self.skill_hashes.len()!=3 {return None;}
-        let hashes=self.skill_hashes.values().map(String::as_str).collect::<Vec<_>>().join(" ");
-        let expected=format!("AETHERFLOW_COLOR_ACK {attempt} {} {hashes}",self.request_sha);
+    pub(super) fn prompt_acknowledgment_body<'a>(&self,scope:AckScope,attempt:uuid::Uuid,final_text:&'a str)->Option<&'a str>{
+        let marker=scope.reply_marker()?;
+        let expected=match scope {
+            AckScope::Color if self.skill_hashes.len()==3=>{
+                let hashes=self.skill_hashes.values().map(String::as_str).collect::<Vec<_>>().join(" ");
+                format!("{marker} {attempt} {} {hashes}",self.request_sha)
+            }
+            AckScope::Depth | AckScope::Texture if self.skill_hashes.is_empty()=>format!("{marker} {attempt} {}",self.request_sha),
+            _=>return None,
+        };
         let (body,line)=final_text.trim_end_matches(['\r','\n']).rsplit_once('\n')?;
         let body=body.trim();
-        (line==expected && !body.is_empty() && !body.lines().any(|line|line.starts_with("AETHERFLOW_COLOR_ACK ")))
+        (line==expected && !body.is_empty() && !body.lines().any(|line|line.strip_prefix(marker).is_some_and(|rest|rest.starts_with(' '))))
             .then_some(body)
     }
 
-    pub(super) fn depth_note(&self, slot: Slot) -> R<String> {
+    pub(super) fn depth_note(&self, slot: Slot, attempt:uuid::Uuid) -> R<String> {
         let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
-        Ok(format!("Suggest one plain image prompt for Depth slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Image 1 is the exact current paired Color candidate (pending, not approved); preserve its identity, geometry, hairstyle, silhouette, angle, pose, crop, and occlusion. Image 2 is a four-view example for smooth grayscale volume only: do not copy its character, shapes, crop, or layout. Describe one standalone view with near surfaces lighter, far surfaces darker and a uniform black background; no collage, filter or calibrated Z-buffer. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow.",
+        Ok(format!("Suggest one plain image prompt for Depth slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Image 1 is the exact current paired Color candidate (pending, not approved); preserve its identity, geometry, hairstyle, silhouette, angle, pose, crop, and occlusion. Image 2 is a four-view example for smooth grayscale volume only: do not copy its character, shapes, crop, or layout. Describe one standalone view with near surfaces lighter, far surfaces darker and a uniform black background; no collage, filter or calibrated Z-buffer. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow. To acknowledge reading the exact request, end the final answer with one unformatted line: AETHERFLOW_DEPTH_ACK {attempt} <request SHA-256>. Omit the line if you cannot acknowledge it.",
             slot.key(), self.request_sha))
     }
 
-    pub(super) fn texture_note(&self, slot: Slot, group: &str, face: Face) -> R<String> {
+    pub(super) fn texture_note(&self, slot: Slot, group: &str, face: Face, attempt:uuid::Uuid) -> R<String> {
         let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
-        Ok(format!("Suggest one plain projection-image prompt for texture reference slot {} ({}, {}) only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. The actual front/back mesh guides of this exact group control boundaries, parts, scale and baseline. Original art and the accepted same-part Color views provide color, markings and style only. Preserve every visible component of the selected mesh, use a transparent background, and describe only the requested direction in one standalone PNG. This is not a UV atlas or finished material map. Return text only; do not generate or submit images, alter geometry, unwrap, save a prompt, or approve or advance the workflow.",
+        Ok(format!("Suggest one plain projection-image prompt for texture reference slot {} ({}, {}) only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. The actual front/back mesh guides of this exact group control boundaries, parts, scale and baseline. Original art and the accepted same-part Color views provide color, markings and style only. Preserve every visible component of the selected mesh, use a transparent background, and describe only the requested direction in one standalone PNG. This is not a UV atlas or finished material map. Return text only; do not generate or submit images, alter geometry, unwrap, save a prompt, or approve or advance the workflow. To acknowledge reading the exact request, end the final answer with one unformatted line: AETHERFLOW_TEXTURE_ACK {attempt} <request SHA-256>. Omit the line if you cannot acknowledge it.",
             slot.key(), group, face.key(), self.request_sha))
     }
 
