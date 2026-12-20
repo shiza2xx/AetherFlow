@@ -739,3 +739,30 @@ fn geometry_handoff_history_returns_only_the_verified_selected_manifest() {
     assert!(other["receipt"]["geometryHandoff"].is_null());
     assert_eq!(hashes(&scope.root), frozen);
 }
+
+#[test]
+fn assembly_can_read_exact_geometry_history_but_cannot_reexport_or_recreate_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, geometry, _) = readiness::module_fixture(tmp.path());
+    let scope = Scope { root: project.root.clone(), id: project.info.id.clone() };
+    let mut previous = sheet_args(&scope, &geometry.id);
+    previous["kind"] = json!("geometry");
+    let export = call(&scope, "asset_job_handoff_prepare", previous.clone(), None);
+    jobs::set_stage(&scope.root, &scope.id, &geometry, Stage::Assembly).unwrap();
+    let mut params = sheet_args(&scope, &geometry.id);
+    let snapshot = hashes(&scope.root);
+    let details = jobs::get(&scope.root, &scope.id, &geometry.id).unwrap();
+    assert_eq!(details["workflow"]["photoExportHistory"], json!([export["operationId"]]));
+    params["operationId"] = export["operationId"].clone();
+    let read = call(&scope, "asset_job_photos_read", params.clone(), None);
+    assert_eq!(read["status"], "outdated");
+    assert_eq!(read["current"], false);
+    assert_eq!(read["receipt"]["geometryHandoff"]["entries"], export["entries"]);
+    let mut stale = params.clone();
+    stale["expectedRevision"] = previous["expectedRevision"].clone();
+    call(&scope, "asset_job_photos_read", stale, Some("workflow changed"));
+    call(&scope, "asset_job_photos_recreate", params, Some("Open Geometry"));
+    let args=sheet_args(&scope, &geometry.id);
+    call(&scope, "asset_job_photos_export", args, Some("Open Geometry"));
+    assert_eq!(hashes(&scope.root), snapshot);
+}
