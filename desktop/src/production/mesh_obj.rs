@@ -549,6 +549,17 @@ impl ObjSourceSnapshot {
     pub fn originals(&self) -> impl Iterator<Item = (&Artifact, &[u8])> {
         self.bundle.contents().map(|i| (&i.raw, i.bytes.as_slice()))
     }
+    pub(crate) fn check_input_members(&self) -> R<()> {
+        for (name, input) in &self.bundle.originals {
+            if let Some(stamp)=&input.stamp {
+                let f=open_regular_member(&self.bundle.root,&self.bundle.prefix.join(name))?;
+                if !same_object(stamp,&f.metadata().map_err(err)?) {
+                    return Err("OBJ package changed during conversion; select it again.".into());
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn into_source_check(self) -> ObjSourceCheck {
         let prefix = self.bundle.prefix;
         ObjSourceCheck {

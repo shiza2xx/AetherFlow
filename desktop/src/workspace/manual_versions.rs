@@ -16,6 +16,8 @@ pub(crate) struct ManualVersion {
     pub(crate) static_join: Option<super::static_join::Receipt>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) fbx_source: Option<assets_catalog::FbxImport>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) obj_source: Option<assets_catalog::ObjImport>,
 }
 
 impl ManualVersion {
@@ -26,6 +28,8 @@ impl ManualVersion {
             && !(self.static_join.is_some() && self.static_transform.is_some())
             && self.fbx_source.as_ref().is_none_or(|fbx|fbx.valid()
                 && self.static_join.is_none() && self.static_transform.is_none())
+            && self.obj_source.as_ref().is_none_or(|obj|obj.valid()
+                && self.fbx_source.is_none() && self.static_join.is_none() && self.static_transform.is_none())
     }
 }
 
@@ -37,10 +41,25 @@ pub(crate) struct Request {
     parent_artifact_id: String,
     relative_path: String,
     expected_sha256: String,
+    expected_sidecars: Option<Vec<Sidecar>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Sidecar {
+    relative_path: String,
+    expected_sha256: String,
 }
 
 pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, String> {
-    if Path::new(&req.relative_path).extension().is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
+    let extension = Path::new(&req.relative_path).extension();
+    if extension.is_some_and(|e|e.eq_ignore_ascii_case("obj")) {
+        return stage_obj(root,project,req);
+    }
+    if req.expected_sidecars.is_some() {
+        return Err("expectedSidecars is only supported for a loose OBJ.".into());
+    }
+    if extension.is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
         return stage_binary_fbx(root,project,req);
     }
     if req.project_id != project
@@ -63,7 +82,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let saved = viewer_inspect::review(root, &folder)?;
     let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
         .ok_or("Current changed; refresh the exact parent artifact.")?;
-    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None};
+    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None,obj_source:None};
     let replay = saved.candidate.as_ref().is_some_and(|c| c.id()==req.expected_sha256
         && c.manual_version.as_ref()==Some(&origin));
     if saved.candidate.is_some() && !replay {
@@ -124,7 +143,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
 }
 
 
-fn verify_fbx_member(root:&Path,path:&Path,len:u64,sha:&str,label:&str)->Result<(),String>{
+fn verify_model_member(root:&Path,path:&Path,len:u64,sha:&str,label:&str)->Result<(),String>{
     let file=projects::open_regular_member(root,path)?;
     if file.metadata().map_err(|e|e.to_string())?.len()!=len
         || projects::stream(file,std::io::sink(),len)?.1!=sha {
@@ -164,7 +183,7 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
         if catalog()?!=before_catalog || viewer_inspect::review(root,&folder)?!=saved {
             return Err("The asset catalog or Review changed. Refresh before registering.".into());
         }
-        verify_fbx_member(root,&baseline,len,current.id(),"Current GLB")
+        verify_model_member(root,&baseline,len,current.id(),"Current GLB")
     };
     let reply=|origin:&assets_catalog::FbxImport,replayed:bool|json!({
         "projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
@@ -178,8 +197,8 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
             .and_then(|o|o.fbx_source.as_ref())
             .filter(|f|f.model_sha256==candidate.id() && f.source_sha256==req.expected_sha256 && f.original==name)
             .ok_or("Resolve the existing Candidate before registering a different version.")?;
-        verify_fbx_member(root,&origin.source_path(&card),origin.source_bytes,&origin.source_sha256,"saved original FBX")?;
-        verify_fbx_member(root,&candidate.path(&card),origin.model_bytes,candidate.id(),"saved Candidate GLB")?;
+        verify_model_member(root,&origin.source_path(&card),origin.source_bytes,&origin.source_sha256,"saved original FBX")?;
+        verify_model_member(root,&candidate.path(&card),origin.model_bytes,candidate.id(),"saved Candidate GLB")?;
         recheck()?;
         return Ok(reply(origin,true));
     }
@@ -226,18 +245,142 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
         installed=true;
     }
     let result=(||{
-        verify_fbx_member(root,&original,origin.source_bytes,&origin.source_sha256,"retained original FBX")?;
+        verify_model_member(root,&original,origin.source_bytes,&origin.source_sha256,"retained original FBX")?;
         recheck()?;
         snapshot.check_source()?;
         let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:Some(origin.clone())})};
+                static_transform:None,static_join:None,fbx_source:Some(origin.clone()),obj_source:None})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
         Ok(reply(&origin,false))
     })();
     if result.is_err() && installed
-        && verify_fbx_member(root,&original,origin.source_bytes,&origin.source_sha256,"new source FBX").is_ok() {
+        && verify_model_member(root,&original,origin.source_bytes,&origin.source_sha256,"new source FBX").is_ok() {
         let _=fs::remove_file(root.join(&original));
+    }
+    result
+}
+
+fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> {
+    use crate::production::ObjSourceSnapshot;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::io::Write;
+
+    if req.project_id != project || !assets_catalog::valid_id(&req.id)
+        || !characters::valid_digest(&req.parent_artifact_id)
+        || !characters::valid_digest(&req.expected_sha256)
+    {
+        return Err("Use an exact Asset, Current and inbox OBJ checksum.".into());
+    }
+    let member = crate::production::inbox_model_path(&req.relative_path, "obj")?;
+    let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid inbox OBJ name.")?;
+    let sidecars = req.expected_sidecars.as_ref().ok_or("OBJ requires expectedSidecars, including an empty list if it has none.")?;
+    if sidecars.len() > 31 { return Err("Use at most 31 OBJ sidecars.".into()); }
+    let mut manifest = BTreeMap::from([(name.to_owned(), req.expected_sha256.clone())]);
+    for file in sidecars {
+        if manifest.insert(file.relative_path.clone(), file.expected_sha256.clone()).is_some() {
+            return Err("The OBJ source or a sidecar path was declared twice.".into());
+        }
+    }
+    ObjSourceSnapshot::check_inbox_manifest(member, &manifest)?;
+    let card = Path::new("assets").join(&req.id);
+    let folder = root.join(&card);
+    let scope = || viewer_inspect::check_card_path(root, project, &req.id, &folder);
+    let catalog = || projects::open_regular_member(root, Path::new(assets_catalog::INDEX))
+        .and_then(assets_catalog::Catalog::from_stream);
+    scope()?;
+    let before_catalog = catalog()?;
+    let saved = viewer_inspect::review(root, &folder)?;
+    let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
+        .ok_or("Current changed; refresh the exact parent artifact.")?;
+    let baseline = current.path(&card);
+    let len = projects::open_regular_member(root, &baseline)?.metadata().map_err(|e|e.to_string())?.len();
+    if len == 0 || len > glb::MAX_FILE { return Err("The saved Current GLB is empty or oversized.".into()); }
+    verify_model_member(root, &baseline, len, current.id(), "Current GLB")?;
+    let recheck = || -> Result<(), String> {
+        scope()?;
+        if catalog()? != before_catalog || viewer_inspect::review(root, &folder)? != saved {
+            return Err("The asset catalog or Review changed. Refresh before registering.".into());
+        }
+        verify_model_member(root, &baseline, len, current.id(), "Current GLB")
+    };
+    let reply = |origin: &assets_catalog::ObjImport, replayed: bool| json!({
+        "projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
+        "artifactId":origin.model_sha256,"sourceFormat":"obj","sourceSha256":req.expected_sha256,
+        "sidecarCount":origin.originals.len()-1,"slot":"candidate","status":"pending-review",
+        "idempotent":replayed,"approved":false,"productionAuditRecorded":false
+    });
+    if let Some(candidate) = &saved.candidate {
+        let origin = candidate.manual_version.as_ref()
+            .filter(|o| o.asset_id == req.id && o.baseline_sha256 == req.parent_artifact_id)
+            .and_then(|o|o.obj_source.as_ref())
+            .filter(|o|o.original == name && o.model_sha256 == candidate.id()
+                && o.originals.len() == manifest.len()
+                && o.originals.iter().all(|a|manifest.get(&a.original)==Some(&a.sha256)))
+            .ok_or("Resolve the existing Candidate before registering a different version.")?;
+        for a in &origin.originals {
+            verify_model_member(root, &assets_catalog::ObjImport::path_for(&card,a), a.bytes, &a.sha256, "saved OBJ or sidecar")?;
+        }
+        verify_model_member(root, &candidate.path(&card), origin.model_bytes, candidate.id(), "saved Candidate GLB")?;
+        recheck()?;
+        return Ok(reply(origin, true));
+    }
+    let snapshot = ObjSourceSnapshot::from_inbox(root, member, 1024*1024*1024, manifest)?;
+    let scene = snapshot.scene()?;
+    let model_sha = format!("{:x}", Sha256::digest(&*scene.bytes));
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() > 384*1024*1024 {
+        return Err("The derived OBJ preview is empty or exceeds the supported model budget.".into());
+    }
+    if model_sha == current.id() || saved.previous.as_ref().is_some_and(|r|r.id()==model_sha)
+        || saved.archived().iter().any(|r|r.id()==model_sha)
+    {
+        return Err("That derived OBJ version already exists in Review.".into());
+    }
+    let origin = assets_catalog::ObjImport{
+        original: name.into(), originals: snapshot.originals().map(|(a,_)|a.clone()).collect(),
+        model_sha256: model_sha.clone(), model_bytes: scene.bytes.len() as u64,
+    };
+    if !origin.valid() {return Err("The exact OBJ Candidate receipt is invalid.".into());}
+    let _catalog = projects::lease(root, ".assets.lock")?;
+    let _review = saved.lock(&folder)?;
+    recheck()?;
+    snapshot.check_input_members()?;
+    let sources = card.join(assets_catalog::SOURCES);
+    let known = projects::checked(root, &sources)?;
+    if known.as_ref().is_some_and(|m|!m.is_dir()){return Err("The managed source folder is not a regular directory.".into());}
+    if known.is_none(){fs::create_dir(root.join(&sources)).map_err(|e|e.to_string())?;}
+    if !projects::checked(root, &sources)?.is_some_and(|m|m.is_dir()){return Err("The managed source folder changed.".into());}
+    let temp = tempfile::Builder::new().prefix(".af-obj-candidate-").tempdir_in(root.join(&sources)).map_err(|e|e.to_string())?;
+    let mut installed = Vec::new();
+    let result = (||{
+        for (a,bytes) in snapshot.originals(){
+            let target = assets_catalog::ObjImport::path_for(&card,a);
+            if projects::checked(root,&target)?.is_none(){
+                let mut staged=tempfile::NamedTempFile::new_in(temp.path()).map_err(|e|e.to_string())?;
+                staged.write_all(bytes).and_then(|_|staged.as_file().sync_all()).map_err(|e|e.to_string())?;
+                // Install a regular copy before running the project member verifier:
+                // the temporary name must no longer share its inode.
+                drop(staged.persist_noclobber(root.join(&target))
+                    .map_err(|e|format!("Cannot retain an original OBJ member safely: {e}"))?);
+                installed.push((target.clone(),a.bytes,a.sha256.clone()));
+            }
+            verify_model_member(root,&target,a.bytes,&a.sha256,"retained OBJ or sidecar")?;
+        }
+        recheck()?;
+        snapshot.check_input_members()?;
+        let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
+            manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
+                static_transform:None,static_join:None,fbx_source:None,obj_source:Some(origin.clone())})};
+        saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
+        Ok(reply(&origin,false))
+    })();
+    if result.is_err() {
+        for (path,len,sha) in installed {
+            if verify_model_member(root,&path,len,&sha,"new OBJ member").is_ok(){
+                let _=fs::remove_file(root.join(&path));
+            }
+        }
     }
     result
 }

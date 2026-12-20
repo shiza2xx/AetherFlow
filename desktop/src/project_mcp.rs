@@ -2081,11 +2081,16 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "artifact_register_version",
-            "Register one exact self-contained production-model-inbox GLB or static binary FBX as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
+            "Register one exact self-contained production-model-inbox GLB, static binary FBX, or loose OBJ with an exact sidecar manifest as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "parentArtifactId":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-                "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"relativePath":{"type":"string"}}),
+                "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"relativePath":{"type":"string"},
+                "expectedSidecars":{"type":"array","maxItems":31,
+                    "description":"Required only for loose OBJ, empty if there are none; paths relative to the OBJ folder.",
+                    "items":{"type":"object","additionalProperties":false,"required":["relativePath","expectedSha256"],
+                    "properties":{"relativePath":{"type":"string","minLength":1,"maxLength":160},
+                    "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}}),
                 &["projectId","id","parentArtifactId","expectedSha256","relativePath"]),
         ),
         tool(
@@ -3376,7 +3381,7 @@ impl Scope {
         }
         if name == "artifact_register_version" {
             let request = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB or binary FBX.")?;
+                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB, binary FBX, or OBJ with pinned sidecars.")?;
             return crate::workspace::manual_versions::stage(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }

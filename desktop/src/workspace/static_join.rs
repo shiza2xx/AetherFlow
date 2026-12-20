@@ -156,7 +156,7 @@ pub(crate) fn stage(root:&Path,project:&str,req:StageRequest)->R<Value>{
         let revision=Revision{id:artifact.clone(),name:"Joined static asset.glb".into(),
             prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(manual_versions::ManualVersion{asset_id:open.request.asset.clone(),
-                baseline_sha256:open.request.digest.clone(),static_transform:None,static_join:Some(receipt.clone()),fbx_source:None})};
+                baseline_sha256:open.request.digest.clone(),static_transform:None,static_join:Some(receipt.clone()),fbx_source:None,obj_source:None})};
         snapshot.stage_audited_candidate_locked(&asset,&joined.glb,revision)?;
         Ok(respond(&artifact,&receipt,false))
     })

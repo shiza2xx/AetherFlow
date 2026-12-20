@@ -319,6 +319,7 @@ impl Review {
                 || r.manual_version.as_ref().is_some_and(|p|
                     !p.valid() || p.baseline_sha256==r.id
                     || p.fbx_source.as_ref().is_some_and(|f|f.model_sha256!=r.id)
+                    || p.obj_source.as_ref().is_some_and(|o|o.model_sha256!=r.id)
                     || r.prop_return.is_some() || r.texture_edit.is_some() || r.geometry_edit.is_some())
             {
                 return Err("Invalid revision in the review index.".into());
