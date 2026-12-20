@@ -60,7 +60,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose one textured GLB".into()),
+            prompt: Some(self.language.text("Choose one textured GLB", "Выберите один GLB с текстурами").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -96,9 +96,9 @@ impl Studio {
                         match other {
                             Ok(Ok(None)) => (),
                             Ok(Ok(Some(_))) => {
-                                s.status = Some("Choose exactly one textured GLB.".into())
+                                s.status = Some(s.language.text("Choose exactly one textured GLB.", "Выберите ровно один GLB с текстурами.").into())
                             }
-                            _ => s.status = Some("Cannot open the textured GLB chooser.".into()),
+                            _ => s.status = Some(s.language.text("Cannot open the textured GLB chooser.", "Не удалось открыть окно выбора GLB с текстурами.").into()),
                         }
                     }
                 }
@@ -121,7 +121,7 @@ impl Studio {
             return;
         };
         let [path] = paths.paths() else {
-            self.status = Some("Drop exactly one textured GLB.".into());
+            self.status = Some(self.language.text("Drop exactly one textured GLB.", "Перетащите ровно один GLB с текстурами.").into());
             cx.notify();
             return;
         };
@@ -153,7 +153,7 @@ impl Studio {
         let work = active.clone();
         let (root, pid, expected) = target.clone();
         self.import_busy = true;
-        self.status = Some("Verifying the textured GLB and its accepted references…".into());
+        self.status = Some(self.language.text("Verifying the textured GLB and its accepted references…", "Проверяю GLB с текстурами и его одобренные референсы…").into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result =
@@ -190,12 +190,16 @@ impl Studio {
                         s.asset_studio_ui.material_rows=materials;
                         s.asset_studio_ui.module_preview=None;
                         let id=candidate.to_string();
-                        if reused {format!("Material version {} is already saved.",&id[..8])}
-                        else {format!("Material version {} is pending. Choose Review textured return to inspect it.",&id[..8])}
+                        let message = if reused {
+                            s.language.text("Material version is already saved", "Версия материала уже сохранена")
+                        } else {
+                            s.language.text("Material awaits review", "Материал ждёт проверки")
+                        };
+                        format!("{message} · {}", &id[..8])
                     },
-                    Ok((LocalMaterialResult::RegisteredOnly{error},_)) => format!("Original GLB registered, but no material was queued: {error}"),
+                    Ok((LocalMaterialResult::RegisteredOnly{error},_)) => format!("{}: {error}", s.language.text("GLB registered, but no material was queued", "GLB зарегистрирован, но материал не добавлен на проверку")),
                     Err(error) => error,
-                    _ => "The material return state could not be refreshed. Reopen Geometry.".into(),
+                    _ => s.language.text("The material return state could not be refreshed. Reopen Geometry.", "Не удалось обновить статус материала. Заново откройте «Геометрию».").into(),
                 });
                 cx.notify();
             });
