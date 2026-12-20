@@ -1653,6 +1653,12 @@ mod tests {
         let rig_approved = candidate.advance(&dir, &src).unwrap();
         assert_eq!(rig_approved.completed, 13);
         assert!(rig_approved.advance(&dir, &src).is_err());
+        if let Some(output)=std::env::var_os("AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR"){
+            let output=PathBuf::from(output);
+            assert!(rig_approved.character_workbench_source_id().is_some());
+            let snapshot=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("character-fixture.path"),snapshot.to_str().unwrap()).unwrap();
+        }
         let unchanged = rig_approved.repair_texture(&dir, None).unwrap();
         assert_eq!(
             unchanged.texture_candidate().unwrap().model.sha256,

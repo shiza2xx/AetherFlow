@@ -3103,6 +3103,8 @@ fn main() {
     let library = projects::Library::default_location();
     #[cfg(windows)]
     let library = if updates_only { None } else { library };
+    let qa_workbench_seed=std::env::var_os("AETHERFLOW_QA_CHAR_INSPECT_SEED");
+    let qa_workbench_config=std::env::var_os("AETHERFLOW_QA_CHAR_INSPECT_CONFIG");
     let mut startup_warning = None;
     let mut project = None;
     if let Some(root) = workspace.as_deref() {
@@ -3126,6 +3128,12 @@ fn main() {
             Err(e) => startup_warning = Some(format!("Could not read the project library: {e}")),
             Ok(None) => (),
         }
+    }
+    if let Some(seed)=qa_workbench_seed {
+        let lib=library.as_ref().expect("QA Workbench needs isolated Library");
+        let open=lib.restore(std::path::Path::new(&seed)).expect("restore exact QA Character");
+        workspace=Some(open.root.clone());
+        project=Some(open);
     }
     Application::new().run(move |cx: &mut App| {
         notebook_ui::keys(cx);
@@ -3153,6 +3161,11 @@ fn main() {
                         .unwrap_or(true);
                     let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
+                    if let Some(output)=qa_workbench_config {
+                        studio.open_production(cx);
+                        let cfg=studio.temporary_navigation_config(cx).expect("QA native window navigation");
+                        std::fs::write(output,cfg).expect("save temporary QA port in private runner directory");
+                    }
                     #[cfg(windows)]
                     {
                         studio.updates_only = updates_only;

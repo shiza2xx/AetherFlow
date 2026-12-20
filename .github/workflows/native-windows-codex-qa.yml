@@ -223,7 +223,8 @@ jobs:
           export AETHERFLOW_BLENDER="$fixture/blender"
           export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
           export AETHERFLOW_QA_WEIGHT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-weight-proof"
-          mkdir -p "$AETHERFLOW_QA_WEIGHT_FIXTURE_DIR"
+          export AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-character-inspection"
+          mkdir -p "$AETHERFLOW_QA_WEIGHT_FIXTURE_DIR" "$AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
@@ -232,6 +233,11 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             exact_weight_preview_retry_does_not_replace_other_lineage -- --ignored --test-threads=1
           unset AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP AETHERFLOW_QA_WEIGHT_FIXTURE_DIR
+          cargo +1.100.1 build --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24" python3 desktop/tools/smoke_character_workbench_offer.py \
+            "$AETHERFLOW_QA_REVIEW_BINARY" "$(cat "$AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR/character-fixture.path")"
+          unset AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             register_exact_binary_fbx_keeps_original_and_derived_model -- --ignored --test-threads=1
