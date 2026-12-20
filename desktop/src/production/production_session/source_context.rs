@@ -365,26 +365,39 @@ fn depth_plan<'a>(proof:&'a Proof, binding:&Header, depth:&DepthTurnContext) -> 
 pub(super) fn prepare_texture(
     checked: &Checked, cancel: &AtomicBool, texture: &TextureTurnContext,
 ) -> R<Snapshot> {
-    use serde_json::json;
     checked.recheck()?;
     if checked.previous.is_none() {
         return Err("Check the verified conversation before sending texture context.".into());
     }
     texture.recheck()?;
-    let owner = &checked.proof.owner;
+    let plan = texture_plan(&checked.proof, &checked.exact, texture)?;
+    publish_plan(checked,cancel,plan,"texture-context",||texture.recheck())
+}
+
+pub(super) fn reopen_texture_context(
+    proof: &Proof, binding: &Header, work: &Path, texture: &TextureTurnContext,
+) -> R<Option<Snapshot>> {
+    texture.recheck()?;
+    let snapshot = reopen_plan(texture_plan(proof, binding, texture)?, work, "texture-context")?;
+    texture.recheck()?;
+    Ok(snapshot)
+}
+
+fn texture_plan<'a>(proof:&'a Proof,binding:&Header,texture:&TextureTurnContext) -> R<Plan<'a>> {
+    use serde_json::json;
+    let owner = &proof.owner;
     let source = texture.files.iter().map(|f| OriginFile {
         source:f.member.clone(),target:f.target.clone(),bytes:f.bytes,sha:f.sha256.clone(),
     }).collect();
     let json = serde_json::to_vec_pretty(&json!({
         "kind":"character-texture-slot-v1","stage":"texture-references","projectId":owner.project,
         "characterId":owner.card,"workflowRevision":owner.revision,"sourceSha256s":owner.sources,
-        "sessionBindingSha256":binding_hash(&checked.exact)?,"target":texture.description,
+        "sessionBindingSha256":binding_hash(binding)?,"target":texture.description,
         "resultScope":"Text suggestion only; no provider dispatch, asset intake, prompt save, acceptance or stage advance."
     })).map_err(err)?;
     if json.len()>256*1024 {return Err("The texture context exceeds its local capture budget.".into());}
-    let plan = Plan{root:&owner.root,source,static_files:BTreeMap::new(),embedded_artwork:Vec::new(),
-        json,skill_hashes:BTreeMap::new(),guidance:None};
-    publish_plan(checked,cancel,plan,"texture-context",||texture.recheck())
+    Ok(Plan{root:&owner.root,source,static_files:BTreeMap::new(),embedded_artwork:Vec::new(),
+        json,skill_hashes:BTreeMap::new(),guidance:None})
 }
 
 fn output(root:&Path, name:&str)-> R<File> {

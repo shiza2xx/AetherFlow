@@ -76,24 +76,26 @@ pub(crate) enum SourceContextKind {
     ReferencePlan,
     DepthPrompt,
     ColorPrompt,
+    TexturePrompt,
 }
 
 enum ViewContext {
     Color(super::manual_view_prompts::ColorTurnContext),
     Depth(super::manual_view_prompts::DepthTurnContext),
+    Texture(super::manual_view_prompts::TextureTurnContext),
 }
 
 /// Nothing here creates a session, starts a turn, or trusts a caller to acknowledge it.
 pub(crate) fn source_context_status_mcp(
     root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
-    slot: Option<&str>,
+    slot: Option<&str>, group: Option<&str>,
 ) -> R<serde_json::Value> {
-    source_context_status(root, project, req, kind, slot, Store::native().as_ref())
+    source_context_status(root, project, req, kind, slot, group, Store::native().as_ref())
 }
 
 fn source_context_status(
     root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
-    slot_id: Option<&str>, store: Option<&Store>,
+    slot_id: Option<&str>, group_id: Option<&str>, store: Option<&Store>,
 ) -> R<serde_json::Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
@@ -108,8 +110,23 @@ fn source_context_status(
         revision: req.expected_revision, sources: req.expected_source_sha256s,
     };
     let proof = owner.live()?;
-    let view = match (kind, slot_id) {
-        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, Some(id)) => {
+    let view = match (kind, slot_id, group_id) {
+        (SourceContextKind::TexturePrompt, Some(id), Some(group)) => {
+            let slot = super::slot_for(id).filter(|s| matches!(s, Slot::Texture(..)))
+                .ok_or("Use one exact front or back texture-reference slot ID.")?;
+            Some(ViewContext::Texture(super::manual_view_prompts::ViewPromptScope {
+                root: owner.root.clone(),
+                project: owner.project.clone(),
+                card: owner.card.clone(),
+                revision: owner.revision,
+                source: owner.sources.clone(),
+                texture_group: Some(group.to_owned()),
+            }.texture_turn_context(slot)?))
+        }
+        (SourceContextKind::TexturePrompt, _, _) =>
+            return Err("Supply one exact texture-reference slot ID and group ID.".into()),
+        (_, _, Some(_)) => return Err("A group ID is only accepted for texture prompt context.".into()),
+        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, Some(id), None) => {
             let depth = matches!(kind, SourceContextKind::DepthPrompt);
             let slot = super::slot_for(id)
                 .filter(|s| matches!(s, Slot::View(_, _, depth_slot) if *depth_slot == depth))
@@ -125,10 +142,10 @@ fn source_context_status(
             Some(if depth { ViewContext::Depth(scope.depth_turn_context(slot)?) }
                  else { ViewContext::Color(scope.color_turn_context(slot)?) })
         }
-        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, None) =>
+        (SourceContextKind::ColorPrompt | SourceContextKind::DepthPrompt, None, None) =>
             return Err("Supply one exact Color or Depth slot ID.".into()),
-        (_, Some(_)) => return Err("A slot ID is only accepted for Color or Depth prompt context.".into()),
-        (_, None) => {
+        (_, Some(_), None) => return Err("A slot ID is only accepted for prompt context.".into()),
+        (_, None, None) => {
             if Route::read_owned_review_route(root, &owner.card)?.completed != 0 {
                 return Err("This saved context is available only on the current Source step.".into());
             }
@@ -142,6 +159,7 @@ fn source_context_status(
     match &view {
         Some(ViewContext::Depth(depth)) => depth.recheck()?,
         Some(ViewContext::Color(color)) => color.recheck()?,
+        Some(ViewContext::Texture(texture)) => texture.recheck()?,
         None => {}
     }
     proof.recheck()?;
@@ -151,7 +169,11 @@ fn source_context_status(
     }));
     Ok(serde_json::json!({
         "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
-        "stage":if view.is_some() {"views"} else {"source"},"slotId":slot_id,
+        "stage":match &view {
+            Some(ViewContext::Texture(_)) => "texture-references",
+            Some(_) => "views",
+            None => "source",
+        },"slotId":slot_id,"groupId":group_id,
         "contextKind":kind,"status":state,"context":request,
         "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
     }))
@@ -587,6 +609,7 @@ impl Store {
         let snapshot = match view {
             Some(ViewContext::Depth(depth)) => source_context::reopen_depth_context(proof, &header, &work, depth)?,
             Some(ViewContext::Color(color)) => source_context::reopen_color_context(proof, &header, &work, color)?,
+            Some(ViewContext::Texture(texture)) => source_context::reopen_texture_context(proof, &header, &work, texture)?,
             None => source_context::reopen_source_context(proof, &header, &work, kind)?,
         };
         let acknowledgment = match (&snapshot, view) {
@@ -1416,7 +1439,7 @@ mod tests {
         let context = || source_context_status(&a.root, &a.project, BindingStatusRequest {
             project_id:a.project.clone(), character_id:a.card.clone(),
             expected_revision:a.revision, expected_source_sha256s:a.sources.clone(),
-        }, SourceContextKind::SourceNote, None, Some(&store));
+        }, SourceContextKind::SourceNote, None, None, Some(&store));
         assert_eq!(context().unwrap()["status"],"no-saved-binding");
         let first=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
         let slot=first.slot.clone();
@@ -1547,7 +1570,7 @@ mod tests {
         let status=|kind| source_context_status(&active.root,&active.project,BindingStatusRequest{
             project_id:active.project.clone(),character_id:active.card.clone(),
             expected_revision:active.revision,expected_source_sha256s:active.sources.clone(),
-        },kind,None,Some(&store));
+        },kind,None,None,Some(&store));
         assert_eq!(status(SourceContextKind::ReferencePlan).unwrap()["status"],"not-prepared");
         assert_eq!(enabled.character_plan_versions(),0);
 
@@ -1676,7 +1699,7 @@ mod tests {
         let status=|slot| source_context_status(&owner.root,&owner.project,BindingStatusRequest{
             project_id:owner.project.clone(),character_id:owner.card.clone(),
             expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
-        },SourceContextKind::ColorPrompt,Some(slot),Some(&store));
+        },SourceContextKind::ColorPrompt,Some(slot),None,Some(&store));
         assert_eq!(status("reference-head-left").unwrap()["status"],"not-prepared");
         assert!(status("reference-head-front").is_err());
         assert!(status("depth-head-left").is_err());
@@ -1762,7 +1785,7 @@ mod tests {
         let status=|slot| source_context_status(&owner.root,&owner.project,BindingStatusRequest{
             project_id:owner.project.clone(),character_id:owner.card.clone(),
             expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
-        },SourceContextKind::DepthPrompt,Some(slot),Some(&store));
+        },SourceContextKind::DepthPrompt,Some(slot),None,Some(&store));
         assert_eq!(status("depth-head-left").unwrap()["status"],"not-prepared");
         assert!(status("reference-head-left").is_err());
         assert!(status("depth-head-back").is_err());
@@ -1859,6 +1882,14 @@ mod tests {
         let run=route.group_run().unwrap();
         let guide=run.groups[1].back.path(&dir);
         let guide_bytes=fs::read(&guide).unwrap();
+        let status=|slot,group| source_context_status(&owner.root,&owner.project,BindingStatusRequest {
+            project_id:owner.project.clone(),character_id:owner.card.clone(),
+            expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
+        },SourceContextKind::TexturePrompt,Some(slot),Some(group),Some(&store));
+        assert_eq!(status("texture-reference-1-back",group).unwrap()["status"],"not-prepared");
+        assert!(status("texture-reference-1-back","lower_body").is_err());
+        assert!(status("texture-reference-1-front",group).is_err());
+        assert!(status("reference-head-back",group).is_err());
         for (slot, wrong) in [(target,"lower_body"),(target,"missing"),(front,group),
             (Slot::Texture(1,Face::Left),group)] {
             assert!(check().suggest_texture_prompt(slot,wrong,&cancel,||panic!("wrong group, view or occupied slot dispatched")).is_err());
@@ -1879,13 +1910,31 @@ mod tests {
             "One back projection prompt for the exact upper body group.");
         let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
             .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("texture-context-")).unwrap();
-        let request:serde_json::Value=serde_json::from_slice(&fs::read(context.join("request.json")).unwrap()).unwrap();
+        let bytes=fs::read(context.join("request.json")).unwrap();
+        let methods=fs::read(&trace).unwrap();
+        let saved=status("texture-reference-1-back",group).unwrap();
+        assert_eq!(saved["contextKind"],"texture-prompt");
+        assert_eq!(saved["stage"],"texture-references");
+        assert_eq!(saved["status"],"verified-saved-context");
+        assert_eq!(saved["groupId"],group);
+        assert_eq!(saved["slotId"],"texture-reference-1-back");
+        assert_eq!(saved["context"]["requestSha256"],format!("{:x}",Sha256::digest(&bytes)));
+        assert_eq!(saved["acknowledgmentVerified"],false);
+        assert!(status("texture-reference-1-back","lower_body").is_err());
+        assert_eq!(fs::read(&trace).unwrap(),methods);
+        let request:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
         let selected=&request["target"];
         assert_eq!(selected["partitionManifestSha256"],run.manifest.sha256);
         assert_eq!(selected["groupGeometrySha256"],run.groups[1].model.sha256);
         assert_eq!(selected["references"][2]["sha256"],run.groups[1].back.sha256);
         assert_ne!(selected["references"][2]["sha256"],run.groups[2].back.sha256);
-        assert_eq!(fs::read(context.join(selected["references"][2]["file"].as_str().unwrap())).unwrap(),guide_bytes);
+        let retained_guide=context.join(selected["references"][2]["file"].as_str().unwrap());
+        assert_eq!(fs::read(&retained_guide).unwrap(),guide_bytes);
+        fs::write(&retained_guide,b"unverified image").unwrap();
+        assert!(status("texture-reference-1-back",group).is_err());
+        assert_eq!(fs::read(&retained_guide).unwrap(),b"unverified image");
+        fs::write(&retained_guide,&guide_bytes).unwrap();
+        assert_eq!(fs::read(&trace).unwrap(),methods);
         fs::write(&guide_pin,guide.to_str().unwrap()).unwrap();
         fs::write(&fault,"replace-texture-guide-on-resume").unwrap();
         assert!(check().suggest_texture_prompt(target,group,&cancel,||panic!("replaced guide dispatched")).is_err());
