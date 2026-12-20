@@ -80,6 +80,7 @@ impl Studio {
     pub(crate) fn show_remote_managed_editor(&mut self,owner:&crate::ui_context_live::EditorOpenOwner,
         cmd:&crate::ui_context_live::EditorOpenCommand,cx:&mut Context<Self>)->bool{
         if self.live_managed_editor_owner().as_ref()!=Some(owner) {return false;}
+        if cmd.inspect_only && self.fresh_character_copy().is_some() {return false;}
         let slot=&mut self.production_ui.character_workbench.managed_offer;
         let now=std::time::Instant::now();
         if slot.as_ref().is_some_and(|(_,until)|now<*until){return false;}
@@ -98,6 +99,10 @@ impl Studio {
             return;
         }
         let Some(scope)=self.character_workbench_scope() else{return;};
+        if cmd.inspect_only {
+            self.open_pinned_character_inspection(cmd.operation_id,cx);
+            return;
+        }
         let root=scope.project.clone();
         let key=cmd.key();
         let hash=cmd.working_sha256;
@@ -605,10 +610,14 @@ impl Studio {
                 std::time::Instant::now()<*until && self.live_ui_context.editor_open_enabled()
                     && self.live_managed_editor_owner().as_ref().is_some_and(|o|cmd.editor_open_target.matches_owner(o))
             ).map(|(cmd,_)|panel().p_2().gap_2()
-                .child(small(format!("Open verified working.blend · operation {} · SHA-256 {}",
-                    &cmd.operation_id[..12],&cmd.working_sha256[..12])))
+                .child(small(if cmd.inspect_only {
+                    format!("Open exact Character in read-only Workbench · SHA-256 {}",&cmd.operation_id[..12])
+                } else {
+                    format!("Open verified working.blend · operation {} · SHA-256 {}",
+                        &cmd.operation_id[..12],&cmd.working_sha256[..12])
+                }))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("confirm-managed-editor","Open managed copy in Blender",true,cx,|s,cx|s.confirm_managed_editor(cx)))
+                    .child(button("confirm-managed-editor",if cmd.inspect_only {"Inspect in Workbench"} else {"Open managed copy in Blender"},true,cx,|s,cx|s.confirm_managed_editor(cx)))
                     .child(button("decline-managed-editor","Decline",false,cx,|s,cx|{
                         s.production_ui.character_workbench.managed_offer=None;cx.notify();
                     })))

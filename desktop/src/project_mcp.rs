@@ -1759,6 +1759,22 @@ fn catalog() -> Vec<Tool> {
             }),&["projectId","commandId","operationId","workingSha256","editorOpenTarget"]),
         ),
         tool(
+            "model_workbench_character_open",
+            "Ask the exact live Character Texture repair window to show a confirmation for its verified read-only 3D Workbench source. Use editorOpenTarget from ui_get_context, the matching Character id and exact artifact SHA-256. No arbitrary paths or automatic Blender launch. A native click is required to inspect.",
+            false,
+            schema(json!({
+                "projectId":{"type":"string"},"commandId":{"type":"string","format":"uuid"},
+                "characterId":{"type":"string","maxLength":96},
+                "artifactId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "editorOpenTarget":{"type":"object","additionalProperties":false,
+                  "required":["projectId","windowInstance","characterId","cardGeneration","revision","sourceSha256","proof"],
+                  "properties":{"projectId":{"type":"string","maxLength":96},"windowInstance":{"type":"string","format":"uuid"},
+                  "characterId":{"type":"string","maxLength":96},"cardGeneration":{"type":"integer","minimum":0},
+                  "revision":{"type":"integer","minimum":0},"sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                  "proof":{"type":"string","format":"uuid"}}}
+            }),&["projectId","commandId","characterId","artifactId","editorOpenTarget"]),
+        ),
+        tool(
             "model_workbench_submit_correction",
             "Audit the saved working.blend of one exact Character texture Workbench operation from model_workbench_begin_correction. Supply the original operationId and revision. Local Blender may stage one Pending candidate only; it cannot approve, advance, edit the original, or accept a path.",
             false,
@@ -5478,7 +5494,7 @@ fn run_with_ui(
                         } else {
                             let (payload, failed) =
                                 match checked.and_then(|a| {
-                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_asset_material_open_blender" | "model_workbench_open_blender"
+                                    if !matches!(t.name, "ui_get_context" | "viewer_set_view" | "ui_navigate" | "model_workbench_open" | "model_workbench_asset_open_blender" | "model_workbench_asset_material_open_blender" | "model_workbench_open_blender" | "model_workbench_character_open"
                                         | "viewer_play_animation" | "viewer_pause_animation" | "viewer_seek_animation" | "viewer_rest_pose" | "viewer_select_part" | "export_recreate" | "export_create" | "blender_export" | "blender_job_cancel" | "guided_session_binding_repair") {
                                         return scope.call(t.name, a);
                                     }
@@ -5500,6 +5516,18 @@ fn run_with_ui(
                                             json!({"id":a["commandId"],"target":a["comparisonTarget"],"action":action})
                                         ).map_err(|_| "Pass a current comparison playback target and an exact supported command.".to_string())?;
                                         return crate::ui_context_live::request_playback(ui,&scope.root,&scope.id,command);
+                                    }
+                                    if t.name=="model_workbench_character_open" {
+                                        if a["characterId"]!=a["editorOpenTarget"]["characterId"]
+                                            || a["artifactId"]!=a["editorOpenTarget"]["sourceSha256"] {
+                                            return Err("Choose the exact Character and artifact shown in the current Workbench target.".into());
+                                        }
+                                        let command=serde_json::from_value::<crate::ui_context_live::EditorOpenCommand>(json!({
+                                            "commandId":a["commandId"],"operationId":a["artifactId"],
+                                            "workingSha256":"","editorOpenTarget":a["editorOpenTarget"],"inspectOnly":true
+                                        })).map_err(|_|"Pass the exact live Character inspection target and artifact.")?;
+                                        return crate::ui_context_live::request_editor_open(ui,&scope.root,&scope.id,command)
+                                            .map_err(|e|e.replace(scope.root.to_string_lossy().as_ref(),"<project>"));
                                     }
                                     if t.name=="model_workbench_open_blender" {
                                         let command=serde_json::from_value::<crate::ui_context_live::EditorOpenCommand>(json!({
@@ -6003,7 +6031,7 @@ mod tests {
         let project=projects::Library::at(root.path().join("projects")).create("Headless editor refusal").unwrap();
         let target=json!({"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
             "characterId":"character-Test01","cardGeneration":2,"revision":8,"sourceSha256":"a".repeat(64),"proof":uuid::Uuid::new_v4()});
-        let args=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),"editorOpenTarget":target,
+        let args=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),"editorOpenTarget":target.clone(),
             "operationId":"b".repeat(64),"workingSha256":"c".repeat(64)});
         let mut forged=args.clone();forged["path"]=json!("/never/open.blend");
         let mut other=args.clone();other["projectId"]=json!("another-project");
@@ -6016,13 +6044,21 @@ mod tests {
             frames.push(json!({"jsonrpc":"2.0","id":2+i,"method":"tools/call",
                 "params":{"name":"model_workbench_open_blender","arguments":arguments}}));
         }
+        let inspect=json!({"projectId":project.info.id,"commandId":uuid::Uuid::new_v4(),
+            "characterId":"character-Test01","artifactId":"a".repeat(64),"editorOpenTarget":target});
+        let mut forged=inspect.clone();forged["characterId"]=json!("character-Decoy1");
+        let mut path=inspect.clone();path["path"]=json!("/never/open.blend");
+        for (i,arguments) in [inspect,forged,path].into_iter().enumerate(){
+            frames.push(json!({"jsonrpc":"2.0","id":5+i,"method":"tools/call",
+                "params":{"name":"model_workbench_character_open","arguments":arguments}}));
+        }
         let input=frames.iter().map(|v|v.to_string()+"\n").collect::<String>();
         let mut output=Vec::new();
         run(scope(&project),input.as_bytes(),&mut output).unwrap();
         let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
             .map(|s|serde_json::from_str::<J>(s).unwrap()).collect::<Vec<_>>();
-        assert_eq!(replies.len(),3);
-        for (reply,reason) in replies.iter().zip(["exact project window","Unknown argument: path","project does not match"]){
+        assert_eq!(replies.len(),6);
+        for (reply,reason) in replies.iter().zip(["exact project window","Unknown argument: path","project does not match","exact project window","Choose the exact Character","Unknown argument: path"]){
             assert_eq!(reply["result"]["isError"],true,"{reply}");
             assert!(reply.to_string().contains(reason),"{reply}");
             assert!(!reply.to_string().contains("awaiting-user-confirmation"));
