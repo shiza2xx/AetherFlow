@@ -1446,7 +1446,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_context_get",
-            "Read the native Source-note context already saved for the exact Character revision and artwork. Verifies the saved request and skill-closure hashes without opening Codex, returning paths or prompt bodies, or acknowledging on the user's behalf. Other stages are not covered.",
+            "Read the native Source-note context already saved for the exact Character revision and artwork. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
             true,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array",
