@@ -1473,7 +1473,7 @@ pub(crate) fn get_detail(
         None
     };
     let mut detail = draft.detail(project);
-    if draft.stage == Stage::Geometry {
+    if matches!(draft.stage, Stage::Geometry | Stage::Assembly) {
         let ids = catalog::image_roles::photo_export::recorded_ids(root, project, draft);
         detail["workflow"]["photoExport"] = ids.first().map_or(
             Value::Null,

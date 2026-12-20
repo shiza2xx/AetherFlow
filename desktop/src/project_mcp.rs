@@ -1206,7 +1206,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_photos_read",
-            "Verify the exact retained native Geometry photo export, not an arbitrary folder. Use workflow.revision from asset_job_get and an exact operationId from a saved export result (latest also appears in workflow.photoExport). Earlier operations remain outdated even if inputs match. Returns hashes and waiting slots, no paths or writes.",
+            "Verify the exact retained native Geometry photo export, not an arbitrary folder. Use workflow.revision from asset_job_get and an exact operationId from a saved export result (latest also appears in workflow.photoExport). Earlier operations remain outdated even if inputs match. In Assembly, reads of retained Geometry packages are historical only. Returns hashes, waiting slots and managed relative Geometry entries, never absolute paths or writes.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},

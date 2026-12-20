@@ -430,7 +430,7 @@ fn checked_latest(
     Ok(Some((anchor, directory, manifest)))
 }
 
-fn scoped_geometry(root: &Path, project: &str, id: &str, expected_revision: u64) -> R<Draft> {
+fn scoped_job(root: &Path, project: &str, id: &str, expected_revision: u64) -> R<Draft> {
     let draft = open_drafts(root, project)?
         .into_iter()
         .find(|row| row.id == id)
@@ -438,6 +438,11 @@ fn scoped_geometry(root: &Path, project: &str, id: &str, expected_revision: u64)
     if revision(&draft, project, b"workflow") != expected_revision {
         return Err("The workflow changed. Read asset_job_get again.".into());
     }
+    Ok(draft)
+}
+
+fn scoped_geometry(root: &Path, project: &str, id: &str, expected_revision: u64) -> R<Draft> {
+    let draft = scoped_job(root, project, id, expected_revision)?;
     if draft.stage != Stage::Geometry {
         return Err("Open Geometry before accessing photo exports.".into());
     }
@@ -538,7 +543,10 @@ pub(crate) fn read(
         .ok()
         .filter(|op| !op.is_nil() && op.to_string() == operation_id)
         .ok_or("Use the exact photo operationId from asset_job_get.")?;
-    let draft = scoped_geometry(root, project, id, expected_revision)?;
+    let draft = scoped_job(root, project, id, expected_revision)?;
+    if !matches!(draft.stage, Stage::Geometry | Stage::Assembly) {
+        return Err("Open Geometry or Assembly before reading a retained photo export.".into());
+    }
     // No lease: even a missing project lock file must stay absent on a read.
     // Verify only the selected saved package, not neighboring directories.
     let history = read_history(root, project, &draft)?
@@ -549,20 +557,28 @@ pub(crate) fn read(
     let relative = Path::new(STORE).join(&draft.id).join(operation.to_string());
     let (_, manifest) = verify_package(root, &relative, anchor)
         .map_err(|_| "Photo export verification failed. Check the registered export in Geometry.")?;
-    let plan = make_plan(root, project, &draft)
-        .map_err(|_| "Cannot verify the current photo inputs. Check the source and catalog.")?;
+    let plan = if draft.stage == Stage::Geometry {
+        Some(make_plan(root, project, &draft)
+            .map_err(|_| "Cannot verify the current photo inputs. Check the source and catalog.")?)
+    } else {
+        None
+    };
     if read_history(root, project, &draft)?.as_ref() != Some(&history) {
         return Err("The registered photo history changed during verification.".into());
     }
     request::check_expected_read(root, project, &draft)?;
-    let current = position == 0 && plan_digest(&plan)? == anchor.plan_sha256;
+    let current = if let Some(plan) = &plan {
+        position == 0 && plan_digest(plan)? == anchor.plan_sha256
+    } else {
+        false
+    };
     let entries: Vec<_> = manifest.entries.iter().map(entry).collect();
     Ok(json!({
         "projectId":project, "jobId":id, "workflowId":draft.workflow_id,
         "workflowRevision":expected_revision, "operationId":operation,
         "current":current, "latest":position == 0,
         "status":if current { &manifest.status } else { "outdated" },
-        "waiting":slots(&plan.waiting),
+        "waiting":slots(plan.as_ref().map_or(manifest.waiting.as_slice(), |plan| plan.waiting.as_slice())),
         "receipt":{
             "verified":true, "manifestSha256":anchor.manifest_sha256,
             "status":manifest.status, "fileCount":manifest.files.len(),
