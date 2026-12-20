@@ -562,6 +562,7 @@ fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original
     assert_eq!(list.len(), 1);
     let target = &list[0];
     assert!(target.decision.is_none());
+    assert_eq!(target.item_name.as_deref(), Some("North wall"));
     assert_eq!(json!(target.operation_id), guide["operationId"]);
     assert_eq!(target.receipt_sha256, guide["receiptSha256"].as_str().unwrap());
     assert!(shared_sheet::preview_guide(
@@ -571,6 +572,7 @@ fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original
         &scope.root, &scope.id, &draft, target.operation_id, &target.receipt_sha256,
     ).unwrap();
     assert_eq!(shown.target.operation_id, target.operation_id);
+    assert_eq!(shown.target.item_name, target.item_name);
     assert!(shown.png == image::load_from_memory(&bytes).unwrap().into_rgba8());
     let accept = shared_sheet::GuideDecision::Accept;
     let reject = shared_sheet::GuideDecision::Reject;
