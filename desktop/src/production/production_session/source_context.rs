@@ -84,6 +84,11 @@ impl Snapshot {
         let owner = &proof.owner;
         let invalid = "Unable to verify a saved context acknowledgment receipt.";
         let (matched, reads) = projects::capture_delivery_reads(slot, || {
+            // The exact header is part of every decision, including the legitimate
+            // absence of any acknowledgment files for the current context.
+            if Header::read(slot)?.as_ref()!=Some(header) {
+                return Err(invalid.into());
+            }
             let mut matched = false;
             for (index, entry) in fs::read_dir(slot).map_err(|_| invalid)?.enumerate() {
                 if index >= 512 {
