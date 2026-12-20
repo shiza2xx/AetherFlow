@@ -1402,7 +1402,7 @@ mod tests {
             ("bindingSha256",serde_json::json!("a".repeat(64))),
             ("requestSha256",serde_json::json!("b".repeat(64))),
             ("workflowRevision",serde_json::json!(a.revision + 1)),
-            ("threadId",serde_json::json!("another-thread")),
+            ("threadId",serde_json::json!(uuid::Uuid::new_v4())),
         ] {
             wrong[key]=replacement;
             let bytes=serde_json::to_vec(&wrong).unwrap();

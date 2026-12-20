@@ -55,7 +55,7 @@ struct SavedAck {
     stage: String,
     binding_sha256: String,
     attempt_id: uuid::Uuid,
-    thread_id: String,
+    thread_id: uuid::Uuid,
     turn_id: String,
     request_sha256: String,
     note_sha256: String,
