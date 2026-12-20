@@ -62,8 +62,11 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
         None=>("metadata-store-unavailable",None),
     };
     proof.recheck()?;
+    let first_pending = state == "first-send-pending-not-verified-with-provider";
+    let recovery = (first_pending && origin == Some(true)).then_some("verify-first-send-in-app");
     Ok(serde_json::json!({"projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
-        "status":state,"originMatchesCurrentRoute":origin,
+        "status":state,"originMatchesCurrentRoute":origin,"firstSendPending":first_pending,
+        "nativeRecoveryAction":recovery,
         "backendThreadVerified":false,"accountVerified":false,"runningStateKnown":false,
         "opensProvider":false,"mutatesProject":false,"repairsBinding":false}))
 }
@@ -574,17 +577,23 @@ impl Store {
     fn local_binding(&self,proof:&Proof)->R<(&'static str,Option<bool>)>{
         let Some(slot)=self.slot(&proof.owner,false)? else {return Ok(("no-saved-binding",None));};
         let identity=seal_path(&slot,true)?;
-        let Some(header)=Header::read(&slot)? else {return Ok(("no-saved-binding",None));};
+        let saved=Header::read(&slot)?;
+        let pending=if saved.is_none() { FirstAttempt::read(&slot)? } else { None };
+        let Some(header)=saved.as_ref().or_else(||pending.as_ref().map(|attempt|&attempt.identity))
+            else { return Ok(("no-saved-binding",None)); };
         if header.owner!=proof.key {
             return Err("The saved production session belongs to another project or character.".into());
         }
         let work=private_dir(&slot,"work",false)?.ok_or(UNSAFE)?;
         let (profile,app_owned)=self.cli_home(&slot,false)?;
         if seal_path(&work,true)?!=header.work || seal_path(&profile,app_owned)?!=header.profile
-            || seal_path(&slot,true)?!=identity || Header::read(&slot)?.as_ref()!=Some(&header) {
+            || seal_path(&slot,true)?!=identity || Header::read(&slot)?.as_ref()!=saved.as_ref()
+            || (pending.is_some() && FirstAttempt::read(&slot)?.as_ref()!=pending.as_ref()) {
             return Err(UNSAFE.into());
         }
-        Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
+        let state=if pending.is_some() { "first-send-pending-not-verified-with-provider" }
+            else { "saved-binding-not-verified-with-provider" };
+        Ok((state,Some(header.origin==proof.origin())))
     }
 
     fn local_source_context(
@@ -1100,6 +1109,57 @@ mod tests {
         assert_eq!(fs::read(&header).unwrap(),saved);
         let mut forged=advanced.clone();forged.sources=vec!["0".repeat(64)];
         assert!(call(&forged).is_err());
+    }
+
+
+    #[test]
+    #[ignore = "isolated synthetic Codex peer creates only the exact local fixture binding"]
+    fn pending_first_send_has_exact_local_recovery_guidance_without_provider_work() {
+        use serde_json::json;
+        let (temp,store,a,b)=sample();
+        let executable=temp.path().join("pending-diagnostic-peer");
+        fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        let prepared=store.verify(&a,&Adapter::fixture(executable.clone()),Intent::Start,&AtomicBool::new(false)).unwrap();
+        let slot=prepared.slot.clone();
+        let trace=prepared.profile.join("fixture-methods.log");
+        assert_eq!(prepared.dispatch().unwrap(),Idle::Verified);
+        let idle=Header::read(&slot).unwrap().unwrap();
+        let durable=FirstAttempt{identity:idle.clone(),note_sha256:"a".repeat(64)};
+        projects::write_json(&slot,FIRST_ATTEMPT,&durable,true).unwrap();
+        fs::remove_file(slot.join(HEADER)).unwrap();
+        let bytes=fs::read(slot.join(FIRST_ATTEMPT)).unwrap();
+        let calls=fs::read(&trace).unwrap();
+        fs::remove_file(executable).unwrap();
+        let call=|owner:&Owner| binding_status(&owner.root,&owner.project,
+            serde_json::from_value(json!({"projectId":owner.project,"characterId":owner.card,
+                "expectedRevision":owner.revision,"expectedSourceSha256s":owner.sources})).unwrap(),
+            Some(&store));
+        let pending=call(&a).unwrap();
+        assert_eq!(pending["status"],"first-send-pending-not-verified-with-provider");
+        assert_eq!(pending["nativeRecoveryAction"],"verify-first-send-in-app");
+        assert_eq!(pending["firstSendPending"],true);
+        assert_eq!(pending["backendThreadVerified"],false);
+        assert_eq!(pending["opensProvider"],false);
+        assert_eq!(pending["mutatesProject"],false);
+        assert!(!pending.to_string().contains(&idle.thread.id.to_string()));
+        let other=call(&b).unwrap();
+        assert_eq!(other["firstSendPending"],false);
+        assert!(other["nativeRecoveryAction"].is_null());
+        let mut route=Route::default();
+        route.save(&a.root.join(a.relative())).unwrap();
+        assert!(call(&a).is_err());
+        let mut advanced=a.clone();advanced.revision=route.revision;
+        let stale=call(&advanced).unwrap();
+        assert_eq!(stale["firstSendPending"],true);
+        assert_eq!(stale["originMatchesCurrentRoute"],false);
+        assert!(stale["nativeRecoveryAction"].is_null());
+        assert!(!slot.join(HEADER).exists());
+        assert_eq!(fs::read(slot.join(FIRST_ATTEMPT)).unwrap(),bytes);
+        assert_eq!(fs::read(&trace).unwrap(),calls);
+        fs::write(slot.join(FIRST_ATTEMPT),b"invalid").unwrap();
+        assert!(call(&advanced).is_err());
+        assert!(!slot.join(HEADER).exists());
     }
 
     #[test]

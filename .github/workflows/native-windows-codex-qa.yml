@@ -149,6 +149,9 @@ jobs:
         run: |
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            pending_first_send_has_exact_local_recovery_guidance_without_provider_work -- --ignored --test-threads=1
+          cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             source_ack_distinguishes_same_request_sends_and_failed_matching_turns -- --ignored --test-threads=1
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
