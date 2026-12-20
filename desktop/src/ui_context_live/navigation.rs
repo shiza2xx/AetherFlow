@@ -85,12 +85,10 @@ pub(super) struct AssetReceipt {
 
 impl AssetTarget {
     pub(super) fn confirm_receipt(&self, value: &AssetReceipt) -> Result<(), &'static str> {
-        use crate::asset_studio_jobs::Stage;
-        if !matches!(self.saved_stage,Stage::Source|Stage::Composition|Stage::Images)
-            || self.asset_job_id != value.asset_job_id
+        if self.asset_job_id != value.asset_job_id
             || self.expected_workflow_revision != value.workflow_revision
             || self.saved_stage != value.saved_stage {
-            return Err("The exact early-stage Asset Studio job was not painted.");
+            return Err("The exact saved Asset Studio job and stage were not painted.");
         }
         Ok(())
     }
@@ -198,4 +196,12 @@ fn same_name_or_a_stale_saved_asset_revision_never_substitutes_another_job() {
     shown.workflow_revision=42;
     shown.saved_stage=Stage::Geometry;
     assert!(exact.confirm_receipt(&shown).is_err());
+    for stage in [Stage::Geometry, Stage::Assembly] {
+        shown.saved_stage=stage;
+        let late = AssetTarget {saved_stage:stage,..exact.clone()};
+        assert!(late.confirm_receipt(&shown).is_ok());
+        shown.workflow_revision=41;
+        assert!(late.confirm_receipt(&shown).is_err());
+        shown.workflow_revision=42;
+    }
 }

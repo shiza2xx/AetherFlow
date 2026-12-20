@@ -786,7 +786,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "ui_navigate",
-            "Switch an exact opted-in native window to a top-level screen and wait for its paint. Requires a fresh navigationTarget from ui_get_context. No paths, model edits, draft discard, stage changes or asset adoption.",
+            "Switch an opted-in native window to a top-level screen or a bound saved stage and wait for its paint. Opening a saved Asset Studio stage never starts readiness checks. Requires a fresh navigationTarget from ui_get_context. No paths, model edits, draft discard, stage changes or asset adoption.",
             false,
             {
                 let screens=json!({"type":"string","enum":["dashboard","projects","characters","assets","gallery","notebook","planner","unity-activity","settings"]});
@@ -806,7 +806,7 @@ fn catalog() -> Vec<Tool> {
                         "properties":{
                             "assetJobId":{"type":"string","maxLength":160},
                             "expectedWorkflowRevision":{"type":"integer","minimum":0},
-                            "savedStage":{"type":"string","enum":["source","composition","images"]}
+                            "savedStage":{"type":"string","enum":["source","composition","images","geometry","assembly"]}
                         }},
                     "navigationTarget":{"type":"object","additionalProperties":false,
                         "required":["projectId","windowInstance","screen","screenProof"],
