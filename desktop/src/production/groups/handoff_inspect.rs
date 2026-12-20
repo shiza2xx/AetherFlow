@@ -12,6 +12,8 @@ pub(crate) struct HandoffInspection {
     id: String,
     expected_revision: u64,
     group: Option<String>,
+    #[serde(default)]
+    all_groups: bool,
     expected_partition_sha256: Option<String>,
 }
 
@@ -146,22 +148,8 @@ fn prepare_handoff_batch(
         .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
     if run.groups.is_empty(){return Err("There are no saved texture groups in this partition.".into());}
     let keys=run.groups.iter().map(|g|g.id.clone()).collect::<Vec<_>>();
-    let mut failures=Vec::new();
-    // Preflight the whole partition before writing any package. A missing,
-    // pending or damaged input or existing package must not trigger partial
-    // preparation. The exact saved revision is pinned again at publication.
-    for group in &keys{
-        let check=inspect_handoff(root,project,HandoffInspection{
-            project_id:req.project_id.clone(),id:req.id.clone(),
-            expected_revision:req.expected_revision,group:Some(group.clone()),
-            expected_partition_sha256:Some(req.expected_partition_sha256.clone()),
-        })?;
-        let ready=check["inputsReady"]==true;
-        let status=check["localPackage"]["status"].as_str().unwrap_or("notChecked");
-        if !ready || !matches!(status,"missing"|"verified"){
-            failures.push(group.as_str());
-        }
-    }
+    let (_, failures)=inspect_texture_groups(root,project,&req.id,req.expected_revision,
+        &req.expected_partition_sha256,&keys)?;
     if !failures.is_empty(){
         return Err(format!("No packages were prepared. Review or inspect the blocked texture groups: {}.",failures.join(", ")));
     }
@@ -187,12 +175,63 @@ fn prepare_handoff_batch(
         "deliveryVerification":"notChecked","stageAdvanced":false}))
 }
 
+// Match the actual preparation gate. A checked missing output is ready for
+// preparation; a damaged existing output must not be overwritten.
+fn inspect_texture_groups(
+    root: &Path, project: &str, id: &str, revision: u64, partition: &str, keys: &[String],
+) -> R<(Vec<Value>, Vec<String>)> {
+    let mut results = Vec::with_capacity(keys.len());
+    let mut blocked = Vec::new();
+    for group in keys {
+        let check = inspect_handoff(root, project, HandoffInspection {
+            project_id: project.into(), id: id.into(), expected_revision: revision,
+            group: Some(group.clone()), all_groups: false,
+            expected_partition_sha256: Some(partition.into()),
+        })?;
+        let status = check["localPackage"]["status"].as_str().unwrap_or("notChecked");
+        if check["inputsReady"] != true || !matches!(status, "missing" | "verified") {
+            blocked.push(group.clone());
+        }
+        results.push(check);
+    }
+    Ok((results, blocked))
+}
+
 pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection) -> R<Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
     let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
     let (references, route) = scope.load()?;
+    if req.all_groups {
+        if req.group.is_some() {
+            return Err("Choose one group or explicitly set allGroups, not both.".into());
+        }
+        if route.completed != 8 {
+            return Err("Batch inspection requires the active Prepare texture references stage.".into());
+        }
+        let partition = req.expected_partition_sha256.as_deref().filter(|v| valid_digest(v))
+            .ok_or("Use the exact active partition SHA-256 from guided_workflow_get.")?;
+        let run = route.group_run().filter(|r| r.manifest.sha256 == partition)
+            .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
+        if run.groups.is_empty() {
+            return Err("There are no saved texture groups in this partition.".into());
+        }
+        let keys = run.groups.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        let (groups, blocked) = inspect_texture_groups(root, project, &req.id, route.revision, partition, &keys)?;
+        scope.recheck(&references, &route, &[])?;
+        let mut result = json!({"projectId":project,"characterId":req.id,
+            "workflowRevision":route.revision,"currentStepKey":STEPS[8].0,
+            "partitionSha256":partition,"readyForPreparation":blocked.is_empty(),
+            "blockedGroupKeys":blocked,"groups":groups,"groupCount":keys.len(),
+            "deliveryVerification":"notChecked","stageAdvanced":false});
+        if blocked.is_empty() {
+            result["batchPrepare"] = json!({"tool":"guided_handoff_prepare","arguments":{
+                "projectId":project,"id":req.id,"expectedRevision":route.revision,
+                "expectedPartitionSha256":partition,"allGroups":true}});
+        }
+        return Ok(result);
+    }
     if let Some(inputs) = early_handoff_slots(route.completed) {
         if req.group.is_some() || req.expected_partition_sha256.is_some() {
             return Err("Do not supply a texture group or partition for an early handoff.".into());
