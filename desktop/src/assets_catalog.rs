@@ -1208,7 +1208,6 @@ bar"
 
     #[test]
     fn register_exact_model_zip_preserves_archive_selection_and_replay() {
-        use crate::assets_catalog::registration;
         use serde_json::json;
         let t = tempfile::tempdir().unwrap();
         let lib = crate::projects::Library::at(t.path().join("app"));
@@ -1225,10 +1224,10 @@ bar"
         fs::write(&path,&zip).unwrap();
         let sha = format!("{:x}", Sha256::digest(&zip));
         let call = |p: &crate::projects::Project, sha: &str, path: &str| {
-            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+            crate::project_mcp::register_asset_over_test_stdio(p, json!({
                 "projectId":p.info.id,"relativePath":path,"expectedSha256":sha,
                 "kind":"modular","idempotencyKey":"register-shelf-archive"
-            })).unwrap())
+            }))
         };
         let rel = "production-model-inbox/Shelf.zip";
         assert!(call(&project, &"a".repeat(64), rel).is_err());
@@ -1262,7 +1261,6 @@ bar"
     #[test]
     #[ignore = "Requires Blender 5.3 for real FBX export and registration"]
     fn register_exact_binary_fbx_keeps_original_and_derived_model() {
-        use crate::assets_catalog::registration;
         use serde_json::json;
         let t = tempfile::tempdir().unwrap();
         let lib = crate::projects::Library::at(t.path().join("app"));
@@ -1291,10 +1289,10 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         let bytes = fs::read(&path).unwrap();
         let sha = format!("{:x}", Sha256::digest(&bytes));
         let call = |p: &crate::projects::Project, sha: &str| {
-            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+            crate::project_mcp::register_asset_over_test_stdio(p, json!({
                 "projectId":p.info.id,"relativePath":"production-model-inbox/Bench.fbx","expectedSha256":sha,
                 "kind":"prop","idempotencyKey":"register-bench-fbx"
-            })).unwrap())
+            }))
         };
         assert!(call(&project, &"a".repeat(64)).unwrap_err().contains("SHA-256"));
         assert_eq!(Catalog::open(&project.root).unwrap(),initial);
@@ -1312,8 +1310,18 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         assert_eq!(glb::load(&origin.model_path(&folder)).unwrap().triangles,12);
         fs::remove_file(&path).unwrap();
         assert_eq!(call(&project, &sha).unwrap()["replayed"],true);
+        let evolved=review.stage(&folder,"Later bench.glb",&triangle(11.)).unwrap().0.accept(&folder).unwrap();
+        assert_eq!(evolved.previous.as_ref().unwrap().id(),origin.model_sha256);
+        assert_eq!(call(&project, &sha).unwrap()["assetId"],created["assetId"]);
         let restored = lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
         assert_eq!(call(&restored,&sha).unwrap()["assetId"],created["assetId"]);
+        let original_model=origin.model_path(&folder);
+        let model_bytes=fs::read(&original_model).unwrap();
+        let damaged=vec![0;model_bytes.len()];
+        fs::write(&original_model, &damaged).unwrap();
+        assert!(call(&project, &sha).is_err());
+        assert_eq!(fs::read(&original_model).unwrap(),damaged);
+        fs::write(&original_model, &model_bytes).unwrap();
         fs::write(origin.source_path(&folder), vec![0;bytes.len()]).unwrap();
         assert!(call(&project, &sha).is_err());
         assert_eq!(Catalog::open(&project.root).unwrap(),actual);
@@ -1323,7 +1331,6 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
     #[test]
     #[ignore = "Requires Blender 5.3 for real pinned Wavefront conversion"]
     fn register_pinned_obj_with_nested_material_texture_and_portable_replay() {
-        use crate::assets_catalog::registration;
         use serde_json::json;
         let t = tempfile::tempdir().unwrap();
         let lib = crate::projects::Library::at(t.path().join("app"));
@@ -1343,10 +1350,10 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         let mtl_arg=json!({"relativePath":"materials/bench.mtl","expectedSha256":sha(mtl)});
         let png_arg=json!({"relativePath":"materials/maps/wood.png","expectedSha256":sha(&png)});
         let call = |p: &crate::projects::Project, sidecars: serde_json::Value| {
-            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+            crate::project_mcp::register_asset_over_test_stdio(p, json!({
                 "projectId":p.info.id,"relativePath":"production-model-inbox/Bench.obj","expectedSha256":sha(obj),
                 "kind":"prop","idempotencyKey":"register-bench-obj","expectedSidecars":sidecars
-            })).unwrap())
+            }))
         };
         assert!(call(&project,json!([mtl_arg.clone()])).unwrap_err().contains("not pinned"));
         assert_eq!(Catalog::open(&project.root).unwrap(),initial);
