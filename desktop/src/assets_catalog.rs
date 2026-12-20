@@ -606,7 +606,8 @@ impl Catalog {
                             + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64)
                             + source.obj.as_ref().map_or(0, |obj| obj.encoded_size()),
                         Some(SourceSnapshot::Fbx(source)) => source.original.bytes,
-                        _ => 0,
+                        Some(SourceSnapshot::Obj(source)) => source.encoded_size(),
+                        None => 0,
                     };
                     (scene, snapshot)
                 } else if pin.is_some() {
@@ -1316,6 +1317,64 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         fs::write(origin.source_path(&folder), vec![0;bytes.len()]).unwrap();
         assert!(call(&project, &sha).is_err());
         assert_eq!(Catalog::open(&project.root).unwrap(),actual);
+    }
+
+
+    #[test]
+    #[ignore = "Requires Blender 5.3 for real pinned Wavefront conversion"]
+    fn register_pinned_obj_with_nested_material_texture_and_portable_replay() {
+        use crate::assets_catalog::registration;
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Pinned OBJ registration").unwrap();
+        let (initial, _) = Catalog::default()
+            .add(&project.root, "Existing.glb", Kind::Prop, &triangle(1.))
+            .unwrap();
+        let inbox = project.root.join("production-model-inbox");
+        fs::create_dir_all(inbox.join("materials/maps")).unwrap();
+        let obj = b"mtllib materials/bench.mtl\no Bench\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Wood\nf 1/1/1 2/2/1 3/3/1\n";
+        let mtl = b"newmtl Wood\nKd 1 1 1\nmap_Kd maps/wood.png\n";
+        fs::write(inbox.join("Bench.obj"),obj).unwrap();
+        fs::write(inbox.join("materials/bench.mtl"),mtl).unwrap();
+        image::save_buffer(inbox.join("materials/maps/wood.png"),&[105,61,39],1,1,image::ColorType::Rgb8).unwrap();
+        let png=fs::read(inbox.join("materials/maps/wood.png")).unwrap();
+        let sha=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+        let mtl_arg=json!({"relativePath":"materials/bench.mtl","expectedSha256":sha(mtl)});
+        let png_arg=json!({"relativePath":"materials/maps/wood.png","expectedSha256":sha(&png)});
+        let call = |p: &crate::projects::Project, sidecars: serde_json::Value| {
+            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+                "projectId":p.info.id,"relativePath":"production-model-inbox/Bench.obj","expectedSha256":sha(obj),
+                "kind":"prop","idempotencyKey":"register-bench-obj","expectedSidecars":sidecars
+            })).unwrap())
+        };
+        assert!(call(&project,json!([mtl_arg.clone()])).unwrap_err().contains("not pinned"));
+        assert_eq!(Catalog::open(&project.root).unwrap(),initial);
+        let created=call(&project,json!([png_arg.clone(),mtl_arg.clone()])).unwrap();
+        assert_eq!(created["created"],true);
+        let catalog=Catalog::open(&project.root).unwrap();
+        assert_eq!(catalog.active,initial.active);
+        let asset=catalog.get(created["assetId"].as_str().unwrap()).unwrap();
+        let card=asset.path(&project.root);
+        let origin=asset.obj_import.as_ref().unwrap();
+        let review=Review::open(&card).unwrap();
+        assert!(!asset.export_ready(&review));
+        assert_eq!(origin.originals.len(),3);
+        let model=glb::load(&origin.model_path(&card)).unwrap();
+        assert_eq!(model.triangles,1);
+        assert_eq!(model.images.len(),1);
+        for file in &origin.originals {
+            assert_eq!(fs::read(ObjImport::path_for(&card,file)).unwrap(),fs::read(inbox.join(&file.original)).unwrap());
+        }
+        fs::remove_dir_all(&inbox).unwrap();
+        let inputs=json!([mtl_arg,png_arg]);
+        assert_eq!(call(&project,inputs.clone()).unwrap()["assetId"],created["assetId"]);
+        let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        assert_eq!(call(&restored,inputs.clone()).unwrap()["replayed"],true);
+        let image=origin.originals.iter().find(|f|f.extension=="png").unwrap();
+        fs::write(ObjImport::path_for(&card,image),vec![0;png.len()]).unwrap();
+        assert!(call(&project,inputs).is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),catalog);
     }
 
     #[test]
