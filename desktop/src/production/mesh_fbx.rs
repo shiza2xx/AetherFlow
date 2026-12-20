@@ -62,7 +62,16 @@ impl FbxSourceSnapshot {
         {
             return Err("Select an absolute path to a local binary FBX.".into());
         }
-        let mut file = open_selected_fbx(path)?;
+        let file = open_selected_fbx(path)?;
+        Self::from_file(file, path, budget, None)
+    }
+
+    pub(crate) fn from_inbox(root: &Path, member: &Path, budget: u64, expected: &str) -> R<Self> {
+        let file = crate::projects::open_regular_member(root, member)?;
+        Self::from_file(file, &root.join(member), budget, Some(expected))
+    }
+
+    fn from_file(mut file: File, path: &Path, budget: u64, expected: Option<&str>) -> R<Self> {
         let stamp = file.metadata().map_err(err)?;
         let size = stamp.len();
         if !(40..=STATIC_FBX_BYTES).contains(&size) {
@@ -90,6 +99,9 @@ impl FbxSourceSnapshot {
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(0)).map_err(err)?;
         let (_, hash) = crate::projects::stream(file, &mut snap, size)?;
+        if expected.is_some_and(|sha| sha != hash) {
+            return Err("Inbox FBX SHA-256 does not match.".into());
+        }
         snap.sync_all().map_err(err)?;
         drop(snap);
         let result = Self {

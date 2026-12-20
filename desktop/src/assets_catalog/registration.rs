@@ -39,8 +39,11 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
         || req.idempotency_key.trim()!=req.idempotency_key || req.idempotency_key.chars().any(char::is_control) {
         return Err("Supply the exact inbox file SHA-256 and a nonempty idempotency key.".into());
     }
-    let zip = Path::new(&req.relative_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let extension = Path::new(&req.relative_path).extension();
+    let zip = extension.is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let fbx = extension.is_some_and(|e| e.eq_ignore_ascii_case("fbx"));
     let relative = if zip { production::inbox_model_path(&req.relative_path, "zip")? }
+        else if fbx { production::inbox_model_path(&req.relative_path, "fbx")? }
         else { production::inbox_glb_path(&req.relative_path)? };
     let mut pending=PendingAsset::from_path(root.join(relative),req.kind)?;
     if let Some(name)=&req.name {pending.rename(name)?;}
@@ -55,7 +58,7 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     };
     let catalog=scope()?;
     if let Some(receipt)=catalog.registered_imports.get(&key) {
-        if receipt.request_sha256!=fingerprint || (!zip && receipt.original_sha256!=req.expected_sha256) {
+        if receipt.request_sha256!=fingerprint || (!zip && !fbx && receipt.original_sha256!=req.expected_sha256) {
             return Err("The idempotency key belongs to a different exact Asset import.".into());
         }
         let asset=catalog.get(&receipt.asset_id).ok_or("The original Asset card is missing.")?;
@@ -75,10 +78,19 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
                 || projects::stream(file, std::io::sink(), archive.archive_bytes)?.1 != archive.archive_sha256 {
                 return Err("The registered ZIP archive changed. Nothing was recreated.".into());
             }
+        } else if fbx {
+            let source = asset.fbx_import.as_ref().filter(|origin|
+                origin.source_sha256 == req.expected_sha256 && origin.model_sha256 == receipt.original_sha256)
+                .ok_or("The saved FBX no longer matches the original Asset registration.")?;
+            let file = projects::open_regular_member(root, &source.source_path(member))?;
+            if file.metadata().map_err(|e|e.to_string())?.len() != source.source_bytes
+                || projects::stream(file, std::io::sink(), source.source_bytes)?.1 != source.source_sha256 {
+                return Err("The registered source FBX changed. Nothing was recreated.".into());
+            }
         }
         let file=projects::open_regular_member(root,&exact.path(member))?;
         let len=file.metadata().map_err(|e|e.to_string())?.len();
-        let max_model_bytes = if zip { 384 * 1024 * 1024 } else { glb::ASSET_INBOX_FILE };
+        let max_model_bytes = if zip || fbx { 384 * 1024 * 1024 } else { glb::ASSET_INBOX_FILE };
         if len==0 || len>max_model_bytes
             || projects::stream(file,std::io::sink(),len)?.1!=receipt.original_sha256
             || scope()?!=catalog || viewer_inspect::review(root,&folder)?!=saved {
@@ -94,6 +106,11 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
             root, relative, MAX_BATCH_BYTES, &req.expected_sha256,
         )?;
         (scene, Some(SourceSnapshot::Zip(source)))
+    } else if fbx {
+        let source = production::FbxSourceSnapshot::from_inbox(
+            root, relative, MAX_BATCH_BYTES, &req.expected_sha256,
+        )?;
+        (source.scene()?, Some(SourceSnapshot::Fbx(source)))
     } else {
         let file=projects::open_regular_member(root,relative)?;
         let size=file.metadata().map_err(|e|e.to_string())?.len();
@@ -106,7 +123,7 @@ pub(crate) fn register(root:&Path, project:&str, req:Request) -> Result<Value, S
     if scene.triangles==0 {
         return Err("The registered GLB has no renderable triangles.".into());
     }
-    let original_sha256 = if zip { hash(&scene.bytes) } else { req.expected_sha256 };
+    let original_sha256 = if zip || fbx { hash(&scene.bytes) } else { req.expected_sha256 };
     let pin=Pin{project_id:project.to_owned(),key:key.clone(),request_sha256:fingerprint,original_sha256,prepared:Some((scene, source))};
     let (next,_)=catalog.import_batch_scoped(root,&[pending],Some(pin))?;
     let receipt=next.registered_imports.get(&key).ok_or("The Asset registration receipt was not saved.")?;
