@@ -622,7 +622,8 @@ impl Store {
             None => source_context::reopen_source_context(proof, &header, &work, kind)?,
         };
         let acknowledgment = match (&snapshot, view) {
-            (Some(snapshot), None) => snapshot.saved_ack_matches(proof, &slot, &header)?,
+            (Some(snapshot), None) => snapshot.saved_ack_matches(proof, &slot, &header, source_context::AckScope::Source)?,
+            (Some(snapshot), Some(ViewContext::Color(_))) => snapshot.saved_ack_matches(proof, &slot, &header, source_context::AckScope::Color)?,
             _ => false,
         };
         if seal_path(&work, true)? != header.work || seal_path(&slot, true)? != key
@@ -895,12 +896,12 @@ impl Checked {
                 Some(match crate::production::character_reference_plan::validate_returned_plan(body) {
                     Ok(markdown)=>Ok(source_drafts::save(&self,&context,attempt,&result.turn_id,&markdown,cancel)?),
                     Err(error)=>{
-                        context.save_ack(&self,attempt,&result.turn_id,text)?;
+                        context.save_ack(&self,attempt,&result.turn_id,text,source_context::AckScope::Source)?;
                         Err(error)
                     },
                 })
             } else {
-                context.save_ack(&self,attempt,&result.turn_id,text)?;
+                context.save_ack(&self,attempt,&result.turn_id,text,source_context::AckScope::Source)?;
                 None
             };
             return Ok(SourceReply{text:crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY),
@@ -921,9 +922,19 @@ impl Checked {
             card:owner.card.clone(),revision:owner.revision,source:owner.sources.clone(),texture_group:None};
         let color=scope.color_turn_context(slot)?;
         let packet=source_context::prepare_color(&self,cancel,&color)?;
-        let note=packet.color_note(slot)?;
+        let attempt=uuid::Uuid::new_v4();
+        let note=packet.color_note(slot,attempt)?;
         let result=self.dispatch_note(&note,Some(&packet),packet.artwork(),||color.recheck(),cancel,may_dispatch)?;
-        Ok(result.reply)
+        if let Some(body)=result.final_text.as_deref().and_then(|reply|packet.color_acknowledgment_body(attempt,reply)) {
+            if cancel.load(Ordering::Acquire) {return Err("Color context acknowledgment cancelled.".into());}
+            color.recheck()?;
+            packet.save_ack(&self,attempt,&result.turn_id,&note,source_context::AckScope::Color)?;
+            return Ok(crate::codex_bridge::clean_text(body,crate::codex_bridge::MAX_REPLY));
+        }
+        let visible=result.final_text.as_deref().unwrap_or(&result.reply);
+        Ok(crate::codex_bridge::clean_text(
+            &visible.lines().filter(|line|!line.starts_with("AETHERFLOW_COLOR_ACK ")).collect::<Vec<_>>().join("\n"),
+            crate::codex_bridge::MAX_REPLY))
     }
 
     pub(crate) fn suggest_depth_prompt(
@@ -1768,9 +1779,14 @@ mod tests {
             assert!(check().suggest_color_prompt(wrong,&cancel,||panic!("wrong slot dispatched")).is_err());
         }
         assert_eq!(count(),0);
+        fs::write(&fault,"wrong-color-context-ack").unwrap();
+        let missing=check().suggest_color_prompt(target,&cancel,||()).unwrap();
+        assert_eq!(missing,"Clean left-profile view of the head, matching the saved design and palette.");
+        assert_eq!(status("reference-head-left").unwrap()["acknowledgmentVerified"],false);
+        fs::remove_file(&fault).unwrap();
         let reply=check().suggest_color_prompt(target,&cancel,||()).unwrap();
         assert_eq!(reply,"Clean left-profile view of the head, matching the saved design and palette.");
-        assert_eq!(count(),1);
+        assert_eq!(count(),2);
         let context=fs::read_dir(&work).unwrap().map(|e|e.unwrap().path())
             .find(|p|p.file_name().unwrap().to_string_lossy().starts_with("color-context-")).unwrap();
         let request=fs::read(context.join("request.json")).unwrap();
@@ -1784,19 +1800,30 @@ mod tests {
         assert_eq!(saved["status"],"verified-saved-context");
         assert_eq!(saved["slotId"],"reference-head-left");
         assert_eq!(saved["context"]["requestSha256"],format!("{:x}",Sha256::digest(&request)));
-        assert_eq!(saved["acknowledgmentVerified"],false);
+        assert_eq!(saved["acknowledgmentVerified"],true);
         assert_eq!(status("reference-head-right").unwrap()["status"],"not-prepared");
+        assert_eq!(status("reference-head-right").unwrap()["acknowledgmentVerified"],false);
         assert_eq!(fs::read(&trace).unwrap(),before_read);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);
+        let receipt=fs::read_dir(binding.parent().unwrap()).unwrap().map(|entry|entry.unwrap().path())
+            .find(|path|path.file_name().unwrap().to_string_lossy().starts_with("color-ack-")).unwrap();
+        let original_receipt=fs::read(&receipt).unwrap();
+        let mut damaged:serde_json::Value=serde_json::from_slice(&original_receipt).unwrap();
+        damaged["skillHashes"]=serde_json::json!({});
+        fs::write(&receipt,serde_json::to_vec(&damaged).unwrap()).unwrap();
+        assert_eq!(status("reference-head-left").unwrap()["acknowledgmentVerified"],false);
+        fs::write(&receipt,original_receipt).unwrap();
+        assert_eq!(status("reference-head-left").unwrap()["acknowledgmentVerified"],true);
+        assert_eq!(fs::read(&trace).unwrap(),before_read);
         fs::write(&fault,"tamper-color-context-on-resume").unwrap();
         assert!(check().suggest_color_prompt(target,&cancel,||panic!("a damaged Color pack dispatched")).is_err());
-        assert_eq!(count(),1);
+        assert_eq!(count(),2);
         assert_ne!(fs::read(context.join("request.json")).unwrap(),request);
         assert!(status("reference-head-left").is_err());
         fs::remove_file(fault).unwrap();
         assert!(check().suggest_color_prompt(target,&cancel,||panic!("a pre-damaged Color pack dispatched")).is_err());
-        assert_eq!(count(),1);
+        assert_eq!(count(),2);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);
     }

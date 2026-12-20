@@ -163,7 +163,11 @@ for raw in sys.stdin:
             assert images == [{"type":"localImage","path":str(root / r["file"])} for r in target["references"]]
             for r in target["references"]:
                 assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
-            final_event(turn,"Clean left-profile view of the head, matching the saved design and palette.")
+            attempt = text.split("AETHERFLOW_COLOR_ACK ", 1)[1].split(" ", 1)[0]
+            closures = [data["skills"][key]["closureSha256"] for key in sorted(data["skills"])]
+            checked_digest = "0" * 64 if fault == "wrong-color-context-ack" else digest
+            marker = "AETHERFLOW_COLOR_ACK " + " ".join([attempt, checked_digest, *closures])
+            final_event(turn, "Clean left-profile view of the head, matching the saved design and palette.\n" + marker)
             complete(turn)
             continue
         if folder.startswith("depth-context-"):

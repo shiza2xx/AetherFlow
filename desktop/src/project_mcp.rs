@@ -1472,7 +1472,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_context_get",
-            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
+            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source or Color acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
             true,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan","depth-prompt","color-prompt","texture-prompt"]},"slotId":{"type":"string","pattern":"^((reference|depth)-(head|body)-(front|back|left|right)|texture-reference-[0-9]{1,2}-(front|back))$"},"groupId":{"type":"string","minLength":1,"maxLength":128},"expectedSourceSha256s":{"type":"array",
