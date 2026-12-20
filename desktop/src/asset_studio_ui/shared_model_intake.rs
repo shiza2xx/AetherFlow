@@ -164,11 +164,11 @@ impl Studio {
                         if !shown {
                             format!("{} · {}", s.language.text("Shared version is saved. Reopen Geometry to refresh its review", "Общая модель сохранена. Заново откройте «Геометрию»"), &id[..8])
                         } else if status == ReturnStatus::Accepted {
-                            format!("{} · {}", s.language.text("Shared version is already accepted. Choose View shared model to inspect it", "Общая модель уже одобрена. Её можно открыть для просмотра"), &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is accepted. Choose View shared model","Общая модель уже одобрена. Нажмите «Посмотреть общую модель»"), &id[..8])
                         } else if reused {
-                            format!("{} · {}", s.language.text("Shared version is already pending. Choose Review shared model to inspect it", "Общая модель уже ждёт проверки"), &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is already pending. Choose Review shared model","Общая модель уже ждёт проверки. Нажмите «Проверить общую модель»"), &id[..8])
                         } else {
-                            format!("{} · {}", s.language.text("Shared version is pending. Choose Review shared model to inspect it", "Общая модель ждёт проверки"), &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is pending. Choose Review shared model","Общая модель ждёт проверки. Нажмите «Проверить общую модель»"), &id[..8])
                         }
                     },
                     Ok((LocalSharedResult::RegisteredOnly { error }, _)) => {

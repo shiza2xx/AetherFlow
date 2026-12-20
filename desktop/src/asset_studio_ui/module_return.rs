@@ -1059,9 +1059,9 @@ impl Studio {
                             .child(button(
                                 SharedString::from(format!("studio-review-shared-{id}")),
                                 if accepted {
-                                    "View shared model"
+                                    self.language.text("View shared model", "Посмотреть общую модель")
                                 } else {
-                                    "Review shared model"
+                                    self.language.text("Review shared model", "Проверить общую модель")
                                 },
                                 false,
                                 cx,
@@ -1220,9 +1220,9 @@ impl Studio {
                         .child(button(
                             SharedString::from(format!("studio-review-material-{id}")),
                             if pending {
-                                "Review textured return"
+                                self.language.text("Review textured return", "Проверить материал")
                             } else {
-                                "View accepted material"
+                                self.language.text("View accepted material", "Посмотреть одобренный материал")
                             },
                             false,
                             cx,

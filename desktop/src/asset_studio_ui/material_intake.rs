@@ -193,7 +193,7 @@ impl Studio {
                         let message = if reused {
                             s.language.text("Material version is already saved", "Версия материала уже сохранена")
                         } else {
-                            s.language.text("Material awaits review", "Материал ждёт проверки")
+                            s.language.text("Material awaits review. Choose Review textured return","Материал ждёт проверки. Нажмите «Проверить материал»")
                         };
                         format!("{message} · {}", &id[..8])
                     },
