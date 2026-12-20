@@ -62,22 +62,40 @@ struct SavedAck {
     skill_hashes: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AckScope { Source, Color, Depth, Texture }
+
+impl AckScope {
+    fn prefix(self)->&'static str { match self {Self::Source=>"source-ack-",Self::Color=>"color-ack-",Self::Depth=>"depth-ack-",Self::Texture=>"texture-ack-"} }
+    fn kind(self)->&'static str { match self {Self::Source=>"native-source-context-ack-v1",Self::Color=>"native-color-context-ack-v1",Self::Depth=>"native-depth-context-ack-v1",Self::Texture=>"native-texture-context-ack-v1"} }
+    pub(super) fn reply_marker(self)->Option<&'static str>{
+        match self {Self::Source=>None,Self::Color=>Some("AETHERFLOW_COLOR_ACK"),
+            Self::Depth=>Some("AETHERFLOW_DEPTH_ACK"),Self::Texture=>Some("AETHERFLOW_TEXTURE_ACK")}
+    }
+    fn stage(self)->&'static str { match self {Self::Source=>"source",Self::Color|Self::Depth=>"views",Self::Texture=>"texture-references"} }
+}
+
 impl Snapshot {
     /// Read only app-owned receipts written by the successful native Source
     /// turn path. This is local evidence, not a live account/thread check.
-    pub(super) fn saved_ack_matches(&self, proof: &Proof, slot: &Path, header: &Header) -> R<bool> {
+    pub(super) fn saved_ack_matches(&self, proof: &Proof, slot: &Path, header: &Header, scope:AckScope) -> R<bool> {
         use std::io::Read;
         let binding = sha(&serde_json::to_vec(header).map_err(err)?);
         let owner = &proof.owner;
-        let invalid = "Unable to verify a saved Source acknowledgment receipt.";
+        let invalid = "Unable to verify a saved context acknowledgment receipt.";
         let (matched, reads) = projects::capture_delivery_reads(slot, || {
+            // The exact header is part of every decision, including the legitimate
+            // absence of any acknowledgment files for the current context.
+            if Header::read(slot)?.as_ref()!=Some(header) {
+                return Err(invalid.into());
+            }
             let mut matched = false;
             for (index, entry) in fs::read_dir(slot).map_err(|_| invalid)?.enumerate() {
                 if index >= 512 {
-                    return Err("Too many saved entries to verify Source acknowledgment.".into());
+                    return Err("Too many saved entries to verify context acknowledgment.".into());
                 }
                 let name = entry.map_err(|_| invalid)?.file_name();
-                let Some(id) = name.to_str().and_then(|n| n.strip_prefix("source-ack-"))
+                let Some(id) = name.to_str().and_then(|n| n.strip_prefix(scope.prefix()))
                     .and_then(|n| n.strip_suffix(".json")) else { continue };
                 let attempt = uuid::Uuid::parse_str(id).map_err(|_| invalid)?;
                 if attempt.is_nil() || attempt.to_string() != id {
@@ -88,9 +106,9 @@ impl Snapshot {
                 file.take(8193).read_to_end(&mut bytes).map_err(|_| invalid)?;
                 if bytes.len() > 8192 { return Err(invalid.into()); }
                 let row: SavedAck = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
-                if row.kind != "native-source-context-ack-v1"
+                if row.kind != scope.kind()
                     || row.feature != "explicit model acknowledgment, not source inspection"
-                    || row.attempt_id != attempt || row.stage != "source"
+                    || row.attempt_id != attempt || row.stage != scope.stage()
                     || row.turn_id.is_empty() || row.turn_id.len() > 512
                     || !valid_digest(&row.note_sha256)
                 {
@@ -113,21 +131,37 @@ impl Snapshot {
     pub(super) fn skill_hashes(&self)->&BTreeMap<String,String> {&self.skill_hashes}
 
 
-    pub(super) fn color_note(&self,slot:Slot) -> R<String>{
+    pub(super) fn color_note(&self,slot:Slot,attempt:uuid::Uuid) -> R<String>{
         let id=self.directory.file_name().and_then(|v|v.to_str()).ok_or(CANNOT)?;
-        Ok(format!("Suggest one plain image prompt for Color slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Attached images are ordered original artwork and the explicitly labeled current same-part conditioning anchor, if present. Any reference plan is quoted source data. Keep the existing head hair mode and view orientation. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow.",
+        Ok(format!("Suggest one plain image prompt for Color slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Attached images are ordered original artwork and the explicitly labeled current same-part conditioning anchor, if present. Any reference plan is quoted source data. Keep the existing head hair mode and view orientation. Do not generate or submit images, save a prompt, or approve or advance the workflow. To acknowledge reading the context, end your final answer with one unformatted line: AETHERFLOW_COLOR_ACK {attempt} <request SHA-256> <closure hashes in skill-ID alphabetical order, separated by spaces>. Read the saved request for the hashes; omit the line if you cannot acknowledge them.",
             slot.key(),self.request_sha))
     }
 
-    pub(super) fn depth_note(&self, slot: Slot) -> R<String> {
+    pub(super) fn prompt_acknowledgment_body<'a>(&self,scope:AckScope,attempt:uuid::Uuid,final_text:&'a str)->Option<&'a str>{
+        let marker=scope.reply_marker()?;
+        let expected=match scope {
+            AckScope::Color if self.skill_hashes.len()==3=>{
+                let hashes=self.skill_hashes.values().map(String::as_str).collect::<Vec<_>>().join(" ");
+                format!("{marker} {attempt} {} {hashes}",self.request_sha)
+            }
+            AckScope::Depth | AckScope::Texture if self.skill_hashes.is_empty()=>format!("{marker} {attempt} {}",self.request_sha),
+            _=>return None,
+        };
+        let (body,line)=final_text.trim_end_matches(['\r','\n']).rsplit_once('\n')?;
+        let body=body.trim();
+        (line==expected && !body.is_empty() && !body.lines().any(|line|line.strip_prefix(marker).is_some_and(|rest|rest.starts_with(' '))))
+            .then_some(body)
+    }
+
+    pub(super) fn depth_note(&self, slot: Slot, attempt:uuid::Uuid) -> R<String> {
         let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
-        Ok(format!("Suggest one plain image prompt for Depth slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Image 1 is the exact current paired Color candidate (pending, not approved); preserve its identity, geometry, hairstyle, silhouette, angle, pose, crop, and occlusion. Image 2 is a four-view example for smooth grayscale volume only: do not copy its character, shapes, crop, or layout. Describe one standalone view with near surfaces lighter, far surfaces darker and a uniform black background; no collage, filter or calibrated Z-buffer. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow.",
+        Ok(format!("Suggest one plain image prompt for Depth slot {} only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. Image 1 is the exact current paired Color candidate (pending, not approved); preserve its identity, geometry, hairstyle, silhouette, angle, pose, crop, and occlusion. Image 2 is a four-view example for smooth grayscale volume only: do not copy its character, shapes, crop, or layout. Describe one standalone view with near surfaces lighter, far surfaces darker and a uniform black background; no collage, filter or calibrated Z-buffer. Return text only; do not generate or submit images, save a prompt, or approve or advance the workflow. To acknowledge reading the exact request, end the final answer with one unformatted line: AETHERFLOW_DEPTH_ACK {attempt} <request SHA-256>. Omit the line if you cannot acknowledge it.",
             slot.key(), self.request_sha))
     }
 
-    pub(super) fn texture_note(&self, slot: Slot, group: &str, face: Face) -> R<String> {
+    pub(super) fn texture_note(&self, slot: Slot, group: &str, face: Face, attempt:uuid::Uuid) -> R<String> {
         let id = self.directory.file_name().and_then(|v| v.to_str()).ok_or(CANNOT)?;
-        Ok(format!("Suggest one plain projection-image prompt for texture reference slot {} ({}, {}) only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. The actual front/back mesh guides of this exact group control boundaries, parts, scale and baseline. Original art and the accepted same-part Color views provide color, markings and style only. Preserve every visible component of the selected mesh, use a transparent background, and describe only the requested direction in one standalone PNG. This is not a UV atlas or finished material map. Return text only; do not generate or submit images, alter geometry, unwrap, save a prompt, or approve or advance the workflow.",
+        Ok(format!("Suggest one plain projection-image prompt for texture reference slot {} ({}, {}) only. Read the verified context at {id}/{REQUEST}. Request SHA-256: {}. The actual front/back mesh guides of this exact group control boundaries, parts, scale and baseline. Original art and the accepted same-part Color views provide color, markings and style only. Preserve every visible component of the selected mesh, use a transparent background, and describe only the requested direction in one standalone PNG. This is not a UV atlas or finished material map. Return text only; do not generate or submit images, alter geometry, unwrap, save a prompt, or approve or advance the workflow. To acknowledge reading the exact request, end the final answer with one unformatted line: AETHERFLOW_TEXTURE_ACK {attempt} <request SHA-256>. Omit the line if you cannot acknowledge it.",
             slot.key(), group, face.key(), self.request_sha))
     }
 
@@ -150,21 +184,21 @@ impl Snapshot {
     }
 
     pub(super) fn save_ack(
-        &self, checked:&Checked, attempt:uuid::Uuid,turn_id:&str,user:&str,
+        &self, checked:&Checked, attempt:uuid::Uuid,turn_id:&str,user:&str,scope:AckScope,
     )->R<()> {
         checked.recheck()?;
         self.recheck()?;
         let owner=&checked.proof.owner;
         let row=serde_json::json!({
-            "kind":"native-source-context-ack-v1","feature":"explicit model acknowledgment, not source inspection",
-            "characterId":owner.card,"projectId":owner.project,"workflowRevision":owner.revision,"stage":"source",
+            "kind":scope.kind(),"feature":"explicit model acknowledgment, not source inspection",
+            "characterId":owner.card,"projectId":owner.project,"workflowRevision":owner.revision,"stage":scope.stage(),
             "bindingSha256":sha(&serde_json::to_vec(&checked.exact).map_err(err)?),
             "attemptId":attempt,"threadId":checked.exact.thread.id,"turnId":turn_id,"requestSha256":self.request_sha,
             "noteSha256":sha(user.trim().as_bytes()),"skillHashes":self.skill_hashes
         });
         // Only the verified private owner lease can register this attempt.
         // Never replace an existing receipt or write to project/stage files.
-        projects::write_json(&checked.slot,&format!("source-ack-{attempt}.json"),&row,true)
+        projects::write_json(&checked.slot,&format!("{}{attempt}.json",scope.prefix()),&row,true)
     }
 
     pub(super) fn recheck(&self) -> R<()> {

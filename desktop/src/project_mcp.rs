@@ -1435,7 +1435,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_asset_preview_status",
-            "Verify the exact active native character BLEND and its existing GLB preview in Receive rig or Texture repair. Use savedPreviewStatus from guided_workflow_get. Read only; does not launch Blender, verify the legacy conversion job, or check deformation.",
+            "Verify the exact active native character BLEND and its existing GLB preview in Receive rig, Texture repair, or Weight cleanup. Use savedPreviewStatus from guided_workflow_get. Read only; does not launch Blender, verify the legacy conversion job, or check deformation.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1472,7 +1472,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_context_get",
-            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
+            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source, Color, Depth, or Texture acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
             true,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan","depth-prompt","color-prompt","texture-prompt"]},"slotId":{"type":"string","pattern":"^((reference|depth)-(head|body)-(front|back|left|right)|texture-reference-[0-9]{1,2}-(front|back))$"},"groupId":{"type":"string","minLength":1,"maxLength":128},"expectedSourceSha256s":{"type":"array",
@@ -6002,6 +6002,38 @@ mod tests {
             assert!(reply.to_string().contains(expected),"{reply}");
             assert!(!reply.to_string().contains("awaiting-user-confirmation"));
         }
+    }
+
+    #[test]
+    fn first_send_repair_stdio_refuses_closed_window_and_a_supplied_session(){
+        let temp=tempfile::tempdir().unwrap();
+        let project=projects::Library::at(temp.path().join("projects")).create("No live recovery window").unwrap();
+        let contents=||std::fs::read_dir(&project.root).unwrap().map(|entry|entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        let before=contents();
+        let args=json!({"projectId":project.info.id,"characterId":"character-abc123","expectedRevision":0,
+            "expectedSourceSha256s":[],"commandId":uuid::Uuid::new_v4(),
+            "navigationTarget":{"projectId":project.info.id,"windowInstance":uuid::Uuid::new_v4(),
+                "screen":"characters","screenProof":uuid::Uuid::new_v4()}});
+        let mut claimed=args.clone();
+        claimed["sessionId"]=json!(uuid::Uuid::new_v4());
+        let frames=[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guided_session_binding_repair","arguments":args}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guided_session_binding_repair","arguments":claimed}}),
+        ];
+        let input=frames.iter().map(|frame|frame.to_string()+"\n").collect::<String>();
+        let mut output=Vec::new();
+        run(scope(&project),input.as_bytes(),&mut output).unwrap();
+        let replies=std::str::from_utf8(&output).unwrap().lines().skip(1)
+            .map(|line|serde_json::from_str::<J>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replies.len(),2);
+        for (reply,error) in replies.iter().zip(["Enable navigation in the exact native Characters window first","Unknown argument: sessionId"]) {
+            assert_eq!(reply["result"]["isError"],true,"{reply}");
+            assert!(reply.to_string().contains(error),"{reply}");
+        }
+        assert_eq!(contents(),before);
     }
 
     #[test]

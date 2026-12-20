@@ -163,7 +163,11 @@ for raw in sys.stdin:
             assert images == [{"type":"localImage","path":str(root / r["file"])} for r in target["references"]]
             for r in target["references"]:
                 assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
-            final_event(turn,"Clean left-profile view of the head, matching the saved design and palette.")
+            attempt = text.split("AETHERFLOW_COLOR_ACK ", 1)[1].split(" ", 1)[0]
+            closures = [data["skills"][key]["closureSha256"] for key in sorted(data["skills"])]
+            checked_digest = "0" * 64 if fault == "wrong-color-context-ack" else digest
+            marker = "AETHERFLOW_COLOR_ACK " + " ".join([attempt, checked_digest, *closures])
+            final_event(turn, "Clean left-profile view of the head, matching the saved design and palette.\n" + marker)
             complete(turn)
             continue
         if folder.startswith("depth-context-"):
@@ -188,7 +192,9 @@ for raw in sys.stdin:
                 assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
             assert "pending, not approved" in text and "four-view example for smooth grayscale volume only" in text
             assert "Return text only" in text and "do not generate or submit images" in text
-            final_event(turn, "One left-profile Depth prompt with smooth grayscale and a black background.")
+            attempt = text.split("AETHERFLOW_DEPTH_ACK ", 1)[1].split(" ", 1)[0]
+            checked_digest = "0" * 64 if fault == "wrong-depth-ack-request" else digest
+            final_event(turn, "One left-profile Depth prompt with smooth grayscale and a black background.\nAETHERFLOW_DEPTH_ACK " + attempt + " " + checked_digest)
             complete(turn)
             continue
         if folder.startswith("texture-context-"):
@@ -211,7 +217,9 @@ for raw in sys.stdin:
             assert images == [{"type":"localImage","path":str(root / r["file"])} for r in refs]
             for r in refs:
                 assert hashlib.sha256((root / r["file"]).read_bytes()).hexdigest() == r["sha256"]
-            final_event(turn, "One back projection prompt for the exact upper body group.")
+            attempt = text.split("AETHERFLOW_TEXTURE_ACK ", 1)[1].split(" ", 1)[0]
+            checked_digest = "0" * 64 if fault == "wrong-texture-ack-request" else digest
+            final_event(turn, "One back projection prompt for the exact upper body group.\nAETHERFLOW_TEXTURE_ACK " + attempt + " " + checked_digest)
             complete(turn)
             continue
         attempt = re.search(r"AETHERFLOW_SOURCE_ACK ([0-9a-f-]{36}) ",text).group(1)
