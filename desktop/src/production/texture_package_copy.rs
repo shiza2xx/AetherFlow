@@ -426,7 +426,7 @@ impl VerifiedTextureCopy {
 
     /// Reissue an already verified local handoff into a separate, fixed
     /// project-managed delivery root. No caller-controlled destination.
-    pub(crate) fn export_managed(self) -> R<serde_json::Value> {
+    pub(crate) fn export_managed(mut self) -> R<serde_json::Value> {
         use crate::production::{err, owned_dir, sync_dir};
         use serde_json::json;
         let root = &self.target.scope.root;
@@ -447,8 +447,8 @@ impl VerifiedTextureCopy {
                 return Err("The existing texture delivery is not exact. No files were overwritten.".into());
             }
             let read = |name: &str, bytes: u64, expected: &str| -> R<()> {
-                let (file, size) = projects::checked_file(root, &relative.join(name))?;
-                if size != bytes || projects::stream(file, std::io::sink(), bytes)?.1 != expected {
+                let file = projects::open_regular_member(root, &relative.join(name))?;
+                if file.metadata().map_err(err)?.len() != bytes || projects::stream(file, std::io::sink(), bytes)?.1 != expected {
                     return Err("The existing texture delivery changed. No files were overwritten.".into());
                 }
                 Ok(())
@@ -462,7 +462,21 @@ impl VerifiedTextureCopy {
         let guards = scope.lock_for_commit(&self.route).map_err(|_| GROUP_CHANGED)?;
         self.recheck()?;
         if !existed {
-            owned_dir(&parent, true)?;
+            if projects::checked(root, parent.strip_prefix(root).map_err(err)?)?.is_none() {
+                owned_dir(&parent, true)?;
+                // Creating the managed output directory changes the metadata of
+                // the captured Character parent. Renew the proof by verifying
+                // the original inputs again under the same catalog/route locks.
+                let refreshed = self.target.verify()?;
+                if refreshed.route != self.route || refreshed.package != self.package
+                    || serde_json::to_vec(&refreshed.receipt).map_err(err)?
+                        != serde_json::to_vec(&self.receipt).map_err(err)?
+                {
+                    return Err(GROUP_CHANGED.into());
+                }
+                self.inputs = refreshed.inputs;
+            }
+            owned_dir(&parent, false)?;
             let parent_stamp = fs::symlink_metadata(&parent).map_err(err)?;
             let working = tempfile::Builder::new().prefix(".texture-delivery-").tempdir_in(&parent).map_err(err)?;
             let output = |name: &str| -> R<File> {
@@ -470,8 +484,8 @@ impl VerifiedTextureCopy {
             };
             for m in files {
                 let source = self.package.strip_prefix(root).map_err(err)?.join(&m.name);
-                let (input, size) = projects::checked_file(root, &source)?;
-                if size != m.bytes {
+                let input = projects::open_regular_member(root, &source)?;
+                if input.metadata().map_err(err)?.len() != m.bytes {
                     return Err(GROUP_CHANGED.into());
                 }
                 let mut out = output(&m.name)?;
