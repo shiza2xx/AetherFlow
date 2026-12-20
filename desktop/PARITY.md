@@ -3430,7 +3430,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group folder. For Depth Head/Body, segmentation, one texture group or manual rig ZIP preparation, use the separate scoped `guided_handoff_archive_prepare` and the matching receipt. This does not implement legacy no-group batch preparation, legacy artifact registration, delivery or stage changes. |
 | `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |
 | `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). Does not use legacy artifact IDs. Separate `guided_rig_return_stage` files the exact binary rig FBX from the local model inbox at Receive rig, pinning the handoff; filing does not replace a different saved return, run Blender, audit or advance. |
-| `guided_context_get` | Partial: read only an already-saved native Source-note context for the exact current Character revision and artwork. Verifies the saved request and skill-closure digests against the current local snapshot. Exposes no prompt, file path, account or backend thread; does not launch Codex, write, acknowledge or cover other stages. |
+| `guided_context_get` | Partial: read a verified native Source note, explicit Reference Plan context, or an exact empty Color or Depth prompt slot for the current Character revision and artwork. Source only reports a matching previously recorded acknowledgment, not validated Markdown or approval. Prompt slots do not report acknowledgment. No Codex launch, paths, bodies, backend identifiers or writes. |
 | `guided_context_ack` | Not yet |
 | `guided_surface_run` | Partial: build `inventory` or `prepare-groups` at native Character Prepare component groups from the exact active segmented Head/Body SHA pair. Grouping requires the same saved inventory SHA and complete component assignments. `assemble-returns` prepares one separate native Assembly candidate from the exact accepted GLB of each named group and the same partition. After explicit human acceptance of the fit, `rig-source` generates the verified mesh-only FBX and local baselines and records the next native Handoff stage. With an already-filed native returned FBX, `restore-rig-materials` restores one mapping candidate from the exact current handoff and FBX; separate audit and human review remain required. No arbitrary paths, external upload, approval or real rigging. Other legacy surface modes are separate. |
 | `guided_head_fit_run` | Native stage 10: stage a separate fit BLEND, textured GLB preview and audit from the exact manually accepted textured assembly. Explicit translation, XYZ rotation in degrees and uniform scale. Preserves body, source and stage; manual inspection/approval remains required. |
@@ -3724,6 +3724,26 @@ unsaved and verified context, rejected tampered request bytes without
 rewriting them, and proved that reopening did not start a turn. The unrelated
 X11 navigation assertion for Guide review failed later in that run.
 This does not verify a live Codex account or implement generic acknowledgment.
+
+[CI 50565519294](https://github.com/shiza2xx/AetherFlow/actions/runs/50565519294)
+verified readback of an already-recorded native Source acknowledgment.
+A different saved session binding, request, Character revision or thread
+cannot establish acknowledgment. Malformed receipts are refused. Reading
+does not send another turn or write the project.
+
+[CI 50567098106](https://github.com/shiza2xx/AetherFlow/actions/runs/50567098106)
+verified explicit Reference Plan context and exact empty Depth-slot context.
+Reference Plan readback does not select or approve a draft, and an
+acknowledged context does not imply that valid Markdown was returned.
+Depth revalidates the matching Color parent and bundled style image; a
+sibling slot cannot reuse the saved target's context.
+
+[CI 50567993941](https://github.com/shiza2xx/AetherFlow/actions/runs/50567993941)
+verified the same guarantees for an exact empty Color slot, including
+saved artwork, the same-part conditioning image, rejection of an
+occupied or incorrect target, and rejection of damaged context bytes.
+All four dedicated tests ran with a network-denied fixture. The
+separate Windows job was signed-out; no live account was exercised.
 
 [CI 50523024788](https://github.com/shiza2xx/AetherFlow/actions/runs/50523024788)
 verified the shared sheet input fingerprint on exact retained Geometry
