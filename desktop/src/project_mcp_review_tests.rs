@@ -829,7 +829,7 @@ fn scoped_texture_handoff_directory_is_separate_and_reissues_only_exact_approved
         ("expectedReceiptSha256",json!("0".repeat(64)),"changed"),
         ("expectedRevision",json!(route.revision+1),"revision changed"),
         ("group",json!("unknown_group"),"exact group"),
-        ("destination",json!("../not-an-export"),"exact texture group"),
+        ("destination",json!("../not-an-export"),"Unknown argument: destination"),
     ]{
         let before=hashes(&s.root);
         let mut wrong=d.clone(); wrong[key]=value;
