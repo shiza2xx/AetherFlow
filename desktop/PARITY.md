@@ -3851,3 +3851,7 @@ follow RU/EN for primary actions and progress. Import without a queued version
 stays distinct from Pending review. Existing save and cancellation semantics
 are unchanged. [CI 50583928377](https://github.com/shiza2xx/AetherFlow/actions/runs/50583928377);
 not a manual bilingual UI run.
+
+Component-mapping controls and copy feedback now use RU/EN. The generated
+request text, exact source check and clipboard-only behavior are unchanged.
+[CI 50585874884](https://github.com/shiza2xx/AetherFlow/actions/runs/50585874884).
