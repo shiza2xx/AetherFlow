@@ -169,6 +169,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_return_stage"
+            | "guided_texture_return_batch_stage"
             | "plan_update"
     ) {
         assert!(!text.contains("never/expose"), "{text}");

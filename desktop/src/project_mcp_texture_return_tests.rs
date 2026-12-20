@@ -118,7 +118,7 @@ fn scoped_texture_return_checks_current_receipts_and_closed_input_over_stdio() {
     assert_eq!(
         discovery,
         json!({
-            "tool":STAGE_RETURN,"revision":route.revision,
+            "tool":STAGE_RETURN,"batchTool":"guided_texture_return_batch_stage","revision":route.revision,
             "partitionSha256":request["expectedPartitionSha256"],"byteVerification":"notChecked",
             "groups":[{"group":"head","status":"empty"},{"group":"upper_body","status":"empty"},
                       {"group":"lower_body","status":"empty"}]
@@ -524,4 +524,43 @@ fn scoped_texture_return_uses_real_blender_partition_receipts_over_stdio() {
     assert_eq!(reopened.completed, 9);
     assert!(!reopened.return_accepted(OutputSlot::Return(index as u8)));
     assert!(reopened.assembly().is_none());
+}
+
+#[test]
+fn scoped_texture_return_batch_records_only_exact_pending_groups_together() {
+    let (_temp,scope,card,route)=stage_ready();
+    let folder=scope.root.join("characters").join(&card);
+    let entries=["head","upper_body","lower_body"].iter().enumerate().map(|(i,key)|{
+        let data=p::textured_triangle([10+i as u8,20,30]);
+        let name=format!("{key}.glb");
+        inbox(&scope,&name,&data);
+        json!({"group":key,"relativePath":format!("production-model-inbox/{name}"),
+            "expectedSha256":format!("{:x}",Sha256::digest(&data))})
+    }).collect::<Vec<_>>();
+    let tool="guided_texture_return_batch_stage";
+    let input=json!({"projectId":scope.id,"characterId":card,"expectedRevision":route.revision,
+        "expectedPartitionSha256":route.group_run().unwrap().manifest.sha256,"returns":entries});
+    assert_eq!(staging(&scope,&card)["batchTool"],tool);
+    let frozen=hashes(&scope.root);
+    let mut bad=input.clone();bad["returns"][2]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,tool,bad,Some("Group lower_body needs the exact"));
+    let mut dup=input.clone();dup["returns"][2]["group"]=json!("head");
+    call(&scope,tool,dup,Some("at most once"));
+    assert_eq!(hashes(&scope.root),frozen);
+    let returned=call(&scope,tool,input.clone(),None);
+    assert_eq!(returned["status"],"pending");
+    assert_eq!(returned["reviewApproved"],false);
+    assert_eq!(returned["stageAdvanced"],false);
+    let saved=Route::open(&folder).unwrap();
+    assert_eq!(saved.completed,route.completed);
+    assert_eq!(saved.revision,route.revision+1);
+    for i in 0..3 {
+        assert_eq!(saved.get(OutputSlot::Return(i)).unwrap().sha256,input["returns"][i as usize]["expectedSha256"].as_str().unwrap());
+    }
+    assert!(states(&staging(&scope,&card)).as_array().unwrap().iter().all(|g|g["status"]=="pending"));
+    let snapshot=hashes(&scope.root);
+    call(&scope,tool,input.clone(),Some("revision changed"));
+    let mut current=input;current["expectedRevision"]=json!(saved.revision);
+    call(&scope,tool,current,Some("No replacement"));
+    assert_eq!(hashes(&scope.root),snapshot);
 }

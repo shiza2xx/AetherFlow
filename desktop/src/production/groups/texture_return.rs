@@ -56,7 +56,7 @@ pub(crate) fn texture_return_staging(route: &Route, references: &[String]) -> Op
     }
     let run = route.group_run()?;
     Some(json!({
-        "tool":"guided_texture_return_stage","revision":route.revision,
+        "tool":"guided_texture_return_stage","batchTool":"guided_texture_return_batch_stage","revision":route.revision,
         "partitionSha256":run.manifest.sha256,"byteVerification":"notChecked",
         "groups":run.groups.iter().enumerate().map(|(i,g)|
             json!({"group":g.id,"status":group_status(route,Slot::Return(i as u8))})
@@ -150,4 +150,82 @@ pub(crate) fn stage_texture_return(
         "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
         "geometryMatchVerified":false,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TextureReturnBatch {
+    project_id:String, character_id:String, expected_revision:u64, expected_partition_sha256:String,
+    returns:Vec<TextureReturnMember>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextureReturnMember {
+    group:String, relative_path:String, expected_sha256:String,
+}
+
+pub(crate) fn stage_texture_return_batch(root:&Path,project:&str,req:TextureReturnBatch)->R<Value>{
+    const BATCH_BYTES:u64 = 256 * 1024 * 1024;
+    if req.project_id!=project {
+        return Err("The requested project does not match this session.".into());
+    }
+    if !(2..=8).contains(&req.returns.len()){
+        return Err("Select between two and eight distinct group returns.".into());
+    }
+    let bound=RigMcpScope::new(root,project,&req.character_id,req.expected_revision)?;
+    let (references,route)=bound.load()?;
+    if route.completed!=STAGE {
+        return Err("Open the active Assembly and head fit stage.".into());
+    }
+    let binding=Scope::new(root,project,&req.project_id,&req.character_id,req.expected_revision,&references)?;
+    let run=route.group_run().filter(|r|r.manifest.sha256==req.expected_partition_sha256)
+        .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
+    let mut receipts=verify_partition_receipts(&bound,&route,run)?.to_vec();
+    let mut groups=BTreeSet::new();
+    let mut paths=BTreeSet::new();
+    let mut total=0u64;
+    let mut inputs=Vec::with_capacity(req.returns.len());
+    for row in &req.returns {
+        let (index,_,group)=exact_texture_group(&route,&row.group,&req.expected_partition_sha256)?;
+        let slot=Slot::Return(index);
+        let member=mesh_path(&row.relative_path)?;
+        if !groups.insert(index) || !paths.insert(member) {
+            return Err("Each group and inbox file must be selected at most once.".into());
+        }
+        if !matches!(group_status(&route,slot),GroupStatus::Empty|GroupStatus::Rejected){
+            return Err(format!("Group {} cannot take a new return. No replacement was made.",group.id));
+        }
+        if !valid_digest(&row.expected_sha256){return Err("Supply the exact GLB SHA-256 for every group.".into());}
+        let file=binding.open_inbox(member)?;
+        let meta=file.metadata().map_err(|_|"Cannot inspect inbox GLB.")?;
+        if meta.len()==0 || meta.len()>MESH_SLOT_BYTES {
+            return Err("A selected GLB is empty or exceeds 192 MiB.".into());
+        }
+        total=total.checked_add(meta.len()).filter(|v|*v<=BATCH_BYTES)
+            .ok_or("The selected group batch exceeds 256 MiB.")?;
+        receipts.push((&group.model,bound.verify(&group.model,io::sink(),"group FBX")?));
+        inputs.push((row,slot,member,file,meta));
+    }
+    let mut prepared=Vec::with_capacity(inputs.len());
+    for (row,slot,member,file,meta) in inputs {
+        let (artifact,bytes)=Route::prepare_ingest(slot,member,file,Some(meta.len()),Some(&row.expected_sha256))
+            .map_err(|_| format!("Group {} needs the exact readable self-contained GLB bytes with embedded Base Color.",row.group))?;
+        prepared.push((row,slot,member,meta,artifact,bytes));
+    }
+    let _guards=binding.lock_for_commit(&route)?;
+    bound.recheck(&references,&route,&receipts)?;
+    for (_,_,member,meta,_,_) in &prepared {
+        let after=binding.open_inbox(member)?.metadata().map_err(|_|"Cannot recheck inbox GLB.")?;
+        if !same_object(meta,&after){return Err("A selected inbox GLB changed during batch verification.".into());}
+    }
+    let inputs=prepared.iter().map(|(_,slot,_,_,a,b)|(*slot,a,b.as_slice())).collect::<Vec<_>>();
+    let next=route.record_ingest_set(&binding.folder,&inputs)
+        .map_err(|_|"Could not publish the selected batch of pending GLBs.")?;
+    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":next.revision,
+        "currentStepKey":STEPS[STAGE].0,"partitionSha256":run.manifest.sha256,
+        "status":"pending","returns":prepared.iter().map(|(row,_,_,_,asset,_)|json!({
+            "group":row.group,"sha256":asset.sha256,"bytes":asset.bytes,"format":asset.extension,
+            "triangles":asset.triangles})).collect::<Vec<_>>(),
+        "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
+        "geometryMatchVerified":false}))
 }
