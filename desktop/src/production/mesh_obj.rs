@@ -88,6 +88,8 @@ pub(super) struct Input {
 pub(super) struct Bundle {
     root: PathBuf,
     archive: Option<super::mesh_zip_return::AssetZipObjReader>,
+    prefix: PathBuf,
+    pinned: Option<BTreeMap<String, String>>,
     format: &'static str,
     originals: BTreeMap<String, Input>,
     size: u64,
@@ -100,6 +102,8 @@ impl Bundle {
         Self {
             root: root.into(),
             archive: None,
+            prefix: PathBuf::new(),
+            pinned: None,
             format,
             originals: BTreeMap::new(),
             size: 0,
@@ -120,13 +124,17 @@ impl Bundle {
             if self.originals.len() >= FILES_LIMIT {
                 return Err(format!("{} package has more than 32 files.", self.format));
             }
+            let pinned_sha = self.pinned.as_ref().map(|manifest| {
+                manifest.get(path).cloned().ok_or("OBJ source or dependency was not pinned in the request.")
+            }).transpose()?;
             let max = limit.min(self.max_bytes - self.size);
             let (bytes, hash, stamp) = if let Some(archive) = &self.archive {
                 let bytes = archive.read(path, max)?;
                 let hash = digest(&bytes);
                 (bytes, hash, None)
             } else {
-                let file = open_regular_member(&self.root, Path::new(path)).map_err(|_| {
+                let member = self.prefix.join(path);
+                let file = open_regular_member(&self.root, &member).map_err(|_| {
                     format!(
                         "Required {} package file is missing or unsafe: {path}",
                         self.format
@@ -145,7 +153,7 @@ impl Bundle {
                 if len != size
                     || !same_object(
                         &stamp,
-                        &open_regular_member(&self.root, Path::new(path))?
+                        &open_regular_member(&self.root, &member)?
                             .metadata()
                             .map_err(err)?,
                     )
@@ -154,6 +162,9 @@ impl Bundle {
                 }
                 (bytes, hash, Some(stamp))
             };
+            if pinned_sha.as_ref().is_some_and(|expected| expected != &hash) {
+                return Err("Pinned OBJ source or dependency SHA-256 does not match.".into());
+            }
             let size = bytes.len() as u64;
             if matches!(ext, "png" | "jpg") {
                 let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
@@ -208,7 +219,7 @@ impl Bundle {
                 // Assets batch checks the archive file before publishing.
                 continue;
             };
-            let current = open_regular_member(&self.root, Path::new(path))?;
+            let current = open_regular_member(&self.root, &self.prefix.join(path))?;
             if !same_object(stamp, &current.metadata().map_err(err)?) {
                 return Err(format!(
                     "{} package changed during conversion; select it again.",
@@ -438,12 +449,12 @@ fn stage(work: &Path, bundle: &mut Bundle, name: &str) -> R<(usize, BTreeMap<Str
 
 pub(crate) struct ObjSourceCheck {
     root: PathBuf,
-    files: Vec<(String, fs::Metadata)>,
+    files: Vec<(PathBuf, fs::Metadata)>,
 }
 impl ObjSourceCheck {
     pub fn check(&self) -> R<()> {
         for (path, stamp) in &self.files {
-            let current = open_regular_member(&self.root, Path::new(path))?;
+            let current = open_regular_member(&self.root, path)?;
             if !same_object(stamp, &current.metadata().map_err(err)?) {
                 return Err("OBJ package changed during conversion; select it again.".into());
             }
@@ -476,6 +487,30 @@ impl ObjSourceSnapshot {
         bundle.max_bytes = TOTAL.min(budget);
         Self::from_bundle(bundle, name)
     }
+    pub(crate) fn check_inbox_manifest(member: &Path, manifest: &BTreeMap<String, String>) -> R<()> {
+        let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid inbox OBJ name.")?;
+        if manifest.is_empty() || manifest.len() > FILES_LIMIT || !manifest.contains_key(name)
+            || manifest.keys().map(|p| p.to_lowercase()).collect::<BTreeSet<_>>().len() != manifest.len()
+            || manifest.iter().any(|(path, sha)| {
+                relative(path).as_deref() != Ok(path.as_str()) || !valid_digest(sha)
+                    || if path == name { extension(path) != "obj" }
+                        else { !matches!(extension(path).as_str(), "mtl" | "png" | "jpeg" | "jpg") }
+            }) {
+            return Err("Supply the exact safe OBJ and sidecar paths with their SHA-256 values.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn from_inbox(
+        root: &Path, member: &Path, budget: u64, manifest: BTreeMap<String, String>,
+    ) -> R<Self> {
+        Self::check_inbox_manifest(member, &manifest)?;
+        let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid inbox OBJ name.")?;
+        let mut bundle = Bundle::new(root, "OBJ");
+        bundle.prefix = member.parent().ok_or("Missing OBJ inbox directory.")?.to_owned();
+        bundle.max_bytes = TOTAL.min(budget);
+        bundle.pinned = Some(manifest);
+        Self::from_bundle(bundle, name)
+    }
     pub(super) fn from_asset_zip(
         archive: super::mesh_zip_return::AssetZipObjReader,
         name: &str,
@@ -493,6 +528,9 @@ impl ObjSourceSnapshot {
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
         let (triangles, expected) = stage(&work, &mut bundle, name)?;
+        if bundle.pinned.as_ref().is_some_and(|keys| keys.len() != bundle.originals.len()) {
+            return Err("The OBJ sidecar list contains files not used by this exact import.".into());
+        }
         Ok(Self {
             _scratch: temp,
             work,
@@ -512,13 +550,14 @@ impl ObjSourceSnapshot {
         self.bundle.contents().map(|i| (&i.raw, i.bytes.as_slice()))
     }
     pub fn into_source_check(self) -> ObjSourceCheck {
+        let prefix = self.bundle.prefix;
         ObjSourceCheck {
             root: self.bundle.root,
             files: self
                 .bundle
                 .originals
                 .into_iter()
-                .filter_map(|(path, i)| i.stamp.map(|stamp| (path, stamp)))
+                .filter_map(|(path, i)| i.stamp.map(|stamp| (prefix.join(path), stamp)))
                 .collect(),
         }
     }
@@ -724,6 +763,32 @@ mod tests {
     fn snapshot(root: &Path) -> Bundle {
         Bundle::new(root, "OBJ")
     }
+
+    #[test]
+    fn pinned_inbox_obj_checks_exact_sidecar_bytes_before_conversion() {
+        let d = tempfile::tempdir().unwrap();
+        let member = Path::new("production-model-inbox/Sample one.obj");
+        let inbox = d.path().join(member.parent().unwrap());
+        fs::create_dir(&inbox).unwrap();
+        tiny(&inbox);
+        let paths = ["Sample one.obj","Materials one/Local.mat.mtl","Materials one/maps/Map one.png"];
+        let exact = paths.iter().map(|p| (p.to_string(), digest(&fs::read(inbox.join(p)).unwrap())))
+            .collect::<BTreeMap<_,_>>();
+        let snap = ObjSourceSnapshot::from_inbox(d.path(),member,TOTAL,exact.clone()).unwrap();
+        assert_eq!(snap.originals().count(),3);
+        let mut missing = exact.clone();
+        missing.remove(paths[2]);
+        assert!(ObjSourceSnapshot::from_inbox(d.path(),member,TOTAL,missing).err().unwrap().contains("not pinned"));
+        let mut extra = exact.clone();
+        extra.insert("neighbor.mtl".into(),"a".repeat(64));
+        assert!(ObjSourceSnapshot::from_inbox(d.path(),member,TOTAL,extra).err().unwrap().contains("not used"));
+        let mut wrong = exact.clone();
+        wrong.insert(paths[2].into(),"a".repeat(64));
+        assert!(ObjSourceSnapshot::from_inbox(d.path(),member,TOTAL,wrong).err().unwrap().contains("SHA-256"));
+        fs::remove_file(inbox.join(paths[2])).unwrap();
+        assert!(snap.into_source_check().check().is_err());
+    }
+
     #[test]
     fn obj_stage_keeps_graph_but_never_passes_selected_filenames_to_blender() {
         let d = tempfile::tempdir().unwrap();

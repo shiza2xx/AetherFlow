@@ -1991,11 +1991,16 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_register",
-            "Register one checksum-pinned GLB, binary FBX or single-model ZIP from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
+            "Register one checksum-pinned GLB, binary FBX, OBJ with exact pinned sidecars, or single-model ZIP from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
             false,
             schema(json!({"projectId":{"type":"string"},"relativePath":{"type":"string"},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "kind":{"enum":["prop","modular"]},"name":{"type":"string","minLength":1,"maxLength":64},
+                "expectedSidecars":{"type":"array","maxItems":31,
+                    "description":"Required for a loose OBJ, empty if there are none; paths relative to the OBJ folder.",
+                    "items":{"type":"object","additionalProperties":false,"required":["relativePath","expectedSha256"],
+                    "properties":{"relativePath":{"type":"string","minLength":1,"maxLength":160},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}},
                 "idempotencyKey":{"type":"string","minLength":8,"maxLength":160}}),
                 &["projectId","relativePath","expectedSha256","kind","idempotencyKey"]),
         ),
@@ -3305,7 +3310,7 @@ impl Scope {
         }
         if name == "asset_register" {
             let request=serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_|"Use one exact scoped inbox GLB, binary FBX or single-model ZIP to create a new Prop or Modular Asset.")?;
+                .map_err(|_|"Use one exact scoped inbox GLB, binary FBX, OBJ or single-model ZIP to create a new Prop or Modular Asset.")?;
             return crate::assets_catalog::registration::register(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
