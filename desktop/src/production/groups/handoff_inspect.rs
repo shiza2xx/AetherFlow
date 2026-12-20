@@ -21,7 +21,9 @@ pub(crate) struct HandoffPreparation {
     project_id: String,
     id: String,
     expected_revision: u64,
-    group: String,
+    group: Option<String>,
+    #[serde(default)]
+    all_groups: bool,
     expected_partition_sha256: String,
 }
 
@@ -71,8 +73,14 @@ pub(crate) fn prepare_handoff(root: &Path, project: &str, req: HandoffPreparatio
             "This handoff preparation requires the active Prepare texture references stage.".into(),
         );
     }
+    match (req.group.as_deref(),req.all_groups) {
+        (None,true)=>return prepare_handoff_batch(root,project,&req,&scope,&references,&route),
+        (Some(_),true)=>return Err("Choose one group or explicitly set allGroups, not both.".into()),
+        (None,false)=>return Err("Choose an exact group or explicitly set allGroups.".into()),
+        (Some(_),false)=>(),
+    }
     let (index, run, group) =
-        exact_texture_group(&route, &req.group, &req.expected_partition_sha256)?;
+        exact_texture_group(&route, req.group.as_deref().unwrap(), &req.expected_partition_sha256)?;
     let approved = |face| {
         let slot = Slot::Texture(index, face);
         route
@@ -125,6 +133,58 @@ pub(crate) fn prepare_handoff(root: &Path, project: &str, req: HandoffPreparatio
         "localPackage":{"status":"verified","directory":directory,"lineage":package.lineage,"files":files},
         "deliveryVerification":"notChecked","stageAdvanced":false,
     }))
+}
+
+fn prepare_handoff_batch(
+    root:&Path, project:&str, req:&HandoffPreparation, scope:&RigMcpScope<'_>,
+    references:&[String], route:&Route,
+)->R<Value>{
+    if !valid_digest(&req.expected_partition_sha256){
+        return Err("Use the exact active partition SHA-256 from guided_workflow_get.".into());
+    }
+    let run=route.group_run().filter(|r|r.manifest.sha256==req.expected_partition_sha256)
+        .ok_or("The active texture partition changed. Read guided_workflow_get again.")?;
+    if run.groups.is_empty(){return Err("There are no saved texture groups in this partition.".into());}
+    let keys=run.groups.iter().map(|g|g.id.clone()).collect::<Vec<_>>();
+    let mut failures=Vec::new();
+    // Preflight the whole partition before writing any package. A missing,
+    // pending or damaged input or existing package must not trigger partial
+    // preparation. The exact saved revision is pinned again at publication.
+    for group in &keys{
+        let check=inspect_handoff(root,project,HandoffInspection{
+            project_id:req.project_id.clone(),id:req.id.clone(),
+            expected_revision:req.expected_revision,group:Some(group.clone()),
+            expected_partition_sha256:Some(req.expected_partition_sha256.clone()),
+        })?;
+        let ready=check["inputsReady"]==true;
+        let status=check["localPackage"]["status"].as_str().unwrap_or("notChecked");
+        if !ready || !matches!(status,"missing"|"verified"){
+            failures.push(group.as_str());
+        }
+    }
+    if !failures.is_empty(){
+        return Err(format!("No packages were prepared. Review or inspect the blocked texture groups: {}.",failures.join(", ")));
+    }
+    scope.recheck(references,route,&[])?;
+    let mut results=Vec::with_capacity(keys.len());
+    for group in &keys{
+        match prepare_handoff(root,project,HandoffPreparation{
+            project_id:req.project_id.clone(),id:req.id.clone(),group:Some(group.clone()),all_groups:false,
+            expected_revision:req.expected_revision,expected_partition_sha256:req.expected_partition_sha256.clone(),
+        }){
+            Ok(result)=>results.push(result),
+            Err(e)=>{
+                return Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+                    "partitionSha256":run.manifest.sha256,"status":"interrupted","failedGroup":group,
+                    "reason":e,"verifiedCount":results.len(),"groupCount":keys.len(),
+                    "groups":results,"deliveryVerification":"notChecked","stageAdvanced":false}));
+            }
+        }
+    }
+    Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+        "currentStepKey":STEPS[8].0,"partitionSha256":run.manifest.sha256,"status":"verified",
+        "verifiedCount":results.len(),"groupCount":keys.len(),"groups":results,
+        "deliveryVerification":"notChecked","stageAdvanced":false}))
 }
 
 pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection) -> R<Value> {

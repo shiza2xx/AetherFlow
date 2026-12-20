@@ -1388,20 +1388,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_prepare",
-            "Prepare or reverify one project-local texture reference package at the active character texture stage. Use guided_workflow_get for the revision, group and partition SHA-256. Copies the saved FBX and two accepted paint references only. No external destination, Blender, review, stage change or delivery.",
+            "Prepare or reverify one project-local texture reference package, or explicitly prepare all ready groups in the exact active partition. Use guided_workflow_get for the revision, group and partition SHA-256. Copies only saved FBX files and accepted paint references; no writes if initial batch preflight finds a blocker. No external destination, Blender, review, stage change or delivery.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "group":{"type":"string","minLength":1,"maxLength":48},
+                    "allGroups":{"type":"boolean","description":"True for the whole verified partition. Omit group when true."},
                     "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
-                &[
-                    "projectId",
-                    "id",
-                    "expectedRevision",
-                    "group",
-                    "expectedPartitionSha256",
-                ],
+                &["projectId","id","expectedRevision","expectedPartitionSha256"],
             ),
         ),
         tool(
@@ -3022,7 +3017,7 @@ impl Scope {
         if name == "guided_handoff_prepare" {
             let request: crate::production::HandoffPreparation =
                 serde_json::from_value(J::Object(args.clone())).map_err(
-                    |_| "Supply an exact texture handoff group, partition and workflow revision.",
+                    |_| "Supply one exact texture group or allGroups, the partition and workflow revision.",
                 )?;
             return crate::production::prepare_handoff(&self.root, &self.id, request);
         }
@@ -3982,6 +3977,8 @@ impl Scope {
                         "tool":"guided_handoff_inspect","prepareTool":"guided_handoff_prepare",
                         "byteVerification":"notChecked",
                         "groupKeys":run.groups.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                        "batchPreparationArguments":{"projectId":self.id,"id":ch.id,
+                            "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256,"allGroups":true},
                         "commonArguments":{"projectId":self.id,"id":ch.id,
                             "expectedRevision":route.revision,"expectedPartitionSha256":run.manifest.sha256},
                     });
