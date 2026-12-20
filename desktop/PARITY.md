@@ -3828,3 +3828,12 @@ project migration is not part of this cutover.
   the deformation encoded in the same GLB; it does not reproduce Blender-only
   Preserve Volume. Do not use a passing preview as approval of a delivery
   or remove corrective forms to make a join or validation pass.
+
+### Offline Unity Report → Planner regression
+
+The disposable-project MCP fixture publishes byte-exact PNG evidence to the selected
+Planner task even when another task shares its title. Report publication does not
+complete the task; the dependent task remains blocked until an explicit Done update.
+The paired Assembly fixture distinguishes the live revision from the original sealed
+Geometry revision. [CI 50578691849](https://github.com/shiza2xx/AetherFlow/actions/runs/50578691849).
+This exercises the local application and does not launch Unity Editor.
