@@ -5237,6 +5237,27 @@ fn run(scope: Scope, reader: impl BufRead, writer: impl Write) -> R<()> {
     run_with_ui(scope, reader, writer, None)
 }
 
+
+#[cfg(test)]
+pub(crate) fn register_asset_over_test_stdio(p: &projects::Project, args: J) -> R<J> {
+    let scope=Scope{root:p.root.clone(),id:p.info.id.clone()};
+    let frames=[
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+               "params":{"name":"asset_register","arguments":args}}),
+    ];
+    let input=frames.iter().map(|v|v.to_string()+"\n").collect::<String>();
+    let mut output=Vec::new();
+    run(scope,input.as_bytes(),&mut output)?;
+    let line=std::str::from_utf8(&output).map_err(|e|e.to_string())?.lines().nth(1)
+        .ok_or("Missing Asset registration response.")?;
+    let response: J=serde_json::from_str(line).map_err(|e|e.to_string())?;
+    let content=response["result"]["content"][0]["text"].as_str().ok_or_else(||response.to_string())?;
+    let reply: J=serde_json::from_str(content).map_err(|e|e.to_string())?;
+    if reply["ok"]==true { Ok(reply["data"].clone()) } else { Err(content.into()) }
+}
+
 fn run_with_ui(
     scope: Scope, mut reader: impl BufRead, mut writer: impl Write,
     ui: Option<crate::ui_context_live::Capability>,
