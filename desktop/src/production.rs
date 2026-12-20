@@ -273,7 +273,7 @@ mod groups;
 pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
 pub(crate) use groups::{
     ComponentList, HandoffInspection, HandoffPreparation, TextureReturnStaging, inspect_handoff,
-    TextureArchivePreparation, export_texture_group, prepare_texture_archive,
+    TextureArchivePreparation, TextureDeliveryBatch, export_texture_group, export_texture_group_batch, prepare_texture_archive,
     list_components, prepare_handoff, stage_texture_return, texture_return_staging,
 };
 

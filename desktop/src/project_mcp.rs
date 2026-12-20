@@ -1308,13 +1308,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_handoff_export_directory",
-            "Materialize the exact active mesh/segmentation handoff with mode early, reissue the already-registered Rig handoff, or copy one verified texture group to a separate project-managed directory with mode texture-group. Use guided_handoff_inspect for verified texture arguments. Uses a prepared receipt, not a path. Never overwrites a partial or changed directory, advances the stage, runs Blender, or uploads.",
+            "Materialize the exact active mesh/segmentation handoff with mode early, reissue the already-registered Rig handoff, or copy verified texture groups to separate project-managed directories with mode texture-group or texture-groups. Use guided_handoff_inspect for verified texture arguments. Uses a prepared receipt, not a path. Never overwrites a partial or changed directory, advances the stage, runs Blender, or uploads.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"expectedReceiptSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "group":{"type":"string","minLength":1,"maxLength":48},
                 "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                "mode":{"enum":["early","texture-group"]}}),
+                "mode":{"enum":["early","texture-group","texture-groups"]}}),
                 &["projectId","id","expectedRevision","expectedReceiptSha256"]),
         ),
         tool(
@@ -2906,6 +2906,12 @@ impl Scope {
         if name=="guided_handoff_export_directory" {
             if let Some(mode)=args.get("mode"){
                 let mut exact=args.clone(); exact.remove("mode");
+                if mode.as_str()==Some("texture-groups") {
+                    let req:crate::production::TextureDeliveryBatch=serde_json::from_value(J::Object(exact))
+                        .map_err(|_|"Use the exact verified batch package receipt from guided_handoff_inspect.")?;
+                    return crate::production::export_texture_group_batch(&self.root,&self.id,req)
+                        .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
+                }
                 if mode.as_str()==Some("texture-group") {
                     let req:crate::production::TextureArchivePreparation=serde_json::from_value(J::Object(exact))
                         .map_err(|_|"Use the exact texture group, partition and package lineage from guided_handoff_inspect.")?;

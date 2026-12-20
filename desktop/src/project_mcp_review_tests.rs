@@ -950,6 +950,26 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     }
     let parked=hashes(&s.root);
     assert_eq!(call(&s,HANDOFF_PREPARE,fresh.clone(),None),result);
+    let inspect_export=call(&s,"guided_handoff_inspect",fresh_inspect.clone(),None);
+    let delivery=inspect_export["batchDirectoryExport"]["arguments"].clone();
+    assert_eq!(delivery["mode"],"texture-groups");
+    let mut forged=delivery.clone();
+    forged["expectedReceiptSha256"]=json!("0".repeat(64));
+    let export_tool="guided_handoff_export_directory";
+    call(&s,export_tool,forged,Some("receipt changed"));
+    assert_eq!(hashes(&s.root),parked);
+    let copied=call(&s,export_tool,delivery.clone(),None);
+    assert_eq!(copied["verifiedCount"],3);
+    assert_eq!(copied["status"],"verified");
+    for (row,key) in copied["groups"].as_array().unwrap().iter().zip(keys){
+        assert_eq!(row["group"],key);
+        assert_eq!(row["status"],"materialized-exact");
+    }
+    let parked=hashes(&s.root);
+    let repeated=call(&s,export_tool,delivery.clone(),None);
+    assert_eq!(repeated["verifiedCount"],3);
+    assert!(repeated["groups"].as_array().unwrap().iter().all(|v|v["status"]=="already-intact"));
+
     assert_eq!(hashes(&s.root),parked);
     let last=&groups[2]["localPackage"];
     let dir=s.root.join(last["directory"].as_str().unwrap());
@@ -957,6 +977,8 @@ fn scoped_texture_handoff_batch_preflights_whole_partition_and_reuses_every_pack
     fs::write(&model,b"damaged third saved package").unwrap();
     let parked_bad=hashes(&s.root);
     let check=call(&s,"guided_handoff_inspect",fresh_inspect,None);
+    assert!(check.get("batchDirectoryExport").is_none());
+    call(&s,export_tool,delivery,Some("Verify every prepared texture group"));
     assert_eq!(check["blockedGroupKeys"],json!(["lower_body"]));
     assert_eq!(check["groups"][0]["localPackage"]["status"],"verified");
     assert_eq!(check["groups"][2]["localPackage"]["status"],"unverified");
