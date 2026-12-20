@@ -217,26 +217,32 @@ impl Ui {
     }
 }
 
+fn checked_studio_view(
+    root: &std::path::Path, project: &str, id: &str, expected_revision: u64, stage: Stage,
+) -> Result<(Ui, Option<crop::Prepared>), String> {
+    let rows = asset_studio_jobs::open_drafts(root, project)?;
+    let exact = rows.iter().find(|job| job.id == id && job.stage == stage
+        && job.exact_view_revision(project) == expected_revision)
+        .cloned().ok_or("The exact active Asset Studio job or saved stage changed.")?;
+    let crop = if stage == Stage::Source { crop::Prepared::load(root,&exact)? } else { None };
+    Ok((Ui { open:true, rows, selected:Some(exact),..Default::default() }, crop))
+}
+
 impl Studio {
-    /// Mount the selected saved job in a clean Assets panel. Only early
-    /// stages whose native view does not launch any readiness worker.
+    /// Mount exactly the saved view. Do not resume readiness, change a saved
+    /// stage, or run the native draft-selection actions on a remote request.
     pub(crate) fn mount_checked_studio_job(
         &mut self, id: &str, expected_revision: u64, stage: Stage, cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.page != Page::Assets || self.asset_studio_ui.open || self.import_busy || self.chat.busy()
             || self.entry.is_some() || self.asset_studio_ui.picker.is_some()
-            || !matches!(stage, Stage::Source | Stage::Composition | Stage::Images)
         {
-            return Err("Open a clean Assets screen and request a saved early stage.".into());
+            return Err("Open a clean Assets screen and request the exact saved job and stage.".into());
         }
         let project = self.project.as_ref().ok_or("Project is closed.")?;
-        let rows = asset_studio_jobs::open_drafts(&project.root, &project.info.id)?;
-        let exact = rows.iter().find(|job| job.id == id && job.stage == stage
-            && job.exact_view_revision(&project.info.id) == expected_revision)
-            .cloned().ok_or("The exact active Asset Studio job or saved stage changed.")?;
-        let crop = if stage == Stage::Source { crop::Prepared::load(&project.root,&exact)? } else { None };
-        self.asset_studio_ui = Ui { open:true, rows, selected:Some(exact),
-            crop_view:crop.map(|p|crop::View::new(p,cx)),..Default::default() };
+        let (mut view, crop) = checked_studio_view(&project.root,&project.info.id,id,expected_revision,stage)?;
+        view.crop_view = crop.map(|p|crop::View::new(p,cx));
+        self.asset_studio_ui = view;
         self.status = None;
         cx.notify();
         Ok(())
@@ -1293,6 +1299,34 @@ mod tests {
         assert!(ui.manual_images_resume_id().is_none());
         ui.selected = None;
         assert!(ui.manual_images_resume_id().is_none());
+    }
+
+
+    #[test]
+    fn checked_late_studio_navigation_opens_saved_stage_without_readiness_or_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, draft, _) = readiness::module_fixture(temp.path());
+        let (root, pid) = (&project.root, project.info.id.as_str());
+        assert_eq!(draft.stage, Stage::Geometry);
+        let rev = draft.exact_view_revision(pid);
+        assert!(checked_studio_view(root,pid,&draft.id,rev,Stage::Assembly).is_err());
+        assert!(checked_studio_view(root,pid,&draft.id,rev.wrapping_add(1),Stage::Geometry).is_err());
+        assert!(checked_studio_view(root,pid,"another-job",rev,Stage::Geometry).is_err());
+        let read_all = || asset_studio_jobs::open_drafts(root,pid).unwrap();
+        let before = read_all();
+        let (view, crop) = checked_studio_view(root,pid,&draft.id,rev,Stage::Geometry).unwrap();
+        assert!(view.open && crop.is_none() && view.photo_export.is_none() && view.assembly.is_none());
+        assert_eq!(view.selected.as_ref(),Some(&draft));
+        assert!(view.module_rows.is_empty() && view.shared_rows.is_empty() && view.material_rows.is_empty());
+        assert_eq!(read_all(),before);
+
+        let assembly = asset_studio_jobs::set_stage(root,pid,&draft,Stage::Assembly).unwrap();
+        let before = read_all();
+        assert!(checked_studio_view(root,pid,&draft.id,rev,Stage::Geometry).is_err());
+        let (view,crop)=checked_studio_view(root,pid,&assembly.id,assembly.exact_view_revision(pid),Stage::Assembly).unwrap();
+        assert!(view.open && crop.is_none() && view.photo_export.is_none() && view.assembly.is_none());
+        assert_eq!(view.selected.as_ref(),Some(&assembly));
+        assert_eq!(read_all(),before);
     }
 
     #[test]

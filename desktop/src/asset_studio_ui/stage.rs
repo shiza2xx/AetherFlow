@@ -401,6 +401,13 @@ impl Studio {
             .child(small(
                 t("Photo handoff: export current accepted photos for geometry and texturing.", "Экспортируй принятые изображения для работы с геометрией и текстурами."),
             ));
+        if self.asset_studio_ui.photo_export.is_none() && !self.import_busy {
+            page = page.child(button(
+                "studio-load-saved-photo-export",
+                t("Load saved photo export", "Загрузить сохранённый экспорт фото"),
+                false, cx, |s, cx| s.reload_studio_photo_export(cx),
+            ));
+        }
         if let Some(id)=self.asset_studio_ui.photo_restore_offer.filter(|_|!self.import_busy) {
             page=page.child(div().flex().flex_col().gap_1()
                 .child(small(t("The saved photo folder is missing. Its exact original inputs are still available.", "Папка экспорта недоступна, но исходные изображения сохранились.")))
