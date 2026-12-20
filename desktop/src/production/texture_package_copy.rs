@@ -477,8 +477,13 @@ impl VerifiedTextureCopy {
                 self.inputs = refreshed.inputs;
             }
             owned_dir(&parent, false)?;
-            let parent_stamp = fs::symlink_metadata(&parent).map_err(err)?;
+            // Hold the directory identity before staging. Creating a temp
+            // child updates the parent metadata, so take the publish stamp
+            // from the same held directory after that intentional change.
+            let held_parent = Directory::open(parent.clone(), true).map_err(err)?;
+            held_parent.current(&parent).map_err(err)?;
             let working = tempfile::Builder::new().prefix(".texture-delivery-").tempdir_in(&parent).map_err(err)?;
+            let parent_stamp = held_parent.current(&parent).map_err(err)?;
             let output = |name: &str| -> R<File> {
                 OpenOptions::new().create_new(true).write(true).open(working.path().join(name)).map_err(err)
             };
@@ -501,7 +506,8 @@ impl VerifiedTextureCopy {
             verify(working.path())?;
             sync_dir(working.path());
             self.recheck()?;
-            publish_reference_folder_checked(working.path(), &directory, &parent_stamp).map_err(err)?;
+            publish_reference_folder_checked(working.path(), &directory, &parent_stamp)
+                .map_err(|_| "Cannot publish into the unchanged managed texture delivery folder without replacement.")?;
             sync_dir(&parent);
         }
         verify(&directory)?;
