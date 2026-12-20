@@ -167,6 +167,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "asset_job_manual_image_prompts_save"
             | "guided_handoff_inspect"
             | "guided_handoff_prepare"
+            | "guided_handoff_export_directory"
             | "guided_texture_return_stage"
             | "plan_update"
     ) {
@@ -807,6 +808,66 @@ fn scoped_texture_handoff_prepare_over_stdio_materializes_one_group_and_reuses_i
         *package
     );
     assert_eq!(hashes(&s.root), current_tree);
+}
+
+#[test]
+fn scoped_texture_handoff_directory_is_separate_and_reissues_only_exact_approved_bytes() {
+    use crate::production::{self as p, texture_handoff_fixture};
+    let (_tmp,view,route)=texture_handoff_fixture();
+    let s=Scope{root:view.root.clone(),id:view.project.clone()};
+    let card=s.root.join("characters").join(&view.card);
+    let args=texture_handoff_args(&s,&view.card);
+    let tool="guided_handoff_export_directory";
+    let initial=call(&s,HANDOFF_INSPECT,args.clone(),None);
+    assert!(initial.get("textureDirectoryExport").is_none());
+    assert!(!card.join("texture-group-deliveries").exists());
+    let prepared=call(&s,HANDOFF_PREPARE,args.clone(),None);
+    let folder=s.root.join(prepared["localPackage"]["directory"].as_str().unwrap());
+    let d=call(&s,HANDOFF_INSPECT,args,None)["textureDirectoryExport"]["arguments"].clone();
+    assert_eq!(d["mode"],"texture-group");
+    for (key,value,why) in [
+        ("expectedReceiptSha256",json!("0".repeat(64)),"changed"),
+        ("expectedRevision",json!(route.revision+1),"revision changed"),
+        ("group",json!("unknown_group"),"exact group"),
+        ("destination",json!("../not-an-export"),"Unknown argument: destination"),
+    ]{
+        let before=hashes(&s.root);
+        let mut wrong=d.clone(); wrong[key]=value;
+        call(&s,tool,wrong,Some(why));
+        assert_eq!(hashes(&s.root),before);
+    }
+    let returned=call(&s,tool,d.clone(),None);
+    assert_eq!(returned["status"],"materialized-exact");
+    assert_eq!(returned["stageAdvanced"],false);
+    let delivered=s.root.join(returned["packageDirectory"].as_str().unwrap());
+    assert_ne!(delivered,folder);
+    assert!(delivered.starts_with(card.join("texture-group-deliveries")));
+    let members=returned["files"].as_array().unwrap();
+    assert_eq!(members.len(),3);
+    for m in members {
+        let name=m["name"].as_str().unwrap();
+        assert_eq!(fs::read(delivered.join(name)).unwrap(),fs::read(folder.join(name)).unwrap());
+    }
+    assert_eq!(p::Route::open(&card).unwrap(),route);
+    let manifest: J=serde_json::from_slice(&fs::read(delivered.join("handoff.json")).unwrap()).unwrap();
+    assert_eq!(manifest["kind"],"stage9-texture-group-delivery");
+    assert_eq!(manifest["lineage"],d["expectedReceiptSha256"]);
+    let before=hashes(&s.root);
+    let again=call(&s,tool,d.clone(),None);
+    assert_eq!(again["status"],"already-intact");
+    assert_eq!(again["receiptSha256"],returned["receiptSha256"]);
+    assert_eq!(hashes(&s.root),before);
+    let member=members[1]["name"].as_str().unwrap();
+    let saved=fs::read(folder.join(member)).unwrap();
+    fs::write(folder.join(member),b"damaged input package").unwrap();
+    let bad_source=hashes(&s.root);
+    call(&s,tool,d.clone(),Some("missing or changed"));
+    assert_eq!(hashes(&s.root),bad_source);
+    fs::write(folder.join(member),saved).unwrap();
+    fs::write(delivered.join(member),b"damaged published copy").unwrap();
+    let bad_copy=hashes(&s.root);
+    call(&s,tool,d,Some("No files were overwritten"));
+    assert_eq!(hashes(&s.root),bad_copy);
 }
 
 #[test]

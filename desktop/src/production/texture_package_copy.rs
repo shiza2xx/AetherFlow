@@ -424,6 +424,104 @@ impl VerifiedTextureCopy {
             .map_err(|_| GROUP_CHANGED.into())
     }
 
+    /// Reissue an already verified local handoff into a separate, fixed
+    /// project-managed delivery root. No caller-controlled destination.
+    pub(crate) fn export_managed(mut self) -> R<serde_json::Value> {
+        use crate::production::{err, owned_dir, sync_dir};
+        use serde_json::json;
+        let root = &self.target.scope.root;
+        let scope = self.target.scope.scope()?;
+        let mut payload = serde_json::to_value(&self.receipt).map_err(err)?;
+        payload["kind"] = json!("stage9-texture-group-delivery");
+        let receipt = serde_json::to_vec_pretty(&payload).map_err(err)?;
+        let sha = digest(&receipt);
+        let parent = scope.folder.join("texture-group-deliveries");
+        let directory = parent.join(&sha);
+        let rel = directory.strip_prefix(root).map_err(err)?;
+        let files = &self.receipt.files;
+        let verify = |folder: &Path| -> R<()> {
+            let relative = folder.strip_prefix(root).map_err(err)?;
+            if projects::directory(folder)? != folder
+                || fs::read_dir(folder).map_err(err)?.take(files.len()+2).count() != files.len()+1
+            {
+                return Err("The existing texture delivery is not exact. No files were overwritten.".into());
+            }
+            let read = |name: &str, bytes: u64, expected: &str| -> R<()> {
+                let file = projects::open_regular_member(root, &relative.join(name))?;
+                if file.metadata().map_err(err)?.len() != bytes || projects::stream(file, std::io::sink(), bytes)?.1 != expected {
+                    return Err("The existing texture delivery changed. No files were overwritten.".into());
+                }
+                Ok(())
+            };
+            for m in files {
+                read(&m.name, m.bytes, &m.sha256)?;
+            }
+            read(RECEIPT, receipt.len() as u64, &sha)
+        };
+        let existed = projects::checked(root, rel)?.is_some();
+        let guards = scope.lock_for_commit(&self.route).map_err(|_| GROUP_CHANGED)?;
+        self.recheck()?;
+        if !existed {
+            if projects::checked(root, parent.strip_prefix(root).map_err(err)?)?.is_none() {
+                owned_dir(&parent, true)?;
+                // Creating the managed output directory changes the metadata of
+                // the captured Character parent. Renew the proof by verifying
+                // the original inputs again under the same catalog/route locks.
+                let refreshed = self.target.verify()?;
+                if refreshed.route != self.route || refreshed.package != self.package
+                    || serde_json::to_vec(&refreshed.receipt).map_err(err)?
+                        != serde_json::to_vec(&self.receipt).map_err(err)?
+                {
+                    return Err(GROUP_CHANGED.into());
+                }
+                self.inputs = refreshed.inputs;
+            }
+            owned_dir(&parent, false)?;
+            // Hold the directory identity before staging. Creating a temp
+            // child updates the parent metadata, so take the publish stamp
+            // from the same held directory after that intentional change.
+            let held_parent = Directory::open(parent.clone(), true).map_err(err)?;
+            held_parent.current(&parent).map_err(err)?;
+            let working = tempfile::Builder::new().prefix(".texture-delivery-").tempdir_in(&parent).map_err(err)?;
+            let parent_stamp = held_parent.current(&parent).map_err(err)?;
+            let output = |name: &str| -> R<File> {
+                OpenOptions::new().create_new(true).write(true).open(working.path().join(name)).map_err(err)
+            };
+            for m in files {
+                let source = self.package.strip_prefix(root).map_err(err)?.join(&m.name);
+                let input = projects::open_regular_member(root, &source)?;
+                if input.metadata().map_err(err)?.len() != m.bytes {
+                    return Err(GROUP_CHANGED.into());
+                }
+                let mut out = output(&m.name)?;
+                let (actual, digest) = projects::stream(input, &mut out, m.bytes)?;
+                if actual != m.bytes || digest != m.sha256 {
+                    return Err(GROUP_CHANGED.into());
+                }
+                out.sync_all().map_err(err)?;
+            }
+            let mut manifest = output(RECEIPT)?;
+            manifest.write_all(&receipt).and_then(|()| manifest.sync_all()).map_err(err)?;
+            drop(manifest);
+            verify(working.path())?;
+            sync_dir(working.path());
+            self.recheck()?;
+            publish_reference_folder_checked(working.path(), &directory, &parent_stamp)
+                .map_err(|_| "Cannot publish into the unchanged managed texture delivery folder without replacement.")?;
+            sync_dir(&parent);
+        }
+        verify(&directory)?;
+        self.recheck()?;
+        drop(guards);
+        let path = rel.to_str().ok_or("Invalid texture delivery path.")?.replace(std::path::MAIN_SEPARATOR, "/");
+        Ok(json!({"projectId":self.receipt.project_id,"characterId":self.receipt.character_id,
+            "workflowRevision":self.receipt.workflow_revision,"group":self.receipt.group_id,
+            "partitionSha256":self.receipt.partition_sha256,"sourcePackageLineage":self.receipt.lineage,
+            "receiptSha256":sha,"packageDirectory":path,"files":files,
+            "status":if existed {"already-intact"} else {"materialized-exact"},
+            "stageAdvanced":false,"startsBlender":false,"uploaded":false}))
+    }
+
     pub(crate) fn stage(self, destination: TextureCopyDestination) -> R<PreparedTextureCopy> {
         let root = &self.target.scope.root;
         destination.recheck(root)?;
