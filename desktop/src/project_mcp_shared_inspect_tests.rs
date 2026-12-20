@@ -696,8 +696,18 @@ fn geometry_handoff_shared_sheet_keeps_its_exact_map_and_lineage() {
     let reply = call(&scope, "asset_job_handoff_prepare", args, None);
     let entries = reply["entries"].as_array().unwrap();
     let sheets: Vec<_> = entries.iter().filter(|row| row["role"] == "sheet").collect();
-    assert_eq!(sheets.len(), 1);
+    // One physical accepted sheet is indexed once per shared member.
+    assert_eq!(sheets.len(), sheet["members"].as_array().unwrap().len());
     let row = sheets[0];
+    let ids: std::collections::BTreeSet<_> = sheets.iter()
+        .map(|entry| entry["itemId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), sheets.len());
+    for shared in &sheets {
+        for field in ["artifactId", "hash", "path", "dependencies"] {
+            assert_eq!(shared[field], row[field]);
+        }
+    }
     assert_eq!(row["artifactId"], sheet["artifactId"]);
     assert_eq!(row["hash"], sheet["hash"]);
     let package = scope.root.join(reply["directory"].as_str().unwrap());
