@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) use texture_return::{
-    TextureReturnStaging, stage_texture_return, texture_return_staging,
+    TextureReturnBatch, TextureReturnStaging, stage_texture_return, stage_texture_return_batch, texture_return_staging,
 };
 
 pub(super) const MAX_REPORT: u64 = 128 * 1024 * 1024;
