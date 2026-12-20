@@ -117,16 +117,21 @@ impl Operation {
         self.verified_png(root).map(|_| ())
     }
 
-    fn review_target(&self) -> GuideReviewTarget {
-        let label = match &self.body.binding {
-            GuideBinding::Shared(_) => "Shared model",
-            GuideBinding::Module(_) => "Module",
-            GuideBinding::Partition(_) => "Separated prop",
+    fn review_target(&self, draft: &Draft) -> GuideReviewTarget {
+        let (label, item_id) = match &self.body.binding {
+            GuideBinding::Shared(_) => ("Shared model", None),
+            GuideBinding::Module(pin) => ("Module", Some(pin.item_id)),
+            GuideBinding::Partition(pin) => ("Separated prop", Some(pin.item_id)),
         };
+        let item_name = item_id.and_then(|id| {
+            crate::asset_studio_jobs::catalog::retained_items(draft).iter()
+                .find(|item| item.id == Some(id)).map(|item| item.name.clone())
+        });
         GuideReviewTarget {
             operation_id: self.body.operation_id,
             receipt_sha256: self.receipt_sha256.clone(),
             label: label.to_owned(),
+            item_name,
             decision: self.review.as_ref().map(|r| r.decision),
         }
     }
@@ -234,6 +239,7 @@ pub(crate) struct GuideReviewTarget {
     pub(crate) operation_id: Uuid,
     pub(crate) receipt_sha256: String,
     pub(crate) label: String,
+    pub(crate) item_name: Option<String>,
     pub(crate) decision: Option<GuideDecision>,
 }
 
@@ -291,7 +297,7 @@ pub(crate) fn guide_review_targets(root: &Path, project: &str, expected: &Draft)
     // verifies its source and receipt before offering a decision.
     Ok(book.shared_guides.0.iter().rev()
         .filter(|row| row.body.binding.job_id() == draft.id)
-        .map(|r| r.review_target()).collect())
+        .map(|r| r.review_target(draft)).collect())
 }
 
 pub(crate) fn preview_guide(
@@ -312,7 +318,7 @@ pub(crate) fn preview_guide(
         return Err("The guide job changed while opening the guide.".into());
     }
     check_project(root, project)?;
-    Ok(GuidePreview { png, target: row.review_target() })
+    Ok(GuidePreview { png, target: row.review_target(draft) })
 }
 
 pub(crate) fn decide_guide(

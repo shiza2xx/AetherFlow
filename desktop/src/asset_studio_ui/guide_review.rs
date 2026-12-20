@@ -105,12 +105,19 @@ impl Studio {
                 Some(GuideDecision::Reject) => t("Rejected", "Отклонена"),
             };
             let tag = row.operation_id.to_string();
+            let label = match &row.item_name {
+                Some(name) => format!("{name} · {kind} · {decision} · {}", &tag[..8]),
+                None => format!("{kind} · {decision} · {}", &tag[..8]),
+            };
             out = out.child(div().flex().gap_2().items_center()
-                .child(small(format!("{kind} · {decision} · {}", &tag[..8])))
+                .child(div().min_w_0().flex_1().child(small(label)))
                 .child(button(SharedString::from(format!("studio-guide-open-{tag}")), t("Open", "Открыть"), false,
                     cx, move |s, cx| s.open_studio_guides(Action::Preview(key.clone()), cx))));
         }
         if let Some((shown, preview)) = &panel.shown {
+            let subject = shown.item_name.as_deref().unwrap_or(t("Shared model", "Общая модель"));
+            let tag = shown.operation_id.to_string();
+            out = out.child(small(format!("{}: {subject} · {}", t("Preview", "Просмотр"), &tag[..8])));
             out = out.child(img(preview.clone()).w(px(272.)).h(px(272.)).object_fit(gpui::ObjectFit::Contain));
             if shown.decision.is_none() {
                 let accept = shown.clone();
