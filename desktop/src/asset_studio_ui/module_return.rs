@@ -585,7 +585,8 @@ impl Studio {
     }
 
     fn studio_geometry_preview(&self, preview: &ModulePreviewUi, cx: &mut Context<Self>) -> Div {
-        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let t = |en, ru| self.language.text(en, ru);        use std::f32::consts::{FRAC_PI_2, PI};
         let (view_id, close_id, accept_id, reject_id, surface_id_label, accept_label) =
             match preview.key.kind() {
                 ReviewKind::Shared => (
@@ -594,7 +595,7 @@ impl Studio {
                     "shared-review-accept",
                     "shared-review-reject",
                     "shared-review-surface",
-                    "Accept shared model",
+                    t("Accept shared model", "Одобрить общую модель"),
                 ),
                 ReviewKind::Module => (
                     "module-view",
@@ -602,7 +603,7 @@ impl Studio {
                     "module-review-accept",
                     "module-review-reject",
                     "module-review-surface",
-                    "Accept candidate",
+                    t("Accept candidate", "Одобрить версию"),
                 ),
                 ReviewKind::PartitionProp => (
                     "partition-view",
@@ -610,7 +611,7 @@ impl Studio {
                     "partition-review-accept",
                     "partition-review-reject",
                     "partition-review-surface",
-                    "Accept candidate",
+                    t("Accept candidate", "Одобрить версию"),
                 ),
                 ReviewKind::PartitionMaterial => (
                     "material-view",
@@ -618,7 +619,7 @@ impl Studio {
                     "material-review-accept",
                     "material-review-reject",
                     "material-review-surface",
-                    "Accept material",
+                    t("Accept material", "Одобрить материал"),
                 ),
                 ReviewKind::Scene => (
                     "scene-view",
@@ -626,7 +627,7 @@ impl Studio {
                     "scene-review-accept",
                     "scene-review-reject",
                     "scene-review-surface",
-                    "Accept scene",
+                    t("Accept scene", "Одобрить сцену"),
                 ),
                 ReviewKind::Foliage => (
                     "foliage-view",
@@ -634,7 +635,7 @@ impl Studio {
                     "foliage-cards-accept",
                     "foliage-cards-reject",
                     "foliage-review-surface",
-                    "Accept cards",
+                    t("Accept cards", "Одобрить карточки листвы"),
                 ),
             };
         let mut controls = div().flex().flex_wrap().gap_1();
@@ -662,7 +663,7 @@ impl Studio {
                 },
             ));
         }
-        controls = controls.child(button(close_id, "Close preview", false, cx, |s, cx| {
+        controls = controls.child(button(close_id, t("Close preview", "Закрыть просмотр"), false, cx, |s, cx| {
             s.asset_studio_ui.module_preview = None;
             cx.notify();
         }));
@@ -697,7 +698,7 @@ impl Studio {
         if !reviewing {
             // Reopening an accepted model is read-only, not a review.
         } else if self.import_busy || self.chat.busy() {
-            decisions = decisions.child(small("Saving decision…"));
+            decisions = decisions.child(small(t("Saving decision…", "Сохраняю решение…")));
         } else {
             if seen {
                 let key = preview.key.clone();
@@ -719,9 +720,9 @@ impl Studio {
             }
             let key = preview.key.clone();
             let reject_label = match preview.key.kind() {
-                ReviewKind::Scene => "Reject scene",
-                ReviewKind::Foliage => "Reject cards",
-                _ => "Reject",
+                ReviewKind::Scene => t("Reject scene", "Отклонить сцену"),
+                ReviewKind::Foliage => t("Reject cards", "Отклонить карточки листвы"),
+                _ => t("Reject", "Отклонить"),
             };
             decisions =
                 decisions.child(button(reject_id, reject_label, false, cx, move |s, cx| {
@@ -767,13 +768,13 @@ impl Studio {
             .child(title(format!(
                 "{} · {}",
                 if is_scene {
-                    "Scene review"
+                    t("Scene review", "Проверка сцены")
                 } else if is_material {
-                    "Material review"
+                    t("Material review", "Проверка материала")
                 } else if is_foliage {
-                    "Foliage card preview"
+                    t("Foliage card preview", "Просмотр карточек листвы")
                 } else {
-                    "Model review"
+                    t("Model review", "Проверка модели")
                 },
                 preview.name
             )))
@@ -783,17 +784,17 @@ impl Studio {
                 if let Some(label) = foliage_label.as_deref() {
                     label
                 } else if reviewing {
-                    "Pending review"
+                    t("Pending review", "Ожидает проверки")
                 } else if matches!(&preview.key, ReviewTarget::Scene(key) if key.pending()) {
-                    "Pending scene · Placement review first · View only"
+                    t("Pending scene · Placement review first · View only", "Сцена на проверке · Сначала проверьте расстановку · Только просмотр")
                 } else if is_scene {
-                    "Accepted scene · View only"
+                    t("Accepted scene · View only", "Сцена одобрена · Только просмотр")
                 } else if is_material {
-                    "Accepted material · View only"
+                    t("Accepted material · View only", "Материал одобрен · Только просмотр")
                 } else if preview.key.kind() == ReviewKind::PartitionProp {
-                    "Accepted prop model"
+                    t("Accepted prop model", "Модель предмета одобрена")
                 } else {
-                    "Accepted shared model"
+                    t("Accepted shared model", "Общая модель одобрена")
                 },
                 if seen || !reviewing {
                     ""
@@ -816,7 +817,7 @@ impl Studio {
                     &info.front_sha256[..8]
                 )))
                 .child(small(
-                    "Derived preview. Large textures may be reduced; the original is unchanged.",
+                    t("Derived preview. Large textures may be reduced; the original is unchanged.", "В предпросмотре крупные текстуры могут быть уменьшены. Исходник не меняется."),
                 ));
             if !info.warnings.is_empty() {
                 let mut list = div()
@@ -824,7 +825,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(small("Compatibility warnings · Review before accepting"));
+                    .child(small(t("Compatibility warnings · Review before accepting", "Предупреждения о совместимости · Проверьте перед одобрением")));
                 for warning in &info.warnings {
                     list = list.child(small(*warning));
                 }
@@ -914,7 +915,7 @@ impl Studio {
                     }))
                     .child(viewport),
             )
-            .child(small("Drag to orbit. Shift + drag to pan. Scroll to zoom."))
+            .child(small(t("Drag to orbit. Shift + drag to pan. Scroll to zoom.", "Перетаскивание вращает камеру. Shift + перетаскивание смещает её. Колесо меняет масштаб.")))
     }
 
     pub(super) fn studio_module_returns(&self, cx: &mut Context<Self>) -> Div {
@@ -1025,11 +1026,12 @@ impl Studio {
     }
 
     pub(super) fn studio_shared_returns(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
+
+        let t = |en, ru| self.language.text(en, ru);        let mut panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Shared prop model"))
+            .child(title(t("Shared prop model", "Общая модель предметов")))
             .child(self.studio_shared_model_controls(cx));
         for row in &self.asset_studio_ui.shared_rows {
             let key = row.key.clone();
@@ -1041,14 +1043,14 @@ impl Studio {
                     .flex_col()
                     .gap_1()
                     .child(small(format!(
-                        "{} · {} · {} references · {}",
+                        "{} · {} · {}: {} · {}",
                         row.name,
                         if accepted {
-                            "Accepted"
+                            t("Accepted", "Одобрено")
                         } else {
-                            "Awaiting review"
+                            t("Awaiting review", "Ожидает проверки")
                         },
-                        row.members,
+                        t("References", "Референсов"), row.members,
                         &id[..8],
                     )))
                     .child(
@@ -1083,11 +1085,12 @@ impl Studio {
     }
 
     pub(super) fn studio_partition_returns(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
+
+        let t = |en, ru| self.language.text(en, ru);        let mut panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Separated prop models"));
+            .child(title(t("Separated prop models", "Отделённые модели предметов")));
         for row in &self.asset_studio_ui.partition_rows {
             let mut section = div()
                 .flex()
@@ -1099,7 +1102,7 @@ impl Studio {
                 )))
                 .child(small(row.name.clone()));
             if row.pending.is_empty() && row.accepted.is_none() {
-                section = section.child(small("Waiting for assignment"));
+                section = section.child(small(t("Waiting for assignment", "Ожидает назначения")));
             }
             for key in row.pending.iter().chain(row.accepted.iter()) {
                 let shown = key.clone();
@@ -1112,21 +1115,21 @@ impl Studio {
                         .items_center()
                         .gap_2()
                         .child(small(format!(
-                            "{} · {} faces · {}",
+                            "{} · {}: {} · {}",
                             if pending {
-                                "Awaiting review"
+                                t("Awaiting review", "Ожидает проверки")
                             } else {
-                                "Accepted"
+                                t("Accepted", "Одобрено")
                             },
-                            key.faces,
+                            t("Faces", "Граней"), key.faces,
                             &id[..8]
                         )))
                         .child(button(
                             SharedString::from(format!("studio-review-partition-{id}")),
                             if pending {
-                                "Review candidate"
+                                t("Review candidate", "Проверить версию")
                             } else {
-                                "View accepted model"
+                                t("View accepted model", "Посмотреть одобренную модель")
                             },
                             false,
                             cx,
@@ -1156,11 +1159,12 @@ impl Studio {
     }
 
     pub(super) fn studio_material_returns(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
+
+        let t = |en, ru| self.language.text(en, ru);        let mut panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Shared prop textures"));
+            .child(title(t("Shared prop textures", "Текстуры отделённых предметов")));
         for row in &self.asset_studio_ui.material_rows {
             let mut section = div()
                 .flex()
@@ -1180,7 +1184,7 @@ impl Studio {
                 section = section
                     .child(div().flex().child(button(
                         SharedString::from(format!("studio-choose-material-{}", row.item_id)),
-                        "Choose textured GLB",
+                        t("Choose textured GLB", "Выбрать GLB с текстурами"),
                         false,
                         cx,
                         move |s, cx| s.pick_studio_material(picker.clone(), cx),
@@ -1191,7 +1195,7 @@ impl Studio {
                                 "studio-material-drop-{}",
                                 row.item_id
                             )))
-                            .child(small("Drop one GLB here"))
+                            .child(small(t("Drop one GLB here", "Перетащите сюда один GLB")))
                             .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {
                                 cx.stop_propagation();
                                 s.drop_studio_material(drop_key.clone(), paths, cx);
@@ -1209,13 +1213,13 @@ impl Studio {
                         .items_center()
                         .gap_2()
                         .child(small(format!(
-                            "{} · Version {}",
+                            "{} · {} {}",
                             if pending {
-                                "Awaiting material review"
+                                t("Awaiting material review", "Материал ждёт проверки")
                             } else {
-                                "Accepted material"
+                                t("Accepted material", "Материал одобрен")
                             },
-                            &id[..8]
+                            t("Version", "Версия"), &id[..8]
                         )))
                         .child(button(
                             SharedString::from(format!("studio-review-material-{id}")),
@@ -1237,8 +1241,9 @@ impl Studio {
             }
             if row.earlier > 0 || row.rejected > 0 {
                 section = section.child(small(format!(
-                    "History: {} earlier · {} rejected",
-                    row.earlier, row.rejected
+                    "{}: {} {} · {} {}",
+                    t("History", "История"), t("earlier", "раньше"), row.earlier,
+                    t("rejected", "отклонено"), row.rejected
                 )));
             }
             panel = panel.child(section);
