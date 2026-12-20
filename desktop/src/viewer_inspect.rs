@@ -130,7 +130,8 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
             "provenance":if version.static_join.is_some(){"native-static-assembly-join"}
                 else if version.static_transform.is_some(){"native-static-node-transform"}
                 else if version.fbx_source.is_some(){"project-inbox-binary-fbx"}
-                else if version.obj_source.is_some(){"project-inbox-loose-obj"}else{"project-inbox-glb"},
+                else if version.obj_source.is_some(){"project-inbox-loose-obj"}
+                else if version.zip_source.is_some(){"project-inbox-single-model-zip"}else{"project-inbox-glb"},
             "productionAuditRecorded":false});
         if let Some(fbx)=&version.fbx_source {
             data["manualVersion"]["sourceSha256"]=json!(fbx.source_sha256);
@@ -139,6 +140,11 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
             data["manualVersion"]["sourceSha256"]=json!(obj.originals.iter()
                 .find(|a|a.original==obj.original && a.extension=="obj").map(|a|&a.sha256));
             data["manualVersion"]["sourceFileCount"]=json!(obj.originals.len());
+        }
+        if let Some(zip)=&version.zip_source {
+            data["manualVersion"]["sourceSha256"]=json!(zip.archive_sha256);
+            data["manualVersion"]["memberSha256"]=json!(zip.member_sha256);
+            data["manualVersion"]["memberFormat"]=json!(crate::production::asset_zip_model_format(&zip.entry));
         }
         if let Some(transform)=&version.static_transform {
             data["manualVersion"]["transformReceipt"]=json!(transform);

@@ -114,7 +114,7 @@ pub(crate) struct ZipImport {
 }
 
 impl ZipImport {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (22..=crate::production::ASSET_ZIP_BYTES).contains(&self.archive_bytes)
             && (1..=384 * 1024 * 1024).contains(&self.model_bytes)
             && [
@@ -1446,6 +1446,92 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim
         fs::write(ObjImport::path_for(&card,image),vec![0;png.len()]).unwrap();
         assert!(call(&project,inputs).is_err());
         assert_eq!(Catalog::open(&project.root).unwrap(),catalog);
+
+        // Use a separate Asset and a real nested OBJ archive, including the MTL and texture.
+        let zp=lib.create("ZIP OBJ version").unwrap();
+        let (zc,zbefore)=Catalog::default().add(&zp.root,"Current.glb",Kind::Prop,&triangle(2.)).unwrap();
+        let za=zc.get(zc.active.as_ref().unwrap()).unwrap();
+        let zip=make_zip(&[("Delivery/Bench.obj",obj),("Delivery/materials/bench.mtl",mtl),
+            ("Delivery/materials/maps/wood.png",&png),("Delivery/credits.txt",b"fixture")]);
+        let zip_inbox=zp.root.join("production-model-inbox");
+        fs::create_dir_all(&zip_inbox).unwrap();
+        let zip_file=zip_inbox.join("Archive.zip");
+        fs::write(&zip_file,&zip).unwrap();
+        let zip_version=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_register_version",json!({
+                "projectId":p.info.id,"id":za.id,"parentArtifactId":zbefore.current.as_ref().unwrap().id(),
+                "relativePath":"production-model-inbox/Archive.zip","expectedSha256":sha(&zip)
+            }));
+        let z=zip_version(&zp).unwrap();
+        assert_eq!(z["memberFormat"],"OBJ");
+        let saved=Review::open(&za.path(&zp.root)).unwrap();
+        assert_eq!(saved.current,zbefore.current);
+        let cand=saved.candidate.as_ref().unwrap();
+        assert_eq!(cand.id(),z["artifactId"].as_str().unwrap());
+        let zorigin=cand.manual_version.as_ref().unwrap().zip_source.as_ref().unwrap();
+        assert_eq!(zorigin.obj_originals.len(),3);
+        assert_eq!(glb::load(&zorigin.model_path(&za.path(&zp.root))).unwrap().images.len(),1);
+        fs::remove_file(&zip_file).unwrap();
+        let out=lib.restore(&lib.backup(&zp,None).unwrap()).unwrap();
+        assert_eq!(zip_version(&out).unwrap()["idempotent"],true);
+        let zp_card=za.path(&out.root);
+        assert_eq!(fs::read(zorigin.archive_path(&zp_card)).unwrap(),zip);
+        let map=zorigin.obj_originals.iter().find(|f|f.extension=="png").unwrap();
+        assert_eq!(fs::read(ObjImport::path_for(&zp_card,map)).unwrap(),png);
+        fs::write(ObjImport::path_for(&zp_card,map),vec![0;png.len()]).unwrap();
+        assert!(zip_version(&out).unwrap_err().contains("bytes have changed"));
+        assert_eq!(Review::open(&zp_card).unwrap(),saved);
+    }
+
+
+    #[test]
+    fn archive_version_stdio_preserves_source_and_current(){
+        use serde_json::json;
+        let t=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(t.path().join("app"));
+        let p=lib.create("Asset ZIP version").unwrap();
+        let (cat,before)=Catalog::default().add(&p.root,"Current.glb",Kind::Prop,&triangle(1.)).unwrap();
+        let asset=cat.get(cat.active.as_ref().unwrap()).unwrap();
+        let folder=asset.path(&p.root);
+        let parent=before.current.as_ref().unwrap().id();
+        let inbox=p.root.join("production-model-inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let bytes=triangle(2.);
+        let wrong=make_zip(&[("Models/A.glb",&bytes),("Models/B.glb",&bytes)]);
+        let zip=make_zip(&[("Models/A.glb",&bytes),("license.txt",b"fixture")]);
+        let file=inbox.join("Update.zip");
+        let hash=|b:&[u8]|format!("{:x}",Sha256::digest(b));
+        let call=|p:&crate::projects::Project,b:&[u8]|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_register_version",json!({
+                "projectId":p.info.id,"id":asset.id,"parentArtifactId":parent,
+                "relativePath":"production-model-inbox/Update.zip","expectedSha256":hash(b)
+            }));
+        fs::write(&file,&wrong).unwrap();
+        assert!(call(&p,&wrong).unwrap_err().contains("exactly one"));
+        assert_eq!(Review::open(&folder).unwrap(),before);
+        fs::write(&file,&zip).unwrap();
+        assert!(call(&p,&wrong).unwrap_err().contains("SHA-256"));
+        let result=call(&p,&zip).unwrap();
+        assert_eq!(result["sourceSha256"],hash(&zip));
+        assert_eq!(result["memberSha256"],hash(&bytes));
+        assert_eq!(result["approved"],false);
+        let review=Review::open(&folder).unwrap();
+        assert_eq!(review.current,before.current);
+        let c=review.candidate.as_ref().unwrap();
+        let pin=c.manual_version.as_ref().unwrap().zip_source.as_ref().unwrap();
+        assert_eq!(fs::read(pin.archive_path(&folder)).unwrap(),zip);
+        assert_eq!(fs::read(pin.model_path(&folder)).unwrap(),bytes);
+        assert_eq!(Catalog::open(&p.root).unwrap(),cat);
+        fs::remove_file(&file).unwrap();
+        let restored=lib.restore(&lib.backup(&p,None).unwrap()).unwrap();
+        let restore_dir=asset.path(&restored.root);
+        assert_eq!(call(&restored,&zip).unwrap()["idempotent"],true);
+        assert_eq!(Review::open(&restore_dir).unwrap(),review);
+        let mut bad=zip.clone();
+        bad[0]^=1;
+        fs::write(pin.archive_path(&restore_dir),bad).unwrap();
+        assert!(call(&restored,&zip).unwrap_err().contains("bytes have changed"));
+        assert_eq!(Review::open(&restore_dir).unwrap(),review);
     }
 
     #[test]
