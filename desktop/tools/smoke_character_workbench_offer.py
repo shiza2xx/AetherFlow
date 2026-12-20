@@ -82,25 +82,42 @@ with tempfile.TemporaryDirectory(prefix="af-character-window-") as tmp:
             window = subprocess.check_output(["timeout","25s","xdotool","search","--sync","--onlyvisible",
                                               "--pid",str(gui.pid),"--name","AetherFlow Desktop"],text=True).splitlines()[0]
             subprocess.run(["xdotool","windowsize",window,"1320","960"],check=True)
-            def tap_words(phrase):
-                subprocess.run(["import","-window",window,str(shot)],check=True)
-                data = subprocess.check_output(["tesseract",str(shot),"stdout","--psm","11","tsv"],
-                                               text=True,stderr=subprocess.DEVNULL)
-                rows = [r.split("\t") for r in data.splitlines()[1:]]
-                buckets = {}
-                for r in rows:
-                    if len(r) >= 12 and r[0] == "5":
-                        buckets.setdefault(tuple(r[1:5]), []).append(r)
-                for line in buckets.values():
-                    words = [r[11].lower() for r in line]
-                    tokens = phrase.lower().split()
-                    for i in range(len(words)-len(tokens)+1):
-                        if words[i:i+len(tokens)] == tokens:
-                            r = line[i]
-                            xy = [str(int(r[6])+int(r[8])//2), str(int(r[7])+int(r[9])//2)]
-                            subprocess.run(["xdotool","mousemove","--window",window,*xy,"click","1"],check=True)
-                            return True
-                return False
+            def tap_words(phrase, timeout=16):
+                limit=time.monotonic()+timeout
+                step=0
+                last_words = []
+                tokens = phrase.lower().split()
+                while time.monotonic()<limit:
+                    enlarged=out/"enlarged.png"
+                    subprocess.run(["import","-window",window,str(shot)],check=True)
+                    subprocess.run(["convert",str(shot),"-resize","200%",str(enlarged)],check=True)
+                    for psm in ("11","6"):
+                        data=subprocess.check_output(["tesseract",str(enlarged),"stdout","--psm",psm,"tsv"],
+                                                     text=True,stderr=subprocess.DEVNULL)
+                        rows = [r.split("\t") for r in data.splitlines()[1:]]
+                        buckets = {}
+                        for r in rows:
+                            if len(r)>=12 and r[0]=="5" and r[11]:
+                                buckets.setdefault(tuple(r[1:5]), []).append(r)
+                        last_words += [" ".join(r[11] for r in line) for line in buckets.values()]
+                        for line in buckets.values():
+                            words=[r[11].strip("[]()|").lower() for r in line]
+                            for i in range(len(words)-len(tokens)+1):
+                                if words[i:i+len(tokens)]==tokens:
+                                    r=line[i]
+                                    xy=[str((int(r[6])+int(r[8])//2)//2),str((int(r[7])+int(r[9])//2)//2)]
+                                    subprocess.run(["xdotool","mousemove","--window",window,*xy,"click","1"],check=True)
+                                    return
+                    movement=("4","4","4","5","5","5","5","4")[step%8]
+                    subprocess.run(["xdotool","mousemove","--window",window,"880","720","click",
+                                    "--repeat","2",movement],check=True)
+                    step+=1
+                    time.sleep(.4)
+                # Only synthetic fixture UI text; the temporary capability is never displayed or printed.
+                print("Relevant fixture labels:",sorted({s for s in last_words
+                      if any(k in s.lower() for k in ("workbench","character","decline","inspect","texture"))})[:40],
+                      flush=True)
+                raise AssertionError(f"no painted button: {phrase}")
             target = until(lambda: context().get("editorOpenTarget"), "Texture repair did not expose its live target")
             before = snapshot()
             subprocess.run(["xdotool","mousemove","--window",window,"970","700","click","--repeat","10","5"],check=True)
@@ -114,9 +131,9 @@ with tempfile.TemporaryDirectory(prefix="af-character-window-") as tmp:
             assert offered.get("status") == "awaiting-user-confirmation", "the native offer did not paint"
             assert offered.get("blenderStarted") is False and offered.get("workbenchOpened") is False
             assert snapshot() == before, "the native offer altered the Character"
-            until(lambda: tap_words("Inspect in Workbench"),"exact visible confirm button missing",15)
+            tap_words("Inspect in Workbench")
             until(lambda: context().get("mode") == "model-workbench","native confirm did not open Workbench",28)
-            until(lambda: tap_words("Back to Texture repair"),"exact Character return button missing",15)
+            tap_words("Back to Texture repair")
             again=until(lambda: context().get("editorOpenTarget"),"did not return to exact Texture repair")
             assert all(target[k] == again[k] for k in ("characterId","sourceSha256","revision"))
             assert snapshot() == before, "inspection changed Character source or route"
