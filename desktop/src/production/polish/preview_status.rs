@@ -86,6 +86,16 @@ impl Route {
         matches!(b.kind,PreviewKind::Texture).then_some((b.model.sha256.as_str(),b.preview.sha256.as_str()))
     }
 
+    pub(crate) fn saved_weight_preview_retry_pins(&self) -> Option<(&str,&str)> {
+        let b=self.saved_preview_binding()?;
+        let weight=self.weight_candidate()?;
+        let rig=self.returned_rig()?;
+        let texture=self.texture_candidate()?;
+        (matches!(b.kind,PreviewKind::Weight) && weight.has_unjoined_rest_preview()
+            && b.preview.sha256!=rig.preview.sha256 && b.preview.sha256!=texture.preview.sha256)
+            .then_some((b.model.sha256.as_str(),b.preview.sha256.as_str()))
+    }
+
     pub(crate) fn saved_preview_source(&self) -> Option<&Artifact> {
         self.saved_preview_binding().map(|b| b.model)
     }
@@ -214,17 +224,33 @@ pub(crate) fn retry_saved_rig_preview(root:&Path,project:&str,req:PreviewRetryRe
     let (references,route)=rig_scope.load()?;
     let rig=route.returned_rig().ok_or("No current returned rig.")?;
     let required=Some((req.artifact_id.as_str(),req.expected_preview_sha256.as_str()));
-    let (model,preview,proof,texture)=if route.saved_rig_preview_retry_pins()==required {
-        (&rig.model,&rig.preview,&rig.proof,false)
+    let (model,preview,proof,kind)=if route.saved_rig_preview_retry_pins()==required {
+        (&rig.model,&rig.preview,&rig.proof,PreviewKind::ReturnedRig)
     } else if route.saved_texture_preview_retry_pins()==required {
         let t=route.texture_candidate().ok_or("No active audited texture candidate.")?;
-        (&t.model,&t.preview,&t.report,true)
-    } else {return Err("Choose the exact registered rest preview of the current rig or active Texture repair.".into());};
+        (&t.model,&t.preview,&t.report,PreviewKind::Texture)
+    } else if route.saved_weight_preview_retry_pins()==required {
+        let w=route.weight_candidate().ok_or("No active audited Weight cleanup candidate.")?;
+        (&w.model,&w.preview,&w.report,PreviewKind::Weight)
+    } else {return Err("Choose the exact registered rest preview of the current rig, active Texture repair or separate unjoined Weight cleanup.".into());};
     let relative=Path::new("characters").join(&req.id);
     let expected_file=preview.path(&relative);
     let present=||Ok::<bool,String>(crate::projects::checked(root,&expected_file)?.is_some());
     let check=|missing:bool|->R<()> {
-        if texture {
+        if matches!(kind,PreviewKind::Weight) {
+            if proof.bytes>2*1024*1024 {return Err("The weight preview audit exceeds its read budget.".into());}
+            let mut bytes=Vec::new();
+            rig_scope.verify(proof,&mut bytes,"saved Weight preview audit")?;
+            let audit:Value=serde_json::from_slice(&bytes).map_err(|_|"The saved Weight preview audit is not valid JSON.")?;
+            let weight=route.weight_candidate().ok_or("No active audited Weight cleanup candidate.")?;
+            weight.check_preview_audit_binding(&audit,&rig.proof.sha256)?;
+            if audit["triangles"]!=rig.triangles || audit["bones"]!=rig.bones || audit["reopened"]!=true {
+                return Err("The saved Weight preview audit does not match the registered rig.".into());
+            }
+            let folder=root.join("characters").join(&req.id);
+            if missing {route.verify_weights_for_missing_preview(&folder,preview)?;}
+            else {route.verify_weights(&folder)?;}
+        } else if matches!(kind,PreviewKind::Texture) {
             let req=MaterialEvidenceRequest {project_id:project.to_owned(),id:req.id.clone(),
                 expected_revision:route.revision,artifact_id:model.sha256.clone()};
             let evidence=if missing {
@@ -243,7 +269,7 @@ pub(crate) fn retry_saved_rig_preview(root:&Path,project:&str,req:PreviewRetryRe
     };
     let response=|restored:bool,worker:bool|json!({"projectId":project,"characterId":req.id,
         "workflowRevision":route.revision,"sourceHash":model.sha256,"previewHash":preview.sha256,
-        "sourceKind":if texture {"texture-repair"} else {"returned-rig"},
+        "sourceKind":kind.label(),
         "previewBytes":preview.bytes,"status":if restored {"restoredExactSavedPreview"}else{"verifiedSavedPreview"},
         "restored":restored,"blenderRan":worker,"stageAdvanced":false,"approvalChanged":false,
         "deformationQualityVerified":false});
@@ -326,6 +352,59 @@ mod retry_tests {
         let recovered=payload(2);
         assert_eq!(recovered["ok"],true,"{recovered}");
         Some(recovered["data"].clone())
+    }
+
+    #[test]
+    #[ignore = "requires real Blender 5.3 and a portable Stage 15 fixture with a distinct unjoined weight preview"]
+    fn exact_weight_preview_retry_does_not_replace_other_lineage() {
+        let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP").unwrap());
+        let temp=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(temp.path().join("weight-preview-retry-fixture"));
+        let project=lib.restore(&seed).unwrap();
+        let catalog=crate::characters::Catalog::open(&project.root).unwrap();
+        let c=catalog.selected().or_else(||catalog.entries.first()).unwrap();
+        let folder=c.path(&project.root);
+        let route=Route::open(&folder).unwrap();
+        let weight=route.weight_candidate().unwrap();
+        let rig=route.returned_rig().unwrap();
+        let (source,sha)=route.saved_weight_preview_retry_pins().expect("Use a distinct unjoined Weight preview.");
+        let file=weight.preview.path(&folder);
+        let old=fs::read(&file).unwrap();
+        let rig_preview=rig.preview.path(&folder);
+        let rig_old=fs::read(&rig_preview).unwrap();
+        let index=fs::read(folder.join(INDEX)).unwrap();
+        let source_and_proof=(
+            fs::read(weight.model.path(&folder)).unwrap(),
+            fs::read(weight.report.path(&folder)).unwrap(),
+        );
+        let args=|rev,digest:&str|json!({"projectId":project.info.id,"id":c.id,"expectedRevision":rev,
+            "artifactId":source,"expectedPreviewSha256":digest});
+        let retry=|rev,digest:&str|retry_saved_rig_preview(&project.root,&project.info.id,
+            serde_json::from_value(args(rev,digest)).unwrap());
+        let ready=retry(route.revision,sha).unwrap();
+        assert_eq!(ready["sourceKind"],"weight-cleanup");
+        assert_eq!(ready["blenderRan"],false);
+        let mut corrupt=old.clone();
+        corrupt[12]^=1;
+        fs::write(&file,&corrupt).unwrap();
+        assert!(retry(route.revision,sha).is_err());
+        assert_eq!(fs::read(&file).unwrap(),corrupt);
+        fs::remove_file(&file).unwrap();
+        assert!(retry(route.revision+1,sha).is_err());
+        assert!(retry(route.revision,&rig.preview.sha256).is_err());
+        assert!(!file.exists());
+        let result=retry_over_stock(&project.root,&c.id,"savedWeightPreviewRetry",args(route.revision,sha))
+            .unwrap_or_else(||retry(route.revision,sha).unwrap());
+        assert_eq!(result["sourceKind"],"weight-cleanup");
+        assert_eq!(result["restored"],true);
+        assert_eq!(result["stageAdvanced"],false);
+        assert_eq!(result["approvalChanged"],false);
+        assert_eq!(result["deformationQualityVerified"],false);
+        assert_eq!(fs::read(&file).unwrap(),old);
+        assert_eq!(fs::read(&rig_preview).unwrap(),rig_old);
+        assert_eq!(fs::read(folder.join(INDEX)).unwrap(),index);
+        assert_eq!(fs::read(weight.model.path(&folder)).unwrap(),source_and_proof.0);
+        assert_eq!(fs::read(weight.report.path(&folder)).unwrap(),source_and_proof.1);
     }
 
     #[test]

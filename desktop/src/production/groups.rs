@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) use texture_return::{
-    TextureReturnBatch, TextureReturnStaging, stage_texture_return, stage_texture_return_batch, texture_return_staging,
+    TextureReturnStaging, stage_texture_return, texture_return_staging,
 };
 
 pub(super) const MAX_REPORT: u64 = 128 * 1024 * 1024;
@@ -1790,6 +1790,13 @@ mod tests {
         assert_eq!((c.before_max, c.after_max), (6, 4));
         assert_eq!(c.changed_vertices, 4);
         assert_eq!(c.vertices, 12);
+        if let Some(output) = std::env::var_os("AETHERFLOW_QA_WEIGHT_FIXTURE_DIR") {
+            let output=PathBuf::from(output);
+            assert!(capped.saved_weight_preview_retry_pins().is_some(),
+                "The real capped Weight candidate must have a distinct unjoined preview.");
+            let snapshot=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("fixture.path"), snapshot.to_str().unwrap()).unwrap();
+        }
         assert_ne!(
             c.model.sha256,
             tex.texture_candidate().unwrap().model.sha256

@@ -221,6 +221,17 @@ jobs:
           tar -xJf "$package" -C "$fixture" --strip-components=1
           "$fixture/blender" --version | sed -n '1p'
           export AETHERFLOW_BLENDER="$fixture/blender"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          export AETHERFLOW_QA_WEIGHT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-weight-proof"
+          mkdir -p "$AETHERFLOW_QA_WEIGHT_FIXTURE_DIR"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
+          export AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP="$(cat "$AETHERFLOW_QA_WEIGHT_FIXTURE_DIR/fixture.path")"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_weight_preview_retry_does_not_replace_other_lineage -- --ignored --test-threads=1
+          unset AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP AETHERFLOW_QA_WEIGHT_FIXTURE_DIR
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             register_exact_binary_fbx_keeps_original_and_derived_model -- --ignored --test-threads=1
