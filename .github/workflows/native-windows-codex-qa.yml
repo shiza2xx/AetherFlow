@@ -150,6 +150,9 @@ jobs:
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             source_ack_distinguishes_same_request_sends_and_failed_matching_turns -- --ignored --test-threads=1
+          cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            source_reference_plan_reply_is_reviewable_but_never_saved_or_advanced_by_codex -- --ignored --test-threads=1
       - name: Capture native Home and check the persisted language through the real window
         run: |
           mkdir -p "$RUNNER_TEMP/aetherflow-native-screen"

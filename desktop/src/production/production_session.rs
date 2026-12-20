@@ -68,16 +68,23 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
         "opensProvider":false,"mutatesProject":false,"repairsBinding":false}))
 }
 
-/// Read only a context snapshot made by this desktop's explicit Source action.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SourceContextKind {
+    #[default]
+    SourceNote,
+    ReferencePlan,
+}
+
 /// Nothing here creates a session, starts a turn, or trusts a caller to acknowledge it.
 pub(crate) fn source_context_status_mcp(
-    root: &Path, project: &str, req: BindingStatusRequest,
+    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
 ) -> R<serde_json::Value> {
-    source_context_status(root, project, req, Store::native().as_ref())
+    source_context_status(root, project, req, kind, Store::native().as_ref())
 }
 
 fn source_context_status(
-    root: &Path, project: &str, req: BindingStatusRequest, store: Option<&Store>,
+    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind, store: Option<&Store>,
 ) -> R<serde_json::Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
@@ -96,7 +103,7 @@ fn source_context_status(
         return Err("This saved context is available only on the current Source step.".into());
     }
     let (state, snapshot, acknowledgment) = match store {
-        Some(store) => store.local_source_context(&proof)?,
+        Some(store) => store.local_source_context(&proof, kind)?,
         None => ("metadata-store-unavailable", None, false),
     };
     proof.recheck()?;
@@ -106,7 +113,7 @@ fn source_context_status(
     }));
     Ok(serde_json::json!({
         "projectId":project,"characterId":owner.card,"workflowRevision":owner.revision,
-        "stage":"source","status":state,"context":request,
+        "stage":"source","contextKind":kind,"status":state,"context":request,
         "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
     }))
 }
@@ -519,7 +526,7 @@ impl Store {
         Ok(("saved-binding-not-verified-with-provider",Some(header.origin==proof.origin())))
     }
 
-    fn local_source_context(&self, proof: &Proof)
+    fn local_source_context(&self, proof: &Proof, kind: SourceContextKind)
         -> R<(&'static str, Option<source_context::Snapshot>, bool)>
     {
         let Some(slot) = self.slot(&proof.owner, false)? else {
@@ -536,7 +543,7 @@ impl Store {
         if seal_path(&work, true)? != header.work {
             return Err(UNSAFE.into());
         }
-        let snapshot = source_context::reopen_source_note(proof, &header, &work)?;
+        let snapshot = source_context::reopen_source_context(proof, &header, &work, kind)?;
         let acknowledgment = match &snapshot {
             Some(snapshot) => snapshot.saved_ack_matches(proof, &slot, &header)?,
             None => false,
@@ -1364,7 +1371,7 @@ mod tests {
         let context = || source_context_status(&a.root, &a.project, BindingStatusRequest {
             project_id:a.project.clone(), character_id:a.card.clone(),
             expected_revision:a.revision, expected_source_sha256s:a.sources.clone(),
-        }, Some(&store));
+        }, SourceContextKind::SourceNote, Some(&store));
         assert_eq!(context().unwrap()["status"],"no-saved-binding");
         let first=store.verify(&a,&adapter,Intent::Start,&cancel).unwrap();
         let slot=first.slot.clone();
@@ -1492,6 +1499,11 @@ mod tests {
         let original=fs::read(&index).unwrap();
         let approved_catalog=fs::read(a.root.join(characters::INDEX)).unwrap();
         let check=||store.verify(&active,&adapter,Intent::Check,&cancel).unwrap();
+        let status=|kind| source_context_status(&active.root,&active.project,BindingStatusRequest{
+            project_id:active.project.clone(),character_id:active.card.clone(),
+            expected_revision:active.revision,expected_source_sha256s:active.sources.clone(),
+        },kind,Some(&store));
+        assert_eq!(status(SourceContextKind::ReferencePlan).unwrap()["status"],"not-prepared");
         assert_eq!(enabled.character_plan_versions(),0);
 
         fs::write(&fault,"invalid-reference-plan").unwrap();
@@ -1503,6 +1515,13 @@ mod tests {
         let valid=check().draft_reference_plan(&cancel,||()).unwrap();
         assert!(valid.acknowledged);
         let key=valid.reference_plan.unwrap().unwrap();
+        let before_read=fs::read(&trace).unwrap();
+        let saved=status(SourceContextKind::ReferencePlan).unwrap();
+        assert_eq!(saved["contextKind"],"reference-plan");
+        assert_eq!(saved["status"],"verified-saved-context");
+        assert_eq!(saved["acknowledgmentVerified"],true);
+        assert_eq!(status(SourceContextKind::SourceNote).unwrap()["status"],"not-prepared");
+        assert_eq!(fs::read(&trace).unwrap(),before_read);
         let cold=Store::fixture(store.data.clone());
         assert_eq!(cold.list_source_drafts(&active).unwrap(),vec![key.clone()]);
         let markdown=cold.open_source_draft(&active,&key).unwrap();

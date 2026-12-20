@@ -454,10 +454,10 @@ pub(super) fn expected_draft_request(proof:&Proof,binding:&Header)->R<String>{
     Ok(sha(&plan(proof,binding,true)?.json))
 }
 
-pub(super) fn reopen_source_note(
-    proof: &Proof, binding: &Header, work: &Path,
+pub(super) fn reopen_source_context(
+    proof: &Proof, binding: &Header, work: &Path, kind: SourceContextKind,
 ) -> R<Option<Snapshot>> {
-    let plan = plan(proof, binding, false)?;
+    let plan = plan(proof, binding, matches!(kind, SourceContextKind::ReferencePlan))?;
     let digest = sha(&plan.json);
     let name = format!("source-context-{digest}");
     if projects::checked(work, Path::new(&name)).map_err(|_| CANNOT)?.is_none() {
