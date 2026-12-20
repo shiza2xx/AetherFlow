@@ -737,3 +737,29 @@ fn geometry_handoff_shared_sheet_keeps_its_exact_map_and_lineage() {
     assert_eq!(fs::read(map_path).unwrap(), map);
     assert_eq!(fs::read(package.join("handoff.json")).unwrap(), manifest);
 }
+
+#[test]
+fn geometry_handoff_history_returns_only_the_verified_selected_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, geometry, _) = readiness::module_fixture(tmp.path());
+    let scope = Scope { root: project.root.clone(), id: project.info.id.clone() };
+    let mut args = sheet_args(&scope, &geometry.id);
+    let mut prepared = args.clone();
+    prepared["kind"] = json!("geometry");
+    let old = call(&scope, "asset_job_handoff_prepare", prepared, None);
+    let latest = call(&scope, "asset_job_photos_export", args.clone(), None);
+    let frozen = hashes(&scope.root);
+    args["operationId"] = old["operationId"].clone();
+    let kept = call(&scope, "asset_job_photos_read", args.clone(), None);
+    assert_eq!(kept["status"], "outdated");
+    let read = &kept["receipt"]["geometryHandoff"];
+    assert_eq!(read["entries"], old["entries"]);
+    assert_eq!(read["workflowRevision"], old["workflowRevision"]);
+    assert_eq!(read["sha256"], old["manifest"]["sha256"]);
+    assert_eq!(read["bytes"], old["manifest"]["bytes"]);
+    assert!(!read.to_string().contains(scope.root.to_str().unwrap()));
+    args["operationId"] = latest["operationId"].clone();
+    let other = call(&scope, "asset_job_photos_read", args, None);
+    assert!(other["receipt"]["geometryHandoff"].is_null());
+    assert_eq!(hashes(&scope.root), frozen);
+}
