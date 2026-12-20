@@ -1435,7 +1435,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_asset_preview_status",
-            "Verify the exact active native character BLEND and its existing GLB preview in Receive rig or Texture repair. Use savedPreviewStatus from guided_workflow_get. Read only; does not launch Blender, verify the legacy conversion job, or check deformation.",
+            "Verify the exact active native character BLEND and its existing GLB preview in Receive rig, Texture repair, or Weight cleanup. Use savedPreviewStatus from guided_workflow_get. Read only; does not launch Blender, verify the legacy conversion job, or check deformation.",
             true,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},

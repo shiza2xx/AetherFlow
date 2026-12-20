@@ -23,6 +23,7 @@ enum PreviewKind {
     ReturnedRig,
     Workbench,
     Texture,
+    Weight,
 }
 
 impl PreviewKind {
@@ -31,6 +32,7 @@ impl PreviewKind {
             Self::ReturnedRig => "returned-rig",
             Self::Workbench => "accepted-workbench-correction",
             Self::Texture => "texture-repair",
+            Self::Weight => "weight-cleanup",
         }
     }
 }
@@ -55,6 +57,11 @@ impl Route {
                         kind: PreviewKind::Workbench,
                     });
                 }
+            }
+            14..=IMPLEMENTED => {
+                return self.weight_candidate().map(|w| PreviewBinding {
+                    model: &w.model, preview: &w.preview, proof: &w.report, kind: PreviewKind::Weight,
+                });
             }
             12 => {}
             _ => return None,
@@ -119,6 +126,17 @@ pub(crate) fn read_preview_status(
         ),
     ];
     match b.kind {
+        PreviewKind::Weight => {
+            if b.proof.bytes>2*1024*1024 {return Err("The weight preview audit exceeds its read budget.".into());}
+            let mut bytes=Vec::new();
+            scope.verify(b.proof,&mut bytes,"saved weight preview audit")?;
+            let audit:Value=serde_json::from_slice(&bytes)
+                .map_err(|_|"The saved weight-preview audit is not valid JSON.")?;
+            let weight=route.weight_candidate().ok_or("No active Weight cleanup candidate.")?;
+            let rig=route.returned_rig().ok_or("The weight preview lost its exact returned rig.")?;
+            weight.check_preview_audit_binding(&audit,&rig.proof.sha256)?;
+            route.verify_weights(&root.join("characters").join(&req.id))?;
+        }
         PreviewKind::Texture => {
             let evidence = read_material_evidence(
                 root,
@@ -323,6 +341,22 @@ mod retry_tests {
         let reopened=Route::open(&folder).unwrap();
         assert_eq!(reopened.completed,16);
         assert!(reopened.final_candidate().is_some());
+        let weight=reopened.weight_candidate().unwrap();
+        let weight_read=||read_preview_status(&project.root,&project.info.id,PreviewStatusRequest {
+            project_id:project.info.id.clone(),id:card.id.clone(),expected_revision:reopened.revision,
+            artifact_id:weight.model.sha256.clone(),
+        });
+        let status=weight_read().unwrap();
+        assert_eq!(status["sourceKind"],"weight-cleanup");
+        assert_eq!(status["previewHash"],weight.preview.sha256);
+        assert_eq!(status["proofSha256"],weight.report.sha256);
+        assert_eq!(status["deformationQualityVerified"],false);
+        let weight_preview=weight.preview.path(&folder);
+        let restored_weight=fs::read(&weight_preview).unwrap();
+        fs::remove_file(&weight_preview).unwrap();
+        assert!(weight_read().is_err());
+        assert!(!weight_preview.exists());
+        fs::write(&weight_preview,&restored_weight).unwrap();
         let rig=reopened.returned_rig().unwrap();
         let expected=rig.preview.path(&folder);
         let model=rig.model.path(&folder);

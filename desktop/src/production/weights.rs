@@ -42,6 +42,16 @@ impl WeightCandidate {
     pub(super) fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
         [&self.model, &self.preview, &self.report].into_iter()
     }
+    pub(super) fn check_preview_audit_binding(&self,audit:&Value,rig_proof:&str)->R<()> {
+        if audit["sourceHash"]!=self.source || audit["outputHash"]!=self.model.sha256
+            || audit["previewHash"]!=self.preview.sha256
+            || audit["inputTextureAuditSha256"]!=self.texture_audit || audit["inputRigAuditSha256"]!=rig_proof
+            || audit["vertices"]!=self.vertices || audit["afterMax"]!=self.after_max
+            || audit["previewIsRestPose"]!=true || audit["exactWeightRowsVerified"]!=true
+            || audit["deformationQualityVerified"]!=false
+        {return Err("The saved weight audit does not identify this exact rest preview.".into());}
+        Ok(())
+    }
     fn valid(&self) -> bool {
         artifact_shape(&self.model, "blend")
             && artifact_shape(&self.report, "json")
@@ -760,5 +770,31 @@ pathlib.Path(output).write_text(json.dumps({"sha":hashlib.sha256(raw).hexdigest(
         assert_eq!(digest(&fs::read(target.path(&dir)).unwrap()),target.sha256);
         assert_eq!(digest(&fs::read(donor.path(&dir)).unwrap()),donor.sha256);
         assert_eq!(check.advance(&dir,&source).unwrap().completed,15);
+    }
+}
+
+
+#[test]
+fn weight_preview_requires_exact_audited_preview_and_rig_binding(){
+    let marker=|letter:char,extension:&str|Artifact {
+        sha256:letter.to_string().repeat(64), original:format!("example.{extension}"),
+        extension:extension.into(),bytes:12,triangles:(extension=="glb").then_some(1),
+    };
+    let candidate=WeightCandidate{
+        model:marker('a',"blend"),preview:marker('b',"glb"),report:marker('c',"json"),
+        changed_vertices:0,vertices:5,before_max:4,after_max:4,source:"d".repeat(64),
+        texture_audit:"e".repeat(64),join_audit:None,transfer_donor:None,local_edit:false,
+    };
+    let rig="f".repeat(64);
+    let record=json!({"outputHash":candidate.model.sha256,"previewHash":candidate.preview.sha256,
+        "sourceHash":candidate.source,"inputTextureAuditSha256":candidate.texture_audit,"inputRigAuditSha256":rig,
+        "vertices":5,"afterMax":4,"previewIsRestPose":true,"exactWeightRowsVerified":true,
+        "deformationQualityVerified":false});
+    candidate.check_preview_audit_binding(&record,&rig).unwrap();
+    for field in ["outputHash","previewHash","sourceHash","inputTextureAuditSha256","inputRigAuditSha256",
+                  "vertices","afterMax","previewIsRestPose","exactWeightRowsVerified","deformationQualityVerified"]{
+        let mut wrong=record.clone();
+        wrong[field]=Value::Null;
+        assert!(candidate.check_preview_audit_binding(&wrong,&rig).is_err(),"unexpected acceptance: {field}");
     }
 }
