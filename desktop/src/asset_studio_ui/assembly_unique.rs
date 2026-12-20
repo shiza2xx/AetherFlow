@@ -22,7 +22,7 @@ struct Scope {
 
 struct Action {
     fence: Arc<AtomicU8>,
-    caption: &'static str,
+    caption: (&'static str, &'static str),
 }
 
 impl Drop for Action {
@@ -97,7 +97,7 @@ impl Studio {
 
     fn begin_unique_action(
         &mut self,
-        caption: &'static str,
+        caption: (&'static str, &'static str),
         cx: &mut Context<Self>,
     ) -> Option<(Scope, Arc<AtomicU8>)> {
         let scope = self.unique_scope()?;
@@ -143,7 +143,7 @@ impl Studio {
             return;
         };
         let Some((scope, fence)) =
-            self.begin_unique_action("Checking the exact original Module and this placement…", cx)
+            self.begin_unique_action(("Checking the exact original Module and this placement…", "Проверяю исходный модуль и выбранный экземпляр…"), cx)
         else {
             return;
         };
@@ -191,7 +191,7 @@ impl Studio {
             return;
         }
         let Some((scope, fence)) = self.begin_unique_action(
-            "Copying the exact originals and checking the new owner…",
+            ("Copying the exact originals and checking the new owner…", "Копирую исходные файлы и проверяю новый модуль…"),
             cx,
         ) else {
             return;
@@ -233,9 +233,10 @@ impl Studio {
                             s.asset_studio_ui.assembly_delivery = Some(delivery);
                             let item_id = saved.item_id.to_string();
                             let short_id = &item_id[item_id.len() - 8..];
-                            s.status = Some(format!(
-                                "One instance now has its own Module (…{short_id}). Build a scene or edit it in Geometry."
-                            ));
+                            s.status = Some(match s.language {
+                                crate::locale::Language::En => format!("Instance now has its own Module (…{short_id}). Build a new scene or edit it in Geometry."),
+                                crate::locale::Language::Ru => format!("У экземпляра теперь свой модуль (…{short_id}). Соберите новую сцену или отредактируйте его в «Геометрии»."),
+                            });
                         }
                         Err(why) if s.unique_action_matches(&scope,&fence) => {
                             let pane = s.asset_studio_ui.assembly_unique.as_mut().unwrap();
@@ -251,6 +252,7 @@ impl Studio {
     }
 
     pub(super) fn studio_unique_instances(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let section = div().flex().flex_col().gap_2();
         let Some(panel) = &self.asset_studio_ui.assembly_unique else {
             if !self.unique_can_start(draft) || module_unique::choices(draft).is_empty() {
@@ -258,25 +260,25 @@ impl Studio {
             }
             return section.child(div().flex().child(button(
                 "studio-assembly-unique",
-                "Make instance unique",
+                t("Make instance unique", "Сделать экземпляр уникальным"),
                 false,
                 cx,
                 |s, cx| s.open_unique_instances(cx),
             )));
         };
         let mut body = div().id("studio-assembly-unique-panel").flex().flex_col().gap_2()
-            .child(title("Make instance unique"))
-            .child(small("Give one placed instance its own Module. The other instances and their approved model stay unchanged."))
+            .child(title(t("Make instance unique", "Сделать экземпляр уникальным")))
+            .child(small(t("Give one placed instance its own Module. The other instances and their approved model stay unchanged.", "У выбранного экземпляра будет свой модуль. Остальные экземпляры и их одобренная модель не изменятся.")))
             .children(panel.note.as_ref().map(|note|small(note.clone())))
             .child(div().flex().child(button(
-                "studio-assembly-unique-cancel", "Close", false, cx,
+                "studio-assembly-unique-cancel", t("Close", "Закрыть"), false, cx,
                 |s,cx| {
                     s.asset_studio_ui.assembly_unique = None;
                     cx.notify();
                 }
             )));
         if let Some(action) = &panel.action {
-            return section.child(body.child(small(action.caption)));
+            return section.child(body.child(small(t(action.caption.0, action.caption.1))));
         }
         if let Some(prepared) = &panel.preview {
             body = self.studio_unique_confirmation(body, prepared, cx);
@@ -325,19 +327,16 @@ impl Studio {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(small(format!(
-                    "Instance page {} of {count}",
-                    panel.page + 1
-                )));
+                .child(small(format!("{} {} / {count}", t("Instance page", "Страница экземпляров"), panel.page + 1)));
             for (id, label, target) in [
                 (
                     "studio-assembly-unique-previous",
-                    "Previous",
+                    t("Previous", "Назад"),
                     panel.page.checked_sub(1),
                 ),
                 (
                     "studio-assembly-unique-next",
-                    "Next",
+                    t("Next", "Далее"),
                     (panel.page + 1 < count).then_some(panel.page + 1),
                 ),
             ] {
@@ -366,20 +365,21 @@ impl Studio {
         prepared: &Preview,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let t = |en, ru| self.language.text(en, ru);
         let c = &prepared.choice;
         let id = c.instance_id;
-        body.child(small(format!("Exact instance: {id}")))
-            .child(small(format!("From {} · {}",c.source_name,c.source_item_id)))
-            .child(small(format!("New independent Module: {}",c.copied_name)))
-            .child(small(format!("Keep XYZ {:?} · rotation {:?} rad · scale {:?}",c.position,c.rotation,c.scale)))
-            .child(small(format!("Placement confidence: {}",c.confidence)))
-            .children(c.evidence.as_ref().map(|e|small(format!("Placement evidence: {e}"))))
-            .child(small(format!("{} other placement(s) keep the original Module.",c.other_placements)))
-            .child(small("Copy the unchanged approved images and model. Their approval is inherited, not reviewed again. Earlier scene and export files are kept. Build and review a new scene separately."))
+        body.child(small(format!("{}: {id}", t("Exact instance", "Выбранный экземпляр"))))
+            .child(small(format!("{}: {} · {}",t("Original module", "Исходный модуль"),c.source_name,c.source_item_id)))
+            .child(small(format!("{}: {}",t("New independent Module", "Новый отдельный модуль"), c.copied_name)))
+            .child(small(format!("XYZ {:?} · {} {:?} {} · {} {:?}",c.position,t("rotation","поворот"),c.rotation,t("rad","рад"),t("scale","масштаб"),c.scale)))
+            .child(small(format!("{}: {}",t("Placement confidence", "Уверенность в размещении"), c.confidence)))
+            .children(c.evidence.as_ref().map(|e|small(format!("{}: {e}", t("Placement evidence", "Подтверждение размещения")))))
+            .child(small(format!("{}: {}",t("Other placements keeping the original module", "Остальные экземпляры на исходном модуле"),c.other_placements)))
+            .child(small(t("Copy the unchanged approved images and model. Their approval is inherited, not reviewed again. Earlier scene and export files are kept. Build and review a new scene separately.", "Одобренные изображения и модель копируются без изменений и повторной проверки. Старые сцены и выгрузки сохранятся. Новую сцену нужно собрать и проверить отдельно.")))
             .child(div().flex().flex_wrap().gap_2()
-                .child(button("studio-assembly-unique-confirm", "Confirm unique copy", true, cx,
+                .child(button("studio-assembly-unique-confirm", t("Confirm unique copy", "Создать отдельный модуль"), true, cx,
                     move |s,cx|s.save_unique_instance(id,cx)))
-                .child(button("studio-assembly-unique-pick-another","Choose another",false,cx,
+                .child(button("studio-assembly-unique-pick-another",t("Choose another", "Выбрать другой"),false,cx,
                     |s,cx| {
                         if let Some(p) = &mut s.asset_studio_ui.assembly_unique && p.action.is_none() {
                             p.preview = None;

@@ -3837,3 +3837,7 @@ complete the task; the dependent task remains blocked until an explicit Done upd
 The paired Assembly fixture distinguishes the live revision from the original sealed
 Geometry revision. [CI 50578691849](https://github.com/shiza2xx/AetherFlow/actions/runs/50578691849).
 This exercises the local application and does not launch Unity Editor.
+
+The Assembly unique-instance dialog now uses RU/EN selection, progress and
+confirmation copy without changing model approval or save behavior. [CI 50580012703](https://github.com/shiza2xx/AetherFlow/actions/runs/50580012703)
+compiled the change; no manual bilingual click-through of this dialog was recorded.
