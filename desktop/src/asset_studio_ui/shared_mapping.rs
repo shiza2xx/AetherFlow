@@ -103,19 +103,19 @@ impl Studio {
                 match (result, shown) {
                     (Ok(request), Some(old)) if request == *old => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(request.text));
-                        panel.notice = Some("Mapping request copied. Nothing sent.".into());
+                        panel.notice = Some(s.language.text("Mapping request copied. Nothing sent.", "Запрос на сопоставление скопирован. Ничего не отправлено.").into());
                     }
                     (Ok(request), None) => panel.request = Some(Arc::new(request)),
                     (Ok(_), Some(_)) => {
                         panel.request = None;
                         panel.notice = Some(
-                            "The inputs changed. Nothing copied; prepare the request again.".into(),
+                            s.language.text("The inputs changed. Nothing copied; prepare the request again.", "Исходные данные изменились. Ничего не скопировано. Подготовьте запрос заново.").into(),
                         );
                     }
                     (Err(error), _) => {
                         panel.request = None;
                         panel.notice = Some(if copy {
-                            format!("{error} Nothing copied.")
+                            format!("{error} {}", s.language.text("Nothing copied.", "Ничего не скопировано."))
                         } else {
                             error
                         });
@@ -137,7 +137,7 @@ impl Studio {
         }
         if row.partitioned {
             return Some(div().child(
-                small("Already separated. Review Separated prop models.").id(SharedString::from(
+                small(self.language.text("Already separated. Review Separated prop models.", "Модель уже разделена. Проверьте результат в разделе «Отделённые модели предметов».")).id(SharedString::from(
                     format!("studio-shared-mapping-complete-{}", row.key.id),
                 )),
             ));
@@ -145,7 +145,7 @@ impl Studio {
         let key = row.key.clone();
         Some(div().child(button(
             SharedString::from(format!("studio-prepare-shared-mapping-{}", key.id)),
-            "Prepare component mapping",
+            self.language.text("Prepare component mapping", "Подготовить сопоставление частей"),
             false,
             cx,
             move |s, cx| s.check_shared_mapping(key.clone(), false, cx),
@@ -167,7 +167,7 @@ impl Studio {
         if !prepared.checking && prepared.request.is_some() {
             actions = actions.child(button(
                 "studio-copy-shared-mapping",
-                "Copy mapping request",
+                self.language.text("Copy mapping request", "Скопировать запрос на сопоставление"),
                 true,
                 cx,
                 move |s, cx| s.check_shared_mapping(key.clone(), true, cx),
@@ -177,10 +177,10 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .child(title("Component mapping request"))
+            .child(title(self.language.text("Component mapping request", "Запрос на сопоставление частей")))
             .child(actions.child(button(
                 "studio-close-shared-mapping",
-                "Close request",
+                self.language.text("Close request", "Закрыть запрос"),
                 false,
                 cx,
                 move |s, cx| {
@@ -198,7 +198,7 @@ impl Studio {
             .children(
                 prepared
                     .checking
-                    .then(|| small("Checking the exact shared model, sheet and references…")),
+                    .then(|| small(self.language.text("Checking the exact shared model, sheet and references…", "Проверяю выбранную модель, лист и референсы…"))),
             )
             .children(prepared.notice.as_ref().map(|notice| small(notice.clone())));
         Some(
@@ -212,13 +212,13 @@ impl Studio {
                         .flex_col()
                         .gap_1()
                         .child(small(format!(
-                            "Shared model {} · Sheet {} · {} references",
-                            &source[..8],
-                            &sheet[..8],
-                            request.member_count
+                            "{} {} · {} {} · {}: {}",
+                            self.language.text("Shared model", "Общая модель"), &source[..8],
+                            self.language.text("Sheet", "Лист"), &sheet[..8],
+                            self.language.text("References", "Референсов"), request.member_count
                         )))
                         .child(small(
-                            "Paste into your agent for this project. Copying does not run Blender or send anything.",
+                            self.language.text("Paste into your agent for this project. Copying does not run Blender or send anything.", "Вставьте запрос в чат агента по этому проекту. Копирование не запускает Blender и ничего не отправляет."),
                         ))
                         .child(
                             div()
