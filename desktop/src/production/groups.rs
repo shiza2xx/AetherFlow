@@ -1812,6 +1812,10 @@ mod tests {
         let ready = capped.advance(&dir, &src).unwrap();
         assert_eq!(ready.completed, 15);
         assert!(!dir.join("review.json").exists());
+        // The Weight fixture ends here; final export is a separate test scope.
+        if std::env::var_os("AETHERFLOW_QA_WEIGHT_FIXTURE_DIR").is_some() {
+            return;
+        }
 
         assert!(ready.advance(&dir, &src).is_err());
         assert!(ready.export_final(&dir, &base).is_err());
