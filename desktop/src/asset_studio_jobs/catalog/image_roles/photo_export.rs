@@ -2,13 +2,14 @@
 use super::{candidate::AcceptedColor, depth_request, request, shared_sheet, *};
 use std::collections::BTreeMap;
 mod receipt;
-pub(crate) use receipt::{export_for_mcp, latest, latest_linked, read, recorded_id, recorded_ids, recreate, restore_offer, recreate_for_desktop};
+pub(crate) use receipt::{export_for_mcp, prepare_geometry_handoff, GeometryHandoffRequest, latest, latest_linked, read, recorded_id, recorded_ids, recreate, restore_offer, recreate_for_desktop};
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 const STORE: &str = "asset-studio-photo-exports";
+const HANDOFF: &str = "handoff.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,7 +459,7 @@ fn export_parent(root: &Path, job: &str) -> R<PathBuf> {
 }
 
 pub(crate) fn export(root: &Path, project: &str, expected: &Draft) -> R<Outcome> {
-    write_package(root, project, expected).map(|(outcome, _, _)| outcome)
+    write_package(root, project, expected, None).map(|(outcome, _, _, _)| outcome)
 }
 
 // Return the mapping from this exact publication, not a second read of "latest":
@@ -467,12 +468,16 @@ fn write_package(
     root: &Path,
     project: &str,
     expected: &Draft,
-) -> R<(Outcome, Vec<Entry>, Option<SheetMap>)> {
+    handoff_revision: Option<u64>,
+) -> R<(Outcome, Vec<Entry>, Option<SheetMap>, Option<receipt::HandoffSeal>)> {
     if expected.stage != Stage::Geometry {
         return Err("Open Geometry before exporting photos.".into());
     }
     let _lease = request::lock_expected(root, project, expected)?.into_lease();
     let planned = make_plan(root, project, expected)?;
+    if handoff_revision.is_some() && handoff_entries(&planned.entries,&planned.waiting,&planned.sheet_map).is_empty() {
+        return Err("No complete accepted Geometry inputs are eligible for handoff.".into());
+    }
     if planned.files.is_empty() {
         let empty = Outcome {
             directory: None,
@@ -481,7 +486,7 @@ fn write_package(
             id: None,
             current: true,
         };
-        return Ok((empty, vec![], None));
+        return Ok((empty, vec![], None, None));
     }
     let index = receipt::index_for_write(root, &expected.id)?;
     let parent = export_parent(root, &expected.id)?;
@@ -492,8 +497,8 @@ fn write_package(
         .map_err(err)?;
     let id = Uuid::new_v4();
     let relative = parent.join(id.to_string());
-    fill_staging(root,project,expected,id,&planned,stage.path())?;
-    let anchor = receipt::Anchor::from_export(root, project, expected, id, stage.path(), &planned)?;
+    fill_staging(root,project,expected,id,&planned,stage.path(),handoff_revision)?;
+    let anchor = receipt::Anchor::from_export(root, project, expected, id, stage.path(), &planned, handoff_revision)?;
     check_project(root, project)?;
     if !Book::load(root)?.drafts.contains(expected)
         || make_plan(root, project, expected)? != planned
@@ -523,11 +528,32 @@ fn write_package(
         id: Some(id),
         current: true,
     };
-    Ok((outcome, planned.entries, planned.sheet_map))
+    Ok((outcome, planned.entries, planned.sheet_map, anchor.handoff))
+}
+
+fn handoff_entries(entries: &[Entry], waiting: &[Waiting], sheet_map: &Option<SheetMap>) -> Vec<Value> {
+    let waiting: std::collections::BTreeSet<_> = waiting.iter().map(|w| w.item_id).collect();
+    entries.iter().filter(|e|
+        matches!(e.purpose.as_str(), "geometry-view" | "shared-geometry-sheet")
+        && !waiting.contains(&e.item_id)
+    ).map(|e| {
+        let mut dependencies = Vec::new();
+        if e.role == "sheet" {
+            if let Some(map) = sheet_map {
+                dependencies.push(json!({"path":map.path,"hash":map.sha256}));
+            }
+        }
+        json!({
+            "itemId":e.item_id,"itemName":e.item_name,"role":e.role,"artifactId":e.candidate_id,
+            "hash":e.sha256,"path":e.path.to_string_lossy().replace('\\', "/"),
+            "dependencies":dependencies,"pairedColorSha256":e.paired_color_sha256
+        })
+    }).collect()
 }
 
 fn fill_staging(
     root:&Path,project:&str,expected:&Draft,id:Uuid,planned:&Plan,stage:&Path,
+    handoff_revision:Option<u64>,
 )->R<()> {
     for directory in ["colored", "depth-map"] {
         fs::create_dir(stage.join(directory)).map_err(err)?;
@@ -556,6 +582,16 @@ fn fill_staging(
         "files": planned.files.values().map(|f| &f.receipt).collect::<Vec<_>>(),
     });
     projects::write_json(stage, "photos.json", &receipt, true)?;
+    if let Some(revision) = handoff_revision {
+        let entries = handoff_entries(&planned.entries,&planned.waiting,&planned.sheet_map);
+        if entries.is_empty() { return Err("No complete accepted Geometry inputs are eligible for handoff.".into()); }
+        let handoff = json!({
+            "schemaVersion":1,"projectId":project,"jobId":expected.id,"operationId":id,
+            "kind":"geometry","workflowRevision":revision,"entries":entries,
+            "waiting":planned.waiting,"sheetMap":planned.sheet_map,
+        });
+        projects::write_json(stage, HANDOFF, &handoff, true)?;
+    }
     for directory in ["colored", "depth-map"] {
         projects::sync_dir(&stage.join(directory));
     }

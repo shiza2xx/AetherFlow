@@ -607,3 +607,58 @@ fn scoped_module_guide_uses_exact_approved_geometry_and_preserves_every_original
     assert_eq!(copied[0].operation_id, target.operation_id);
     assert!(copied[0].decision == Some(accept));
 }
+
+
+#[test]
+fn geometry_handoff_registers_bounded_manifest_and_recreates_exact_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, geometry, _) = readiness::module_fixture(tmp.path());
+    let scope = Scope { root: project.root.clone(), id: project.info.id.clone() };
+    let index_before = fs::read(scope.root.join(jobs::INDEX)).unwrap();
+    let args = sheet_args(&scope,&geometry.id);
+    let old=call(&scope,"asset_job_photos_export",args.clone(),None);
+    let mut request=args.clone();
+    request["kind"]=json!("geometry");
+    let mut refused=request.clone();
+    refused["path"]=json!("../unsafe");
+    let before=hashes(&scope.root);
+    call(&scope,"asset_job_handoff_prepare",refused,Some("Unknown argument"));
+    assert_eq!(hashes(&scope.root),before);
+
+    let reply=call(&scope,"asset_job_handoff_prepare",request,None);
+    assert_eq!(reply["status"],"ready");
+    assert_eq!(reply["kind"],"geometry");
+    assert_ne!(reply["operationId"],old["operationId"]);
+    let directory=scope.root.join(reply["directory"].as_str().unwrap());
+    let path=directory.join("handoff.json");
+    let raw=fs::read(&path).unwrap();
+    let digest=format!("{:x}",Sha256::digest(&raw));
+    assert_eq!(reply["manifest"]["sha256"],digest);
+    let manifest:J=serde_json::from_slice(&raw).unwrap();
+    assert_eq!(manifest["operationId"],reply["operationId"]);
+    assert_eq!(manifest["workflowRevision"],args["expectedRevision"]);
+    assert_eq!(manifest["entries"],reply["entries"]);
+    let rows=manifest["entries"].as_array().unwrap();
+    assert_eq!(rows.len(),2);
+    for entry in rows {
+        let source=fs::read(directory.join(entry["path"].as_str().unwrap())).unwrap();
+        assert_eq!(entry["hash"],format!("{:x}",Sha256::digest(&source)));
+        assert!(entry["dependencies"].as_array().unwrap().is_empty());
+    }
+    let mut read=args.clone();
+    read["operationId"]=reply["operationId"].clone();
+    let retained=call(&scope,"asset_job_photos_read",read.clone(),None);
+    assert_eq!(retained["receipt"]["geometryHandoffSha256"],digest);
+    let mut older=args.clone();
+    older["operationId"]=old["operationId"].clone();
+    fs::write(&path,b"changed").unwrap();
+    call(&scope,"asset_job_photos_read",read.clone(),Some("verification failed"));
+    let untouched=call(&scope,"asset_job_photos_read",older,None);
+    assert!(untouched["receipt"]["geometryHandoffSha256"].is_null());
+    assert_eq!(fs::read(&path).unwrap(),b"changed");
+    call(&scope,"asset_job_photos_recreate",read.clone(),Some("not overwritten"));
+    fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(call(&scope,"asset_job_photos_recreate",read,None)["status"],"recreated");
+    assert_eq!(fs::read(path).unwrap(),raw);
+    assert_eq!(fs::read(scope.root.join(jobs::INDEX)).unwrap(),index_before);
+}

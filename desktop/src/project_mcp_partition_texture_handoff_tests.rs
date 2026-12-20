@@ -22,7 +22,7 @@ fn scoped_shared_texture_handoff_closed_request_and_empty_do_not_write() {
     };
     check(good.clone(), "No current accepted separated props");
     for (key, value, why) in [
-        ("kind", json!("geometry"), "with kind texture"),
+        ("kind", json!("unsupported"), "with kind texture"),
         ("projectId", json!("foreign"), "does not match this session"),
         ("id", json!("asset-studio-job-NOTFOUND0123"), "not found"),
         (
