@@ -288,11 +288,25 @@ fn skill_set(color:bool)->R<SkillSet>{
 pub(super) fn prepare_color(
     checked:&Checked, cancel:&AtomicBool, color:&ColorTurnContext
 )->R<Snapshot>{
-    use serde_json::json;
     checked.recheck()?;
     if checked.previous.is_none() {return Err("Check the verified conversation before sending Color context.".into());}
     color.recheck()?;
-    let owner=&checked.proof.owner;
+    let plan = color_plan(&checked.proof, &checked.exact, color)?;
+    publish_plan(checked,cancel,plan,"color-context",||color.recheck())
+}
+
+pub(super) fn reopen_color_context(
+    proof: &Proof, binding: &Header, work: &Path, color: &ColorTurnContext,
+) -> R<Option<Snapshot>> {
+    color.recheck()?;
+    let snapshot = reopen_plan(color_plan(proof, binding, color)?, work, "color-context")?;
+    color.recheck()?;
+    Ok(snapshot)
+}
+
+fn color_plan<'a>(proof:&'a Proof,binding:&Header,color:&ColorTurnContext) -> R<Plan<'a>> {
+    use serde_json::json;
+    let owner=&proof.owner;
     let (static_files,skills,skill_hashes)=skill_set(true)?;
     let source=color.files.iter().map(|f|OriginFile{
         source:f.member.clone(),target:f.target.clone(),bytes:f.bytes,sha:f.sha256.clone()
@@ -300,12 +314,11 @@ pub(super) fn prepare_color(
     let json=serde_json::to_vec_pretty(&json!({
         "kind":"character-color-slot-v1","stage":"views","projectId":owner.project,
         "characterId":owner.card,"workflowRevision":owner.revision,"sourceSha256s":owner.sources,
-        "sessionBindingSha256":binding_hash(&checked.exact)?,"target":color.description,"skills":skills,
+        "sessionBindingSha256":binding_hash(binding)?,"target":color.description,"skills":skills,
         "resultScope":"Text suggestion only; no provider dispatch, asset intake, prompt save, acceptance or stage advance."
     })).map_err(err)?;
     if json.len()>256*1024 {return Err("The Color context exceeds its local capture budget.".into());}
-    let plan=Plan{root:&owner.root,source,static_files,embedded_artwork:Vec::new(),json,skill_hashes,guidance:None};
-    publish_plan(checked,cancel,plan,"color-context",||color.recheck())
+    Ok(Plan{root:&owner.root,source,static_files,embedded_artwork:Vec::new(),json,skill_hashes,guidance:None})
 }
 
 pub(super) fn prepare_depth(
