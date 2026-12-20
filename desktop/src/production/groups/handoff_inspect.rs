@@ -448,6 +448,9 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
         "inputsReady":blockers.is_empty(),"localPackage":local_package,"deliveryVerification":"notChecked",
         "files":files,"blockers":blockers});
     if blockers.is_empty() && local_package["status"]=="verified"{
+        out["textureDirectoryExport"]=json!({"tool":"guided_handoff_export_directory","arguments":{
+            "projectId":project,"id":req.id,"expectedRevision":route.revision,"mode":"texture-group",
+            "group":group.id,"expectedPartitionSha256":run.manifest.sha256,"expectedReceiptSha256":local_package["lineage"]}});
         out["textureArchivePrepare"]=json!({"tool":"guided_handoff_archive_prepare","arguments":{
             "projectId":project,"id":req.id,"expectedRevision":route.revision,"mode":"texture-archive",
             "group":group.id,"expectedPartitionSha256":run.manifest.sha256,"expectedReceiptSha256":local_package["lineage"]}});
@@ -460,6 +463,25 @@ pub(crate) fn inspect_handoff(root: &Path, project: &str, req: HandoffInspection
 pub(crate) struct TextureArchivePreparation {
     project_id:String,id:String,expected_revision:u64,group:String,
     expected_partition_sha256:String,expected_receipt_sha256:String,
+}
+
+pub(crate) fn export_texture_group(root:&Path, project:&str, req:TextureArchivePreparation)->R<Value>{
+    use crate::production::manual_view_prompts::TextureCopyTarget;
+    if req.project_id != project || !valid_digest(&req.expected_receipt_sha256) {
+        return Err("Use this project and the exact verified group package lineage.".into());
+    }
+    let scope = RigMcpScope::new(root, project, &req.id, req.expected_revision)?;
+    let (references, route) = scope.load()?;
+    if route.completed != 8 {
+        return Err("The exact active Texture references stage is required.".into());
+    }
+    let (index, run, group) = exact_texture_group(&route, &req.group, &req.expected_partition_sha256)?;
+    let target = TextureCopyTarget {
+        scope: ViewPromptScope { root:root.into(), project:project.into(), card:req.id, revision:route.revision,
+            source:references, texture_group:Some(group.id.clone()) },
+        index, partition:run.manifest.sha256.clone(), lineage:req.expected_receipt_sha256,
+    };
+    target.verify()?.export_managed()
 }
 
 pub(crate) fn prepare_texture_archive(root:&Path,project:&str,req:TextureArchivePreparation)->R<Value>{
