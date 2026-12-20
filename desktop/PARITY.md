@@ -3711,6 +3711,13 @@ and clicked the visible Accept guide control. The saved decision matched the
 same guide, while the PNG and receipt remained byte-identical. This was a real
 Linux click-through; the separate Windows job did not test this UI.
 
+[CI 50563516064](https://github.com/shiza2xx/AetherFlow/actions/runs/50563516064)
+repeated the real 1040 × 650 preview and Accept click after adding catalog
+names to Geometry guide review. The persisted fixture independently matched
+North wall in the saved guide list and exact opened preview; the same
+operation ID and receipt controlled acceptance. The signed-out Windows job
+passed separately; it did not exercise the UI.
+
 The dedicated Source-context check in [CI 50550568027](https://github.com/shiza2xx/AetherFlow/actions/runs/50550568027)
 passed with a network-denied fixture peer. It distinguished missing binding,
 unsaved and verified context, rejected tampered request bytes without
