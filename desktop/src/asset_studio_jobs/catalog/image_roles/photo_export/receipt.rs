@@ -570,6 +570,11 @@ pub(crate) fn read(
             "sheetMapSha256":manifest.sheet_map.as_ref().map(|sheet| &sheet.sha256),
             "sheetMapInputFingerprint":manifest.sheet_map.as_ref().map(|sheet| &sheet.sheet_input_fingerprint),
             "geometryHandoffSha256":anchor.handoff.as_ref().map(|seal| &seal.sha256),
+            "geometryHandoff":anchor.handoff.as_ref().map(|seal| json!({
+                "kind":"geometry", "workflowRevision":seal.workflow_revision,
+                "sha256":seal.sha256, "bytes":seal.bytes,
+                "entries":handoff_entries(&manifest.entries,&manifest.waiting,&manifest.sheet_map),
+            })),
         }
     }))
 }
