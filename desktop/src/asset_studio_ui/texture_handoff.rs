@@ -89,7 +89,10 @@ impl Studio {
                     match result {
                         Ok(Done::Prepared(summary)) => {
                             s.asset_studio_ui.texture_handoff=Some(Ok(Some(summary)));
-                            s.status=Some("Texture package prepared. Choose Open texture folder to see the files.".into());
+                            s.status=Some(s.language.text(
+                                "Texture package prepared. Choose Open texture folder to see the files.",
+                                "Пакет текстур готов. Нажмите «Открыть папку текстур», чтобы увидеть файлы.",
+                            ).into());
                         },
                         Ok(Done::Open(checked)) => {
                             // Off-thread verification may finish after the
@@ -108,7 +111,10 @@ impl Studio {
                             }
                         },
                         Err(why) => {
-                            let why=why.replace("Read asset_job_get again.","Reopen Geometry before retrying.");
+                            let why=why.replace("Read asset_job_get again.", s.language.text(
+                                "Reopen Geometry before retrying.",
+                                "Заново откройте «Геометрию» и повторите действие.",
+                            ));
                             if matches!(intent,Intent::Open(_)) {s.asset_studio_ui.texture_handoff=Some(Err(why.clone()));}
                             s.status=Some(why);
                         }
@@ -121,12 +127,13 @@ impl Studio {
     }
 
     pub(super) fn studio_texture_handoff(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let t = |en, ru| self.language.text(en, ru);
         let mut body = div()
             .id("studio-texture-handoff-summary")
             .flex()
             .flex_col()
             .gap_1()
-            .child(title("Texture handoff"));
+            .child(title(t("Texture handoff", "Пакет для текстурирования")));
         let checking = self.asset_studio_ui.handoff_action.is_some();
         let controls = !checking
             && !self.import_busy
@@ -138,31 +145,33 @@ impl Studio {
             .iter()
             .any(|r| r.ready_for_handoff);
         if checking {
-            body = body.child(small("Checking the local texture package…"));
+            body = body.child(small(t("Checking the local texture package…", "Проверяю локальный пакет текстур…")));
         }
         if eligible && controls {
             body = body.child(div().flex().child(button(
                 "studio-prepare-texture-handoff",
-                "Prepare texture package",
+                t("Prepare texture package", "Подготовить пакет текстур"),
                 false,
                 cx,
                 |s, cx| s.use_texture_handoff(Intent::Prepare, cx),
             )));
         } else if !eligible && !checking {
             body = body.child(small(
-                "Accept a separated prop model and its original color Front first.",
+                t("Accept a separated prop model and its original color Front first.", "Сначала одобрите отделённую модель предмета и её исходный цветной вид спереди."),
             ));
         }
         match &self.asset_studio_ui.texture_handoff {
             Some(Ok(Some(value))) => {
                 body = body.child(small(format!(
-                    "{} package · {} props · {} files",
+                    "{} · {}: {} · {}: {}",
                     if value.waiting.is_empty() {
-                        "Ready"
+                        t("Package ready", "Пакет готов")
                     } else {
-                        "Partial"
+                        t("Partial package", "Пакет готов частично")
                     },
+                    t("Props", "Предметов"),
                     value.props,
+                    t("Files", "Файлов"),
                     value.files
                 )));
                 for (item, why) in &value.waiting {
@@ -172,7 +181,7 @@ impl Studio {
                     let id = value.operation_id;
                     body = body.child(div().flex().child(button(
                         "studio-open-texture-handoff",
-                        "Open texture folder",
+                        t("Open texture folder", "Открыть папку текстур"),
                         false,
                         cx,
                         move |s, cx| s.use_texture_handoff(Intent::Open(id), cx),
@@ -181,7 +190,7 @@ impl Studio {
             }
             Some(Err(_)) => {
                 body = body.child(small(
-                    "Saved texture package is outdated or unavailable. Prepare a new package.",
+                    t("Saved texture package is outdated or unavailable. Prepare a new package.", "Сохранённый пакет текстур устарел или недоступен. Подготовьте новый пакет."),
                 ));
             }
             _ => (),
