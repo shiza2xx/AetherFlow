@@ -601,11 +601,13 @@ impl Catalog {
                 PendingAsset::from_path(entry.path.clone(), entry.kind)?;
                 let prepared=pin.as_mut().and_then(registration::Pin::take_prepared);
                 let (model, snapshot) = if let Some((scene, snapshot))=prepared {
-                    if let Some(SourceSnapshot::Zip(source)) = snapshot.as_ref() {
-                        total += source.bytes().len() as u64
+                    total += match snapshot.as_ref() {
+                        Some(SourceSnapshot::Zip(source)) => source.bytes().len() as u64
                             + source.fbx.as_ref().map_or(0, |bytes| bytes.len() as u64)
-                            + source.obj.as_ref().map_or(0, |obj| obj.encoded_size());
-                    }
+                            + source.obj.as_ref().map_or(0, |obj| obj.encoded_size()),
+                        Some(SourceSnapshot::Fbx(source)) => source.original.bytes,
+                        _ => 0,
+                    };
                     (scene, snapshot)
                 } else if pin.is_some() {
                     return Err("The immutable staged model is missing.".into());
@@ -1252,6 +1254,67 @@ bar"
         assert_eq!(call(&restored,&sha,rel).unwrap()["assetId"],created["assetId"]);
         fs::write(origin.archive_path(&folder), vec![0;zip.len()]).unwrap();
         assert!(call(&project, &sha, rel).is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),actual);
+    }
+
+
+    #[test]
+    #[ignore = "Requires Blender 5.3 for real FBX export and registration"]
+    fn register_exact_binary_fbx_keeps_original_and_derived_model() {
+        use crate::assets_catalog::registration;
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Pinned FBX registration").unwrap();
+        let (initial, _) = Catalog::default()
+            .add(&project.root, "Existing.glb", Kind::Prop, &triangle(1.))
+            .unwrap();
+        let inbox = project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let path = inbox.join("Bench.fbx");
+        let blender = std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+        let fixture = r#"
+import bpy, sys
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_cube_add()
+bpy.context.object.name = "Bench"
+mat = bpy.data.materials.new("Bench wood")
+mat.use_nodes = True
+bpy.context.object.data.materials.append(mat)
+bpy.ops.export_scene.fbx(filepath=sys.argv[-1], object_types={'MESH'}, bake_anim=False)
+"#;
+        let output = std::process::Command::new(blender).args([
+            "--background","--factory-startup","--disable-autoexec","--python-expr",fixture,"--"
+        ]).arg(&path).output().unwrap();
+        assert!(output.status.success() && path.is_file(), "{}", String::from_utf8_lossy(&output.stderr));
+        let bytes = fs::read(&path).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let call = |p: &crate::projects::Project, sha: &str| {
+            registration::register(&p.root, &p.info.id, serde_json::from_value(json!({
+                "projectId":p.info.id,"relativePath":"production-model-inbox/Bench.fbx","expectedSha256":sha,
+                "kind":"prop","idempotencyKey":"register-bench-fbx"
+            })).unwrap())
+        };
+        assert!(call(&project, &"a".repeat(64)).unwrap_err().contains("SHA-256"));
+        assert_eq!(Catalog::open(&project.root).unwrap(),initial);
+        let created = call(&project, &sha).unwrap();
+        assert_eq!(created["created"],true);
+        let actual = Catalog::open(&project.root).unwrap();
+        assert_eq!(actual.active,initial.active);
+        let asset = actual.get(created["assetId"].as_str().unwrap()).unwrap();
+        let folder = asset.path(&project.root);
+        let review = Review::open(&folder).unwrap();
+        let origin = asset.fbx_import.as_ref().unwrap();
+        assert!(!asset.export_ready(&review));
+        assert_eq!(origin.source_sha256,sha);
+        assert_eq!(fs::read(origin.source_path(&folder)).unwrap(),bytes);
+        assert_eq!(glb::load(&origin.model_path(&folder)).unwrap().triangles,12);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(call(&project, &sha).unwrap()["replayed"],true);
+        let restored = lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        assert_eq!(call(&restored,&sha).unwrap()["assetId"],created["assetId"]);
+        fs::write(origin.source_path(&folder), vec![0;bytes.len()]).unwrap();
+        assert!(call(&project, &sha).is_err());
         assert_eq!(Catalog::open(&project.root).unwrap(),actual);
     }
 

@@ -3345,7 +3345,7 @@ copies never overwrite an existing folder. No provider is started.
 | `project_get_status` | Native endpoint (see scope below) |
 | `asset_list` | Native endpoint (see scope below) |
 | `asset_get` | Native endpoint (see scope below) |
-| `asset_register` | Partial: register one byte-pinned GLB or guarded single-model ZIP from the project model inbox as an unapproved Prop or Modular baseline. Replay verifies the saved model and, for ZIP, the original archive. Active selection is not changed. Loose FBX/OBJ imports remain manual. |
+| `asset_register` | Partial: register one byte-pinned GLB, static binary FBX or guarded single-model ZIP from the project model inbox as an unapproved Prop or Modular baseline. Replay verifies the saved model and the original FBX or ZIP when applicable. Active selection is not changed. Loose OBJ with sidecars remains manual. |
 | `reference_import` | Exact new Gallery concept from one project-inbox image: checksum and idempotency key pin original and preview. Current native `gallery_import` adds to existing concepts. No outside path, batch creation or implicit Character. |
 | `reference_list` | Native endpoint (see scope below) |
 | `reference_update` | Native endpoint (see scope below) |
