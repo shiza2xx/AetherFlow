@@ -782,6 +782,9 @@ fn assembly_can_read_exact_geometry_history_but_cannot_reexport_or_recreate_it()
     assert_eq!(read["status"], "outdated");
     assert_eq!(read["current"], false);
     assert_eq!(read["receipt"]["geometryHandoff"]["entries"], export["entries"]);
+    assert_eq!(read["workflowRevision"], params["expectedRevision"]);
+    assert_ne!(read["workflowRevision"], export["workflowRevision"]);
+    assert_eq!(read["receipt"]["geometryHandoff"]["workflowRevision"], export["workflowRevision"]);
     let mut stale = params.clone();
     stale["expectedRevision"] = previous["expectedRevision"].clone();
     call(&scope, "asset_job_photos_read", stale, Some("workflow changed"));

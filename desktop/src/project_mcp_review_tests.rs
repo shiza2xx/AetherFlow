@@ -4022,3 +4022,58 @@ fn manual_rig_archive_keeps_exact_fbx_and_blender_baseline() {
     assert_eq!(fs::read(rig.mesh.path(&folder)).unwrap(),mesh);
     assert_eq!(fs::read(rig.baseline.path(&folder)).unwrap(),blend);
 }
+
+#[test]
+fn offline_unity_report_keeps_exact_evidence_and_unlocks_only_after_explicit_done() {
+    use crate::{plan, unity_report::{self as u, Role}};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = projects::Library::at(temp.path().join("projects")).create("Unity flow fixture").unwrap();
+    let s = Scope { root: project.root.clone(), id: project.info.id.clone() };
+    let gate = call(&s, "task_create", json!({"name":"Verify the scene","idempotencyKey":"offline-unity-gate"}), None);
+    let decoy = call(&s, "task_create", json!({"name":"Verify the scene","idempotencyKey":"offline-unity-decoy"}), None);
+    let next = call(&s, "task_create", json!({"name":"Tune follow-up",
+        "idempotencyKey":"offline-unity-next","data":{"dependencies":[gate["id"]]}}), None);
+    assert_ne!(gate["id"], decoy["id"]);
+    let unity = s.root.join("Unity-fixture-folder");
+    let inbox = s.root.join("unity-evidence-inbox");
+    fs::create_dir(&unity).unwrap();
+    fs::create_dir(&inbox).unwrap();
+    for (name, rgba) in [
+        ("before.png", [20_u8, 30, 40, 255]),
+        ("after.png", [50_u8, 60, 70, 255]),
+    ] {
+        image::RgbaImage::from_pixel(32, 24, image::Rgba(rgba)).save(inbox.join(name)).unwrap();
+    }
+    let args = json!({"name":"Offline evidence","summary":"Fixture only; Unity did not run.",
+        "unityProjectPath":unity,"projectId":s.id,"category":"Scene",
+        "checks":["Compare before and after"],"taskIds":[gate["id"]],
+        "evidence":{"before":"before.png","after":"after.png"},
+        "missingEvidence":{"gif":"Not part of this fixture."},"idempotencyKey":"offline-unity-report"});
+    let before = plan::Board::load(&s.root).unwrap();
+    let published = call(&s, "unity_report_publish", args.clone(), None);
+    assert_eq!(published["report"]["taskIds"], json!([gate["id"]]));
+    assert_eq!(published["report"]["draft"], false);
+    let replay = call(&s, "unity_report_publish", args, None);
+    assert_eq!(replay["report"]["id"], published["report"]["id"]);
+    assert_eq!(replay["replayed"], true);
+    let stored = u::Book::open(&s.root).unwrap();
+    assert_eq!(stored.reports.len(), 1);
+    let report = &stored.reports[0];
+    let after_report = plan::Board::load(&s.root).unwrap();
+    assert_eq!(after_report.revision(), before.revision());
+    let gate_native = after_report.tasks.iter().find(|t| t.id.to_string() == report.task_ids[0]).unwrap();
+    let next_task = after_report.tasks.iter().find(|t| t.name == "Tune follow-up").unwrap();
+    assert_eq!(gate_native.status, plan::Status::Todo);
+    assert_eq!(after_report.blockers(next_task).iter().map(|t| t.id).collect::<Vec<_>>(), vec![gate_native.id]);
+    for (role, name) in [(Role::Before, "before.png"), (Role::After, "after.png")] {
+        assert_eq!(fs::read(s.root.join(report.evidence[&role].relative_path())).unwrap(), fs::read(inbox.join(name)).unwrap());
+    }
+    let done = call(&s, "task_update", json!({"id":gate["id"],
+        "expectedRevision":next["revision"],"status":"Done"}), None);
+    assert_eq!(done["data"]["status"], "Done");
+    let final_board = plan::Board::load(&s.root).unwrap();
+    assert!(final_board.blockers(final_board.task(next_task.id).unwrap()).is_empty());
+    assert_eq!(final_board.tasks.iter().filter(|t| t.name == "Verify the scene" && t.status == plan::Status::Todo).count(), 1);
+    assert_eq!(u::Book::open(&s.root).unwrap().reports[0].task_ids, report.task_ids);
+}
