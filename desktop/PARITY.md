@@ -3845,3 +3845,9 @@ compiled the change; no manual bilingual click-through of this dialog was record
 The texture package panel now uses RU/EN labels for preparing and opening the
 same native package, including ready/partial counts and stale-package recovery
 copy. This is a UI text change, not new custody or file behavior. [CI 50581286514](https://github.com/shiza2xx/AetherFlow/actions/runs/50581286514).
+
+Shared GLB and material intake, review controls and Geometry status lists now
+follow RU/EN for primary actions and progress. Import without a queued version
+stays distinct from Pending review. Existing save and cancellation semantics
+are unchanged. [CI 50583928377](https://github.com/shiza2xx/AetherFlow/actions/runs/50583928377);
+not a manual bilingual UI run.

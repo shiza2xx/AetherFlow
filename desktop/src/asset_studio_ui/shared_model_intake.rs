@@ -44,7 +44,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose one shared-model GLB".into()),
+            prompt: Some(self.language.text("Choose one shared-model GLB", "Выберите один GLB общей модели").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -73,8 +73,8 @@ impl Studio {
                         s.asset_studio_ui.shared_model_action = None;
                         match other {
                             Ok(Ok(None)) => (),
-                            Ok(Ok(Some(_))) => s.status = Some("Choose exactly one shared-model GLB.".into()),
-                            _ => s.status = Some("Cannot open the shared-model GLB chooser.".into()),
+                            Ok(Ok(Some(_))) => s.status = Some(s.language.text("Choose exactly one shared-model GLB.", "Выберите ровно один GLB общей модели.").into()),
+                            _ => s.status = Some(s.language.text("Cannot open the shared-model GLB chooser.", "Не удалось открыть окно выбора GLB общей модели.").into()),
                         }
                     }
                 }
@@ -89,7 +89,7 @@ impl Studio {
         }
         let Some(target) = self.shared_model_target(&key) else { return; };
         let [path] = paths.paths() else {
-            self.status = Some("Drop exactly one shared-model GLB.".into());
+            self.status = Some(self.language.text("Drop exactly one shared-model GLB.", "Перетащите ровно один GLB общей модели.").into());
             cx.notify();
             return;
         };
@@ -110,7 +110,7 @@ impl Studio {
         let work = active.clone();
         let (root, pid, expected) = target.clone();
         self.import_busy = true;
-        self.status = Some("Checking the shared GLB against its accepted sheet…".into());
+        self.status = Some(self.language.text("Checking the shared GLB against its accepted sheet…", "Сверяю GLB общей модели с одобренным листом…").into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = shared_sheet::intake_local_shared_model(&root, &pid, &expected, &key, &path, &work)?;
@@ -162,21 +162,21 @@ impl Studio {
                         s.asset_studio_ui.shared_rows = whole.unwrap_or_default();
                         let id = candidate.to_string();
                         if !shown {
-                            format!("Shared version {} is saved. Reopen Geometry to refresh its review.", &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is saved. Reopen Geometry to refresh its review", "Общая модель сохранена. Заново откройте «Геометрию»"), &id[..8])
                         } else if status == ReturnStatus::Accepted {
-                            format!("Shared version {} is already accepted. Choose View shared model to inspect it.", &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is accepted. Choose View shared model","Общая модель уже одобрена. Нажмите «Посмотреть общую модель»"), &id[..8])
                         } else if reused {
-                            format!("Shared version {} is already pending. Choose Review shared model to inspect it.", &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is already pending. Choose Review shared model","Общая модель уже ждёт проверки. Нажмите «Проверить общую модель»"), &id[..8])
                         } else {
-                            format!("Shared version {} is pending. Choose Review shared model to inspect it.", &id[..8])
+                            format!("{} · {}", s.language.text("Shared version is pending. Choose Review shared model","Общая модель ждёт проверки. Нажмите «Проверить общую модель»"), &id[..8])
                         }
                     },
                     Ok((LocalSharedResult::RegisteredOnly { error }, _)) => {
-                        format!("Original GLB registered, but no shared model was queued: {error}")
+                        format!("{}: {error}", s.language.text("GLB registered, but no shared model was queued", "GLB зарегистрирован, но общая модель не добавлена на проверку"))
                     },
                     Err(error) if still_active => error,
-                    Err(_) => "Shared return stopped before a new registration or review was saved.".into(),
-                    _ => "Reopen Geometry to refresh the shared model state.".into(),
+                    Err(_) => s.language.text("Shared return stopped before a new registration or review was saved.", "Импорт общей модели остановлен до сохранения новой версии.").into(),
+                    _ => s.language.text("Reopen Geometry to refresh the shared model state.", "Заново откройте «Геометрию», чтобы обновить статус общей модели.").into(),
                 });
                 cx.notify();
             });
@@ -184,6 +184,7 @@ impl Studio {
     }
 
     pub(super) fn studio_shared_model_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = |en, ru| self.language.text(en, ru);
         let mut panel = div().flex().flex_col().gap_1();
         let Some(state) = &self.asset_studio_ui.shared_model_intake else { return panel; };
         let key = match state {
@@ -191,8 +192,10 @@ impl Studio {
             Err(error) => return panel.child(small(error.clone())),
         };
         panel = panel.child(small(format!(
-            "Accepted sheet {} · {} shared references",
+            "{} {} · {}: {}",
+            t("Accepted sheet", "Одобренный лист"),
             &key.sheet_id().to_string()[..8],
+            t("Shared references", "Референсов"),
             key.members()
         )));
         if let Some(action) = &self.asset_studio_ui.shared_model_action {
@@ -200,17 +203,17 @@ impl Studio {
                 if action.active.load(Ordering::Acquire) {
                     let active = action.active.clone();
                     panel = panel.child(div().flex().child(button(
-                        "studio-shared-model-cancel", "Cancel shared return", false, cx,
+                        "studio-shared-model-cancel", t("Cancel shared return", "Отменить импорт общей модели"), false, cx,
                         move |s, cx| {
                             if s.asset_studio_ui.shared_model_action.as_ref().is_some_and(|a| Arc::ptr_eq(&active, &a.active)) {
                                 active.store(false, Ordering::Release);
-                                s.status = Some("Cancel requested. A save that has already started may finish.".into());
+                                s.status = Some(s.language.text("Cancel requested. A save that has already started may finish.", "Отмена запрошена. Если сохранение уже началось, оно может завершиться.").into());
                                 cx.notify();
                             }
                         },
                     )));
                 } else {
-                    panel = panel.child(small("Cancel requested…"));
+                    panel = panel.child(small(t("Cancel requested…", "Отмена запрошена…")));
                 }
             }
             return panel;
@@ -220,9 +223,9 @@ impl Studio {
         }
         let (pick, drop_key) = (key.clone(), key.clone());
         div().child(panel.id("studio-shared-model-drop")
-            .child(small("Drop one segmented shared GLB here or choose a file."))
+            .child(small(t("Drop one segmented shared GLB here or choose a file.", "Перетащите сюда один сегментированный GLB общей модели или выберите файл.")))
             .child(div().flex().child(button(
-                "studio-shared-model-choose", "Choose shared GLB", false, cx,
+                "studio-shared-model-choose", t("Choose shared GLB", "Выбрать GLB общей модели"), false, cx,
                 move |s, cx| s.pick_shared_model(pick.clone(), cx),
             )))
             .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {
