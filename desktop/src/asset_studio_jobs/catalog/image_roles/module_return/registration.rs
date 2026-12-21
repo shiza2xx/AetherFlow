@@ -2,6 +2,7 @@
 //! An explicit desktop import remains a separate, human-initiated operation.
 use super::super::model_inbox::{InboxGlb, exact_uuid, geometry, lock_geometry};
 use super::*;
+use std::collections::BTreeSet;
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -20,6 +21,34 @@ struct Source {
     name: String,
     #[serde(default,skip_serializing_if="Option::is_none")]
     fbx: Option<crate::assets_catalog::FbxImport>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    obj: Option<ObjSource>,
+}
+
+#[derive(Clone,PartialEq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ObjSource {
+    manifest_sha256:String,
+    origin:crate::assets_catalog::ObjImport,
+}
+
+fn obj_manifest_hash(manifest:&BTreeMap<String,String>)->R<String> {
+    use sha2::Digest;
+    Ok(format!("{:x}",sha2::Sha256::digest(serde_json::to_vec(manifest).map_err(|_|"Invalid OBJ source manifest.")?)))
+}
+
+impl ObjSource {
+    fn valid_for(&self,source:&Source)->bool {
+        if !self.origin.valid() || self.origin.original!=source.name || self.origin.model_sha256!=source.sha256
+            || self.origin.model_bytes!=source.bytes {return false;}
+        let manifest:BTreeMap<_,_>=self.origin.originals.iter()
+            .map(|a|(a.original.clone(),a.sha256.clone())).collect();
+        let path=format!("production-model-inbox/{}",source.name);
+        manifest.len()==self.origin.originals.len()
+            && crate::production::inbox_model_path(&path,"obj").is_ok_and(|member|
+                crate::production::ObjSourceSnapshot::check_inbox_manifest(member,&manifest).is_ok())
+            && obj_manifest_hash(&manifest).is_ok_and(|sha|sha==self.manifest_sha256)
+    }
 }
 
 impl Source {
@@ -39,10 +68,20 @@ impl Source {
         self.path().with_extension("fbx")
     }
 
+    fn original_obj_path(&self,a:&crate::production::Artifact)->PathBuf{
+        self.path().with_extension("").join(format!("{}.{}",a.sha256,a.extension))
+    }
+
     fn verify_original(&self,root:&Path)->R<()> {
         if let Some(fbx)=&self.fbx {
             verify_file(root,&self.original_fbx_path(),fbx.source_bytes,&fbx.source_sha256)
                 .map_err(|_|"The retained exact module FBX is missing or changed.")?;
+        }
+        if let Some(obj)=&self.obj {
+            for a in &obj.origin.originals {
+                verify_file(root,&self.original_obj_path(a),a.bytes,&a.sha256)
+                    .map_err(|_|"The retained exact module OBJ or dependency is missing or changed.")?;
+            }
         }
         Ok(())
     }
@@ -53,8 +92,9 @@ impl Source {
             self.item_id,
             self.operation_id,
             &self.lineage_sha256,
-            self.fbx.as_ref().map_or("glb", |_|"fbx"),
-            self.fbx.as_ref().map_or(self.sha256.as_str(), |f|f.source_sha256.as_str()),
+            if self.obj.is_some(){"obj"}else if self.fbx.is_some(){"fbx"}else{"glb"},
+            if let Some(obj)=&self.obj {&obj.manifest_sha256}
+            else if let Some(fbx)=&self.fbx {&fbx.source_sha256}else{&self.sha256},
         )
     }
 
@@ -102,11 +142,13 @@ impl Sources {
                 && digest(&s.lineage_sha256)
                 && digest(&s.sha256)
                 && (1..=MAX_BYTES).contains(&s.bytes)
-                && match &s.fbx {
-                    Some(f)=>f.valid() && f.original==s.name && f.model_sha256==s.sha256
+                && match (&s.fbx,&s.obj) {
+                    (Some(f),None)=>f.valid() && f.original==s.name && f.model_sha256==s.sha256
                         && f.model_bytes==s.bytes && crate::production::inbox_model_path(
                             &format!("production-model-inbox/{}",s.name),"fbx").is_ok(),
-                    None=>crate::production::inbox_glb_path(&format!("production-model-inbox/{}",s.name)).is_ok(),
+                    (None,Some(obj))=>obj.valid_for(s),
+                    (None,None)=>crate::production::inbox_glb_path(&format!("production-model-inbox/{}",s.name)).is_ok(),
+                    _=>false,
                 }
                 && drafts
                     .iter()
@@ -124,6 +166,13 @@ impl Sources {
             if let Some(fbx)=&s.fbx {
                 files.push((s.original_fbx_path(),fbx.source_sha256.clone()));
             }
+            if let Some(obj)=&s.obj {
+                let mut seen=BTreeSet::new();
+                for a in &obj.origin.originals {
+                    let p=s.original_obj_path(a);
+                    if seen.insert(p.clone()){files.push((p,a.sha256.clone()));}
+                }
+            }
         }
         Ok(files)
     }
@@ -139,6 +188,15 @@ pub(crate) struct Request {
     operation_id: String,
     paths: [String; 1],
     expected_sha256: String,
+    #[serde(default)]
+    expected_sidecars:Option<Vec<ObjSidecar>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ObjSidecar {
+    relative_path:String,
+    expected_sha256:String,
 }
 
 fn lineage(root: &Path, project: &str, draft: &Draft, operation: Uuid, item: Uuid) -> R<String> {
@@ -343,6 +401,10 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
     }
     let item = exact_uuid(&req.item_id)?;
     let operation = exact_uuid(&req.operation_id)?;
+    if Path::new(&req.paths[0]).extension().is_some_and(|e|e.eq_ignore_ascii_case("obj")) {
+        return register_obj(root,project,req,item,operation);
+    }
+    if req.expected_sidecars.is_some(){return Err("Expected sidecars are only valid for loose OBJ registration.".into());}
     if Path::new(&req.paths[0]).extension().is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
         return register_fbx(root,project,req,item,operation);
     }
@@ -372,7 +434,7 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         sha256: req.expected_sha256.clone(),
         bytes: stamp.len(),
         name: inbox.name.into(),
-        fbx:None,
+        fbx:None,obj:None,
     });
     let path = source.path();
     let mut commit = || {
@@ -447,7 +509,7 @@ fn register_fbx(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R
         source_bytes:capture.original.bytes,model_sha256:sha256.clone(),model_bytes:bytes.len() as u64};
     if !origin.valid(){return Err("Invalid captured module FBX and derived GLB receipt.".into());}
     let source=Source{id:Uuid::new_v4(),job_id:req.id.clone(),item_id:item,operation_id:operation,
-        lineage_sha256:lineage,sha256,bytes:bytes.len() as u64,name:name.clone(),fbx:Some(origin)};
+        lineage_sha256:lineage,sha256,bytes:bytes.len() as u64,name:name.clone(),fbx:Some(origin),obj:None};
     let fbx_path=source.original_fbx_path();
     let glb_path=source.path();
     candidate::with_candidate_writer(root,&fbx_path,|f|capture.write_original(f),||
@@ -458,6 +520,86 @@ fn register_fbx(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R
             check_project(root,project)?;
             if binding()?!=source.lineage_sha256||Book::load(root)?!=book {
                 return Err("The exact Geometry inputs changed; the import was not registered.".into());
+            }
+            book.module_sources.0.push(source.clone());
+            book.save(root)?;
+            Ok(reply(&source,false))
+        }))
+}
+
+fn with_obj_members<T,F:FnOnce()->R<T>>(
+    root:&Path,members:&[(PathBuf,&[u8])],commit:F,
+)->R<T>{
+    match members.split_first(){
+        Some(((path,bytes),rest))=>candidate::with_candidate_file(root,path,bytes,||
+            with_obj_members(root,rest,commit)),
+        None=>commit(),
+    }
+}
+
+fn register_obj(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R<Value>{
+    if !digest(&req.expected_sha256){return Err("Supply the exact original OBJ SHA-256.".into());}
+    let member=crate::production::inbox_model_path(&req.paths[0],"obj")?;
+    let name=member.file_name().and_then(|x|x.to_str()).ok_or("Missing safe OBJ source name.")?;
+    let sidecars=req.expected_sidecars.as_ref().ok_or("OBJ needs exact expectedSidecars, including an empty list when none.")?;
+    if sidecars.len()>31{return Err("Use at most 31 exact OBJ sidecar members.".into());}
+    let mut manifest=BTreeMap::from([(name.to_owned(),req.expected_sha256.clone())]);
+    for a in sidecars {
+        if manifest.insert(a.relative_path.clone(),a.expected_sha256.clone()).is_some() {
+            return Err("An OBJ source or sidecar was declared twice.".into());
+        }
+    }
+    let manifest_sha=obj_manifest_hash(&manifest)?;
+    let (_lease,mut book,draft)=lock_geometry(root,project,&req.id,req.expected_revision)?;
+    let binding=||lineage(root,project,&draft,operation,item);
+    let lineage=binding()?;
+    let snapshot=crate::production::ObjSourceSnapshot::from_inbox(root,member,1024*1024*1024,manifest)?;
+    let key=(req.id.as_str(),item,operation,lineage.as_str(),"obj",manifest_sha.as_str());
+    let prior=book.module_sources.0.iter().find(|s|s.identity()==key).cloned();
+    let reply=|source:&Source,replayed:bool|json!({
+        "projectId":project,"jobId":source.job_id,"itemId":item,"workflowRevision":req.expected_revision,
+        "operationId":operation,"source":{"id":source.id,"parentId":item,"sha256":source.sha256,"bytes":source.bytes,
+            "sourceFormat":"obj","originalSha256":req.expected_sha256,
+            "originalManifestSha256":manifest_sha,"originalFiles":snapshot.originals().count(),
+            "lineageSha256":source.lineage_sha256},"created":!replayed,"status":"registered","pending":false,
+        "reviewApproved":false,"stageAdvanced":false
+    });
+    if let Some(saved)=prior {
+        if saved.name!=name {return Err("Registered OBJ manifest belongs to another exact model name.".into());}
+        saved.load(root)?;
+        snapshot.check_input_members()?;
+        check_project(root,project)?;
+        if binding()?!=saved.lineage_sha256||Book::load(root)?!=book {
+            return Err("The job or its exact Geometry inputs changed.".into());
+        }
+        return Ok(reply(&saved,true));
+    }
+    let scene=snapshot.scene()?;
+    if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len() as u64>MAX_BYTES {
+        return Err("The derived OBJ model has no geometry or exceeds its byte budget.".into());
+    }
+    use sha2::Digest;
+    let sha256=format!("{:x}",sha2::Sha256::digest(scene.bytes.as_slice()));
+    let origin=crate::assets_catalog::ObjImport{original:name.into(),originals:snapshot.originals().map(|(a,_)|a.clone()).collect(),
+        model_sha256:sha256.clone(),model_bytes:scene.bytes.len() as u64};
+    let source=Source{id:Uuid::new_v4(),job_id:req.id.clone(),item_id:item,operation_id:operation,
+        lineage_sha256:lineage,sha256,bytes:scene.bytes.len() as u64,name:name.into(),fbx:None,
+        obj:Some(ObjSource{manifest_sha256:manifest_sha.clone(),origin})};
+    if !source.obj.as_ref().is_some_and(|o|o.valid_for(&source)){
+        return Err("Invalid original OBJ or complete retained member manifest.".into());
+    }
+    let mut seen=BTreeSet::new();
+    let files:Vec<_>=snapshot.originals().map(|(a,bytes)|(source.original_obj_path(a),bytes))
+        .filter(|(path,_)|seen.insert(path.clone())).collect();
+    let model_path=source.path();
+    candidate::with_candidate_file(root,&model_path,&scene.bytes,||
+        with_obj_members(root,&files,||{
+            verify_file(root,&model_path,source.bytes,&source.sha256)?;
+            source.verify_original(root)?;
+            snapshot.check_input_members()?;
+            check_project(root,project)?;
+            if binding()?!=source.lineage_sha256||Book::load(root)?!=book {
+                return Err("The exact Geometry inputs changed; the OBJ was not registered.".into());
             }
             book.module_sources.0.push(source.clone());
             book.save(root)?;

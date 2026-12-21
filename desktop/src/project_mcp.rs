@@ -387,7 +387,11 @@ fn model_import_schema() -> J {
             "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
             "operationId":{"type":"string","format":"uuid"},
             "paths":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","maxLength":183}},
-            "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+            "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+            "expectedSidecars":{"type":"array","maxItems":31,"items":{"type":"object","additionalProperties":false,
+                "required":["relativePath","expectedSha256"],"properties":{"relativePath":{"type":"string"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}}
+        }),
         &[
             "projectId",
             "id",
@@ -399,7 +403,7 @@ fn model_import_schema() -> J {
     );
     result["oneOf"] = json!([
         {"required":["operationId"],"not":{"required":["stage"]}},
-        {"required":["stage"],"not":{"required":["operationId"]}}
+        {"required":["stage"],"not":{"anyOf":[{"required":["operationId"]},{"required":["expectedSidecars"]}]}}
     ]);
     result
 }
@@ -1126,7 +1130,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_model_import",
-            "Register one self-contained GLB or, for a Geometry module, a binary static FBX from production-model-inbox. Supply workflow.revision and original file SHA-256. FBX retains exact source bytes alongside the independently derived GLB. For a module use current photo operationId and omit stage. For a shared prop material specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
+            "Register one self-contained GLB or, for a Geometry module, a static binary FBX or loose OBJ from production-model-inbox. Supply workflow.revision and the original SHA-256; OBJ requires an exact expectedSidecars list. Converted formats retain exact source bytes alongside the verified GLB. For a module use current photo operationId and omit stage. For a shared prop material specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
             false,
             model_import_schema(),
         ),
@@ -2883,7 +2887,7 @@ impl Scope {
                 return Err("Missing argument: operationId.".into());
             }
             let req = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Supply one inbox GLB or static binary FBX and an exact module import scope.")?;
+                .map_err(|_| "Supply one inbox GLB, static binary FBX or loose OBJ and an exact module import scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::module_return::register(
                 &self.root, &self.id, req,
             );
