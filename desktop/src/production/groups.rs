@@ -1653,6 +1653,45 @@ mod tests {
         let rig_approved = candidate.advance(&dir, &src).unwrap();
         assert_eq!(rig_approved.completed, 13);
         assert!(rig_approved.advance(&dir, &src).is_err());
+        if let Some(out)=std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_SCOPED_FIXTURE_DIR") {
+            use super::super::polish::{setup_polish,polish_request};
+            let out=PathBuf::from(out);
+            let route=rig_approved.scan_textures(&dir).unwrap();
+            let target=route.texture_targets().unwrap().iter()
+                .find(|t|t.material=="OfflineTexture_head" && t.channel=="base-color").unwrap();
+            let source=route.returned_rig().unwrap().model.sha256.clone();
+            let target_name="Atelier_head";
+            let request=serde_json::from_value(json!({"projectId":project.info.id,"id":card.id,
+                "expectedRevision":route.revision,"artifactId":source,"expectedSourceHash":source,
+                "purpose":"textures","note":"Replace one exact packed Base Color for the Blender QA fixture.",
+                "targetObjects":[target_name]})).unwrap();
+            let operation=super::super::begin_character_correction(&project.root,&project.info.id,request).unwrap();
+            let managed=project.root.join(operation["workingCopy"]["relativePath"].as_str().unwrap());
+            let work=base.join("qa-only-one-scoped-edit");
+            fs::create_dir(&work).unwrap();
+            setup_polish(&work).unwrap();
+            let original=work.join("source.blend");
+            let edit=work.join("outputs").join("edited.blend");
+            let png=work.join("test-map.png");
+            fs::copy(&managed,&original).unwrap();
+            image::RgbImage::from_pixel(target.width,target.height,image::Rgb([187,67,26])).save(&png).unwrap();
+            let png_hash=digest(&fs::read(&png).unwrap());
+            let report=polish_request(&work,"stage14_texture.py","apply",&json!({
+                "input":original,"inputHash":source,"output":edit,"target":target,"png":png,"pngHash":png_hash
+            })).unwrap();
+            assert_ne!(report["outputHash"],source);
+            fs::copy(edit,&managed).unwrap();
+            let submit=serde_json::from_value(json!({"projectId":project.info.id,"id":card.id,
+                "expectedRevision":route.revision,"operationId":operation["operationId"]})).unwrap();
+            let saved=super::super::submit_character_workbench(&project.root,&project.info.id,submit).unwrap();
+            assert_eq!(saved["status"],"pending-review");
+            let next=Route::open(&dir).unwrap();
+            assert!(next.scoped_workbench_reaudit_args(&project.root,&project.info.id,&card.id).is_some());
+            fs::remove_file(&managed).unwrap();
+            fs::write(out.join("scoped-project.path"),project.root.to_str().unwrap()).unwrap();
+            let _=temp.keep();
+            return;
+        }
         let history=std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_HISTORY_FIXTURE_DIR");
         if let Some(out)=history.clone().or_else(||std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR")) {
             use super::super::polish::{setup_polish,polish_request};

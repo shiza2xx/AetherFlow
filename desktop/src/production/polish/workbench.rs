@@ -3,7 +3,7 @@ use super::*;
 mod begin;
 mod local;
 pub(crate) use begin::{
-    ManagedEditor, ManagedEditorKey, managed_working_sha,
+    ManagedEditor, ManagedEditorKey, managed_working_sha, ReauditScopedWorkbenchMcp, reaudit_scoped_workbench,
     BeginCharacterCorrection, SubmitCharacterWorkbench, begin_character_correction,
     submit_character_workbench,
 };
