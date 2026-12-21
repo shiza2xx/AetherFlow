@@ -75,6 +75,58 @@ impl AckScope {
     fn stage(self)->&'static str { match self {Self::Source=>"source",Self::Color|Self::Depth=>"views",Self::Texture=>"texture-references"} }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ContinuationPlan {
+    Full,
+    Delta {
+        changed_files: Vec<String>,
+        removed_files: Vec<String>,
+        changed_skills: Vec<String>,
+        removed_skills: Vec<String>,
+    },
+}
+
+fn immutable_delta(
+    current: &BTreeMap<String, (u64, String)>,
+    prior: &BTreeMap<String, (u64, String)>,
+    current_skills: &BTreeMap<String, String>,
+    prior_skills: &BTreeMap<String, String>,
+    prior_admitted: bool,
+) -> ContinuationPlan {
+    if !prior_admitted || !current.contains_key(REQUEST) || !prior.contains_key(REQUEST) {
+        return ContinuationPlan::Full;
+    }
+    // The current manifest is always available, even for a byte-identical
+    // retry. Removals matter: the previous turn may otherwise reuse them.
+    ContinuationPlan::Delta {
+        changed_files: current.iter().filter(|(k,v)| k.as_str()==REQUEST || prior.get(*k)!=Some(*v))
+            .map(|(k,_)|k.clone()).collect(),
+        removed_files: prior.keys().filter(|k|!current.contains_key(*k)).cloned().collect(),
+        changed_skills: current_skills.iter().filter(|(k,v)|prior_skills.get(*k)!=Some(*v))
+            .map(|(k,_)|k.clone()).collect(),
+        removed_skills: prior_skills.keys().filter(|k|!current_skills.contains_key(*k)).cloned().collect(),
+    }
+}
+
+impl Snapshot {
+    /// Offline transport plan only, not used to change the dispatched packet.
+    /// A caller-only receipt can never satisfy saved_ack_matches.
+    #[allow(dead_code)]
+    pub(super) fn plan_same_context_delta(
+        &self, prior: &Self, verified: &Checked, scope: AckScope,
+    ) -> ContinuationPlan {
+        if self.request_sha != prior.request_sha || verified.previous.is_none()
+            || self.directory.parent()!=Some(verified.work.as_path())
+            || prior.directory.parent()!=Some(verified.work.as_path())
+            || verified.recheck().is_err() || self.recheck().is_err()
+            || !prior.saved_ack_matches(&verified.proof,&verified.slot,&verified.exact,scope).unwrap_or(false)
+        {
+            return ContinuationPlan::Full;
+        }
+        immutable_delta(&self.hashes,&prior.hashes,&self.skill_hashes,&prior.skill_hashes,true)
+    }
+}
+
 impl Snapshot {
     /// Read only app-owned receipts written by the successful native Source
     /// turn path. This is local evidence, not a live account/thread check.
@@ -574,4 +626,25 @@ fn read_snapshot(plan:Plan<'_>,directory:PathBuf,request_sha:String)->R<Snapshot
         artwork,project:plan.root.to_owned(),guidance:plan.guidance};
     out.recheck()?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::*;
+    #[test]
+    fn immutable_delta_keeps_current_manifest_changes_and_removals_and_falls_back_without_proof() {
+        let pair=|x:&str|(100,x.repeat(64));
+        let prior=BTreeMap::from([(REQUEST.into(),pair("a")),("artwork/a.png".into(),pair("b")),
+            ("artwork/remove.png".into(),pair("c")),("artwork/stable.png".into(),pair("d"))]);
+        let current=BTreeMap::from([(REQUEST.into(),pair("a")),("artwork/a.png".into(),pair("e")),
+            ("artwork/new.png".into(),pair("f")),("artwork/stable.png".into(),pair("d"))]);
+        let skill_before=BTreeMap::from([("one".into(),"a".repeat(64)),("gone".into(),"b".repeat(64))]);
+        let skill_after=BTreeMap::from([("one".into(),"c".repeat(64)),("new".into(),"d".repeat(64))]);
+        assert_eq!(immutable_delta(&current,&prior,&skill_after,&skill_before,false),ContinuationPlan::Full);
+        assert_eq!(immutable_delta(&current,&prior,&skill_after,&skill_before,true),ContinuationPlan::Delta{
+            changed_files:vec!["artwork/a.png".into(),"artwork/new.png".into(),REQUEST.into()],
+            removed_files:vec!["artwork/remove.png".into()],
+            changed_skills:vec!["new".into(),"one".into()],removed_skills:vec!["gone".into()],
+        });
+    }
 }
