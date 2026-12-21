@@ -216,16 +216,19 @@ which stays usable until its replacement has passed the acceptance scenarios.
   The user chooses each role and still reviews and continues manually.
   The raw pair command does not read ZIPs, check
   provider origin or anatomy, or change Model Review or current selection.
-- **Stage the initial pair directly from one ZIP:** bind the same project,
+- **Stage an initial or segmented pair directly from one ZIP:** bind the same project,
   card, revision and ordered source digests, and pass an `archive` with
-  `fileName` in `production-model-inbox` and `expectedSha256`. Call
+  `fileName` in `production-model-inbox` and `expectedSha256`. Set
+  `expectedStage` to `receive-segments` for segmented slots; otherwise the
+  default remains `receive-mesh`. Call
   `guided_mesh_zip_list` to discover exact GLB and FBX entry names without
   decompressing or saving them. Call it with `entryNames:[headName,bodyName]`
   to read just those two members and obtain their size, CRC validation
   and SHA-256, with no GLB preview or import. Then
   `guided_mesh_zip_stage` takes `head` and `body`, each with the exact
   `entryName` and `expectedSha256`. Static binary FBX uses Blender and
-  preserves the original separately from the derived GLB. Both slots are
+  preserves the selected original separately from the derived GLB. The
+  archive container itself is not retained. Both slots are
   registered in one route revision; the ZIP is never extracted to
   the filesystem. Only ordinary single-disk Stored/Deflate ZIP with
   ASCII names and a maximum of 128 members is supported. Archive size

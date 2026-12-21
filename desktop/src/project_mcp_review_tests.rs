@@ -5306,4 +5306,67 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
     assert_eq!(fs::read(recovered.root.join(original)).unwrap(),head);
     assert_eq!(fs::read(recovered.root.join(head_derived)).unwrap(),head_glb);
     assert_eq!(fs::read(recovered.root.join(body_saved)).unwrap(),body);
+
+    // Reach segmented review through the native approval and handoff,
+    // then stage two distinct binary FBXs from one fresh pinned archive.
+    let directory=scope.root.join(&folder);
+    let approved=route.advance(&directory,&view.source).unwrap();
+    let handoff=tmp.path().join("segmented-pair-handoff");
+    fs::create_dir(&handoff).unwrap();
+    let (segmented,_)=approved.handoff(&directory,&handoff).unwrap();
+    assert_eq!(segmented.completed,6);
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let second_path=external.join("Segmented Body.fbx");
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); obj=bpy.data.objects['Cube']; obj.select_set(True); obj.scale=(2,1,3); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(&second_path).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let second=fs::read(second_path).unwrap();
+    assert_ne!(pin(&head),pin(&second));
+    let names=["head/Head.fbx","body/Segmented Body.fbx"];
+    let zip=futures_lite::future::block_on(async {
+        let mut bytes=Vec::new();
+        let mut writer=ZipFileWriter::new(&mut bytes);
+        for (name,source) in names.into_iter().zip([head.as_slice(),second.as_slice()]) {
+            writer.write_entry_whole(ZipEntryBuilder::new(name.into(),Compression::Stored),source).await.unwrap();
+        }
+        writer.close().await.unwrap();
+        bytes
+    });
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("Segmented.zip"),&zip).unwrap();
+    let mut stage=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":segmented.revision,
+        "expectedSourceSha256s":view.source,"archive":{"fileName":"Segmented.zip","expectedSha256":pin(&zip)},
+        "head":{"entryName":names[0],"expectedSha256":pin(&head)},
+        "body":{"entryName":names[1],"expectedSha256":pin(&second)}});
+    let unchanged=hashes(&scope.root);
+    call(&scope,"guided_mesh_zip_stage",stage.clone(),Some("active production"));
+    stage["expectedStage"]=json!("receive-segments");
+    let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),unchanged);
+    let receipt=call(&scope,"guided_mesh_zip_stage",stage,None);
+    assert_eq!(receipt["stage"],"receive-segments");
+    assert_eq!(receipt["models"][0]["slot"],"segmented-head");
+    assert_eq!(receipt["models"][1]["slot"],"segmented-body");
+    assert_eq!(receipt["reviewApproved"],false);
+    let checked=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(checked.revision,segmented.revision+1);
+    assert_eq!(checked.completed,6);
+    for part in [Part::Head,Part::Body] {
+        assert_eq!(checked.get(Slot::Mesh(part,false)),route.get(Slot::Mesh(part,false)));
+        assert!(checked.get(Slot::Mesh(part,true)).is_some());
+    }
+    fs::remove_dir_all(&inbox).unwrap();
+    let out=tmp.path().join("segmented-archive-backup");
+    fs::create_dir(&out).unwrap();
+    let backup=projects::Project::open(&scope.root).unwrap().backup(&out).unwrap();
+    let recovered=projects::Library::at(tmp.path().join("segmented-archive-restore")).restore(&backup).unwrap();
+    assert!(!recovered.root.join("production-model-inbox").exists());
+    for raw in [&head,&second] {
+        let member=folder.join("production-files").join(format!("{}.fbx",pin(raw)));
+        assert_eq!(&fs::read(recovered.root.join(member)).unwrap(),raw);
+    }
+
 }
