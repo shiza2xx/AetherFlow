@@ -1,4 +1,4 @@
-//! Native return of the initial mesh pair; neither provider nor ZIP support.
+//! Native return of an initial or segmented mesh pair; neither provider nor ZIP support.
 use super::staged_return::{Scope, plain_basename};
 use super::{Artifact, MAX_MODEL, Part, R, Route, STEPS, Slot, valid_digest};
 use crate::viewer_inspect::same_object;
@@ -16,8 +16,22 @@ pub(crate) struct Request {
     character_id: String,
     expected_revision: u64,
     expected_source_sha256s: Vec<String>,
+    #[serde(default)]
+    expected_stage: MeshPairStage,
     head: Input,
     body: Input,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum MeshPairStage {
+    #[default]
+    ReceiveMesh,
+    ReceiveSegments,
+}
+
+impl MeshPairStage {
+    fn segmented(self) -> bool { matches!(self, Self::ReceiveSegments) }
 }
 
 #[derive(Deserialize)]
@@ -57,6 +71,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
     if req.head.expected_sha256 == req.body.expected_sha256 {
         return Err("Head and body must be distinct mesh files.".into());
     }
+    let segmented = req.expected_stage.segmented();
     let is_fbx = |input: &Input| {
         Path::new(&input.file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
     };
@@ -68,18 +83,18 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
     }
     let inputs = [
         (
-            Slot::Mesh(Part::Head, false),
+            Slot::Mesh(Part::Head, segmented),
             &req.head,
             glb_name(&req.head.file_name)?,
         ),
         (
-            Slot::Mesh(Part::Body, false),
+            Slot::Mesh(Part::Body, segmented),
             &req.body,
             glb_name(&req.body.file_name)?,
         ),
     ];
     let route = scope.load()?;
-    check_empty(&route)?;
+    check_empty_for(&route, segmented)?;
     let mut opened = Vec::new();
     let mut total = 0u64;
     for (slot, input, name) in inputs {
@@ -118,7 +133,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
     }
 
     let _locks = scope.lock_for_commit(&route)?;
-    check_empty(&route)?;
+    check_empty_for(&route, segmented)?;
     for (_, _, _, member, stamp) in &prepared {
         let after = scope
             .open_inbox(member)?
@@ -149,10 +164,11 @@ fn stage_mixed_pair(
     let glb_name = glb_name(&glb_input.file_name)?;
     let fbx_member = Path::new(INBOX).join(fbx_name);
     let glb_member = Path::new(INBOX).join(glb_name);
-    let fbx_slot = Slot::Mesh(fbx_part, false);
-    let glb_slot = Slot::Mesh(glb_part, false);
+    let segmented = req.expected_stage.segmented();
+    let fbx_slot = Slot::Mesh(fbx_part, segmented);
+    let glb_slot = Slot::Mesh(glb_part, segmented);
     let route = scope.load()?;
-    check_empty(&route)?;
+    check_empty_for(&route, segmented)?;
     let file = scope.open_inbox(&glb_member)?;
     let stamp = file.metadata().map_err(|_| "Cannot inspect inbox GLB.")?;
     if stamp.len() == 0 || stamp.len() > MAX_MODEL || stamp.len() >= MESH_PAIR_BYTES {
@@ -166,7 +182,7 @@ fn stage_mixed_pair(
     ).map_err(|_| "The second mesh GLB could not be verified against its exact SHA-256 and shape.")?;
     let fbx = source.prepare_mesh()?;
     let _locks = scope.lock_for_commit(&route)?;
-    check_empty(&route)?;
+    check_empty_for(&route, segmented)?;
     source.check_source()?;
     let after = scope.open_inbox(&glb_member)?.metadata()
         .map_err(|_| "Cannot recheck inbox GLB.")?;
@@ -174,7 +190,7 @@ fn stage_mixed_pair(
         return Err("An inbox mesh changed during verification.".into());
     }
     let next = route.publish_mixed_mesh_pair(&scope.folder, fbx_slot, &fbx, glb_slot, &glb, &glb_bytes)?;
-    let models = [Slot::Mesh(Part::Head, false), Slot::Mesh(Part::Body, false)]
+    let models = [Slot::Mesh(Part::Head, segmented), Slot::Mesh(Part::Body, segmented)]
         .into_iter().map(|slot| json!({
             "slot":slot.key(),"artifact":next.get(slot),
             "sourceFormat":if slot == fbx_slot {"fbx"} else {"glb"},
@@ -182,14 +198,18 @@ fn stage_mixed_pair(
         })).collect::<Vec<_>>();
     Ok(json!({
         "projectId":session,"characterId":req.character_id,"revision":next.revision,
-        "stage":STEPS[4].0,"models":models,"byteVerification":"sha256Matched",
+        "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
         "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,
         "anatomicalRoleVerified":false,
     }))
 }
 
 pub(super) fn check_empty(route: &Route) -> R<()> {
-    for slot in [Slot::Mesh(Part::Head, false), Slot::Mesh(Part::Body, false)] {
+    check_empty_for(route, false)
+}
+
+pub(super) fn check_empty_for(route: &Route, segmented: bool) -> R<()> {
+    for slot in [Slot::Mesh(Part::Head, segmented), Slot::Mesh(Part::Body, segmented)] {
         route.check_stage(slot)?;
         if route.get(slot).is_some() {
             return Err("Both mesh slots must be empty; no replacement was made.".into());
@@ -216,7 +236,7 @@ pub(super) fn publish_pair(
         .map_err(|_| "Could not publish both GLBs in native production storage.")?;
     Ok(json!({
         "projectId":session, "characterId":character, "revision":next.revision,
-        "stage":STEPS[4].0, "models":records.iter().map(|(slot, a, ..)| json!({
+        "stage":STEPS[route.completed].0, "models":records.iter().map(|(slot, a, ..)| json!({
             "slot":slot.key(), "artifact":a
         })).collect::<Vec<_>>(), "byteVerification":"sha256Matched",
         "reviewApproved":false, "stageAdvanced":false, "providerOriginVerified":false,

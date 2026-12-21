@@ -2124,7 +2124,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_pair_stage",
-            "Store two distinct self-contained GLBs, or one static binary FBX and one self-contained GLB, from production-model-inbox, one for head and one for body, in empty slots of the active receive-mesh stage. No approval or progression.",
+            "Store two distinct self-contained GLBs, or one static binary FBX and one self-contained GLB, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
             false,
             {
                 let input = schema(
@@ -2137,6 +2137,7 @@ fn catalog() -> Vec<Tool> {
                     "expectedRevision":{"type":"integer","minimum":0},
                     "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
                         "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "expectedStage":{"enum":["receive-mesh","receive-segments"],"description":"Defaults to receive-mesh. Required for a segmented pair."},
                     "head":input,"body":input}),
                     &[
                         "projectId",
@@ -4087,8 +4088,8 @@ impl Scope {
                         "listTool":"guided_candidates_list","restoreTool":"guided_candidate_restore",
                     });
                 }
-                if route.completed == 4 && route.check_source(&references).is_ok() {
-                    let slots = route.stage_slots(4);
+                if matches!(route.completed, 4 | 6) && route.check_source(&references).is_ok() {
+                    let slots = route.stage_slots(route.completed);
                     let empty_slots = slots
                         .iter()
                         .filter(|s| route.get(**s).is_none())
@@ -4097,6 +4098,7 @@ impl Scope {
                     out["meshPairReturn"] = json!({
                         "expectedSourceSha256s":references,
                         "bothSlotsEmpty":empty_slots.len() == slots.len(),
+                        "expectedStage":crate::production::STEPS[route.completed].0,
                         "emptySlots":empty_slots,
                         "maxInputBytes":crate::production::MESH_PAIR_BYTES,
                         "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"]],

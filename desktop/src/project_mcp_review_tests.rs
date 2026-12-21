@@ -4905,7 +4905,7 @@ fn guided_character_obj_mesh_slot_pins_sidecars_and_restores_originals_over_stdi
 
 #[test]
 #[ignore = "uses real Blender to test one atomic mixed Character mesh pair and restore"]
-fn guided_character_mixed_mesh_pair_is_atomic_and_preserves_fbx_over_stdio() {
+fn guided_character_mixed_mesh_pairs_cover_initial_and_segmented_stages_over_stdio() {
     use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
     let (tmp, view, baseline) = character_mesh_inbox_fixture();
     let scope = Scope { root: view.root.clone(), id: view.project.clone() };
@@ -4956,4 +4956,50 @@ fn guided_character_mixed_mesh_pair_is_atomic_and_preserves_fbx_over_stdio() {
     assert_eq!(fs::read(restored.root.join(original)).unwrap(),fbx);
     assert_eq!(fs::read(restored.root.join(head)).unwrap(),derived);
     assert_eq!(fs::read(restored.root.join(body)).unwrap(),glb);
+
+    // Enter Receive Segments through the actual approval and handoff.
+    let folder=scope.root.join(&prefix);
+    let approved=saved.advance(&folder,&view.source).unwrap();
+    let outside=tmp.path().join("segmentation-out");
+    fs::create_dir(&outside).unwrap();
+    let (segments,_)=approved.handoff(&folder,&outside).unwrap();
+    assert_eq!(segments.completed,6);
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join(head_name),&fbx).unwrap();
+    fs::write(inbox.join(body_name),&glb).unwrap();
+    let mut segmented=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":segments.revision,
+        "expectedSourceSha256s":view.source,
+        "head":{"fileName":body_name,"expectedSha256":glb_pin},
+        "body":{"fileName":head_name,"expectedSha256":fbx_pin}});
+    let before=hashes(&scope.root);
+    call(&scope,"guided_mesh_pair_stage",segmented.clone(),Some("active production"));
+    assert_eq!(hashes(&scope.root),before);
+    segmented["expectedStage"]=json!("receive-segments");
+    let mut bad=segmented.clone();
+    bad["head"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let receipt=call(&scope,"guided_mesh_pair_stage",segmented,None);
+    assert_eq!(receipt["stage"],"receive-segments");
+    assert_eq!(receipt["models"][0]["slot"],"segmented-head");
+    assert_eq!(receipt["models"][1]["slot"],"segmented-body");
+    assert_eq!(receipt["models"][1]["sourceFormat"],"fbx");
+    assert_eq!(receipt["reviewApproved"],false);
+    assert_eq!(receipt["stageAdvanced"],false);
+    let checked=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(checked.revision,segments.revision+1);
+    assert_eq!(checked.completed,6);
+    for part in [Part::Head,Part::Body] {
+        assert_eq!(checked.get(Slot::Mesh(part,false)),saved.get(Slot::Mesh(part,false)));
+        assert!(checked.get(Slot::Mesh(part,true)).is_some());
+    }
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("segments-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("segments-restore")).restore(&backup).unwrap();
+    let after=Route::read_owned_review_route(&restored.root,&view.card).unwrap();
+    assert_eq!(after.get(Slot::Mesh(Part::Body,true)),checked.get(Slot::Mesh(Part::Body,true)));
+    assert_eq!(fs::read(restored.root.join(&prefix).join("production-files").join(format!("{fbx_pin}.fbx"))).unwrap(),fbx);
 }
+

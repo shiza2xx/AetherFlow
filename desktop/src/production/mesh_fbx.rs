@@ -303,7 +303,14 @@ impl Route {
         glb: &Artifact,
         glb_bytes: &[u8],
     ) -> R<Self> {
-        super::mesh_pair_return::check_empty(self)?;
+        let Slot::Mesh(fbx_part, segmented) = fbx_slot else {
+            return Err("The FBX must target an exact mesh slot.".into());
+        };
+        let other = if fbx_part == Part::Head { Part::Body } else { Part::Head };
+        if glb_slot != Slot::Mesh(other, segmented) {
+            return Err("The GLB must target the other mesh slot in the same stage.".into());
+        }
+        super::mesh_pair_return::check_empty_for(self, segmented)?;
         if fbx.model.bytes.checked_add(glb.bytes).is_none_or(|total| total > MAX_MODEL) {
             return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
         }
