@@ -204,6 +204,8 @@ pub(crate) struct DepthRevisionRequest {
     expected_current_sha256: String,
     expected_color_version: usize,
     expected_color_sha256: String,
+    #[serde(default)]
+    note: Option<String>,
     file_name: String,
     expected_sha256: String,
 }
@@ -232,6 +234,10 @@ pub(crate) fn pending_depth_revision_targets(route:&Route)->Vec<Value>{
 }
 
 pub(crate) fn revise_pending_depth(root:&Path,project:&str,req:DepthRevisionRequest)->R<Value>{
+    let note=req.note.as_deref().map(str::trim);
+    if note.is_some_and(|text|!super::view_history::valid_depth_revision_note(text)){
+        return Err("Depth correction note must contain 1–2000 printable characters.".into());
+    }
     if ![&req.expected_current_sha256,&req.expected_color_sha256,&req.expected_sha256]
         .into_iter().all(|sha|valid_digest(sha)) {
         return Err("Supply exact current Depth, paired Color and inbox SHA-256 values.".into());
@@ -261,7 +267,8 @@ pub(crate) fn revise_pending_depth(root:&Path,project:&str,req:DepthRevisionRequ
     let sources=verified_view_sources(&scope,&req.character_id,&req.expected_source_sha256s)?;
     let original=verify_view(&scope.folder,current)?;
     let color_proof=verify_view(&scope.folder,color).map_err(|_|PARENT_UNVERIFIED)?;
-    let saved=route.record_depth_ingest_set_checked(&scope.folder,&[(slot,&candidate,bytes.as_slice())],||{
+    let saved=route.record_depth_ingest_with_note(&scope.folder,&[(slot,&candidate,bytes.as_slice())],
+        None,note.map(|text|(slot,text)),||{
         let after=scope.open_inbox(&member)?.metadata().map_err(|_|"Cannot recheck inbox image.")?;
         if !same_object(&stamp,&after){return Err("Inbox image changed during verification.".into());}
         original.recheck(&scope.folder)?;
@@ -272,7 +279,7 @@ pub(crate) fn revise_pending_depth(root:&Path,project:&str,req:DepthRevisionRequ
     Ok(json!({"status":"pending-review","projectId":project,"characterId":req.character_id,
         "revision":saved.revision,"slot":req.slot,"version":next_version,
         "candidateSha256":candidate.sha256,"previousVersion":version,"previousSha256":current.sha256,
-        "colorVersion":cv,"colorSha256":color.sha256,"reviewApproved":false,"stageAdvanced":false}))
+        "colorVersion":cv,"colorSha256":color.sha256,"noteRetained":note.is_some(),"reviewApproved":false,"stageAdvanced":false}))
 }
 
 fn view_batch_result(session_id: &str, character: &str, revision: u64, views: Vec<Value>) -> Value {

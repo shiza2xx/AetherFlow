@@ -1980,7 +1980,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_depth_view_revise",
-            "Store one distinct revision of an exact pending Depth view and its unchanged paired Color. Preserves prior image; no approval or progression.",
+            "Store one distinct revision of an exact pending Depth view and its unchanged paired Color. Preserves prior image and an optional correction note; no approval or progression.",
             false,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
@@ -1991,6 +1991,7 @@ fn catalog() -> Vec<Tool> {
                 "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "expectedColorVersion":{"type":"integer","minimum":0,"maximum":7},
                 "expectedColorSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "note":{"type":"string","minLength":1,"maxLength":2000},
                 "fileName":{"type":"string","maxLength":160},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s","slot",

@@ -445,6 +445,31 @@ pub(crate) struct AppearanceViewHistoryRequest {
     expected_color_sha256: Option<String>,
 }
 
+pub(super) fn valid_depth_revision_note(text:&str)->bool{
+    !text.is_empty() && text==text.trim() && text.chars().count()<=2000
+        && !text.chars().any(|c|c.is_control() && !matches!(c,'\n'|'\t'))
+}
+impl Route {
+    pub(super) fn validate_depth_revision_notes(&self)->R<()> {
+        if self.depth_revision_notes.len()>8 {return Err("Invalid Depth correction history.".into());}
+        for (key,versions) in &self.depth_revision_notes {
+            let Some(slot)=super::slot_for(key).filter(|s|matches!(s,Slot::View(_,_,true))) else {
+                return Err("Depth correction note belongs to a non-Depth slot.".into());
+            };
+            if versions.is_empty() || versions.len()>8 || versions.iter().any(|(&version,note)|
+                version==0 || !valid_depth_revision_note(note)
+                || self.items.get(key).and_then(|v|v.get(version)).is_none()
+                || self.depth_parent(slot,version).is_none()) {
+                return Err("Depth correction note needs its exact saved candidate and Color lineage.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn depth_revision_note(&self,slot:Slot,version:usize)->Option<&str>{
+        self.depth_revision_notes.get(&slot.key())?.get(&version).map(String::as_str)
+    }
+}
+
 pub(crate) fn appearance_view_history_mcp(
     root: &Path, project: &str, req: AppearanceViewHistoryRequest, restore: bool,
 ) -> R<serde_json::Value> {
@@ -500,9 +525,11 @@ pub(crate) fn appearance_view_history_mcp(
         for (version,a) in route.view_history(slot) {
             checked_bytes(&scope.folder,a)?;
             let pairing = color.map(|_| route.depth_pair_state(slot,Some(version)));
-            rows.push(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+            let mut row=json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
                 "restorable":pairing.is_none_or(|p|p == DepthPairState::Matched),
-                "depthPairStatus":pairing.map(DepthPairState::code)}));
+                "depthPairStatus":pairing.map(DepthPairState::code)});
+            if let Some(note)=route.depth_revision_note(slot,version){row["correctionNote"]=json!(note);}
+            rows.push(row);
         }
         if scope.load()? != route { return Err("The active view history changed. Refresh the revision.".into()); }
         Ok((paired,rows))

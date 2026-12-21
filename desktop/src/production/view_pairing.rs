@@ -307,6 +307,14 @@ impl Route {
         receipt: Option<super::mesh_pair_return::Receipt>,
         admit: impl FnOnce() -> R<()>,
     ) -> R<Self> {
+        self.record_depth_ingest_with_note(dir,inputs,receipt,None,admit)
+    }
+
+    pub(super) fn record_depth_ingest_with_note(
+        &self,dir:&Path,inputs:&[(Slot,&Artifact,&[u8])],
+        receipt:Option<super::mesh_pair_return::Receipt>, note:Option<(Slot,&str)>,
+        admit:impl FnOnce()->R<()>,
+    )->R<Self>{
         let mut unique = std::collections::BTreeSet::new();
         for &(slot, a, bytes) in inputs {
             self.check_stage(slot)?;
@@ -364,6 +372,9 @@ impl Route {
                     .or_default()
                     .insert(version, parent);
             }
+            if let Some((noted,text))=note && noted==slot {
+                next.depth_revision_notes.entry(slot.key()).or_default().insert(version,text.to_owned());
+            }
             writes.push((slot, a, raw));
         }
         let recheck_parents = || {
@@ -372,6 +383,9 @@ impl Route {
                 .try_for_each(|seal| seal.recheck(dir).map_err(|_| PARENT_DRIFT.to_owned()))
         };
         recheck_parents()?;
+        if let Some((slot,_))=note && !writes.iter().any(|(s,..)| *s==slot) {
+            return Err("A Depth correction note requires a new exact version.".into());
+        }
         if writes.is_empty() {
             // Identical Depth replay is a no-op only under its original
             // exact current Color; the reused file must still match.
