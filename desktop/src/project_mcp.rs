@@ -2030,6 +2030,7 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
                     "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "idempotencyKey":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$"},
                 "images":{"type":"array","minItems":2,"maxItems":crate::production::VIEW_BATCH_ITEMS,
                     "items":schema(json!({"groupId":{"type":"string","minLength":1,"maxLength":128},
                         "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"},

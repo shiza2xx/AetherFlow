@@ -436,7 +436,7 @@ pub(crate) struct TextureReferenceImageRequest {
     expected_sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TextureReferenceBatchRequest {
     project_id: String,
@@ -444,9 +444,10 @@ pub(crate) struct TextureReferenceBatchRequest {
     expected_revision: u64,
     expected_source_sha256s: Vec<String>,
     images: Vec<TextureReferenceBatchInput>,
+    idempotency_key: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextureReferenceBatchInput {
     group_id: String,
@@ -462,6 +463,44 @@ fn stage_texture_reference_set(
     use super::{Face, manual_view_prompts::{ViewPromptScope, TextureTurnContext}};
     let scope = Scope::new(root, project, &request.project_id, &request.character_id,
         request.expected_revision, &request.expected_source_sha256s)?;
+    let receipt = receipt_for(request.idempotency_key.as_deref(), request.expected_revision,
+        &("texture-reference-batch-v1", request))?;
+    if let Some(exact) = &receipt {
+        let route = scope.load_snapshot()?;
+        if route.revision == exact.published_revision && route.view_batch_receipt.is_some() {
+            if route.view_batch_receipt.as_ref() != Some(exact) {
+                return Err("The exact texture reference retry does not match the saved request.".into());
+            }
+            let _locks = scope.lock_snapshot(&route)?;
+            let mut rows = Vec::new();
+            let mut stages = Vec::new();
+            for item in &request.images {
+                let slot = slot_for(&item.slot).filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
+                    .ok_or("Invalid saved texture reference slot.")?;
+                let saved = route.get(slot).ok_or("A saved texture reference is missing.")?;
+                if saved.sha256 != item.expected_sha256 || saved.original != item.file_name || route.texture_accepted(slot) {
+                    return Err("Saved texture reference does not match the pending request.".into());
+                }
+                let owner = ViewPromptScope {
+                    root: root.to_owned(), project: project.to_owned(), card: request.character_id.clone(),
+                    revision: route.revision, source: request.expected_source_sha256s.clone(),
+                    texture_group: Some(item.group_id.clone()),
+                };
+                let context = owner.saved_texture_replay_context(slot)?;
+                if context.description["lineageHash"].as_str() != Some(item.expected_lineage_hash.as_str()) {
+                    return Err("Saved texture reference lineage changed.".into());
+                }
+                stages.push((context, verify_view(&scope.folder, saved)?));
+                rows.push(json!({"groupId":item.group_id,"slot":slot.key(),
+                    "lineageHash":item.expected_lineage_hash,"imageSha256":saved.sha256}));
+            }
+            for (context, image) in stages {
+                context.recheck()?;
+                image.recheck(&scope.folder)?;
+            }
+            return Ok((route, rows));
+        }
+    }
     let route = scope.load()?;
     let mut slots = BTreeSet::new();
     let mut total = 0;
@@ -519,7 +558,9 @@ fn stage_texture_reference_set(
     let inputs: Vec<_> = prepared.iter().map(|(_, _, view)|
         (view.slot, &view.artifact, view.bytes.as_slice())
     ).collect();
-    let saved = route.record_ingest_set(&scope.folder, &inputs)?;
+    let mut publication = route.clone();
+    publication.view_batch_receipt = receipt;
+    let saved = publication.record_ingest_set(&scope.folder, &inputs)?;
     let rows = request.images.iter().zip(&prepared).map(|(item, (_, _, view))| json!({
         "groupId": item.group_id, "slot": view.slot.key(),
         "lineageHash": item.expected_lineage_hash, "imageSha256": view.artifact.sha256,
@@ -534,6 +575,7 @@ pub(crate) fn stage_texture_reference_image(
     let batch = TextureReferenceBatchRequest {
         project_id: req.project_id, character_id: req.character_id, expected_revision: req.expected_revision,
         expected_source_sha256s: req.expected_source_sha256s,
+        idempotency_key: None,
         images: vec![TextureReferenceBatchInput {group_id:req.group_id,slot:req.slot,
             expected_lineage_hash:req.expected_lineage_hash,file_name:req.file_name,expected_sha256:req.expected_sha256}],
     };
