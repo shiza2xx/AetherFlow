@@ -308,13 +308,17 @@ impl PinnedGltf {
 pub(super) enum PairMesh {
     Gltf(PinnedGltf),
     Fbx(super::mesh_fbx::PreparedMeshFbx),
+    Obj(super::ObjSourceSnapshot, Artifact, glb::Scene),
     Glb(Artifact, std::sync::Arc<Vec<u8>>),
 }
 
 impl PairMesh {
     pub(super) fn recheck(&self)->R<()>{
-        if let Self::Gltf(value)=self { value.bundle.check()?; }
-        Ok(())
+        match self {
+            Self::Gltf(value)=>value.bundle.check(),
+            Self::Obj(snapshot,..)=>snapshot.check_input_members(),
+            _=>Ok(()),
+        }
     }
 }
 
@@ -323,6 +327,13 @@ pub(crate) use tests::tiny as minimal_gltf_bundle;
 
 impl Route {
     pub(super) fn publish_gltf_pair(&self,dir:&Path,rows:&[(Slot,&PairMesh)])->R<Self>{
+        if rows.iter().map(|(_,item)| match item {
+            PairMesh::Gltf(value)=>value.model.bytes,
+            PairMesh::Glb(value,_) | PairMesh::Obj(_,value,_)=>value.bytes,
+            PairMesh::Fbx(value)=>value.derived_len(),
+        }).try_fold(0u64,u64::checked_add).is_none_or(|total|total>MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
         let mut next=self.clone();
         for (slot,item) in rows {
             self.check_stage(*slot)?;
@@ -340,6 +351,11 @@ impl Route {
                     models.push(gltf.model.clone());
                 }
                 PairMesh::Glb(model,_)=>models.push(model.clone()),
+                PairMesh::Obj(source,model,_)=>{
+                    next.obj_inputs.push(super::mesh_obj::ObjInput{slot:slot.key(),version:models.len(),
+                        model_sha256:model.sha256.clone(),originals:source.originals().map(|(a,_)|a.clone()).collect()});
+                    models.push(model.clone());
+                }
                 PairMesh::Fbx(_)=>unreachable!("FBX already indexed"),
             }
         }
@@ -352,6 +368,10 @@ impl Route {
                 }
                 PairMesh::Glb(model,bytes)=>store_bytes(dir,model,bytes)?,
                 PairMesh::Fbx(fbx)=>fbx.write_pair_members(dir)?,
+                PairMesh::Obj(source,model,scene)=>{
+                    for (artifact,bytes) in source.originals(){store_bytes(dir,artifact,bytes)?;}
+                    store_bytes(dir,model,&scene.bytes)?;
+                }
             }
         }
         next.save(dir)?;
