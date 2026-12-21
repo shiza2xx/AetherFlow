@@ -378,3 +378,60 @@ fn stage(
     })?;
     Ok((result, prepared))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TextureReferenceImageRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    group_id: String,
+    slot: String,
+    expected_lineage_hash: String,
+    file_name: String,
+    expected_sha256: String,
+}
+
+/// This confirms the selected local input, not human texture approval.
+pub(crate) fn stage_texture_reference_image(
+    root: &Path, project: &str, req: TextureReferenceImageRequest,
+) -> R<Value> {
+    use super::{Face, manual_view_prompts::ViewPromptScope};
+    if !valid_digest(&req.expected_lineage_hash) || !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact texture reference lineage and image SHA-256.".into());
+    }
+    let scope = Scope::new(root, project, &req.project_id, &req.character_id,
+        req.expected_revision, &req.expected_source_sha256s)?;
+    let route = scope.load()?;
+    let slot = slot_for(&req.slot).filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
+        .ok_or("Choose an exact front or back texture reference slot.")?;
+    let owner = ViewPromptScope {
+        root: root.to_owned(), project: project.to_owned(), card: req.character_id.clone(),
+        revision: req.expected_revision, source: req.expected_source_sha256s.clone(),
+        texture_group: Some(req.group_id.clone()),
+    };
+    let context = owner.texture_turn_context(slot)?;
+    if context.description["lineageHash"].as_str() != Some(req.expected_lineage_hash.as_str()) {
+        return Err("The exact texture reference lineage changed. Read the current group context again.".into());
+    }
+    let (name, format) = image_basename(&req.file_name)?;
+    let member = Path::new(INBOX).join(name);
+    let file = scope.open_inbox(&member)?;
+    let before = file.metadata().map_err(|_| "Cannot inspect inbox reference image.")?;
+    let (artifact, bytes) = Route::prepare_ingest(slot, name, file, Some(before.len()), None)?;
+    if artifact.extension != format || artifact.sha256 != req.expected_sha256 {
+        return Err("Inbox image format or SHA-256 does not match the request.".into());
+    }
+    let _locks = scope.lock_for_commit(&route)?;
+    context.recheck()?;
+    let after = scope.open_inbox(&member)?.metadata().map_err(|_| "Cannot recheck inbox reference image.")?;
+    if !same_object(&before, &after) {
+        return Err("Inbox reference image changed during verification.".into());
+    }
+    let saved = route.record_ingest_set(&scope.folder, &[(slot, &artifact, bytes.as_slice())])?;
+    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":saved.revision,
+        "stage":STEPS[8].0,"groupId":req.group_id,"slot":slot.key(),
+        "lineageHash":req.expected_lineage_hash,"imageSha256":artifact.sha256,
+        "status":"pending-review","reviewApproved":false,"stageAdvanced":false}))
+}

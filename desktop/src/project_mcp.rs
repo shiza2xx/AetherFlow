@@ -1954,6 +1954,20 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_texture_reference_image_stage",
+            "Store one checked image from the project inbox for an empty Front or Back slot of the exact texture group. Use lineageHash from guided_manual_image_prompts_context for purpose texture-reference. No replacement, approval, generation or stage advance.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                    "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "groupId":{"type":"string","minLength":1,"maxLength":128},
+                "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"},
+                "expectedLineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "fileName":{"type":"string","maxLength":160},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","groupId",
+                    "slot","expectedLineageHash","fileName","expectedSha256"]),
+        ),
+        tool(
             "guided_manual_image_prompts_context",
             "Read exact native color, depth, or texture reference prompt metadata and saved text. Texture reference purpose requires an exact groupId. No generation or external services.",
             true,
@@ -3394,6 +3408,12 @@ impl Scope {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
+        }
+        if name == "guided_texture_reference_image_stage" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native texture-reference staging arguments.")?;
+            return crate::production::stage_texture_reference_image(&self.root, &self.id, req)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_manual_image_prompts_context" {
             let req = serde_json::from_value(J::Object(args.clone()))
