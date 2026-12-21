@@ -168,6 +168,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_inspect"
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
+            | "guided_texture_reference_image_stage"
             | "guided_texture_return_stage"
             | "guided_texture_return_batch_stage"
             | "plan_update"
@@ -4518,4 +4519,82 @@ fn scoped_module_zip_pins_the_archive_and_exact_single_model() {
         assert_eq!(hashes(&scope.root), damaged);
         fs::write(path, packed).unwrap();
     }
+}
+
+#[test]
+fn texture_reference_image_stage_uses_exact_group_and_current_lineage_over_stdio() {
+    use crate::production::{Face, Route, Slot, empty_texture_prompt_fixture};
+    const TOOL: &str = "guided_texture_reference_image_stage";
+    const CONTEXT: &str = "guided_manual_image_prompts_context";
+    let (_temp, view, route) = empty_texture_prompt_fixture();
+    let scope = Scope { root: view.root.clone(), id: view.project.clone() };
+    let slots = [Slot::Texture(1, Face::Front), Slot::Texture(1, Face::Back)];
+    let character_folder = scope.root.join("characters").join(&view.card);
+    let locks = [scope.root.join(".characters.lock"), character_folder.join(".production.lock")];
+    for lock in &locks {
+        if lock.exists() {
+            fs::remove_file(lock).unwrap();
+        }
+    }
+    let context_req = json!({"projectId":scope.id,"id":view.card,
+        "expectedRevision":view.revision,"expectedSourceSha256s":view.source,
+        "groupId":view.texture_group,"purpose":"texture-reference"});
+    let context = call(&scope, CONTEXT, context_req.clone(), None);
+    let front = &context["targets"][0];
+    let back = &context["targets"][1];
+    assert_eq!(front["blocked"], true);
+    assert_eq!(back["blocked"], false);
+    assert_eq!(front["slotId"], slots[0].key());
+    assert_eq!(back["slotId"], slots[1].key());
+    let inbox = scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let input = inbox.join("test-reference.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([33, 55, 79, 128])).save(&input).unwrap();
+    let bytes = fs::read(&input).unwrap();
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let args = json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":view.revision,
+        "expectedSourceSha256s":view.source,"groupId":view.texture_group,"slot":back["slotId"],
+        "expectedLineageHash":back["lineageHash"],"fileName":"test-reference.png","expectedSha256":hash});
+    let before = hashes(&scope.root);
+    for (field, value) in [
+        ("groupId", json!("head")),
+        ("slot", front["slotId"].clone()),
+        ("expectedRevision", json!(view.revision + 1)),
+        ("expectedLineageHash", front["lineageHash"].clone()),
+        ("expectedSha256", json!("0".repeat(64))),
+        ("fileName", json!("../never/expose.png")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        assert_eq!(rpc(&scope, "tools/call", json!({"name":TOOL,"arguments":bad}))["isError"], true, "{field}");
+        assert_eq!(hashes(&scope.root), before, "{field}");
+    }
+    let partition = context["partitionManifestSha256"].as_str().unwrap();
+    let partition_file = fs::read_dir(character_folder.join("production-files")).unwrap()
+        .map(|e| e.unwrap().path()).find(|p| p.file_stem().and_then(|s|s.to_str()) == Some(partition)).unwrap();
+    let exact_partition = fs::read(&partition_file).unwrap();
+    fs::write(&partition_file, b"changed partition").unwrap();
+    let damaged = hashes(&scope.root);
+    call(&scope, TOOL, args.clone(), Some("partition manifest"));
+    assert_eq!(hashes(&scope.root), damaged);
+    fs::write(partition_file, exact_partition).unwrap();
+    assert!(locks.iter().all(|p| !p.exists()), "first valid insert must create its lease files");
+    let receipt = call(&scope, TOOL, args.clone(), None);
+    assert!(locks.iter().all(|p| p.is_file()));
+    assert_eq!(receipt["status"], "pending-review");
+    assert_eq!(receipt["imageSha256"], hash);
+    assert_eq!(receipt["reviewApproved"], false);
+    assert_eq!(receipt["stageAdvanced"], false);
+    assert_eq!(receipt["revision"], route.revision + 1);
+    let saved = Route::read_owned_review_route(&scope.root, &view.card).unwrap();
+    assert_eq!(saved.completed, route.completed);
+    assert_eq!(saved.get(slots[0]), route.get(slots[0]));
+    let artifact = saved.get(slots[1]).unwrap();
+    assert_eq!(artifact.sha256, hash);
+    assert_eq!(fs::read(artifact.path(&scope.root.join("characters").join(&view.card))).unwrap(), bytes);
+    let mut duplicate = args.clone();
+    duplicate["expectedRevision"] = receipt["revision"].clone();
+    let after = hashes(&scope.root);
+    call(&scope, TOOL, duplicate, Some("empty texture reference slot"));
+    assert_eq!(hashes(&scope.root), after);
 }
