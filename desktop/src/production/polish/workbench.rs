@@ -463,6 +463,108 @@ impl Route {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct ReauditWorkbenchMcp {
+    project_id:String,
+    id:String,
+    expected_revision:u64,
+    step_key:String,
+    choice:String,
+    expected_texture_model_sha256:String,
+    expected_texture_audit_sha256:String,
+    expected_preview_sha256:String,
+}
+
+impl Route {
+    pub(crate) fn saved_workbench_reaudit_pins(&self,dir:&Path)->Option<(&Artifact,&Artifact,&Artifact)> {
+        let c=self.saved_workbench_reaudit_candidate(dir)?;
+        Some((&c.model,&c.proof,&c.preview))
+    }
+    fn saved_workbench_reaudit_candidate(&self,dir:&Path)->Option<&Correction> {
+        if self.completed!=13 || self.accepted_character_correction().is_some() {return None;}
+        let c=self.pending_character_correction()?;
+        let rig=self.returned_rig()?;
+        if c.accepted || c.parent!=rig.model.sha256 || c.parent_proof!=rig.proof.sha256
+            || c.rig!=rig.model.sha256 || c.rig_proof!=rig.proof.sha256 {return None;}
+        if c.proof.bytes>2*1024*1024 {return None;}
+        let f=marked(&c.proof.path(dir)).ok()?;
+        if f.metadata().ok()?.len()!=c.proof.bytes {return None;}
+        let mut bytes=Vec::new();
+        if crate::projects::stream(f,&mut bytes,c.proof.bytes).ok()?.1!=c.proof.sha256 {return None;}
+        let stored:Value=serde_json::from_slice(&bytes).ok()?;
+        ordinary_workbench_proof(&stored).then_some(c)
+    }
+}
+
+fn ordinary_workbench_proof(stored:&Value)->bool {
+    stored["mode"]=="workbench-audit" && stored["choice"]=="workbench"
+        && ["operationId","targetObjects","changedObjects","maskedReturn","protectedObjectsVerified","packedOnlyVerified"]
+            .iter().all(|key|stored.get(key).is_none())
+}
+
+pub(crate) fn reaudit_saved_workbench_mcp(root:&Path,project:&str,req:ReauditWorkbenchMcp)->R<Value> {
+    use crate::production::rig::RigMcpScope;
+    if project!=req.project_id || req.step_key!="texture-repair" || req.choice!="reaudit-workbench" {
+        return Err("Choose the exact project and saved ordinary Workbench re-audit.".into());
+    }
+    let scope=RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (refs,route)=scope.load()?;
+    let dir=root.join("characters").join(&req.id);
+    let c=route.saved_workbench_reaudit_candidate(&dir).ok_or(
+        "Only a direct ordinary Pending Workbench repair of the approved returned rig is supported.")?;
+    if c.model.sha256!=req.expected_texture_model_sha256 || c.proof.sha256!=req.expected_texture_audit_sha256
+        || c.preview.sha256!=req.expected_preview_sha256 {
+        return Err("The exact Workbench model, audit or preview changed.".into());
+    }
+    route.verify_returned(&dir)?;
+    let rig=route.returned_rig().ok_or("Missing exact Workbench source rig.")?;
+    let mut body=Vec::new();
+    let audit=scope.verify(&c.proof,&mut body,"saved Workbench audit")?;
+    let stored:Value=serde_json::from_slice(&body).map_err(|_|"Invalid saved Workbench audit.")?;
+    verify_correction_report(&stored,c)?;
+    let binding:Binding=serde_json::from_value(stored["binding"].clone()).map_err(|_|"Invalid saved Workbench owner.")?;
+    if !ordinary_workbench_proof(&stored) || binding.format!=1 || binding.project!=project
+        || binding.character!=req.id || binding.revision>=route.revision {
+        return Err("The saved ordinary Workbench audit does not match this owner and revision.".into());
+    }
+    let mut stamps=vec![(&c.proof,audit)];
+    for artifact in [&rig.preview,&rig.proof,&c.preview] {
+        stamps.push((artifact,scope.verify(artifact,std::io::sink(),"saved Workbench lineage")?));
+    }
+    let temp=tempfile::Builder::new().prefix("af-workbench-reaudit-").tempdir().map_err(err)?;
+    let work=temp.path().canonicalize().map_err(err)?;
+    setup_polish(&work)?;
+    let input=work.join("approved-rig.blend");
+    let output=work.join("saved-workbench.blend");
+    for (artifact,path) in [(&rig.model,&input),(&c.model,&output)] {
+        let mut file=OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
+        stamps.push((artifact,scope.verify(artifact,&mut file,"exact Workbench BLEND")?));
+        file.sync_all().map_err(err)?;
+    }
+    let preview=work.join("outputs").join("workbench-reaudit.glb");
+    let fresh=polish_request(&work,"stage14_texture.py","workbench-audit",&json!({
+        "input":input,"inputHash":rig.model.sha256,"output":output,
+        "outputHash":c.model.sha256,"preview":preview,
+    })).map_err(|_|"Blender could not independently re-audit the saved ordinary Workbench correction.")?;
+    if !ordinary_workbench_proof(&fresh) || !texture_audit_ok(&fresh,rig.triangles,rig.bones)
+        || !fresh["changedMaps"].as_array().is_some_and(|maps|!maps.is_empty()&&maps.len()<=MAX_TARGETS)
+        || !fresh.as_object().is_some_and(|fields|fields.iter().all(|(key,value)|
+            key=="blenderVersion" || stored.get(key)==Some(value))) {
+        return Err("Fresh Workbench evidence differs from its saved audit.".into());
+    }
+    let (_,scene)=checked_preview(preview,&fresh,rig.triangles,rig.bones)?;
+    if !c.preview.matches(&scene.bytes) {
+        return Err("Fresh Workbench preview does not match the exact registered bytes.".into());
+    }
+    scope.recheck(&refs,&route,&stamps)?;
+    Ok(json!({"projectId":project,"id":req.id,"stepKey":"texture-repair","choice":"reaudit-workbench",
+        "workflowRevision":route.revision,"modelSha256":c.model.sha256,"auditSha256":c.proof.sha256,
+        "previewSha256":c.preview.sha256,"changedMaps":fresh["changedMaps"].as_array().map(Vec::len),
+        "status":"pending-review","blenderRan":true,"restPreviewMatches":true,"projectFilesChanged":false,
+        "stageAdvanced":false,"approved":false,"deformationQualityVerified":false}))
+}
+
 fn verify_correction(dir: &Path, c: &Correction) -> R<()> {
     for a in c.artifacts() {
         check_artifact(dir, a)?;
@@ -603,4 +705,79 @@ pub(super) fn verified_character_workbench_context(
         "readOnly":true,
         "deformationQualityVerified":false,
     }))
+}
+
+#[test]
+#[ignore="requires ordinary manual Workbench correction created in reviewed Blender"]
+fn exact_saved_ordinary_workbench_reaudit_is_read_only(){
+    use std::{io::Write,process::{Command,Stdio}};
+    let root=PathBuf::from(std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_PROJECT").unwrap());
+    let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
+    let (_,project)=crate::projects::inspect_project(&root).unwrap();
+    let cat=crate::characters::Catalog::open(&root).unwrap();
+    let card=cat.selected().or_else(||cat.entries.first()).unwrap();
+    let folder=card.path(&root);
+    let route=Route::open(&folder).unwrap();
+    let (model,audit,preview)=route.saved_workbench_reaudit_pins(&folder).unwrap();
+    let args=json!({"projectId":project.id,"id":card.id,"expectedRevision":route.revision,
+        "stepKey":"texture-repair","choice":"reaudit-workbench","expectedTextureModelSha256":model.sha256,
+        "expectedTextureAuditSha256":audit.sha256,"expectedPreviewSha256":preview.sha256});
+    let capture=|| {
+        fn walk(root:&Path,dir:&Path,m:&mut std::collections::BTreeMap<PathBuf,String>){
+            for f in fs::read_dir(dir).unwrap(){
+                let f=f.unwrap().path();
+                if f.is_dir(){walk(root,&f,m)}
+                else {m.insert(f.strip_prefix(root).unwrap().to_owned(),digest(&fs::read(&f).unwrap()));}
+            }
+        }
+        let mut m=std::collections::BTreeMap::new();
+        walk(&root,&root,&mut m);
+        m
+    };
+    let exchange=|calls:Vec<Value>| {
+        let mut child=Command::new(&bin).arg("--project-mcp").arg(&root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut pipe=child.stdin.take().unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        for (i,params) in calls.into_iter().enumerate(){
+            writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call","params":params})).unwrap();
+        }
+        drop(pipe);
+        let out=child.wait_with_output().unwrap(); assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().lines().skip(1).map(|line|{
+            let v:Value=serde_json::from_str(line).unwrap();
+            serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }).collect::<Vec<_>>()
+    };
+    let validate=|arguments:Value|json!({"name":"guided_validate","arguments":arguments});
+    let mut stale=args.clone();stale["expectedRevision"]=json!(route.revision+1);
+    let mut wrong=args.clone();wrong["expectedTextureAuditSha256"]=json!(model.sha256);
+    let before=capture();
+    let replies=exchange(vec![json!({"name":"guided_workflow_get","arguments":{"id":card.id}}),
+        validate(stale),validate(wrong),validate(args.clone())]);
+    assert_eq!(replies[0]["data"]["savedWorkbenchReaudit"]["arguments"],args);
+    assert_eq!(replies[1]["ok"],false);
+    assert_eq!(replies[2]["ok"],false);
+    assert_eq!(replies[3]["ok"],true,"{:?}",replies[3]);
+    let got=&replies[3]["data"];
+    assert_eq!(got["changedMaps"],1);
+    assert_eq!(got["restPreviewMatches"],true);
+    assert_eq!(got["approved"],false);
+    assert_eq!(capture(),before);
+    for artifact in [audit,model,preview] {
+        let path=artifact.path(&folder);
+        let actual=fs::read(&path).unwrap();
+        let mut corrupt=actual.clone(); corrupt[12]^=1;
+        fs::write(&path,corrupt).unwrap();
+        let damaged=capture();
+        assert_eq!(exchange(vec![validate(args.clone())])[0]["ok"],false);
+        assert_eq!(capture(),damaged);
+        fs::write(&path,actual).unwrap();
+    }
+    assert_eq!(capture(),before);
+    let mut wrong_mode=json!({"mode":"workbench-scoped-audit","choice":"workbench","operationId":"scoped"});
+    assert!(!ordinary_workbench_proof(&wrong_mode));
+    wrong_mode["mode"]=json!("workbench-audit");
+    assert!(!ordinary_workbench_proof(&wrong_mode));
 }

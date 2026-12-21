@@ -213,6 +213,7 @@ pub(crate) use polish::{
     ManagedEditor, ManagedEditorKey, managed_working_sha,
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
     MaterialEvidenceRequest, PreviewRetryRequest, PreviewStatusRequest, SubmitCharacterWorkbench,
+    ReauditWorkbenchMcp, reaudit_saved_workbench_mcp,
     begin_character_correction, character_workbench_context, read_material_evidence,
     read_preview_status, retry_saved_rig_preview, submit_character_workbench,
 };
