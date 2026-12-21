@@ -2145,7 +2145,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_pair_stage",
-            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs), or loose OBJs with exact manifests, in any of those pairings, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
+            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs), or loose OBJs with exact manifests in any of those pairings; loose glTF may pair with GLB or glTF. Sources are from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
             false,
             {
                 let input = schema(
@@ -2153,6 +2153,9 @@ fn catalog() -> Vec<Tool> {
                     "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "objManifest":{"type":"object","minProperties":1,"maxProperties":32,
                         "description":"Only for a loose OBJ, complete relative source and sidecar paths mapped to SHA-256.",
+                        "additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "gltfManifest":{"type":"object","minProperties":1,"maxProperties":32,
+                        "description":"Only for a loose glTF, complete relative JSON, BIN and image paths mapped to SHA-256.",
                         "additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                     &["fileName", "expectedSha256"],
                 );

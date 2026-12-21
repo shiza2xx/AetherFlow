@@ -43,6 +43,8 @@ struct Input {
     expected_sha256: String,
     #[serde(default)]
     obj_manifest: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gltf_manifest: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,7 @@ fn pinned_format(input: &Input) -> &'static str {
     let ext = Path::new(&input.file_name).extension();
     if ext.is_some_and(|e| e.eq_ignore_ascii_case("obj")) { "obj" }
     else if ext.is_some_and(|e| e.eq_ignore_ascii_case("fbx")) { "fbx" }
+    else if ext.is_some_and(|e| e.eq_ignore_ascii_case("gltf")) { "gltf" }
     else { "glb" }
 }
 
@@ -69,6 +72,9 @@ fn pair_result(route: &Route, req: &Request) -> Value {
             if !pure_glb {
                 model["sourceFormat"] = json!(pinned_format(input));
                 model["originalSha256"] = json!(input.expected_sha256);
+            }
+            if let Some(manifest)=&input.gltf_manifest {
+                model["sourceMemberCount"] = json!(manifest.len());
             }
             if dual_obj {
                 model["sourceMemberCount"] = json!(input.obj_manifest.as_ref().map_or(0, BTreeMap::len));
@@ -157,6 +163,15 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
                         }
                         for a in originals { super::check_artifact(&scope.folder, a)?; }
                     }
+                    "gltf" => {
+                        let originals = &current.gltf_inputs.iter().find(|r| r.slot == key && r.version == version)
+                            .ok_or("Missing saved glTF originals.")?.originals;
+                        let manifest = input.gltf_manifest.as_ref().ok_or("Missing original glTF manifest.")?;
+                        if originals.len() != manifest.len() || originals.iter().any(|a| manifest.get(&a.original) != Some(&a.sha256)) {
+                            return Err("Saved glTF originals do not match the request.".into());
+                        }
+                        for a in originals { super::check_artifact(&scope.folder, a)?; }
+                    }
                     "fbx" => {
                         let original = &current.fbx_inputs.iter().find(|r| r.slot == key && r.version == version)
                             .ok_or("Missing saved FBX original.")?.source;
@@ -179,6 +194,15 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         || (&req.body.obj_manifest).is_some() && !uses(&req.body, "obj")
     {
         return Err("An OBJ manifest is only accepted for its matching loose OBJ input.".into());
+    }
+    if [&req.head,&req.body].iter().any(|i| i.gltf_manifest.is_some() && !uses(i,"gltf")) {
+        return Err("A glTF manifest is only accepted for its matching loose glTF input.".into());
+    }
+    if uses(&req.head,"gltf") || uses(&req.body,"gltf") {
+        if [&req.head,&req.body].iter().any(|i| !uses(i,"gltf") && !uses(i,"glb")) {
+            return Err("Pair a loose glTF with another loose glTF or a self-contained GLB.".into());
+        }
+        return stage_gltf_pair(root,&scope,&req);
     }
     match (uses(&req.head, "obj"), uses(&req.body, "obj")) {
         (true,true) => return stage_obj_pair(root,session,&scope,&req),
@@ -265,6 +289,50 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         .collect::<Vec<_>>();
     let next = with_receipt(&route, &req)?.record_ingest_set(&scope.folder, &records)?;
     Ok(pair_result(&next, &req))
+}
+
+fn stage_gltf_pair(root:&Path, scope:&Scope, req:&Request)->R<Value>{
+    use super::mesh_gltf::{PairMesh, PinnedGltf};
+    let segmented=req.expected_stage.segmented();
+    let route=scope.load()?;
+    check_empty_for(&route,segmented)?;
+    let mut budget=MESH_PAIR_BYTES;
+    let mut inputs=Vec::with_capacity(2);
+    for (part,input) in [(Part::Head,&req.head),(Part::Body,&req.body)] {
+        let slot=Slot::Mesh(part,segmented);
+        let name=plain_basename(&input.file_name).ok_or("Use a plain mesh filename from production-model-inbox.")?;
+        let member=Path::new(INBOX).join(name);
+        let (value, used, stamp)=if pinned_format(input)=="gltf" {
+            let pins=input.gltf_manifest.clone().ok_or("Provide the exact glTF and sidecar manifest for each loose glTF.")?;
+            let loaded=PinnedGltf::from_inbox(root,&member,budget,pins,&input.expected_sha256,slot)?;
+            let used=loaded.encoded_bytes();
+            (PairMesh::Gltf(loaded), used, None)
+        } else {
+            let file=scope.open_inbox(&member)?;
+            let stamp=file.metadata().map_err(|_|"Cannot inspect pair inbox GLB.")?;
+            let used=stamp.len();
+            if used==0 || used>budget || used>MAX_MODEL {
+                return Err("The selected mixed pair exceeds the total input budget.".into());
+            }
+            let (artifact,bytes)=Route::prepare_ingest(slot,&member,file,Some(used),Some(&input.expected_sha256))
+                .map_err(|_|"The selected pair GLB does not match the exact SHA-256 or cannot be read.")?;
+            (PairMesh::Glb(artifact,bytes),used,Some(stamp))
+        };
+        budget=budget.checked_sub(used).ok_or("The selected mixed pair exceeds the total input budget.")?;
+        inputs.push((slot,value,member,stamp));
+    }
+    let _locks=scope.lock_for_commit(&route)?;
+    check_empty_for(&route,segmented)?;
+    for (_,value,member,stamp) in &inputs{
+        value.recheck()?;
+        if let Some(stamp)=stamp {
+            let now=scope.open_inbox(member)?.metadata().map_err(|_|"Cannot recheck pair inbox GLB.")?;
+            if !same_object(stamp,&now){return Err("The selected pair GLB changed during verification.".into());}
+        }
+    }
+    let rows=inputs.iter().map(|(slot,value,_,_)|(*slot,value)).collect::<Vec<_>>();
+    let next=with_receipt(&route,req)?.publish_gltf_pair(&scope.folder,&rows)?;
+    Ok(pair_result(&next,req))
 }
 
 fn stage_mixed_pair(

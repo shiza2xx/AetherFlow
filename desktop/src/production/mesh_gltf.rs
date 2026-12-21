@@ -297,6 +297,7 @@ impl PinnedGltf {
     }
 
     pub(super) fn member_count(&self) -> usize { self.bundle.contents().count() }
+    pub(super) fn encoded_bytes(&self) -> u64 { self.bundle.contents().map(|entry|entry.raw.bytes).sum() }
 
     pub(super) fn publish(&self, route: &Route, dir: &Path, slot: Slot) -> R<Route> {
         self.bundle.check()?;
@@ -304,10 +305,52 @@ impl PinnedGltf {
     }
 }
 
+pub(super) enum PairMesh {
+    Gltf(PinnedGltf),
+    Glb(Artifact, std::sync::Arc<Vec<u8>>),
+}
+
+impl PairMesh {
+    pub(super) fn recheck(&self)->R<()>{
+        if let Self::Gltf(value)=self { value.bundle.check()?; }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 pub(crate) use tests::tiny as minimal_gltf_bundle;
 
 impl Route {
+    pub(super) fn publish_gltf_pair(&self,dir:&Path,rows:&[(Slot,&PairMesh)])->R<Self>{
+        let mut next=self.clone();
+        for (slot,item) in rows {
+            self.check_stage(*slot)?;
+            let models=next.items.entry(slot.key()).or_default();
+            if models.len()>=8 {return Err("This slot has reached its immutable revision limit.".into());}
+            match item {
+                PairMesh::Gltf(gltf)=>{
+                    next.gltf_inputs.push(GltfInput{slot:slot.key(),version:models.len(),
+                        model_sha256:gltf.model.sha256.clone(),
+                        originals:gltf.bundle.contents().map(|entry|entry.raw.clone()).collect()});
+                    models.push(gltf.model.clone());
+                }
+                PairMesh::Glb(model,_)=>models.push(model.clone()),
+            }
+        }
+        next.validate()?;
+        for (_,item) in rows{
+            match item {
+                PairMesh::Gltf(gltf)=>{
+                    for entry in gltf.bundle.contents(){store_bytes(dir,&entry.raw,&entry.bytes)?;}
+                    store_bytes(dir,&gltf.model,&gltf.bytes)?;
+                }
+                PairMesh::Glb(model,bytes)=>store_bytes(dir,model,bytes)?,
+            }
+        }
+        next.save(dir)?;
+        Ok(next)
+    }
+
     pub(super) fn gltf_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.gltf_inputs.iter().flat_map(|r| &r.originals)
     }
