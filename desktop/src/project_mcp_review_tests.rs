@@ -5717,7 +5717,7 @@ fn manual_character_zip_import_uses_exact_nested_member_without_touching_other_s
     assert!(!downloads.starts_with(&view.root));
     crate::production::minimal_gltf_bundle(&downloads);
     let native_dir=view.root.join(&character_dir);
-    let sibling=crate::glb::test_triangle(3);
+    let sibling=crate::glb::test_triangle(1);
     fs::write(downloads.join("Existing.glb"),&sibling).unwrap();
     let current=before.ingest(&native_dir,body,&downloads.join("Existing.glb")).unwrap();
     let old_body=current.get(body).unwrap().clone();
