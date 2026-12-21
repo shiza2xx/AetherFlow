@@ -60,7 +60,12 @@ for raw in sys.stdin:
                   "createdAt": 1760000000, "ephemeral": False, "turns": [], "source": "appServer",
                   "status": {"type": "idle"}, "cliVersion": "0.172.0-alpha.2", "modelProvider": "openai"}
         if fault != "vanishes":
-            durable.write_text(json.dumps(thread))
+            saved = dict(thread)
+            if fault in {"provisional-time", "split-durable-time", "foreign-durable-tree"}:
+                saved["createdAt"] += 1
+            if fault == "foreign-durable-tree":
+                saved["sessionId"] = "sibling-private-tree"
+            durable.write_text(json.dumps(saved))
         response(i, conversation(thread))
     elif method == "thread/list":
         assert params == {"archived": False, "currentAccountOnly": True, "cwd": cwd,
@@ -70,6 +75,8 @@ for raw in sys.stdin:
     elif method == "thread/read":
         assert params == {"threadId": identity, "includeTurns": False}
         thread = json.loads(durable.read_text())
+        if fault == "split-durable-time":
+            thread["createdAt"] += 1
         if fault == "active":
             thread["status"] = {"type": "active", "activeFlags": []}
         elif fault in {"not-loaded", "cold-resume"}:

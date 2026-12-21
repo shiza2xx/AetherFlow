@@ -117,6 +117,11 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             first_explicit_fixture_note_uses_one_process_and_one_durable_attempt -- --ignored --nocapture
+      - name: Verify exact fresh production binding and durable timestamp without sending
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_new_binding_uses_verified_durable_timestamp_without_sending -- --ignored --nocapture
       - name: Verify the full offline native test suite
         run: |
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \

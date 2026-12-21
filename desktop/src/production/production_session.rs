@@ -1481,6 +1481,40 @@ mod tests {
         }
     }
 
+
+    #[test]
+    #[ignore = "uses only an isolated synthetic CLI with no prompts"]
+    fn exact_new_binding_uses_verified_durable_timestamp_without_sending() {
+        for (fault,accept) in [("provisional-time",true),("split-durable-time",false),("foreign-durable-tree",false)] {
+            let (temp,store,owner,_)=sample();
+            let executable=temp.path().join("durable-create-peer");
+            fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            let adapter=Adapter::fixture(executable);
+            let cancel=AtomicBool::new(false);
+            let slot=store.slot(&owner,true).unwrap().unwrap();
+            let profile=store.cli_home(&slot,true).unwrap().0;
+            fs::write(profile.join("fixture-fault"),fault).unwrap();
+            let proof=store.verify(&owner,&adapter,Intent::Start,&cancel);
+            if accept {
+                assert_eq!(proof.unwrap().dispatch().unwrap(),Idle::Verified);
+                let header=Header::read(&slot).unwrap().unwrap();
+                assert_eq!(header.thread.created_at,1760000001);
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_ok());
+                let durable=profile.join("fixture-durable.json");
+                let mut changed:serde_json::Value=serde_json::from_slice(&fs::read(&durable).unwrap()).unwrap();
+                changed["createdAt"]=serde_json::json!(1760000002);
+                fs::write(durable,serde_json::to_vec(&changed).unwrap()).unwrap();
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_err());
+            } else {
+                assert!(proof.is_err());
+                assert!(Header::read(&slot).unwrap().is_none());
+            }
+            let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
+            assert_eq!(trace.matches("thread/start").count(),1);
+            assert!(!trace.contains("thread/resume") && !trace.contains("turn/start"));
+        }
+    }
     #[test]
     #[ignore = "runs only a synthetic read-only production chat fixture in isolated subprocesses"]
     fn explicit_fixture_note_uses_only_the_same_verified_cold_production_thread() {

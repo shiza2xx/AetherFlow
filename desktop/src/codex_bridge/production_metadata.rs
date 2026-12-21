@@ -394,9 +394,10 @@ impl Adapter {
         drop(child);
         // A distinct process must prove exact durable metadata before the
         // application saves an app-owned header. We never send a first turn.
-        let idle = self.check(pin, work, profile, &account, &thread, cancel)
+        let mut cold = self.connect(pin, work, profile, cancel, false)?;
+        let (durable,idle) = cold.verify_idle_metadata(pin,work,&account,&thread,true,cancel)
             .map_err(|_| "The empty Codex session did not survive reopening with the same owner. Nothing was bound.")?;
-        Ok((account, thread, idle))
+        Ok((account, durable, idle))
     }
 
     pub(crate) fn check(
@@ -538,6 +539,14 @@ impl Session {
     fn verify_exact_idle(
         &mut self,pin:&Pin,work:&Path,account:&str,thread:&Thread,cancel:&AtomicBool,
     )->Result<Idle,String> {
+        self.verify_idle_metadata(pin,work,account,thread,false,cancel).map(|(_,idle)|idle)
+    }
+    // Only a fresh create has a provisional timestamp. After matching the
+    // exact ID and tree, require persistent index and read to agree exactly.
+    fn verify_idle_metadata(
+        &mut self,pin:&Pin,work:&Path,account:&str,thread:&Thread,
+        fresh_create:bool,cancel:&AtomicBool,
+    )->Result<(Thread,Idle),String> {
         if self.account(cancel)? != account {
             return Err("The saved production session belongs to another Codex account or workspace.".into());
         }
@@ -556,7 +565,10 @@ impl Session {
         if !listed["nextCursor"].is_null() {
             return Err("Codex returned ambiguous saved production session metadata.".into());
         }
-        let (_, indexed) = parse_thread(&rows[0], pin, work, Some(thread))?;
+        let (durable,indexed) = parse_thread(&rows[0],pin,work,if fresh_create {None} else {Some(thread)})?;
+        if durable.id != thread.id || durable.tree_sha256 != thread.tree_sha256 {
+            return Err("The durable production thread does not match this exact new thread.".into());
+        }
         let found = self
             .server
             .request(
@@ -566,15 +578,15 @@ impl Session {
                 cancel,
             )
             .map_err(|_| "Codex could not read the exact saved production session.")?;
-        let (_, live) = parse_thread(&found["thread"], pin, work, Some(thread))?;
+        let (_, live) = parse_thread(&found["thread"], pin, work, Some(&durable))?;
         if self.account(cancel)? != account {
             return Err("The selected Codex account changed during the metadata check.".into());
         }
-        Ok(if indexed == Idle::Verified && live == Idle::Verified {
+        Ok((durable,if indexed == Idle::Verified && live == Idle::Verified {
             Idle::Verified
         } else {
             Idle::Unconfirmed
-        })
+        }))
     }
     fn account(&mut self, cancel: &AtomicBool) -> Result<String, String> {
         let value = self
