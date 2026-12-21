@@ -1348,7 +1348,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_validate",
-            "Audit Receive rig or texture keep, or reopen the exact saved Texture, Weight or Final candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare, savedTextureReaudit, savedWorkbenchReaudit, savedWeightReaudit or savedFinalReaudit. No approval, stage advance, visual certification or Unity.",
+            "Audit Receive rig or texture keep, or reopen the exact saved Texture, Weight or Final candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare, savedTextureReaudit, savedWorkbenchReaudit, savedScopedWorkbenchReaudit, savedWeightReaudit or savedFinalReaudit. No approval, stage advance, visual certification or Unity.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1360,7 +1360,8 @@ fn catalog() -> Vec<Tool> {
                     "expectedWeightModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedWeightAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                    "choice":{"enum":["keep","reaudit","reaudit-workbench"]},
+                    "choice":{"enum":["keep","reaudit","reaudit-workbench","reaudit-scoped-workbench"]},
+                    "operationId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedTextureModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedTextureAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedMapSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
@@ -3034,6 +3035,12 @@ impl Scope {
                             .map_err(|_| "Supply the exact native Receive rig audit mapping arguments.")?;
                     crate::production::audit_receive_rig_mcp(&self.root, &self.id, req)
                 }
+                "texture-repair" if args.get("choice").and_then(J::as_str)==Some("reaudit-scoped-workbench") => {
+                    let req:crate::production::ReauditScopedWorkbenchMcp =
+                        serde_json::from_value(J::Object(args.clone()))
+                            .map_err(|_|"Supply the exact scoped operation, model, audit and preview pins.")?;
+                    crate::production::reaudit_scoped_workbench(&self.root,&self.id,req)
+                }
                 "texture-repair" if args.get("choice").and_then(J::as_str)==Some("reaudit-workbench") => {
                     let req:crate::production::ReauditWorkbenchMcp =
                         serde_json::from_value(J::Object(args.clone()))
@@ -4211,6 +4218,11 @@ impl Scope {
                             "expectedTextureAuditSha256":texture.report.sha256,
                             "expectedPreviewSha256":texture.preview.sha256,"expectedMapSha256":png.sha256
                         },"byteVerification":"notCheckedUntilAudit"});
+                    }
+                    if route.check_source(&references).is_ok()
+                        && let Some(args)=route.scoped_workbench_reaudit_args(&self.root,&self.id,&ch.id) {
+                        out["savedScopedWorkbenchReaudit"]=json!({"tool":"guided_validate",
+                            "arguments":args,"byteVerification":"notCheckedUntilAudit"});
                     }
                     if route.check_source(&references).is_ok()
                         && let Some((model,audit,preview))=route.saved_workbench_reaudit_pins(&ch.path(&self.root)) {
