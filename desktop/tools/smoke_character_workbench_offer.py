@@ -138,7 +138,23 @@ with tempfile.TemporaryDirectory(prefix="af-character-window-") as tmp:
             assert snapshot() == before, "the native offer altered the Character"
             tap_words("Confirm inspection")
             until(lambda: context().get("mode") == "model-workbench","native confirm did not open Workbench",28)
-            tap_words("Back to Texture repair")
+            def tap_return_from_heading():
+                subprocess.run(["import","-window",window,str(shot)],check=True)
+                width=int(subprocess.check_output(["identify","-format","%w",str(shot)],text=True))
+                crop=out/"workbench-return-control.png"
+                # Filled buttons are ignored by sparse full-screen OCR. Crop the
+                # first of the three right-aligned controls in the Workbench heading.
+                left=width-402
+                subprocess.run(["convert",str(shot),"-crop",f"200x38+{left}+69","+repage",
+                                "-resize","350%","-colorspace","Gray",str(crop)],check=True)
+                label=subprocess.check_output(["tesseract",str(crop),"stdout","--psm","7"],
+                                              text=True,stderr=subprocess.DEVNULL).strip().lower()
+                if label!="back to texture repair":
+                    return False
+                subprocess.run(["xdotool","mousemove","--window",window,str(left+100),"87","click","1"],
+                               check=True)
+                return True
+            until(tap_return_from_heading,"exact painted return to Texture repair did not match",12)
             again=until(lambda: context().get("editorOpenTarget"),"did not return to exact Texture repair")
             assert all(target[k] == again[k] for k in ("characterId","sourceSha256","revision"))
             assert snapshot() == before, "inspection changed Character source or route"
