@@ -1653,18 +1653,45 @@ mod tests {
         let rig_approved = candidate.advance(&dir, &src).unwrap();
         assert_eq!(rig_approved.completed, 13);
         assert!(rig_approved.advance(&dir, &src).is_err());
-        if let Some(out)=std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_SCOPED_FIXTURE_DIR") {
+        let masked=std::env::var_os("AETHERFLOW_QA_MASKED_WORKBENCH_FIXTURE_DIR");
+        if let Some(out)=masked.clone().or_else(||std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_SCOPED_FIXTURE_DIR")) {
             use super::super::polish::{setup_polish,polish_request};
             let out=PathBuf::from(out);
-            let route=rig_approved.scan_textures(&dir).unwrap();
+            let mut route=rig_approved.scan_textures(&dir).unwrap();
+            let source=route.returned_rig().unwrap().model.sha256.clone();
+            let mut masked_package=None;
+            if masked.is_some(){
+                use super::super::character_brush_book::{CharacterBrushBook,CharacterBrushQuery,read_drafts};
+                use crate::workbench::{MapRequest,MapStatus};
+                use crate::workbench_brush::{Mode,Pixel,Stroke};
+                let inspected=super::super::inspect_character_workbench(&project.root,&project.info.id,&card.id,
+                    route.revision,&source).unwrap();
+                let map=inspected.inspection.materials.iter().enumerate().flat_map(|(i,m)|
+                    m.bindings.iter().enumerate().filter(|(_,b)|b.status==MapStatus::Verified)
+                        .map(move |(j,_)|(i,j))
+                ).filter_map(|(i,j)|MapRequest::from_inspection(&inspected.inspection,i,j))
+                    .find(|m|m.material=="OfflineTexture_head" && serde_json::to_value(m.channel).unwrap()=="base-color")
+                    .unwrap();
+                let book=CharacterBrushBook::load(&project.root,&project.info.id,&card.id,route.revision,&source,&map).unwrap();
+                book.append(Stroke{mode:Mode::Paint,radius:1,points:vec![Pixel{x:8,y:8}]},(map.width,map.height)).unwrap();
+                let query=CharacterBrushQuery{project_id:project.info.id.clone(),character_id:card.id.clone(),
+                    expected_revision:route.revision,artifact_id:source.clone(),draft_sha256:None,stroke_offset:None,
+                    stroke_limit:None,offset:0,limit:1};
+                let draft=read_drafts(&project.root,&project.info.id,query).unwrap();
+                let package_req=serde_json::from_value(json!({"projectId":project.info.id,"characterId":card.id,
+                    "expectedRevision":route.revision,"artifactId":source,
+                    "draftSha256":draft["data"]["drafts"][0]["draftSha256"],"note":"Verify one bounded pixel repair."})).unwrap();
+                let package=super::super::registered_masked_request::prepare_character_masked(&project.root,&project.info.id,package_req).unwrap();
+                route=Route::open(&dir).unwrap();
+                masked_package=Some(package);
+            }
             let target=route.texture_targets().unwrap().iter()
                 .find(|t|t.material=="OfflineTexture_head" && t.channel=="base-color").unwrap();
-            let source=route.returned_rig().unwrap().model.sha256.clone();
             let target_name="Atelier_head";
             let request=serde_json::from_value(json!({"projectId":project.info.id,"id":card.id,
                 "expectedRevision":route.revision,"artifactId":source,"expectedSourceHash":source,
                 "purpose":"textures","note":"Replace one exact packed Base Color for the Blender QA fixture.",
-                "targetObjects":[target_name]})).unwrap();
+                "targetObjects":[target_name],"maskedRequestId":masked_package.as_ref().map(|p|&p["requestId"])})).unwrap();
             let operation=super::super::begin_character_correction(&project.root,&project.info.id,request).unwrap();
             let managed=project.root.join(operation["workingCopy"]["relativePath"].as_str().unwrap());
             let work=base.join("qa-only-one-scoped-edit");
@@ -1674,7 +1701,15 @@ mod tests {
             let edit=work.join("outputs").join("edited.blend");
             let png=work.join("test-map.png");
             fs::copy(&managed,&original).unwrap();
-            image::RgbImage::from_pixel(target.width,target.height,image::Rgb([187,67,26])).save(&png).unwrap();
+            if let Some(package)=&masked_package {
+                let mut image=image::open(project.root.join(package["original"]["file"].as_str().unwrap())).unwrap().into_rgba8();
+                let stencil=image::open(project.root.join(package["mask"]["file"].as_str().unwrap())).unwrap().into_luma8();
+                let (x,y,_)=stencil.enumerate_pixels().find(|(_,_,pixel)|pixel[0]==255).unwrap();
+                image.get_pixel_mut(x,y)[0]^=0x30;
+                image.save(&png).unwrap();
+            } else {
+                image::RgbImage::from_pixel(target.width,target.height,image::Rgb([187,67,26])).save(&png).unwrap();
+            }
             let png_hash=digest(&fs::read(&png).unwrap());
             let report=polish_request(&work,"stage14_texture.py","apply",&json!({
                 "input":original,"inputHash":source,"output":edit,"target":target,"png":png,"pngHash":png_hash

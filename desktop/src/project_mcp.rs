@@ -1362,6 +1362,7 @@ fn catalog() -> Vec<Tool> {
                     "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "choice":{"enum":["keep","reaudit","reaudit-workbench","reaudit-scoped-workbench"]},
                     "operationId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedMaskRequestId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedTextureModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedTextureAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedMapSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
