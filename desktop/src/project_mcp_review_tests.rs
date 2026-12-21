@@ -169,6 +169,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_reference_image_stage"
+            | "guided_texture_reference_batch_stage"
             | "guided_texture_reference_history_list"
             | "guided_texture_reference_history_restore"
             | "guided_texture_return_stage"
@@ -4653,4 +4654,66 @@ fn texture_reference_history_can_restore_only_the_exact_verified_variant_as_pend
     assert_eq!(saved.completed,baseline.completed);
     assert_eq!(saved.get(front).unwrap(),past);
     assert_eq!(fs::read(&file).unwrap(),bytes);
+}
+
+#[test]
+fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
+    use crate::production::{Face, Route, Slot, empty_texture_batch_fixture};
+    const TOOL: &str = "guided_texture_reference_batch_stage";
+    let (_tmp, view, original) = empty_texture_batch_fixture();
+    let scope = Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox = scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let mut rows = Vec::new();
+    let mut originals = Vec::new();
+    for (index, group) in ["head","upper_body"].into_iter().enumerate() {
+        let file = format!("group-reference-{index}.png");
+        let full = inbox.join(&file);
+        image::RgbaImage::from_pixel(16,16,image::Rgba([35+index as u8,81,127,212])).save(&full).unwrap();
+        let bytes = fs::read(full).unwrap();
+        let sha = format!("{:x}",Sha256::digest(&bytes));
+        let context = call(&scope, "guided_manual_image_prompts_context", json!({
+            "projectId":scope.id,"id":view.card,"expectedRevision":view.revision,"expectedSourceSha256s":view.source,
+            "groupId":group,"purpose":"texture-reference"
+        }), None);
+        let slot = Slot::Texture(index as u8,Face::Back);
+        let target = context["targets"].as_array().unwrap().iter()
+            .find(|t|t["slotId"]==slot.key()).unwrap();
+        assert_eq!(target["blocked"],false);
+        rows.push(json!({"groupId":group,"slot":slot.key(),"expectedLineageHash":target["lineageHash"],
+            "fileName":file,"expectedSha256":sha}));
+        originals.push((slot,sha,bytes));
+    }
+    // Keep client order rather than sorting by internal identity.
+    rows.reverse();
+    let args = json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":view.revision,
+        "expectedSourceSha256s":view.source,"images":rows});
+    let pristine = hashes(&scope.root);
+    let mut bad = args.clone();
+    bad["images"][1]["expectedSha256"] = json!("0".repeat(64));
+    call(&scope,TOOL,bad,Some("SHA-256 does not match"));
+    assert_eq!(hashes(&scope.root),pristine);
+    let mut duplicate = args.clone();
+    duplicate["images"][1] = duplicate["images"][0].clone();
+    call(&scope,TOOL,duplicate,Some("distinct exact slots"));
+    assert_eq!(hashes(&scope.root),pristine);
+    let r=call(&scope,TOOL,args,None);
+    assert_eq!(r["status"],"pending-review");
+    assert_eq!(r["revision"],view.revision+1);
+    assert_eq!(r["images"][0]["groupId"],"upper_body");
+    assert_eq!(r["images"][1]["groupId"],"head");
+    assert_eq!(r["reviewApproved"],false);
+    assert_eq!(r["stageAdvanced"],false);
+    let newer = Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(newer.completed,original.completed);
+    for (slot,sha,bytes) in originals {
+        let artifact = newer.get(slot).unwrap();
+        assert_eq!(artifact.sha256,sha);
+        assert_eq!(fs::read(artifact.path(&scope.root.join("characters").join(&view.card))).unwrap(),bytes);
+        assert!(!newer.texture_accepted(slot));
+    }
+    for index in 0..2 {
+        let slot = Slot::Texture(index,Face::Front);
+        assert_eq!(newer.get(slot),original.get(slot));
+    }
 }

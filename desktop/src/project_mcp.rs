@@ -1982,6 +1982,21 @@ fn catalog() -> Vec<Tool> {
             texture_reference_history_schema(true),
         ),
         tool(
+            "guided_texture_reference_batch_stage",
+            "Stage two to eight pending Texture Reference images together for exact active groups and blank Front/Back slots. Every image requires the current prompt lineage and exact inbox SHA-256. Nothing is replaced, generated, approved, or advanced.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
+                    "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                "images":{"type":"array","minItems":2,"maxItems":crate::production::VIEW_BATCH_ITEMS,
+                    "items":schema(json!({"groupId":{"type":"string","minLength":1,"maxLength":128},
+                        "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"},
+                        "expectedLineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"fileName":{"type":"string","maxLength":160},
+                        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                        &["groupId","slot","expectedLineageHash","fileName","expectedSha256"])}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","images"]),
+        ),
+        tool(
             "guided_texture_reference_image_stage",
             "Store one checked image from the project inbox for an empty Front or Back slot of the exact texture group. Use lineageHash from guided_manual_image_prompts_context for purpose texture-reference. No replacement, approval, generation or stage advance.",
             false,
@@ -3443,6 +3458,12 @@ impl Scope {
             return crate::production::texture_reference_history_mcp(
                 &self.root, &self.id, req, name == "guided_texture_reference_history_restore",
             ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+        }
+        if name == "guided_texture_reference_batch_stage" {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Invalid exact native Texture Reference batch arguments.")?;
+            return crate::production::stage_texture_reference_batch(&self.root,&self.id,req)
+                .map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_texture_reference_image_stage" {
             let req = serde_json::from_value(J::Object(args.clone()))
