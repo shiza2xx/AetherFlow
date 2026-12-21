@@ -2062,7 +2062,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_slot_stage",
-            "Assign one exact local GLB or static binary FBX to one explicitly chosen empty active head/body mesh slot in this project, including an explicitly rejected slot. Read guided_workflow_get for eligible slots and scope. No replacement, approval, progression or Tripo connection.",
+            "Assign one exact local GLB, static binary FBX or loose OBJ with pinned sidecars to one explicitly chosen empty active head/body mesh slot in this project, including an explicitly rejected slot. Read guided_workflow_get for eligible slots and scope. No replacement, approval, progression or Tripo connection.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
@@ -2070,8 +2070,11 @@ fn catalog() -> Vec<Tool> {
                     "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
                         "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
                     "slot":{"enum":["mesh-head","mesh-body","segmented-head","segmented-body"]},
-                    "relativePath":{"type":"string","maxLength":183,"description":"Scoped path production-model-inbox/<filename>.glb or .fbx (original file SHA-256)"},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                    "relativePath":{"type":"string","maxLength":183,"description":"Scoped path production-model-inbox/<filename>.glb, .fbx or .obj (original file SHA-256)"},
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "objManifest":{"type":"object","minProperties":1,"maxProperties":32,
+                        "description":"Exact OBJ basename and referenced sidecar paths relative to the inbox, mapped to SHA-256. OBJ only.",
+                        "additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                 &[
                     "projectId",
                     "characterId",

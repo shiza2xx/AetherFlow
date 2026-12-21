@@ -716,16 +716,29 @@ impl Route {
         if self.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
             return Err("This slot has reached its immutable revision limit.".into());
         }
-        let (scene, sha256) = snapshot.convert()?;
+        let scene = snapshot.scene()?;
+        let _guard = self.guard(dir)?;
+        self.publish_prepared_obj(dir, slot, &snapshot, scene)
+    }
+
+    // Caller holds the route lock (and any enclosing MCP scope locks).
+    pub(super) fn publish_prepared_obj(
+        &self, dir: &Path, slot: Slot, snapshot: &ObjSourceSnapshot, scene: glb::Scene,
+    ) -> R<Self> {
+        self.check_stage(slot)?;
+        if self.items.get(&slot.key()).is_some_and(|v| v.len() >= 8) {
+            return Err("This slot has reached its immutable revision limit.".into());
+        }
+        self.revision.checked_add(1).ok_or("Production revision is exhausted.")?;
+        snapshot.bundle.check()?;
+        let originals = snapshot.originals().map(|(a, _)| a.clone()).collect();
         let model = Artifact {
             original: snapshot.name().into(),
-            sha256,
+            sha256: digest(&scene.bytes),
             extension: "glb".into(),
             bytes: scene.bytes.len() as u64,
             triangles: Some(scene.triangles),
         };
-        let _guard = self.guard(dir)?;
-        snapshot.bundle.check()?;
         let mut next = self.clone();
         let versions = next.items.entry(slot.key()).or_default();
         next.obj_inputs.push(ObjInput {
