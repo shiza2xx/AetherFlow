@@ -2132,6 +2132,7 @@ fn catalog() -> Vec<Tool> {
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},
                 "expectedPartitionSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "idempotencyKey":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$"},
                 "returns":{"type":"array","minItems":2,"maxItems":8,"items":schema(json!({
                     "group":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"},
                     "relativePath":{"type":"string","maxLength":183},

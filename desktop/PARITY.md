@@ -3881,3 +3881,5 @@ Direct `guided_mesh_pair_stage` accepts an optional `idempotencyKey` for retry a
 `guided_view_batch_stage` accepts an optional exact replay key while the published route revision is current. A lost response can be retrieved after removing the inbox originals; managed view bytes and the exact saved Color parent and source for a Depth return are rechecked. This does not change approval or implement legacy artifact IDs.
 
 `guided_texture_reference_batch_stage` also supports exact optional retries in the same published revision. The original ordered group and slot inputs and the pending managed images, group geometry, and Color lineage are all checked again; the retry does not need the inbox or approve a result.
+
+`guided_texture_return_batch_stage` supports opt-in exact replay in the resulting route revision. Replay validates the same ordered pending group GLBs, partition receipts and saved source geometry, without opening the inbox, rerunning Blender, or approving any group.

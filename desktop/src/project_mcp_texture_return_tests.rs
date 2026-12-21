@@ -539,7 +539,8 @@ fn scoped_texture_return_batch_records_only_exact_pending_groups_together() {
     }).collect::<Vec<_>>();
     let tool="guided_texture_return_batch_stage";
     let input=json!({"projectId":scope.id,"characterId":card,"expectedRevision":route.revision,
-        "expectedPartitionSha256":route.group_run().unwrap().manifest.sha256,"returns":entries});
+        "expectedPartitionSha256":route.group_run().unwrap().manifest.sha256,
+        "returns":entries,"idempotencyKey":"pending-texture-returns"});
     assert_eq!(staging(&scope,&card)["batchTool"],tool);
     let frozen=hashes(&scope.root);
     let mut bad=input.clone();bad["returns"][2]["expectedSha256"]=json!("0".repeat(64));
@@ -558,9 +559,20 @@ fn scoped_texture_return_batch_records_only_exact_pending_groups_together() {
         assert_eq!(saved.get(OutputSlot::Return(i)).unwrap().sha256,input["returns"][i as usize]["expectedSha256"].as_str().unwrap());
     }
     assert!(states(&staging(&scope,&card)).as_array().unwrap().iter().all(|g|g["status"]=="pending"));
+    fs::remove_dir_all(scope.root.join("production-model-inbox")).unwrap();
     let snapshot=hashes(&scope.root);
-    call(&scope,tool,input.clone(),Some("revision changed"));
-    let mut current=input;current["expectedRevision"]=json!(saved.revision);
+    assert_eq!(call(&scope,tool,input.clone(),None),returned);
+    let mut conflicting=input.clone();
+    conflicting["returns"].as_array_mut().unwrap().reverse();
+    call(&scope,tool,conflicting,Some("saved request"));
+    let mut no_key=input.clone();
+    no_key.as_object_mut().unwrap().remove("idempotencyKey");
+    call(&scope,tool,no_key,Some("revision changed"));
+    let mut current=input.clone();current["expectedRevision"]=json!(saved.revision);
     call(&scope,tool,current,Some("No replacement"));
     assert_eq!(hashes(&scope.root),snapshot);
+    fs::write(saved.get(OutputSlot::Return(2)).unwrap().path(&folder),b"damaged").unwrap();
+    let damaged=hashes(&scope.root);
+    call(&scope,tool,input,Some("saved texture return"));
+    assert_eq!(hashes(&scope.root),damaged);
 }
