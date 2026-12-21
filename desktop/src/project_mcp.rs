@@ -2022,7 +2022,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_view_history_list",
-            "List verified older Color/Depth versions in one exact active view slot. Reports whether each saved Depth matches the exact current Color version and bytes. No changes.",
+            "List verified older Color/Depth versions in one exact active view slot. Reports exact Color pairing, correction notes on older Depth versions, and currentDepthRevision separately if the current Depth has a note. No changes.",
             true, appearance_view_history_schema(false),
         ),
         tool(

@@ -5813,9 +5813,14 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     assert_eq!(next.depth_revision_note(d,1),Some("Исправить границу волос."));
     let history=call(&scope,"guided_view_history_list",json!({"projectId":scope.id,"characterId":view.card,
         "expectedRevision":next.revision,"expectedSourceSha256s":view.source,"slot":d.key()}),None);
+    let current=&history["currentDepthRevision"];
+    assert_eq!(current["version"],1);
+    assert_eq!(current["imageSha256"],sha(&fresh));
+    assert_eq!(current["correctionNote"],"Исправить границу волос.");
     let rows=history["versions"].as_array().unwrap();
-    assert_eq!(rows.iter().find(|row|row["version"]==1).unwrap()["correctionNote"],"Исправить границу волос.");
-    assert!(rows.iter().find(|row|row["version"]==0).unwrap()["correctionNote"].is_null());
+    assert_eq!(rows.len(),1,"{history}");
+    assert_eq!(rows[0]["version"],0);
+    assert!(rows[0]["correctionNote"].is_null());
     assert_eq!(next.get(c),route.get(c));
     assert_eq!(next.depth_pair_state(d,None),DepthPairState::Matched);
     assert_eq!(next.get(d).unwrap().sha256,sha(&fresh));

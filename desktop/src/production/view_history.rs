@@ -511,7 +511,7 @@ pub(crate) fn appearance_view_history_mcp(
     if req.version.is_some() || req.expected_sha256.is_some()
         || req.expected_color_version.is_some() || req.expected_color_sha256.is_some()
     { return Err("History listing does not take restoration arguments.".into()); }
-    let ((paired,rows),reads) = crate::projects::capture_delivery_reads(root, || {
+    let ((paired,rows,current_depth_revision),reads) = crate::projects::capture_delivery_reads(root, || {
         let route = scope.load()?;
         route.check_stage(slot)?;
         view.verify_source_art(&scope)?;
@@ -531,10 +531,22 @@ pub(crate) fn appearance_view_history_mcp(
             if let Some(note)=route.depth_revision_note(slot,version){row["correctionNote"]=json!(note);}
             rows.push(row);
         }
+        let current_depth_revision = if color.is_some() {
+            route.current_view(slot).and_then(|(version,a)|
+                route.depth_revision_note(slot,version).map(|note|(version,a,note)))
+                .map(|(version,a,note)| -> R<serde_json::Value> {
+                    checked_bytes(&scope.folder,a)?;
+                    Ok(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+                        "depthPairStatus":route.depth_pair_state(slot,Some(version)).code(),
+                        "correctionNote":note}))
+                }).transpose()?
+        } else { None };
         if scope.load()? != route { return Err("The active view history changed. Refresh the revision.".into()); }
-        Ok((paired,rows))
+        Ok((paired,rows,current_depth_revision))
     })?;
     reads.recheck(root)?;
-    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
-        "slot":slot.key(),"currentPairedColor":paired,"versions":rows}))
+    let mut result=json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
+        "slot":slot.key(),"currentPairedColor":paired,"versions":rows});
+    if let Some(current)=current_depth_revision { result["currentDepthRevision"]=current; }
+    Ok(result)
 }
