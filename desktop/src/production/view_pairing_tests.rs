@@ -676,3 +676,16 @@ fn segmentation_archive_replays_the_two_distinct_accepted_glbs_without_blender()
     assert_eq!(fs::read(&zip).unwrap(),changed);
     assert_eq!(fs::read(f.folder.join(INDEX)).unwrap(),production_before);
 }
+
+pub(crate) fn appearance_history_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {
+    let f=fixture();
+    let c=Slot::View(Part::Head,Face::Front,false);
+    let depth=Slot::View(Part::Head,Face::Front,true);
+    let route=f.route.ingest(&f.folder,c,&f.color).unwrap()
+        .ingest(&f.folder,depth,&f.depth).unwrap()
+        .ingest(&f.folder,c,&f.other_color).unwrap()
+        .ingest(&f.folder,depth,&f.depth).unwrap()
+        .ingest(&f.folder,depth,&f.other_depth).unwrap();
+    let scope=live_scope(&f,&route);
+    (f._tmp,scope,route)
+}

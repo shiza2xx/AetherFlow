@@ -29,6 +29,22 @@ struct Tool {
     schema: J,
 }
 
+fn appearance_view_history_schema(restore: bool) -> J {
+    let mut props=json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+        "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,
+            "maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+        "slot":{"type":"string","pattern":"^(reference|depth)-(head|body)-(front|back|left|right)$"}});
+    let mut required=vec!["projectId","characterId","expectedRevision","expectedSourceSha256s","slot"];
+    if restore {
+        props["version"]=json!({"type":"integer","minimum":0,"maximum":7});
+        props["expectedSha256"]=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        props["expectedColorVersion"]=json!({"type":"integer","minimum":0,"maximum":7});
+        props["expectedColorSha256"]=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        required.extend(["version","expectedSha256"]);
+    }
+    schema(props,&required)
+}
+
 fn texture_reference_history_schema(restore: bool) -> J {
     let mut props = json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
         "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,
@@ -1970,6 +1986,16 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_view_history_list",
+            "List verified older Color/Depth versions in one exact active view slot. Reports whether each saved Depth matches the exact current Color version and bytes. No changes.",
+            true, appearance_view_history_schema(false),
+        ),
+        tool(
+            "guided_view_history_restore",
+            "Restore one exact earlier Color or Depth as pending. Depth requires the exact current paired Color version and SHA-256 and must match its original parent. A restored Color gets a new version and dependent Depth must be re-imported even if the Color bytes match a previous version. No approval or stage advance.",
+            false, appearance_view_history_schema(true),
+        ),
+        tool(
             "guided_texture_reference_history_list",
             "List verified earlier images for one exact active Texture Reference group and direction. Returns hashes and version IDs only. No lock files, approval or stage advance.",
             true,
@@ -3451,6 +3477,12 @@ impl Scope {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
+        }
+        if matches!(name, "guided_view_history_list" | "guided_view_history_restore") {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Supply exact saved Color or Depth history arguments.")?;
+            return crate::production::appearance_view_history_mcp(&self.root,&self.id,req,name=="guided_view_history_restore")
+                .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
         if matches!(name, "guided_texture_reference_history_list" | "guided_texture_reference_history_restore") {
             let req = serde_json::from_value(J::Object(args.clone()))
