@@ -413,6 +413,16 @@ impl Adapter {
         child.verify_exact_idle(pin,work,account,thread,cancel)
     }
 
+    /// Provider re-proof for the exact thread recorded by an immutable fresh
+    /// first-send attempt. No resume or turn, and no proposed replacement ID.
+    pub(crate) fn check_first_attempt(
+        &self,pin:&Pin,work:&Path,profile:&Path,account:&str,
+        provisional:&Thread,cancel:&AtomicBool,
+    )->Result<(Thread,Idle),String> {
+        let mut child=self.connect(pin,work,profile,cancel,false)?;
+        child.verify_idle_metadata(pin,work,account,provisional,true,cancel)
+    }
+
     /// Start and send in one process; an empty thread is not yet a binding.
     /// The caller must commit a no-overwrite attempt receipt in its held
     /// owner lease. The callback runs after verification but before the only
