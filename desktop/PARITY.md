@@ -194,22 +194,25 @@ which stays usable until its replacement has passed the acceptance scenarios.
   publishing one version, leaves the inbox and other row alone, and does
   not replace, approve or advance. This is the one-file portion of the old
   register-and-submit workflow, not an arbitrary-path artifact registry.
-- **Stage the initial mesh pair:** for active `receive-mesh`, read the
+- **Stage an initial or segmented mesh pair:** for active `receive-mesh` or
+  `receive-segments`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
   Put two distinct self-contained GLBs, or one static binary FBX and one
   self-contained GLB, in `production-model-inbox`. The mixed pair keeps the
   original FBX tied to its derived GLB in the same publication.
   Call `guided_mesh_pair_stage(projectId, characterId, expectedRevision,
-  expectedSourceSha256s, head, body)` with `fileName` and
+  expectedSourceSha256s, head, body, expectedStage)` with `fileName` and
   `expectedSha256` for each input and the complete saved source digest
-  list in order. Both slots must be empty. The combined encoded input
+  list in order. Set `expectedStage` to `receive-segments` for segmented
+  returns; omitting it keeps the command on `receive-mesh`. Both slots must
+  be empty. The combined encoded input
   is limited to 192 MiB; each verified file is parsed in turn by the
   normal native production importer. Original bytes are published in one
   route revision, or neither slot is published. A disk interruption may
   leave unbound objects, not a partial slot assignment. The inbox is
   unchanged and excluded from backup; registered files are included.
   The user chooses each role and still reviews and continues manually.
-  The raw pair command does not read ZIPs or segmented returns, check
+  The raw pair command does not read ZIPs, check
   provider origin or anatomy, or change Model Review or current selection.
 - **Stage the initial pair directly from one ZIP:** bind the same project,
   card, revision and ordered source digests, and pass an `archive` with
