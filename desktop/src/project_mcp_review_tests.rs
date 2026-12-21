@@ -169,6 +169,8 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_reference_image_stage"
+            | "guided_view_history_list"
+            | "guided_view_history_restore"
             | "guided_texture_reference_batch_stage"
             | "guided_texture_reference_history_list"
             | "guided_texture_reference_history_restore"
@@ -4716,4 +4718,59 @@ fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
         let slot = Slot::Texture(index,Face::Front);
         assert_eq!(newer.get(slot),original.get(slot));
     }
+}
+
+#[test]
+fn color_depth_history_over_stdio_distinguishes_same_bytes_under_different_color_versions() {
+    use crate::production::{Face, Part, Route, Slot, DepthPairState, appearance_history_fixture};
+    let (_tmp, view, route) = appearance_history_fixture();
+    let scope = Scope {root:view.root.clone(),id:view.project.clone()};
+    const LIST: &str = "guided_view_history_list";
+    const RESTORE: &str = "guided_view_history_restore";
+    let depth=Slot::View(Part::Head,Face::Front,true);
+    let color=Slot::View(Part::Head,Face::Front,false);
+    let read = |slot:Slot,revision:u64| json!({"projectId":scope.id,"characterId":view.card,
+        "expectedRevision":revision,"expectedSourceSha256s":view.source,"slot":slot.key()});
+    let start=hashes(&scope.root);
+    let history=call(&scope,LIST,read(depth,view.revision),None);
+    assert_eq!(hashes(&scope.root),start);
+    let rows=history["versions"].as_array().unwrap();
+    assert_eq!(rows.len(),2);
+    assert_eq!(rows[0]["version"],1);
+    assert_eq!(rows[1]["version"],0);
+    assert_eq!(rows[0]["imageSha256"],rows[1]["imageSha256"]);
+    assert_eq!(rows[0]["restorable"],true);
+    assert_eq!(rows[1]["restorable"],false);
+    assert_eq!(rows[1]["depthPairStatus"],"depthParentChanged");
+    let mut args=read(depth,view.revision);
+    args["version"]=json!(0);
+    args["expectedSha256"]=rows[0]["imageSha256"].clone();
+    args["expectedColorVersion"]=history["currentPairedColor"]["version"].clone();
+    args["expectedColorSha256"]=history["currentPairedColor"]["sha256"].clone();
+    call(&scope, RESTORE, args.clone(), Some("earlier Color"));
+    assert_eq!(hashes(&scope.root),start);
+    args["version"]=json!(1);
+    let mut wrong=args.clone();
+    wrong["expectedColorVersion"]=json!(0);
+    call(&scope,RESTORE,wrong,Some("exact current paired Color version"));
+    assert_eq!(hashes(&scope.root),start);
+    let result=call(&scope,RESTORE,args,None);
+    assert_eq!(result["version"],3);
+    assert_eq!(result["depthPairStatus"],"matched");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let resumed=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(resumed.get(color),route.get(color));
+    assert_eq!(resumed.depth_pair_state(depth,None),DepthPairState::Matched);
+    let color_history=call(&scope,LIST,read(color,resumed.revision),None);
+    let mut args=read(color,resumed.revision);
+    args["version"]=color_history["versions"][0]["version"].clone();
+    args["expectedSha256"]=color_history["versions"][0]["imageSha256"].clone();
+    let color_result=call(&scope,RESTORE,args,None);
+    assert_eq!(color_result["version"],2);
+    assert_eq!(color_result["depthPairStatus"],"depthParentChanged");
+    let after=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(after.get(depth),resumed.get(depth));
+    assert_eq!(after.depth_pair_state(depth,None),DepthPairState::EarlierColor);
+    assert_eq!(after.completed,route.completed);
 }

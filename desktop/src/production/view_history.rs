@@ -430,3 +430,84 @@ pub(crate) fn texture_reference_history_mcp(
     Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
         "groupId":req.group_id,"slot":slot.key(),"lineageHash":lineage,"versions":rows}))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AppearanceViewHistoryRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    slot: String,
+    version: Option<usize>,
+    expected_sha256: Option<String>,
+    expected_color_version: Option<usize>,
+    expected_color_sha256: Option<String>,
+}
+
+pub(crate) fn appearance_view_history_mcp(
+    root: &Path, project: &str, req: AppearanceViewHistoryRequest, restore: bool,
+) -> R<serde_json::Value> {
+    use serde_json::json;
+    if req.project_id != project { return Err("The requested project does not match this session.".into()); }
+    let slot = slot_for(&req.slot).filter(|s| matches!(s, Slot::View(..)))
+        .ok_or("Use one exact native Color or Depth slot.")?;
+    let view = ViewPromptScope {
+        root: root.to_owned(), project: project.to_owned(), card: req.character_id.clone(),
+        revision: req.expected_revision, source: req.expected_source_sha256s, texture_group: None,
+    };
+    let scope = view.scope()?;
+    let dependent = match slot {
+        Slot::View(part,face,false) => Some(Slot::View(part,face,true)),
+        _ => None,
+    };
+    let color = color_for_depth(slot);
+    if restore {
+        let version = req.version.ok_or("Supply the exact listed version.")?;
+        let sha = req.expected_sha256.as_deref().filter(|s|valid_digest(s)).ok_or("Supply the listed image SHA-256.")?;
+        let route = scope.load()?;
+        route.check_stage(slot)?;
+        if let Some(color) = color {
+            let (i,a) = route.current_view(color).ok_or("The exact current paired Color is required.")?;
+            if req.expected_color_version != Some(i) || req.expected_color_sha256.as_deref() != Some(a.sha256.as_str()) {
+                return Err("Use the exact current paired Color version and SHA-256 from view history.".into());
+            }
+        } else if req.expected_color_version.is_some() || req.expected_color_sha256.is_some() {
+            return Err("A paired Color pin applies only to a Depth history restore.".into());
+        }
+        let saved = view.restore_view_version(slot,version,sha,None)?;
+        let (i,a) = saved.current_view(slot).ok_or("The restored view is missing.")?;
+        return Ok(json!({"projectId":project,"characterId":req.character_id,"revision":saved.revision,
+            "slot":slot.key(),"restoredFromVersion":version,"version":i,"imageSha256":a.sha256,
+            "depthPairStatus":color.map(|_| saved.depth_pair_state(slot,None).code())
+                .or_else(|| dependent.map(|d| saved.depth_pair_state(d,None).code())),
+            "status":"pending-review","reviewApproved":false,"stageAdvanced":false}));
+    }
+    if req.version.is_some() || req.expected_sha256.is_some()
+        || req.expected_color_version.is_some() || req.expected_color_sha256.is_some()
+    { return Err("History listing does not take restoration arguments.".into()); }
+    let ((paired,rows),reads) = crate::projects::capture_delivery_reads(root, || {
+        let route = scope.load()?;
+        route.check_stage(slot)?;
+        view.verify_source_art(&scope)?;
+        let paired = color.and_then(|c|route.current_view(c).map(|(v,a)|(c,v,a)))
+            .map(|(c,v,a)| -> R<serde_json::Value> {
+                let stamp=verify_view(&scope.folder,a)?;
+                stamp.recheck(&scope.folder)?;
+                Ok(json!({"slot":c.key(),"version":v,"sha256":a.sha256}))
+            }).transpose()?;
+        let mut rows=Vec::new();
+        for (version,a) in route.view_history(slot) {
+            checked_bytes(&scope.folder,a)?;
+            let pairing = color.map(|_| route.depth_pair_state(slot,Some(version)));
+            rows.push(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+                "restorable":pairing.is_none_or(|p|p == DepthPairState::Matched),
+                "depthPairStatus":pairing.map(DepthPairState::code)}));
+        }
+        if scope.load()? != route { return Err("The active view history changed. Refresh the revision.".into()); }
+        Ok((paired,rows))
+    })?;
+    reads.recheck(root)?;
+    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
+        "slot":slot.key(),"currentPairedColor":paired,"versions":rows}))
+}

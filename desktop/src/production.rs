@@ -14,6 +14,8 @@ pub(crate) mod asset_foliage;
 pub(crate) mod production_session;
 pub(crate) mod character_reference_plan;
 mod view_pairing;
+#[cfg(test)]
+pub(crate) use view_pairing::appearance_history_fixture;
 mod head_hair;
 pub(crate) use head_hair::HeadHairMode;
 pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};
@@ -236,7 +238,7 @@ pub(crate) use manual_view_prompts::{empty_texture_batch_fixture, empty_texture_
 mod texture_correction;
 pub(crate) use texture_correction::{TextureCorrectionRequest,stage_texture_correction};
 mod view_history;
-pub(crate) use view_history::texture_reference_history_mcp;
+pub(crate) use view_history::{appearance_view_history_mcp, texture_reference_history_mcp};
 pub(crate) use manual_view_prompts::{
     CheckedCopyDirectory, ColorCorrectionProof, ColorCorrectionTarget, CorrectionIntent, MAX_CORRECTION_NOTE,
     LocalReferenceFiles, MAX_PROMPT, TextureCopyDestination, TextureCopyTarget, ViewPromptEdit,
