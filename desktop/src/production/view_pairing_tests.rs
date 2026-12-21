@@ -689,3 +689,14 @@ pub(crate) fn appearance_history_fixture() -> (tempfile::TempDir, ViewPromptScop
     let scope=live_scope(&f,&route);
     (f._tmp,scope,route)
 }
+
+pub(crate) fn character_mesh_inbox_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {
+    let f = fixture();
+    let ready = all_pairs(&f);
+    let check = live_scope(&f,&ready).advance_scoped_views(&ready).unwrap();
+    let export = live_scope(&f,&check).advance_scoped_views(&check).unwrap();
+    let (mesh,_) = export.handoff(&f.folder,&f.outside).unwrap();
+    assert_eq!(mesh.completed,4);
+    let scope=live_scope(&f,&mesh);
+    (f._tmp,scope,mesh)
+}

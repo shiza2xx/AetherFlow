@@ -15,7 +15,7 @@ pub(crate) mod production_session;
 pub(crate) mod character_reference_plan;
 mod view_pairing;
 #[cfg(test)]
-pub(crate) use view_pairing::appearance_history_fixture;
+pub(crate) use view_pairing::{appearance_history_fixture, character_mesh_inbox_fixture};
 mod head_hair;
 pub(crate) use head_hair::HeadHairMode;
 pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};

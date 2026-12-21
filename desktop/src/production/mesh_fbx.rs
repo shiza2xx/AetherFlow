@@ -129,6 +129,11 @@ impl FbxSourceSnapshot {
         }
         Ok(())
     }
+    pub(super) fn prepare_mesh(&self) -> R<PreparedMeshFbx> {
+        prepare_snapshot(&self.original.original, &self.work, &self.work.join("source.fbx"),
+            self.original.sha256.clone(), self.original.bytes, None)
+    }
+
     pub fn scene(&self) -> R<glb::Scene> {
         let (mut scene, _) = convert_snapshot(
             &self.work,

@@ -1,4 +1,4 @@
-//! Assign one explicit project-local GLB to one empty active manual mesh slot.
+//! Assign one explicit project-local mesh to one empty active manual mesh slot.
 use super::{
     R, Route, STEPS, Slot,
     mesh_pair_return::{INBOX, MESH_PAIR_BYTES},
@@ -74,7 +74,7 @@ pub(crate) fn mesh_slot_options(route: &Route, references: &[String]) -> Option<
             .map(Slot::key).collect::<Vec<_>>(),
         "inbox":INBOX,
         "relativePathExample":"production-model-inbox/model.glb",
-        "maxInputBytes":MESH_SLOT_BYTES,
+        "maxInputBytes":MESH_SLOT_BYTES,"formats":["glb","fbx"],
     }))
 }
 
@@ -89,6 +89,9 @@ pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Val
     )?;
     let slot = slot_for(&req.slot).filter(|s| matches!(s,Slot::Mesh(..)))
         .ok_or("Choose one exact manual mesh slot: mesh-head, mesh-body, segmented-head or segmented-body.")?;
+    if Path::new(&req.relative_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
+        return stage_mesh_slot_fbx(root, session, &scope, slot, &req);
+    }
     if !valid_digest(&req.expected_sha256) {
         return Err("Supply the exact GLB SHA-256.".into());
     }
@@ -128,6 +131,32 @@ pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Val
         "byteVerification":"sha256Matched",
         "reviewApproved":false,"stageAdvanced":false,
         "providerOriginVerified":false,"anatomicalRoleVerified":false,
+    }))
+}
+
+fn stage_mesh_slot_fbx(
+    root: &Path, session: &str, scope: &Scope, slot: Slot, req: &Request,
+) -> R<Value> {
+    use super::{FbxSourceSnapshot, STATIC_FBX_BYTES};
+    if !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact original FBX SHA-256.".into());
+    }
+    let member = inbox_model_path(&req.relative_path, "fbx")?;
+    let route = scope.load()?;
+    check_target(&route, slot)?;
+    let snapshot = FbxSourceSnapshot::from_inbox(root, member, STATIC_FBX_BYTES, &req.expected_sha256)?;
+    let prepared = snapshot.prepare_mesh()?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_target(&route, slot)?;
+    snapshot.check_source()?;
+    let next = route.publish_prepared_fbx(&scope.folder, slot, prepared)?;
+    let artifact = next.get(slot).ok_or("The pending Character mesh is missing.")?;
+    Ok(json!({
+        "projectId":session, "characterId":req.character_id, "revision":next.revision,
+        "stage":STEPS[slot.phase()].0, "slot":slot.key(), "artifact":artifact,
+        "sourceFormat":"fbx", "originalSha256":snapshot.original.sha256, "originalBytes":snapshot.original.bytes,
+        "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
+        "providerOriginVerified":false,"anatomicalRoleVerified":false
     }))
 }
 
