@@ -177,10 +177,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   direct FBX and retains its exact original bytes. Other rows and stage
   approval stay unchanged. ZIP can be in Downloads or another selected
   local folder, not the MCP inbox. No MCP connection, Tripo account or
-  manually extracted folder is required. Supported ZIP subset: ordinary
+  manually extracted folder is required. Windows cutover check: using the
+  exact installer and a disposable Character, import a local ZIP from
+  outside the project, select an exact nested member if there are multiple,
+  then check the other row and approval are unchanged, the texture remains
+  visible after reopening, and the original bytes survive native backup
+  and restore. Supported ZIP subset: ordinary
   Stored/Deflate, self-contained GLB or binary FBX with embedded PNG/JPEG,
-  without external sidecars, encryption, or ZIP64. The MCP ZIP tools
-  remain unchanged and accept only GLB members.
+  without external sidecars, encryption, or ZIP64. Separately, the MCP
+  inbox ZIP commands below support an exact two-slot pair of GLB and/or
+  static binary FBX members. Neither route accepts loose glTF inside ZIP.
 - **Stage one exact local mesh:** `guided_mesh_slot_stage` assigns a
   self-contained GLB, static binary FBX, or loose OBJ from `production-model-inbox/` to an
   explicitly named currently empty mesh slot (including a rejected one),
