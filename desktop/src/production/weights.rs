@@ -830,10 +830,21 @@ pub(crate) struct WeightReauditMcp {
 }
 
 impl Route {
-    pub(crate) fn saved_weight_reaudit_pins(&self)->Option<(&Artifact,&Artifact,&Artifact)> {
+    fn weight_reaudit_source(&self)->Option<(&Artifact,Option<&super::rigged_join::CharacterJoinPreview>)> {
         let w=self.weight_candidate()?;
-        (self.completed==14 && w.join_audit.is_none() && w.transfer_donor.is_none() && !w.local_edit
-            && self.texture_candidate()?.model.sha256==w.source).then_some((&w.model,&w.report,&w.preview))
+        if self.completed!=14 || w.transfer_donor.is_some() || w.local_edit
+            || w.join_audit.as_deref()!=self.joined_weight_audit() { return None; }
+        let (source,join)=match w.join_audit.as_deref(){
+            Some(key)=>{let join=self.bound_join(key)?;(join.editable(),Some(join))},
+            None=>(&self.texture_candidate()?.model,None),
+        };
+        (source.sha256==w.source).then_some((source,join))
+    }
+
+    pub(crate) fn saved_weight_reaudit_pins(&self)->Option<(&Artifact,&Artifact,&Artifact)> {
+        self.weight_reaudit_source()?;
+        let w=self.weight_candidate()?;
+        Some((&w.model,&w.report,&w.preview))
     }
 }
 
@@ -844,12 +855,12 @@ pub(crate) fn reaudit_weight_candidate(root:&Path,project:&str,req:WeightReaudit
     let scope=super::rig::RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
     let (references,route)=scope.load()?;
     let (model,report,preview)=route.saved_weight_reaudit_pins().ok_or(
-        "Choose the current deterministic, unjoined Weight cleanup candidate.")?;
+        "Choose the current deterministic Weight cleanup candidate.")?;
     if model.sha256!=req.expected_weight_model_sha256 || report.sha256!=req.expected_weight_audit_sha256
         || preview.sha256!=req.expected_preview_sha256 {
         return Err("The exact Weight model, audit or preview changed.".into());
     }
-    let source=&route.texture_candidate().ok_or("No verified texture source.")?.model;
+    let (source,join)=route.weight_reaudit_source().ok_or("No exact Weight cleanup input.")?;
     let rig=route.returned_rig().ok_or("No approved input rig.")?;
     let weight=route.weight_candidate().ok_or("No active Weight cleanup candidate.")?;
     let folder=root.join("characters").join(&req.id);
@@ -859,6 +870,18 @@ pub(crate) fn reaudit_weight_candidate(root:&Path,project:&str,req:WeightReaudit
     let report_stamp=scope.verify(report,&mut body,"saved Weight audit")?;
     let stored:Value=serde_json::from_slice(&body).map_err(|_|"Invalid saved Weight audit.")?;
     weight.check_preview_audit_binding(&stored,&rig.proof.sha256)?;
+    let mut stamps=Vec::new();
+    if let Some(binding)=join {
+        if stored["inputJoinAuditSha256"]!=binding.audit_id()
+            || binding.summary().1!=rig.bones || binding.summary().2!=rig.triangles {
+            return Err("The exact joined-Weight lineage does not match the approved rig.".into());
+        }
+        for member in binding.artifacts() {
+            stamps.push((member,scope.verify(member,io::sink(),"saved Weight join member")?));
+        }
+    } else if stored.get("inputJoinAuditSha256").is_some() {
+        return Err("An unjoined Weight proof cannot belong to a joined input.".into());
+    }
     let preview_stamp=scope.verify(preview,io::sink(),"saved Weight rest preview")?;
     let temp=tempfile::Builder::new().prefix("af-weight-reaudit-").tempdir().map_err(err)?;
     let work=temp.path().canonicalize().map_err(err)?;
@@ -898,10 +921,11 @@ pub(crate) fn reaudit_weight_candidate(root:&Path,project:&str,req:WeightReaudit
         return Err("The fresh rest preview is not byte-identical to the registered Weight preview.".into());
     }
     route.verify_weights(&folder)?;
-    scope.recheck(&references,&route,&[(source,source_stamp),(model,model_stamp),
-        (report,report_stamp),(preview,preview_stamp)])?;
+    stamps.extend([(source,source_stamp),(model,model_stamp),(report,report_stamp),(preview,preview_stamp)]);
+    scope.recheck(&references,&route,&stamps)?;
     Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
         "artifactId":model.sha256,"auditSha256":report.sha256,"previewSha256":preview.sha256,
+        "inputJoinAuditSha256":join.map(|binding|binding.audit_id()),
         "blenderRan":true,"exactWeightRowsVerified":true,"nonWeightStatePreserved":true,
         "untouchedRowsPreserved":true,"restPreviewMatches":true,"projectFilesChanged":false,
         "stageAdvanced":false,"approvalChanged":false,"deformationQualityVerified":false}))
@@ -910,8 +934,19 @@ pub(crate) fn reaudit_weight_candidate(root:&Path,project:&str,req:WeightReaudit
 #[test]
 #[ignore = "runs fresh Blender against the genuine portable Weight cleanup candidate"]
 fn exact_saved_weight_candidate_is_reaudited_without_changing_project_files() {
+    assert_exact_weight_reaudit("AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP",false);
+}
+
+#[test]
+#[ignore = "runs fresh Blender against the genuine joined portable Weight cleanup candidate"]
+fn exact_saved_joined_weight_candidate_is_reaudited_without_changing_project_files() {
+    assert_exact_weight_reaudit("AETHERFLOW_STAGE15_JOINED_WEIGHT_BACKUP",true);
+}
+
+#[cfg(test)]
+fn assert_exact_weight_reaudit(fixture:&str,joined:bool) {
     use std::{io::Write,process::{Command,Stdio}};
-    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP").unwrap());
+    let seed=PathBuf::from(std::env::var_os(fixture).unwrap());
     let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
     let temp=tempfile::tempdir().unwrap();
     let project=crate::projects::Library::at(temp.path().join("library")).restore(&seed).unwrap();
@@ -920,6 +955,16 @@ fn exact_saved_weight_candidate_is_reaudited_without_changing_project_files() {
     let folder=card.path(&project.root);
     let route=Route::open(&folder).unwrap();
     let (model,proof,preview)=route.saved_weight_reaudit_pins().unwrap();
+    let (source,join)=route.weight_reaudit_source().unwrap();
+    assert_eq!(join.is_some(),joined);
+    if let Some(receipt)=join {
+        assert!(receipt.summary().0>=2);
+        assert_ne!(source.sha256,route.texture_candidate().unwrap().model.sha256);
+        let saved=route.weight_candidate().unwrap();
+        assert_eq!((saved.before_max,saved.after_max),(6,4));
+        let one=route.verify_rigged_join_preview(&folder,receipt.audit_id()).unwrap();
+        assert_eq!(one.nodes.len(),1);
+    }
     let snapshot=|| {
         // The command must not rewrite any existing file, add a candidate, or emit an audit.
         fn collect(root:&Path,dir:&Path,map:&mut std::collections::BTreeMap<PathBuf,String>) {
@@ -967,6 +1012,18 @@ fn exact_saved_weight_candidate_is_reaudited_without_changing_project_files() {
     assert_eq!(success["projectFilesChanged"],false);
     assert_eq!(success["deformationQualityVerified"],false);
     assert_eq!(snapshot(),before);
+    assert_eq!(success["inputJoinAuditSha256"],json!(join.map(|r|r.audit_id())));
+    if let Some(receipt)=join {
+        let join_path=receipt.preview_artifact().path(&folder);
+        let valid=fs::read(&join_path).unwrap();
+        let mut damaged=valid.clone(); damaged[12]^=1;
+        fs::write(&join_path,damaged).unwrap();
+        let damaged_before=snapshot();
+        assert_eq!(exchange(vec![validate(args.clone())])[0]["ok"],false);
+        assert_eq!(snapshot(),damaged_before);
+        fs::write(join_path,valid).unwrap();
+        assert_eq!(snapshot(),before);
+    }
     let path=preview.path(&folder);
     let mut broken=fs::read(&path).unwrap();
     broken[12]^=1;
