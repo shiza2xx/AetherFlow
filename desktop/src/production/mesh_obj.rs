@@ -829,6 +829,35 @@ impl Route {
     }
 }
 
+impl Route {
+    pub(super) fn publish_obj_fbx_mesh_pair(
+        &self,dir:&Path,obj_part:Part,segmented:bool,obj:&ObjSourceSnapshot,
+        scene:glb::Scene,fbx:&super::mesh_fbx::PreparedMeshFbx,
+    )->R<Self> {
+        super::mesh_pair_return::check_empty_for(self,segmented)?;
+        if (scene.bytes.len() as u64).checked_add(fbx.derived_len()).is_none_or(|n|n>MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
+        obj.check_input_members()?;
+        let obj_slot=Slot::Mesh(obj_part,segmented);
+        let fbx_slot=Slot::Mesh(if obj_part==Part::Head {Part::Body} else {Part::Head},segmented);
+        let mut next=self.clone();
+        let model=Artifact {original:obj.name().into(),sha256:digest(&scene.bytes),extension:"glb".into(),
+            bytes:scene.bytes.len() as u64,triangles:Some(scene.triangles)};
+        let versions=next.items.entry(obj_slot.key()).or_default();
+        next.obj_inputs.push(ObjInput {slot:obj_slot.key(),version:versions.len(),model_sha256:model.sha256.clone(),
+            originals:obj.originals().map(|(a,_)|a.clone()).collect()});
+        versions.push(model.clone());
+        fbx.index_for_empty_pair(&mut next,fbx_slot);
+        next.validate()?;
+        for (entry,bytes) in obj.originals(){store_bytes(dir,entry,bytes)?;}
+        store_bytes(dir,&model,&scene.bytes)?;
+        fbx.write_pair_members(dir)?;
+        next.save(dir)?;
+        Ok(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

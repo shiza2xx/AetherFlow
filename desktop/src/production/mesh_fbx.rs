@@ -361,6 +361,25 @@ impl Route {
     }
 }
 
+impl PreparedMeshFbx {
+    pub(super) fn derived_len(&self) -> u64 { self.model.bytes }
+
+    pub(super) fn index_for_empty_pair(&self, route: &mut Route, slot: Slot) {
+        let versions=route.items.entry(slot.key()).or_default();
+        route.fbx_inputs.push(FbxInput {
+            slot:slot.key(),version:versions.len(),model_sha256:self.model.sha256.clone(),
+            source:self.source.clone(),
+        });
+        versions.push(self.model.clone());
+    }
+
+    pub(super) fn write_pair_members(&self,dir:&Path) -> R<()> {
+        store_bytes(dir,&self.source,&self.original)?;
+        store_bytes(dir,&self.model,&self.bytes)?;
+        Ok(())
+    }
+}
+
 fn convert_snapshot(work: &Path, input: &Path, hash: &str) -> R<(glb::Scene, String)> {
     blender_version(work)?;
     fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;

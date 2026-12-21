@@ -2137,7 +2137,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_pair_stage",
-            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs), or one loose OBJ with a GLB, or two loose OBJs, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
+            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs), or loose OBJs with exact manifests, in any of those pairings, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
             false,
             {
                 let input = schema(
@@ -4123,7 +4123,7 @@ impl Scope {
                         "expectedStage":crate::production::STEPS[route.completed].0,
                         "emptySlots":empty_slots,
                         "maxInputBytes":crate::production::MESH_PAIR_BYTES,
-                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"],["fbx","fbx"],["obj","glb"],["glb","obj"],["obj","obj"]],
+                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"],["fbx","fbx"],["obj","glb"],["glb","obj"],["obj","obj"],["obj","fbx"],["fbx","obj"]],
                     });
                 }
                 if route.check_source(&references).is_ok()
