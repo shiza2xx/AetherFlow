@@ -5199,7 +5199,7 @@ fn guided_character_obj_fbx_pair_preserves_all_originals_over_stdio() {
     let body_pin=format!("{:x}",Sha256::digest(&body));
     let manifest=names.into_iter().zip(pins.iter().cloned()).collect::<std::collections::BTreeMap<_,_>>();
     let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
-        "expectedSourceSha256s":view.source,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"obj-fbx-retry-1",
         "head":{"fileName":names[0],"expectedSha256":pins[0],"objManifest":manifest},
         "body":{"fileName":"Body.fbx","expectedSha256":body_pin}});
     let before=hashes(&scope.root);
@@ -5208,7 +5208,7 @@ fn guided_character_obj_fbx_pair_preserves_all_originals_over_stdio() {
     let mut bad=request.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
     call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
     assert_eq!(hashes(&scope.root),before);
-    let result=call(&scope,"guided_mesh_pair_stage",request,None);
+    let result=call(&scope,"guided_mesh_pair_stage",request.clone(),None);
     assert_eq!(result["models"][0]["sourceFormat"],"obj");
     assert_eq!(result["models"][1]["sourceFormat"],"fbx");
     assert_eq!(result["reviewApproved"],false);
@@ -5225,6 +5225,15 @@ fn guided_character_obj_fbx_pair_preserves_all_originals_over_stdio() {
     let stored=["obj","mtl","png"].into_iter().zip(pins.iter())
         .map(|(ext,pin)|prefix.join("production-files").join(format!("{pin}.{ext}"))).collect::<Vec<_>>();
     fs::remove_dir_all(&inbox).unwrap();
+    let saved=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_mesh_pair_stage",request.clone(),None),result);
+    let mut different=request.clone();different["body"]["expectedSha256"]=json!("e".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",different,Some("does not match"));
+    assert_eq!(hashes(&scope.root),saved);
+    let damaged=scope.root.join(&stored[2]);
+    fs::write(&damaged, vec![0u8; original[2].len()]).unwrap();
+    call(&scope,"guided_mesh_pair_stage",request,Some("checksum mismatch"));
+    fs::write(&damaged,&original[2]).unwrap();
     let backup_dir=tmp.path().join("pair-obj-backup");
     fs::create_dir(&backup_dir).unwrap();
     let project=projects::Project::open(&scope.root).unwrap();
