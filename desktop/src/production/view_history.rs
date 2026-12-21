@@ -365,3 +365,68 @@ fn checked_pixels(folder: &Path, slot: Slot, artifact: &Artifact) -> R<image::Dy
     }
     Ok(pixels)
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TextureReferenceHistoryRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    group_id: String,
+    slot: String,
+    version: Option<usize>,
+    expected_sha256: Option<String>,
+    expected_lineage_hash: Option<String>,
+}
+
+pub(crate) fn texture_reference_history_mcp(
+    root: &Path, project: &str, req: TextureReferenceHistoryRequest, restore: bool,
+) -> R<serde_json::Value> {
+    use serde_json::json;
+    if req.project_id != project {
+        return Err("The requested project does not match this session.".into());
+    }
+    let slot = slot_for(&req.slot)
+        .filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
+        .ok_or("Use one exact Front or Back texture reference slot.")?;
+    let view = ViewPromptScope {
+        root: root.to_owned(), project: project.to_owned(), card: req.character_id.clone(),
+        revision: req.expected_revision, source: req.expected_source_sha256s,
+        texture_group: Some(req.group_id.clone()),
+    };
+    let scope = view.scope()?;
+    if restore {
+        let version = req.version.ok_or("Supply the listed exact version.")?;
+        let sha = req.expected_sha256.as_deref().filter(|s| valid_digest(s))
+            .ok_or("Supply the listed exact reference SHA-256.")?;
+        let lineage = req.expected_lineage_hash.as_deref().filter(|s| valid_digest(s))
+            .ok_or("Supply the listed exact history lineage.")?;
+        let saved = view.restore_view_version(slot, version, sha, Some(lineage))?;
+        let (next, artifact) = saved.pending_texture(slot).ok_or("The expected pending texture is missing.")?;
+        return Ok(json!({"projectId":project,"characterId":req.character_id,"revision":saved.revision,
+            "groupId":req.group_id,"slot":slot.key(),"restoredFromVersion":version,
+            "version":next,"imageSha256":artifact.sha256,"status":"pending-review",
+            "reviewApproved":false,"stageAdvanced":false}));
+    }
+    if req.version.is_some() || req.expected_sha256.is_some() || req.expected_lineage_hash.is_some() {
+        return Err("History listing does not take restoration arguments.".into());
+    }
+    let ((rows,lineage),reads) = crate::projects::capture_delivery_reads(root, || {
+        let route = scope.load()?;
+        let (_,lineage) = view.checked_identity(&scope,&route,slot)?;
+        let mut rows = Vec::new();
+        for (version,a) in route.view_history(slot) {
+            checked_bytes(&scope.folder,a)?;
+            rows.push(json!({"version":version,"imageSha256":a.sha256,
+                "bytes":a.bytes,"rejected":route.texture_version_rejected(slot,version)}));
+        }
+        if scope.load()? != route {
+            return Err("The texture reference history changed. Read the current revision again.".into());
+        }
+        Ok((rows,lineage))
+    })?;
+    reads.recheck(root)?;
+    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
+        "groupId":req.group_id,"slot":slot.key(),"lineageHash":lineage,"versions":rows}))
+}
