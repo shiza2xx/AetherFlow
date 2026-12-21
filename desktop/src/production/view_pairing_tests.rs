@@ -700,3 +700,8 @@ pub(crate) fn character_mesh_inbox_fixture() -> (tempfile::TempDir, ViewPromptSc
     let scope=live_scope(&f,&mesh);
     (f._tmp,scope,mesh)
 }
+
+pub(crate) fn empty_view_replay_fixture() -> (tempfile::TempDir, ViewPromptScope, Route, PathBuf, PathBuf) {
+    let f = fixture();
+    (f._tmp, f.scope, f.route, f.color, f.depth)
+}

@@ -8,7 +8,7 @@ use std::fs::Metadata;
 #[path = "view_pairing_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{appearance_history_fixture, character_mesh_inbox_fixture};
+pub(crate) use tests::{appearance_history_fixture, character_mesh_inbox_fixture, empty_view_replay_fixture};
 
 pub(super) const PARENT_REQUIRED: &str =
     "Import the matching Color view first, then import its Depth map.";

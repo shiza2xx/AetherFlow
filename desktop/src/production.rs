@@ -15,7 +15,7 @@ pub(crate) mod production_session;
 pub(crate) mod character_reference_plan;
 mod view_pairing;
 #[cfg(test)]
-pub(crate) use view_pairing::{appearance_history_fixture, character_mesh_inbox_fixture};
+pub(crate) use view_pairing::{appearance_history_fixture, character_mesh_inbox_fixture, empty_view_replay_fixture};
 mod head_hair;
 pub(crate) use head_hair::HeadHairMode;
 pub(crate) use view_pairing::{DepthPairState, DepthPreview, DepthViewKey};
@@ -493,6 +493,8 @@ pub struct Route {
     pub items: BTreeMap<String, Vec<Artifact>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mesh_pair_receipt: Option<mesh_pair_return::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view_batch_receipt: Option<mesh_pair_return::Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fbx_inputs: Vec<mesh_fbx::FbxInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -552,6 +554,7 @@ impl Default for Route {
             completed: 0,
             items: BTreeMap::new(),
             mesh_pair_receipt: None,
+            view_batch_receipt: None,
             fbx_inputs: Vec::new(),
             obj_inputs: Vec::new(),
             gltf_inputs: Vec::new(),
@@ -936,6 +939,9 @@ impl Route {
         self.revision = revision;
         if self.mesh_pair_receipt.as_ref().is_some_and(|r| r.published_revision != revision) {
             self.mesh_pair_receipt = None;
+        }
+        if self.view_batch_receipt.as_ref().is_some_and(|r| r.published_revision != revision) {
+            self.view_batch_receipt = None;
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(err)?;
         if bytes.len() as u64 > MAX_INDEX {

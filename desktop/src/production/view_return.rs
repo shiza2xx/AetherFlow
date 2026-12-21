@@ -1,5 +1,6 @@
 //! Narrow native counterparts to submitting staged color and depth views.
 //! The caller can name an inbox member; never a source or destination path.
+use super::mesh_pair_return::{Receipt, receipt_for};
 use super::staged_return::{Scope, plain_basename};
 use super::view_pairing::{
     PARENT_DRIFT, PARENT_REQUIRED, PARENT_UNVERIFIED, SOURCE_UNVERIFIED, color_for_depth,
@@ -7,7 +8,7 @@ use super::view_pairing::{
 };
 use super::{Artifact, MAX_IMAGE, R, Route, STEPS, Slot, slot_for, valid_digest};
 use crate::viewer_inspect::same_object;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -32,7 +33,7 @@ pub(crate) struct ColorViewRequest {
     expected_sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ViewBatchRequest {
     project_id: String,
@@ -40,9 +41,10 @@ pub(crate) struct ViewBatchRequest {
     expected_revision: u64,
     expected_source_sha256s: Vec<String>,
     views: Vec<ViewInput>,
+    idempotency_key: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ViewInput {
     slot: String,
@@ -92,6 +94,7 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
             expected_sha256: req.expected_sha256,
         }],
         true,
+        None,
     )?;
     Ok(json!({
         "projectId":session_id, "characterId":req.character_id, "revision":result.revision,
@@ -189,7 +192,48 @@ pub(crate) fn revise_pending_color(root: &Path, project: &str, req: ColorRevisio
     }))
 }
 
+fn view_batch_result(session_id: &str, character: &str, revision: u64, views: Vec<Value>) -> Value {
+    json!({"projectId":session_id,"characterId":character,"revision":revision,
+        "stage":STEPS[1].0,"views":views,"reviewApproved":false,"stageAdvanced":false,
+        "byteVerification":"sha256Matched"})
+}
+
 pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) -> R<Value> {
+    let receipt = receipt_for(req.idempotency_key.as_deref(), req.expected_revision, &("view-batch-v1", &req))?;
+    if let Some(exact) = &receipt {
+        let scope = Scope::new(root, session_id, &req.project_id, &req.character_id, req.expected_revision, &req.expected_source_sha256s)?;
+        let current = scope.load_snapshot()?;
+        if current.revision == exact.published_revision && current.view_batch_receipt.is_some() {
+            if current.view_batch_receipt.as_ref() != Some(exact) {
+                return Err("The exact view-batch retry does not match the saved request.".into());
+            }
+            let _locks = scope.lock_snapshot(&current)?;
+            let mut rows = Vec::new();
+            let mut stamps = Vec::new();
+            let mut has_depth = false;
+            for view in &req.views {
+                let slot = slot_for(&view.slot).filter(|s| matches!(s, Slot::View(..)))
+                    .ok_or("The saved view batch has an invalid slot.")?;
+                current.check_stage(slot)?;
+                let (version, artifact) = current.current_view(slot)
+                    .ok_or("A saved batch view is no longer available.")?;
+                if artifact.sha256 != view.expected_sha256 || artifact.original != view.file_name {
+                    return Err("Saved batch view does not match the request.".into());
+                }
+                stamps.push(verify_view(&scope.folder, artifact)?);
+                if color_for_depth(slot).is_some() {
+                    let (_, parent) = current.restorable_depth_parent(&scope.folder, slot, version)?;
+                    stamps.push(parent);
+                    has_depth = true;
+                }
+                rows.push(json!({"slot":slot.key(),"artifact":artifact}));
+            }
+            let sources = has_depth.then(|| verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)).transpose()?;
+            for stamp in stamps { stamp.recheck(&scope.folder)?; }
+            if let Some(sources) = &sources { recheck_view_sources(&scope, sources)?; }
+            return Ok(view_batch_result(session_id, &req.character_id, current.revision, rows));
+        }
+    }
     let (result, prepared) = stage(
         root,
         session_id,
@@ -199,14 +243,10 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
         &req.expected_source_sha256s,
         &req.views,
         false,
+        receipt,
     )?;
-    Ok(json!({
-        "projectId":session_id, "characterId":req.character_id, "revision":result.revision,
-        "stage":STEPS[1].0, "views":prepared.iter().map(|view| json!({
-            "slot":view.slot.key(), "artifact":view.artifact
-        })).collect::<Vec<_>>(), "reviewApproved":false, "stageAdvanced":false,
-        "byteVerification":"sha256Matched"
-    }))
+    Ok(view_batch_result(session_id, &req.character_id, result.revision,
+        prepared.iter().map(|view| json!({"slot":view.slot.key(),"artifact":view.artifact})).collect()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -219,6 +259,7 @@ fn stage(
     expected_source: &[String],
     inputs: &[ViewInput],
     color_only: bool,
+    receipt: Option<Receipt>,
 ) -> R<(Route, Vec<PreparedView>)> {
     let scope = Scope::new(
         root,
@@ -352,13 +393,15 @@ fn stage(
         .iter()
         .map(|p| (p.slot, &p.artifact, p.bytes.as_slice()))
         .collect::<Vec<_>>();
+    let mut publication = route.clone();
+    publication.view_batch_receipt = receipt;
     let result = if let Some(sources) = &sources {
-        route.record_depth_ingest_set_checked(&scope.folder, &records, || {
+        publication.record_depth_ingest_set_checked(&scope.folder, &records, || {
             recheck_inbox()?;
             recheck_view_sources(&scope, sources)
         })
     } else {
-        route.record_ingest_set(&scope.folder, &records)
+        publication.record_ingest_set(&scope.folder, &records)
     }
     .map_err(|error| {
         if color_only {
