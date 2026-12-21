@@ -52,10 +52,19 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         &req.expected_source_sha256s,
     )?;
     if !valid_digest(&req.head.expected_sha256) || !valid_digest(&req.body.expected_sha256) {
-        return Err("Supply exact SHA-256 values for both GLBs.".into());
+        return Err("Supply exact SHA-256 values for both original mesh files.".into());
     }
     if req.head.expected_sha256 == req.body.expected_sha256 {
-        return Err("Head and body must be distinct GLB files.".into());
+        return Err("Head and body must be distinct mesh files.".into());
+    }
+    let is_fbx = |input: &Input| {
+        Path::new(&input.file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
+    };
+    match (is_fbx(&req.head), is_fbx(&req.body)) {
+        (true, true) => return Err("For a mixed mesh pair, choose one binary FBX and one GLB.".into()),
+        (true, false) => return stage_mixed_pair(root, session, &scope, &req, Part::Head),
+        (false, true) => return stage_mixed_pair(root, session, &scope, &req, Part::Body),
+        (false, false) => {}
     }
     let inputs = [
         (
@@ -124,6 +133,59 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         .map(|(slot, a, bytes, ..)| (*slot, a, bytes.as_slice()))
         .collect::<Vec<_>>();
     publish_pair(&scope, &route, session, &req.character_id, &records)
+}
+
+fn stage_mixed_pair(
+    root: &Path, session: &str, scope: &Scope, req: &Request, fbx_part: Part,
+) -> R<Value> {
+    use super::FbxSourceSnapshot;
+    let (fbx_input, glb_input, glb_part) = if fbx_part == Part::Head {
+        (&req.head, &req.body, Part::Body)
+    } else {
+        (&req.body, &req.head, Part::Head)
+    };
+    let fbx_name = plain_basename(&fbx_input.file_name)
+        .ok_or("Use a plain FBX file name from this project's production-model-inbox.")?;
+    let glb_name = glb_name(&glb_input.file_name)?;
+    let fbx_member = Path::new(INBOX).join(fbx_name);
+    let glb_member = Path::new(INBOX).join(glb_name);
+    let fbx_slot = Slot::Mesh(fbx_part, false);
+    let glb_slot = Slot::Mesh(glb_part, false);
+    let route = scope.load()?;
+    check_empty(&route)?;
+    let file = scope.open_inbox(&glb_member)?;
+    let stamp = file.metadata().map_err(|_| "Cannot inspect inbox GLB.")?;
+    if stamp.len() == 0 || stamp.len() > MAX_MODEL || stamp.len() >= MESH_PAIR_BYTES {
+        return Err("The inbox GLB is empty or exceeds the mixed pair budget.".into());
+    }
+    let source = FbxSourceSnapshot::from_inbox(
+        root, &fbx_member, MESH_PAIR_BYTES - stamp.len(), &fbx_input.expected_sha256,
+    )?;
+    let (glb, glb_bytes) = Route::prepare_ingest(
+        glb_slot, glb_name, file, Some(stamp.len()), Some(&glb_input.expected_sha256),
+    ).map_err(|_| "The second mesh GLB could not be verified against its exact SHA-256 and shape.")?;
+    let fbx = source.prepare_mesh()?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_empty(&route)?;
+    source.check_source()?;
+    let after = scope.open_inbox(&glb_member)?.metadata()
+        .map_err(|_| "Cannot recheck inbox GLB.")?;
+    if !same_object(&stamp, &after) {
+        return Err("An inbox mesh changed during verification.".into());
+    }
+    let next = route.publish_mixed_mesh_pair(&scope.folder, fbx_slot, &fbx, glb_slot, &glb, &glb_bytes)?;
+    let models = [Slot::Mesh(Part::Head, false), Slot::Mesh(Part::Body, false)]
+        .into_iter().map(|slot| json!({
+            "slot":slot.key(),"artifact":next.get(slot),
+            "sourceFormat":if slot == fbx_slot {"fbx"} else {"glb"},
+            "originalSha256":if slot == fbx_slot {&source.original.sha256} else {&glb_input.expected_sha256},
+        })).collect::<Vec<_>>();
+    Ok(json!({
+        "projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[4].0,"models":models,"byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,
+        "anatomicalRoleVerified":false,
+    }))
 }
 
 pub(super) fn check_empty(route: &Route) -> R<()> {
