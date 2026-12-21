@@ -18,6 +18,8 @@ struct Source {
     sha256: String,
     bytes: u64,
     name: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    fbx: Option<crate::assets_catalog::FbxImport>,
 }
 
 impl Source {
@@ -33,17 +35,31 @@ impl Source {
         })
     }
 
-    fn identity(&self) -> (&str, Uuid, Uuid, &str, &str) {
+    fn original_fbx_path(&self)->PathBuf {
+        self.path().with_extension("fbx")
+    }
+
+    fn verify_original(&self,root:&Path)->R<()> {
+        if let Some(fbx)=&self.fbx {
+            verify_file(root,&self.original_fbx_path(),fbx.source_bytes,&fbx.source_sha256)
+                .map_err(|_|"The retained exact module FBX is missing or changed.")?;
+        }
+        Ok(())
+    }
+
+    fn identity(&self) -> (&str, Uuid, Uuid, &str, &str, &str) {
         (
             &self.job_id,
             self.item_id,
             self.operation_id,
             &self.lineage_sha256,
-            &self.sha256,
+            self.fbx.as_ref().map_or("glb", |_|"fbx"),
+            self.fbx.as_ref().map_or(self.sha256.as_str(), |f|f.source_sha256.as_str()),
         )
     }
 
     fn load(&self, root: &Path) -> R<crate::glb::Scene> {
+        self.verify_original(root)?;
         let open = || projects::open_regular_member(root, &self.path());
         let file = open()?;
         let stamp = file
@@ -86,8 +102,12 @@ impl Sources {
                 && digest(&s.lineage_sha256)
                 && digest(&s.sha256)
                 && (1..=MAX_BYTES).contains(&s.bytes)
-                && crate::production::inbox_glb_path(&format!("production-model-inbox/{}", s.name))
-                    .is_ok()
+                && match &s.fbx {
+                    Some(f)=>f.valid() && f.original==s.name && f.model_sha256==s.sha256
+                        && f.model_bytes==s.bytes && crate::production::inbox_model_path(
+                            &format!("production-model-inbox/{}",s.name),"fbx").is_ok(),
+                    None=>crate::production::inbox_glb_path(&format!("production-model-inbox/{}",s.name)).is_ok(),
+                }
                 && drafts
                     .iter()
                     .any(|d| d.id == s.job_id && !d.module_returns.0.iter().any(|r| r.id == s.id))
@@ -95,14 +115,17 @@ impl Sources {
     }
 
     pub(crate) fn backup_files(&self, root: &Path) -> R<Vec<(PathBuf, String)>> {
-        self.0
-            .iter()
-            .map(|s| {
-                let path = s.path();
-                verify_file(root, &path, s.bytes, &s.sha256)?;
-                Ok((path, s.sha256.clone()))
-            })
-            .collect()
+        let mut files=Vec::new();
+        for s in &self.0 {
+            let path=s.path();
+            verify_file(root,&path,s.bytes,&s.sha256)?;
+            s.verify_original(root)?;
+            files.push((path,s.sha256.clone()));
+            if let Some(fbx)=&s.fbx {
+                files.push((s.original_fbx_path(),fbx.source_sha256.clone()));
+            }
+        }
+        Ok(files)
     }
 }
 
@@ -263,6 +286,7 @@ pub(crate) fn submit(root: &Path, project: &str, req: SubmitRequest) -> R<Value>
         lineage: source.lineage_sha256.clone(),
     };
     let recheck = |disk: &Book| -> R<()> {
+        source.verify_original(root)?;
         verify_file(root, &source.path(), source.bytes, &source.sha256)
             .map_err(|_| "The registered GLB failed verification.")?;
         check_project(root, project)?;
@@ -319,6 +343,9 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
     }
     let item = exact_uuid(&req.item_id)?;
     let operation = exact_uuid(&req.operation_id)?;
+    if Path::new(&req.paths[0]).extension().is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
+        return register_fbx(root,project,req,item,operation);
+    }
     let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
     let (_lease, mut book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
     // The registered photo operation must still be the current verified package,
@@ -331,6 +358,7 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         item,
         operation,
         lineage.as_str(),
+        "glb",
         req.expected_sha256.as_str(),
     );
     let prior = book.module_sources.0.iter().find(|s| s.identity() == key);
@@ -344,6 +372,7 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         sha256: req.expected_sha256.clone(),
         bytes: stamp.len(),
         name: inbox.name.into(),
+        fbx:None,
     });
     let path = source.path();
     let mut commit = || {
@@ -375,4 +404,63 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
     candidate::with_candidate_file(root, &path, &bytes, commit).map_err(|_| {
         "Could not register this module. Recheck the inbox file and Geometry export.".into()
     })
+}
+
+fn register_fbx(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R<Value>{
+    if !digest(&req.expected_sha256){return Err("Supply the exact original binary FBX SHA-256.".into());}
+    let member=crate::production::inbox_model_path(&req.paths[0],"fbx")?;
+    let (_lease,mut book,draft)=lock_geometry(root,project,&req.id,req.expected_revision)?;
+    let binding=||lineage(root,project,&draft,operation,item);
+    let lineage=binding()?;
+    let capture=crate::production::FbxSourceSnapshot::from_inbox(root,member,
+        crate::production::STATIC_FBX_BYTES,&req.expected_sha256)?;
+    let name=&capture.original.original;
+    let key=(req.id.as_str(),item,operation,lineage.as_str(),"fbx",req.expected_sha256.as_str());
+    let prior=book.module_sources.0.iter().find(|s|s.identity()==key).cloned();
+    let reply=|source:&Source,replayed:bool|{
+        json!({"projectId":project,"jobId":source.job_id,"itemId":item,"workflowRevision":req.expected_revision,
+            "operationId":operation,"source":{"id":source.id,"parentId":item,"sha256":source.sha256,"bytes":source.bytes,
+                "sourceFormat":"fbx","originalSha256":req.expected_sha256,"originalBytes":capture.original.bytes,
+                "lineageSha256":source.lineage_sha256},"created":!replayed,
+            "status":"registered","pending":false,"reviewApproved":false,"stageAdvanced":false})
+    };
+    if let Some(saved)=prior {
+        if &saved.name!=name || saved.fbx.as_ref().is_none_or(|f|f.source_bytes!=capture.original.bytes){
+            return Err("These FBX bytes are already registered under a different exact source name.".into());
+        }
+        saved.load(root)?;
+        capture.check_source()?;
+        check_project(root,project)?;
+        if binding()?!=saved.lineage_sha256||Book::load(root)?!=book {
+            return Err("The job or its exact Geometry inputs changed.".into());
+        }
+        return Ok(reply(&saved,true));
+    }
+    let model=capture.scene()?;
+    let bytes=model.bytes;
+    if model.triangles==0 || bytes.is_empty() || bytes.len() as u64>MAX_BYTES {
+        return Err("The derived module GLB is empty or exceeds its supported budget.".into());
+    }
+    use sha2::Digest;
+    let sha256=format!("{:x}",sha2::Sha256::digest(bytes.as_slice()));
+    let origin=crate::assets_catalog::FbxImport{original:name.clone(),source_sha256:capture.original.sha256.clone(),
+        source_bytes:capture.original.bytes,model_sha256:sha256.clone(),model_bytes:bytes.len() as u64};
+    if !origin.valid(){return Err("Invalid captured module FBX and derived GLB receipt.".into());}
+    let source=Source{id:Uuid::new_v4(),job_id:req.id.clone(),item_id:item,operation_id:operation,
+        lineage_sha256:lineage,sha256,bytes:bytes.len() as u64,name:name.clone(),fbx:Some(origin)};
+    let fbx_path=source.original_fbx_path();
+    let glb_path=source.path();
+    candidate::with_candidate_writer(root,&fbx_path,|f|capture.write_original(f),||
+        candidate::with_candidate_file(root,&glb_path,&bytes,||{
+            verify_file(root,&glb_path,source.bytes,&source.sha256)?;
+            source.verify_original(root)?;
+            capture.check_source()?;
+            check_project(root,project)?;
+            if binding()?!=source.lineage_sha256||Book::load(root)?!=book {
+                return Err("The exact Geometry inputs changed; the import was not registered.".into());
+            }
+            book.module_sources.0.push(source.clone());
+            book.save(root)?;
+            Ok(reply(&source,false))
+        }))
 }

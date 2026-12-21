@@ -1209,6 +1209,12 @@ pub(super) fn with_candidate_file<T>(
     original: &[u8],
     commit: impl FnOnce() -> R<T>,
 ) -> R<T> {
+    with_candidate_writer(root,path,|file|file.write_all(original).map_err(|_|"Cannot write candidate bytes.".into()),commit)
+}
+
+pub(super) fn with_candidate_writer<T>(
+    root:&Path,path:&Path,write:impl FnOnce(&mut fs::File)->R<()>,commit:impl FnOnce()->R<T>,
+)->R<T>{
     let mut dir = PathBuf::new();
     let parent = path.parent().ok_or("Missing candidate directory.")?;
     for part in parent.components() {
@@ -1226,10 +1232,8 @@ pub(super) fn with_candidate_file<T>(
     let created = if projects::checked(root, path)?.is_none() {
         let mut temporary = tempfile::NamedTempFile::new_in(root.join(parent))
             .map_err(|_| "Cannot stage candidate bytes.")?;
-        temporary
-            .write_all(original)
-            .and_then(|_| temporary.as_file().sync_all())
-            .map_err(|_| "Cannot save candidate bytes.")?;
+        write(temporary.as_file_mut())?;
+        temporary.as_file().sync_all().map_err(|_| "Cannot save candidate bytes.")?;
         temporary
             .persist_noclobber(root.join(path))
             .map_err(|_| "Cannot publish candidate bytes.")?;
