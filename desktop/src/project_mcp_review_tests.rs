@@ -5116,3 +5116,61 @@ fn guided_character_obj_glb_pair_preserves_exact_sources_over_stdio() {
     assert_eq!(fs::read(restored.root.join(output)).unwrap(),glb);
     assert_eq!(fs::read(restored.root.join(body_path)).unwrap(),body);
 }
+
+#[test]
+#[ignore = "requires real Blender for two exact textured OBJ bundles"]
+fn guided_character_dual_obj_pair_preserves_distinct_bundles_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp,view,baseline)=character_mesh_inbox_fixture();
+    let scope=Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let mut originals=Vec::new();
+    let mut inputs=Vec::new();
+    for (side,color) in [("head",[209,64,82]),("body",[21,216,90])] {
+        fs::create_dir(inbox.join(side)).unwrap();
+        let paths=[format!("{side}.obj"),format!("{side}/cloth.mtl"),format!("{side}/cloth.png")];
+        fs::write(inbox.join(&paths[0]),format!("mtllib {}\no {side}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Cloth\nf 1/1/1 2/2/1 3/3/1\n",paths[1])).unwrap();
+        fs::write(inbox.join(&paths[1]),format!("# {side}\nnewmtl Cloth\nKd 1 1 1\nmap_Kd cloth.png\n")).unwrap();
+        image::save_buffer(inbox.join(&paths[2]),&color,1,1,image::ColorType::Rgb8).unwrap();
+        let mut manifest=std::collections::BTreeMap::new();
+        for (name,ext) in paths.iter().zip(["obj","mtl","png"]) {
+            let bytes=fs::read(inbox.join(name)).unwrap();
+            let pin=format!("{:x}",Sha256::digest(&bytes));
+            originals.push((format!("{pin}.{ext}"),bytes));
+            manifest.insert(name.clone(),pin);
+        }
+        inputs.push(json!({"fileName":paths[0],"expectedSha256":manifest[&paths[0]],"objManifest":manifest}));
+    }
+    let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,"head":inputs[0],"body":inputs[1]});
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();
+    bad["body"]["objManifest"]["body/cloth.png"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_mesh_pair_stage",request,None);
+    assert_eq!(result["models"][0]["sourceMemberCount"],3);
+    assert_eq!(result["models"][1]["sourceMemberCount"],3);
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,baseline.revision+1);
+    assert_eq!(route.completed,baseline.completed);
+    let prefix=Path::new("characters").join(&view.card);
+    let converted=[Part::Head,Part::Body].map(|part| {
+        let path=route.get(Slot::Mesh(part,false)).unwrap().path(&prefix);
+        let bytes=fs::read(scope.root.join(&path)).unwrap();
+        (path,bytes)
+    });
+    assert_ne!(converted[0].0,converted[1].0);
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("dual-obj-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let archive=projects::Project::open(&scope.root).unwrap().backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("dual-obj-restore")).restore(&archive).unwrap();
+    for (name,bytes) in originals {
+        assert_eq!(fs::read(restored.root.join(&prefix).join("production-files").join(name)).unwrap(),bytes);
+    }
+    for (path,bytes) in converted { assert_eq!(fs::read(restored.root.join(path)).unwrap(),bytes); }
+}

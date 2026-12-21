@@ -792,6 +792,43 @@ impl Route {
     }
 }
 
+impl Route {
+    pub(super) fn publish_obj_mesh_pair(
+        &self, dir:&Path, segmented:bool,
+        head:(&ObjSourceSnapshot,glb::Scene), body:(&ObjSourceSnapshot,glb::Scene),
+    ) -> R<Self> {
+        super::mesh_pair_return::check_empty_for(self,segmented)?;
+        if (head.1.bytes.len() as u64).checked_add(body.1.bytes.len() as u64)
+            .is_none_or(|total|total>MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
+        let mut next=self.clone();
+        let mut writes=Vec::new();
+        for (part,(source,scene)) in [(Part::Head,head),(Part::Body,body)] {
+            source.check_input_members()?;
+            let slot=Slot::Mesh(part,segmented);
+            let model=Artifact {
+                original:source.name().into(),sha256:digest(&scene.bytes),extension:"glb".into(),
+                bytes:scene.bytes.len() as u64,triangles:Some(scene.triangles),
+            };
+            let versions=next.items.entry(slot.key()).or_default();
+            next.obj_inputs.push(ObjInput {
+                slot:slot.key(),version:versions.len(),model_sha256:model.sha256.clone(),
+                originals:source.originals().map(|(a,_)|a.clone()).collect(),
+            });
+            versions.push(model.clone());
+            writes.push((source,model,scene));
+        }
+        next.validate()?;
+        for (source,model,scene) in writes {
+            for (entry,bytes) in source.originals(){store_bytes(dir,entry,bytes)?;}
+            store_bytes(dir,&model,&scene.bytes)?;
+        }
+        next.save(dir)?;
+        Ok(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

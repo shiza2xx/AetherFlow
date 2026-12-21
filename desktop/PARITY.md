@@ -198,7 +198,8 @@ which stays usable until its replacement has passed the acceptance scenarios.
   `receive-segments`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
   Put two distinct self-contained GLBs or static binary FBXs (including
-  mixed pairs), or one loose OBJ and one GLB in `production-model-inbox`.
+  mixed pairs), one loose OBJ and one GLB, or two loose OBJs in
+  `production-model-inbox`.
   An OBJ input also requires its exact `objManifest` with original and used
   sidecar SHA-256 values. Each original converted source is tied to its
   own derived GLB in the same publication.

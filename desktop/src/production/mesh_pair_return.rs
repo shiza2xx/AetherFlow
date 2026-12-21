@@ -83,7 +83,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         return Err("An OBJ manifest is only accepted for its matching loose OBJ input.".into());
     }
     match (uses(&req.head, "obj"), uses(&req.body, "obj")) {
-        (true,true) => return Err("A loose OBJ pair currently requires one other self-contained GLB.".into()),
+        (true,true) => return stage_obj_pair(root,session,&scope,&req),
         (true,false) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Head),
         (false,true) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Body),
         (false,false) => {}
@@ -301,6 +301,39 @@ fn stage_obj_glb_pair(root: &Path, session: &str, scope: &Scope, req: &Request, 
         "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
         "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false,
     }))
+}
+
+fn stage_obj_pair(root:&Path,session:&str,scope:&Scope,req:&Request) -> R<Value> {
+    use super::ObjSourceSnapshot;
+    let segmented=req.expected_stage.segmented();
+    let route=scope.load()?;
+    check_empty_for(&route,segmented)?;
+    if req.head.file_name.eq_ignore_ascii_case(&req.body.file_name) {
+        return Err("Head and body must use distinct inbox OBJ filenames.".into());
+    }
+    let snapshot=|input:&Input,budget:u64| -> R<ObjSourceSnapshot> {
+        let base=plain_basename(&input.file_name).ok_or("Use a plain OBJ filename from the project inbox.")?;
+        let manifest=input.obj_manifest.as_ref().ok_or("Each OBJ needs its exact source manifest.")?;
+        if manifest.get(input.file_name.as_str())!=Some(&input.expected_sha256) {
+            return Err("Each OBJ manifest must pin its exact original OBJ SHA-256.".into());
+        }
+        ObjSourceSnapshot::from_inbox(root,&Path::new(INBOX).join(base),budget,manifest.clone())
+    };
+    let head=snapshot(&req.head,MESH_PAIR_BYTES)?;
+    let body=snapshot(&req.body,MESH_PAIR_BYTES-head.encoded_size())?;
+    let head_scene=head.scene()?;
+    let body_scene=body.scene()?;
+    let _locks=scope.lock_for_commit(&route)?;
+    check_empty_for(&route,segmented)?;
+    let next=route.publish_obj_mesh_pair(&scope.folder,segmented,(&head,head_scene),(&body,body_scene))?;
+    let models=[(Part::Head,&req.head,&head),(Part::Body,&req.body,&body)].into_iter().map(|(part,input,source)| {
+        let slot=Slot::Mesh(part,segmented);
+        json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":"obj",
+               "originalSha256":input.expected_sha256,"sourceMemberCount":source.originals().count()})
+    }).collect::<Vec<_>>();
+    Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false}))
 }
 
 pub(super) fn check_empty(route: &Route) -> R<()> {
