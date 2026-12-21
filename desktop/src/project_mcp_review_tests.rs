@@ -4529,6 +4529,13 @@ fn texture_reference_image_stage_uses_exact_group_and_current_lineage_over_stdio
     let (_temp, view, route) = empty_texture_prompt_fixture();
     let scope = Scope { root: view.root.clone(), id: view.project.clone() };
     let slots = [Slot::Texture(1, Face::Front), Slot::Texture(1, Face::Back)];
+    let character_folder = scope.root.join("characters").join(&view.card);
+    let locks = [scope.root.join(".characters.lock"), character_folder.join(".production.lock")];
+    for lock in &locks {
+        if lock.exists() {
+            fs::remove_file(lock).unwrap();
+        }
+    }
     let context_req = json!({"projectId":scope.id,"id":view.card,
         "expectedRevision":view.revision,"expectedSourceSha256s":view.source,
         "groupId":view.texture_group,"purpose":"texture-reference"});
@@ -4562,7 +4569,18 @@ fn texture_reference_image_stage_uses_exact_group_and_current_lineage_over_stdio
         assert_eq!(rpc(&scope, "tools/call", json!({"name":TOOL,"arguments":bad}))["isError"], true, "{field}");
         assert_eq!(hashes(&scope.root), before, "{field}");
     }
+    let partition = context["partitionManifestSha256"].as_str().unwrap();
+    let partition_file = fs::read_dir(character_folder.join("production-files")).unwrap()
+        .map(|e| e.unwrap().path()).find(|p| p.file_stem().and_then(|s|s.to_str()) == Some(partition)).unwrap();
+    let exact_partition = fs::read(&partition_file).unwrap();
+    fs::write(&partition_file, b"changed partition").unwrap();
+    let damaged = hashes(&scope.root);
+    call(&scope, TOOL, args.clone(), Some("partition manifest"));
+    assert_eq!(hashes(&scope.root), damaged);
+    fs::write(partition_file, exact_partition).unwrap();
+    assert!(locks.iter().all(|p| !p.exists()), "first valid insert must create its lease files");
     let receipt = call(&scope, TOOL, args.clone(), None);
+    assert!(locks.iter().all(|p| p.is_file()));
     assert_eq!(receipt["status"], "pending-review");
     assert_eq!(receipt["imageSha256"], hash);
     assert_eq!(receipt["reviewApproved"], false);

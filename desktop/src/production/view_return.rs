@@ -424,7 +424,13 @@ pub(crate) fn stage_texture_reference_image(
         return Err("Inbox image format or SHA-256 does not match the request.".into());
     }
     let _locks = scope.lock_for_commit(&route)?;
-    context.recheck()?;
+    // The first lease can create lock files next to checked inputs. Capture
+    // the final object and directory identities only after taking both leases.
+    let current = owner.texture_turn_context(slot)?;
+    if current.description != context.description || current.files != context.files {
+        return Err("The exact texture reference inputs changed before saving.".into());
+    }
+    current.recheck()?;
     let after = scope.open_inbox(&member)?.metadata().map_err(|_| "Cannot recheck inbox reference image.")?;
     if !same_object(&before, &after) {
         return Err("Inbox reference image changed during verification.".into());
