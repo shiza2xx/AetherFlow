@@ -1348,7 +1348,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_validate",
-            "Audit Receive rig or texture keep, or reopen the exact active Weight or Final candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare, savedWeightReaudit or savedFinalReaudit. No approval, stage advance, visual certification or Unity.",
+            "Audit Receive rig or texture keep, or reopen the exact saved Texture, Weight or Final candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare, savedTextureReaudit, savedWeightReaudit or savedFinalReaudit. No approval, stage advance, visual certification or Unity.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1360,7 +1360,10 @@ fn catalog() -> Vec<Tool> {
                     "expectedWeightModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedWeightAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
-                    "choice":{"enum":["keep"]},
+                    "choice":{"enum":["keep","reaudit"]},
+                    "expectedTextureModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedTextureAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedMapSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedTextureBaseSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedMappingSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","id","expectedRevision","stepKey"],
@@ -3031,6 +3034,12 @@ impl Scope {
                             .map_err(|_| "Supply the exact native Receive rig audit mapping arguments.")?;
                     crate::production::audit_receive_rig_mcp(&self.root, &self.id, req)
                 }
+                "texture-repair" if args.get("choice").and_then(J::as_str)==Some("reaudit") => {
+                    let req:crate::production::ReauditSavedTextureMcp =
+                        serde_json::from_value(J::Object(args.clone()))
+                            .map_err(|_|"Supply the exact saved Texture model, audit, preview and map pins.")?;
+                    crate::production::reaudit_saved_texture_mcp(&self.root,&self.id,req)
+                }
                 "texture-repair" => {
                     let req: crate::production::AuditTextureKeepMcp =
                         serde_json::from_value(J::Object(args.clone()))
@@ -4187,6 +4196,15 @@ impl Scope {
                             "currentCandidateSha256":route.fitted().map(|f| &f.model.sha256),
                             "byteVerification":"notCheckedUntilPreparation",
                         });
+                    }
+                    if route.check_source(&references).is_ok()
+                        && let Some((texture,png,_))=route.saved_texture_reaudit_pins() {
+                        out["savedTextureReaudit"]=json!({"tool":"guided_validate","arguments":{
+                            "projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
+                            "stepKey":"texture-repair","choice":"reaudit","expectedTextureModelSha256":texture.model.sha256,
+                            "expectedTextureAuditSha256":texture.report.sha256,
+                            "expectedPreviewSha256":texture.preview.sha256,"expectedMapSha256":png.sha256
+                        },"byteVerification":"notCheckedUntilAudit"});
                     }
                     if route.check_source(&references).is_ok()
                         && let Some(base_sha) = route.texture_keep_prepare_pin()

@@ -1704,6 +1704,13 @@ mod tests {
             painted.returned_rig().unwrap().model.sha256
         );
         assert_eq!(first.target.as_ref().unwrap().channel, "base-color");
+        if let Some(output)=std::env::var_os("AETHERFLOW_QA_TEXTURE_REAUDIT_FIXTURE_DIR") {
+            let output=PathBuf::from(output);
+            assert!(painted.saved_texture_reaudit_pins().is_some());
+            let saved=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("texture-fixture.path"),saved.to_str().unwrap()).unwrap();
+            return;
+        }
         let scanned = painted.scan_textures(&dir).unwrap();
         let normal_id = scanned
             .texture_targets()

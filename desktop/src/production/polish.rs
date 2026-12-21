@@ -309,6 +309,98 @@ pub(crate) fn audit_texture_keep_mcp(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct ReauditSavedTextureMcp {
+    project_id:String,
+    id:String,
+    expected_revision:u64,
+    step_key:TextureAuditStep,
+    choice:String,
+    expected_texture_model_sha256:String,
+    expected_texture_audit_sha256:String,
+    expected_preview_sha256:String,
+    expected_map_sha256:String,
+}
+
+pub(crate) fn reaudit_saved_texture_mcp(root:&Path,project:&str,req:ReauditSavedTextureMcp)->R<Value>{
+    let TextureAuditStep::TextureRepair=req.step_key;
+    if req.project_id!=project || req.choice!="reaudit" {
+        return Err("Choose the exact project and saved Texture repair re-audit.".into());
+    }
+    let scope=super::rig::RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (refs,route)=scope.load()?;
+    let (candidate,png,target)=route.saved_texture_reaudit_pins()
+        .ok_or("Choose a saved one-map Base Color repair of the exact returned rig.")?;
+    if candidate.model.sha256!=req.expected_texture_model_sha256
+        || candidate.report.sha256!=req.expected_texture_audit_sha256
+        || candidate.preview.sha256!=req.expected_preview_sha256 || png.sha256!=req.expected_map_sha256 {
+        return Err("The saved texture model, audit, preview or PNG changed.".into());
+    }
+    let rig=route.returned_rig().ok_or("Missing exact input rig.")?;
+    let (source,before)=route.texture_base().ok_or("Missing exact original texture model.")?;
+    let folder=root.join("characters").join(&req.id);
+    route.verify_texture(&folder)?;
+    if candidate.report.bytes>2*1024*1024 {return Err("Saved texture audit exceeds its read limit.".into());}
+    let mut bytes=Vec::new();
+    let mut stamps=vec![(&candidate.report,scope.verify(&candidate.report,&mut bytes,"saved Texture audit")?)];
+    let stored:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid saved Texture audit.")?;
+    if stored["inputRigSha256"]!=rig.model.sha256 || stored["inputRigAuditSha256"]!=rig.proof.sha256
+        || stored["beforePreviewSha256"]!=before.sha256 || stored.get("acceptedWorkbenchSha256").is_some()
+        || stored["choice"]!="replaced" || stored["selected"]!=json!(target) || stored["mapSha256"]!=png.sha256 {
+        return Err("The saved Texture audit does not bind this exact one-map repair.".into());
+    }
+    for a in [before,&rig.proof,&candidate.preview] {
+        stamps.push((a,scope.verify(a,std::io::sink(),"saved Texture lineage")?));
+    }
+    let temp=tempfile::Builder::new().prefix("af-texture-reaudit-").tempdir().map_err(err)?;
+    let work=temp.path().canonicalize().map_err(err)?;
+    setup_polish(&work)?;
+    let source_blend=work.join("source.blend");
+    let edited_blend=work.join("existing-repair.blend");
+    let png_copy=work.join("existing-map.png");
+    for (a,p) in [(source,&source_blend),(&candidate.model,&edited_blend),(png,&png_copy)] {
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(p).map_err(err)?;
+        stamps.push((a,scope.verify(a,&mut file,"exact Texture repair input")?));
+        file.sync_all().map_err(err)?;
+    }
+    let preview=work.join("outputs").join("texture-reaudit.glb");
+    let fresh=polish_request(&work,"stage14_texture.py","audit",&json!({
+        "input":source_blend,"inputHash":source.sha256,"output":edited_blend,"outputHash":candidate.model.sha256,
+        "target":target,"png":png_copy,"pngHash":png.sha256,"preview":preview,
+    })).map_err(|_|"Blender could not independently re-audit the stored Base Color repair.")?;
+    if !texture_audit_ok(&fresh,rig.triangles,rig.bones)
+        || !fresh.as_object().is_some_and(|fields|fields.iter().all(|(key,value)|
+            key=="blenderVersion" || stored.get(key)==Some(value))) {
+        return Err("Fresh Texture repair evidence differs from the saved audit.".into());
+    }
+    let (_,scene)=checked_preview(preview,&fresh,rig.triangles,rig.bones)?;
+    if !candidate.preview.matches(&scene.bytes) {
+        return Err("The fresh preview is not byte-identical to the registered Texture repair preview.".into());
+    }
+    route.verify_texture(&folder)?;
+    scope.recheck(&refs,&route,&stamps)?;
+    Ok(json!({"projectId":project,"id":req.id,"stepKey":"texture-repair","choice":"reaudit",
+        "workflowRevision":route.revision,"modelSha256":candidate.model.sha256,"auditSha256":candidate.report.sha256,
+        "previewSha256":candidate.preview.sha256,"mapSha256":png.sha256,"channel":"base-color",
+        "blenderRan":true,"restPreviewMatches":true,"geometryUvAndRigPreserved":true,
+        "otherMaterialGraphsPreserved":true,"projectFilesChanged":false,"approved":false,
+        "stageAdvanced":false,"artisticQualityVerified":false,"deformationQualityVerified":false}))
+}
+
+impl Route {
+    pub(crate) fn saved_texture_reaudit_pins(&self)->Option<(&TextureCandidate,&Artifact,&TextureTarget)> {
+        if self.completed!=13 || self.accepted_character_correction().is_some()
+            || self.pending_character_correction().is_some() {return None;}
+        let (base,before)=self.texture_base()?;
+        let c=self.texture_candidate()?;
+        let target=c.target.as_ref()?;
+        let png=c.png.as_ref()?;
+        (target.channel=="base-color" && c.parent==base.sha256 && c.origin==base.sha256
+            && &c.before_preview==before && c.model.sha256!=base.sha256).then_some((c,png,target))
+    }
+}
+
 impl Route {
     pub(crate) fn texture_keep_prepare_pin(&self) -> Option<&str> {
         (self.completed == 13 && self.texture_candidate().is_none()
@@ -660,4 +752,83 @@ fn checked_preview(
         triangles: Some(scene.triangles),
     };
     Ok((preview, scene))
+}
+
+#[test]
+#[ignore="requires exact registered Base Color repair on native portable fixture and reviewed Blender"]
+fn exact_saved_base_color_reaudit_keeps_entire_project_unchanged(){
+    use std::{io::Write,process::{Command,Stdio}};
+    let fixture=PathBuf::from(std::env::var_os("AETHERFLOW_QA_TEXTURE_REAUDIT_BACKUP").unwrap());
+    let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
+    let scratch=tempfile::tempdir().unwrap();
+    let project=crate::projects::Library::at(scratch.path().join("projects")).restore(&fixture).unwrap();
+    let cat=crate::characters::Catalog::open(&project.root).unwrap();
+    let card=cat.selected().or_else(||cat.entries.first()).unwrap();
+    let folder=card.path(&project.root);
+    let route=Route::open(&folder).unwrap();
+    let (repair,png,target)=route.saved_texture_reaudit_pins().unwrap();
+    assert_eq!(target.channel,"base-color");
+    assert_ne!(repair.origin,repair.model.sha256);
+    let capture=|| {
+        fn walk(root:&Path,here:&Path,seen:&mut std::collections::BTreeMap<PathBuf,String>) {
+            for f in fs::read_dir(here).unwrap() {
+                let f=f.unwrap().path();
+                if f.is_dir(){walk(root,&f,seen)}
+                else {seen.insert(f.strip_prefix(root).unwrap().to_owned(),digest(&fs::read(&f).unwrap()));}
+            }
+        }
+        let mut seen=std::collections::BTreeMap::new();
+        walk(&project.root,&project.root,&mut seen);
+        seen
+    };
+    let request=json!({"projectId":project.info.id,"id":card.id,"expectedRevision":route.revision,
+        "stepKey":"texture-repair","choice":"reaudit","expectedTextureModelSha256":repair.model.sha256,
+        "expectedTextureAuditSha256":repair.report.sha256,"expectedPreviewSha256":repair.preview.sha256,
+        "expectedMapSha256":png.sha256});
+    let run=|args:Vec<Value>| {
+        let mut child=Command::new(&bin).arg("--project-mcp").arg(&project.root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut stdin=child.stdin.take().unwrap();
+        writeln!(stdin,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        writeln!(stdin,"{}",json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        for (i,params) in args.into_iter().enumerate(){
+            writeln!(stdin,"{}",json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call","params":params})).unwrap();
+        }
+        drop(stdin);
+        let result=child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().lines().skip(1).map(|line|{
+            let out:Value=serde_json::from_str(line).unwrap();
+            serde_json::from_str::<Value>(out["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }).collect::<Vec<_>>()
+    };
+    let validate=|arguments:Value| json!({"name":"guided_validate","arguments":arguments});
+    let mut stale=request.clone(); stale["expectedRevision"]=json!(route.revision+1);
+    let mut wrong=request.clone(); wrong["expectedMapSha256"]=json!(repair.model.sha256);
+    let original=capture();
+    let out=run(vec![json!({"name":"guided_workflow_get","arguments":{"id":card.id}}),
+        validate(stale),validate(wrong),validate(request.clone())]);
+    assert_eq!(out[0]["data"]["savedTextureReaudit"]["arguments"],request);
+    assert_eq!(out[1]["ok"],false);
+    assert_eq!(out[2]["ok"],false);
+    assert_eq!(out[3]["ok"],true,"{:?}",out[3]);
+    for key in ["blenderRan","restPreviewMatches","otherMaterialGraphsPreserved","geometryUvAndRigPreserved"] {
+        assert_eq!(out[3]["data"][key],true);
+    }
+    assert_eq!(capture(),original);
+    for artifact in [png,&repair.preview] {
+        let path=artifact.path(&folder);
+        let bytes=fs::read(&path).unwrap();
+        let mut tampered=bytes.clone(); tampered[12]^=1;
+        fs::write(&path,&tampered).unwrap();
+        let damaged=capture();
+        assert_eq!(run(vec![validate(request.clone())])[0]["ok"],false);
+        assert_eq!(capture(),damaged);
+        fs::write(&path,&bytes).unwrap();
+    }
+    assert_eq!(capture(),original);
+    fs::remove_file(repair.preview.path(&folder)).unwrap();
+    let missing=capture();
+    assert_eq!(run(vec![validate(request)])[0]["ok"],false);
+    assert_eq!(capture(),missing);
 }
