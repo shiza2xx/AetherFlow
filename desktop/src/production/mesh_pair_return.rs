@@ -84,7 +84,9 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
     }
     match (uses(&req.head, "obj"), uses(&req.body, "obj")) {
         (true,true) => return stage_obj_pair(root,session,&scope,&req),
+        (true,false) if uses(&req.body,"fbx") => return stage_obj_fbx_pair(root,session,&scope,&req,Part::Head),
         (true,false) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Head),
+        (false,true) if uses(&req.head,"fbx") => return stage_obj_fbx_pair(root,session,&scope,&req,Part::Body),
         (false,true) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Body),
         (false,false) => {}
     }
@@ -330,6 +332,39 @@ fn stage_obj_pair(root:&Path,session:&str,scope:&Scope,req:&Request) -> R<Value>
         let slot=Slot::Mesh(part,segmented);
         json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":"obj",
                "originalSha256":input.expected_sha256,"sourceMemberCount":source.originals().count()})
+    }).collect::<Vec<_>>();
+    Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false}))
+}
+
+fn stage_obj_fbx_pair(root:&Path,session:&str,scope:&Scope,req:&Request,obj_part:Part)->R<Value>{
+    use super::{FbxSourceSnapshot,ObjSourceSnapshot};
+    let (obj_input,fbx_input)=if obj_part==Part::Head {(&req.head,&req.body)} else {(&req.body,&req.head)};
+    let segmented=req.expected_stage.segmented();
+    let route=scope.load()?;
+    check_empty_for(&route,segmented)?;
+    let obj_base=plain_basename(&obj_input.file_name).ok_or("Use a plain OBJ filename from this project inbox.")?;
+    let fbx_base=plain_basename(&fbx_input.file_name).ok_or("Use a plain FBX filename from this project inbox.")?;
+    let manifest=obj_input.obj_manifest.as_ref().ok_or("Provide the exact loose OBJ source manifest.")?;
+    if manifest.get(obj_input.file_name.as_str())!=Some(&obj_input.expected_sha256){
+        return Err("The manifest must pin the same exact original OBJ SHA-256.".into());
+    }
+    let fbx=FbxSourceSnapshot::from_inbox(root,&Path::new(INBOX).join(fbx_base),MESH_PAIR_BYTES,
+        &fbx_input.expected_sha256)?;
+    let obj=ObjSourceSnapshot::from_inbox(root,&Path::new(INBOX).join(obj_base),
+        MESH_PAIR_BYTES-fbx.original.bytes,manifest.clone())?;
+    let fbx_mesh=fbx.prepare_mesh()?;
+    let obj_scene=obj.scene()?;
+    let _locks=scope.lock_for_commit(&route)?;
+    check_empty_for(&route,segmented)?;
+    fbx.check_source()?;
+    let next=route.publish_obj_fbx_mesh_pair(&scope.folder,obj_part,segmented,&obj,obj_scene,&fbx_mesh)?;
+    let models=[Part::Head,Part::Body].into_iter().map(|part|{
+        let slot=Slot::Mesh(part,segmented);
+        let (format,original)=if part==obj_part {("obj",&obj_input.expected_sha256)}
+            else {("fbx",&fbx_input.expected_sha256)};
+        json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":format,"originalSha256":original})
     }).collect::<Vec<_>>();
     Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
         "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
