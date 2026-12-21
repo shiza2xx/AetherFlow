@@ -207,6 +207,31 @@ jobs:
           done
           exit "$failed"
 
+      - name: Independently re-audit exact native Final GLB with reviewed Blender 5.3.1
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/native-blender-5.3.1"
+          mkdir -p "$fixture"
+          package="$fixture/blender.tar.xz"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz -o "$package"
+          printf '%s  %s\n' '32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe' "$package" | sha256sum --check
+          tar -xJf "$package" -C "$fixture" --strip-components=1
+          "$fixture/blender" --version | sed -n '1p'
+          export AETHERFLOW_BLENDER="$fixture/blender"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          export AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-final-reaudit"
+          mkdir -p "$AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
+          export AETHERFLOW_QA_FINAL_REAUDIT_BACKUP="$(cat "$AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR/final-fixture.path")"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_final_glb_fresh_reaudit_is_read_only -- --ignored --test-threads=1
+
       - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash

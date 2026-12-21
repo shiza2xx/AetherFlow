@@ -194,42 +194,7 @@ impl Route {
             .tempdir()
             .map_err(err)?;
         let work = temp.path().canonicalize().map_err(err)?;
-        setup_polish(&work)?;
-        for (name, code) in [
-            (SCRIPT, include_str!("stage16_final.py")),
-            (
-                "gltf_weight_export.py",
-                include_str!(
-                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/gltf_weight_export.py"
-                ),
-            ),
-            (
-                "export_candidate.py",
-                include_str!(
-                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_candidate.py"
-                ),
-            ),
-            (
-                "export_selection.py",
-                include_str!(
-                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_selection.py"
-                ),
-            ),
-            (
-                "export_validation.py",
-                include_str!(
-                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_validation.py"
-                ),
-            ),
-            (
-                "validate_workflow.py",
-                include_str!(
-                    "../../../app/docs/skills/aetherflow-character-pipeline/scripts/validate_workflow.py"
-                ),
-            ),
-        ] {
-            fs::write(work.join(name), code).map_err(err)?;
-        }
+        setup_final_worker(&work)?;
         let source = work.join("approved-weight-master.blend");
         copy_checked(&w.model.path(dir), &source, &w.model)?;
         let output = work.join("outputs").join("character.glb");
@@ -478,4 +443,220 @@ fn final_glb_uses_actual_skin_binding_for_morph_mesh_aliases() {
         assert_eq!(fs::read(&source).unwrap(),approved);
         assert_eq!(digest(&fs::read(output).unwrap()),hash);
     }
+}
+
+fn setup_final_worker(work:&Path)->R<()> {
+    setup_polish(work)?;
+    for (name, code) in [
+        (SCRIPT, include_str!("stage16_final.py")),
+        (
+        "gltf_weight_export.py",
+        include_str!(
+            "../../../app/docs/skills/aetherflow-character-pipeline/scripts/gltf_weight_export.py"
+        ),
+        ),
+        (
+        "export_candidate.py",
+        include_str!(
+            "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_candidate.py"
+        ),
+        ),
+        (
+        "export_selection.py",
+        include_str!(
+            "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_selection.py"
+        ),
+        ),
+        (
+        "export_validation.py",
+        include_str!(
+            "../../../app/docs/skills/aetherflow-character-pipeline/scripts/export_validation.py"
+        ),
+        ),
+        (
+        "validate_workflow.py",
+        include_str!(
+            "../../../app/docs/skills/aetherflow-character-pipeline/scripts/validate_workflow.py"
+        ),
+        ),
+    ] {
+        fs::write(work.join(name), code).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub(crate) struct ReauditFinalRequest {
+    project_id:String,
+    id:String,
+    expected_revision:u64,
+    step_key:String,
+    expected_master_sha256:String,
+    expected_final_glb_sha256:String,
+    expected_final_audit_sha256:String,
+}
+
+impl Route {
+    pub(crate) fn final_reaudit_pins(&self)->Option<(&Artifact,&Artifact,&Artifact)> {
+        let final_model=self.final_candidate()?;
+        let weight=self.weight_candidate()?;
+        (matches!(self.completed,15|16) && final_model.master==weight.model.sha256
+            && final_model.weight_audit==weight.report.sha256)
+            .then_some((&weight.model,&final_model.glb,&final_model.report))
+    }
+}
+
+pub(crate) fn reaudit_final_candidate(root:&Path,project:&str,req:ReauditFinalRequest)->R<Value> {
+    if req.project_id!=project || req.step_key!="finish" {
+        return Err("Choose the exact project and Final export step.".into());
+    }
+    let scope=super::rig::RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (references,route)=scope.load()?;
+    let (master,model,report)=route.final_reaudit_pins().ok_or("No exact native final candidate is registered.")?;
+    if master.sha256!=req.expected_master_sha256 || model.sha256!=req.expected_final_glb_sha256
+        || report.sha256!=req.expected_final_audit_sha256 {
+        return Err("The approved master, final GLB or independent audit changed.".into());
+    }
+    let card=root.join("characters").join(&req.id);
+    route.verify_final(&card)?;
+    let final_model=route.final_candidate().ok_or("No final candidate.")?;
+    if report.bytes>8*1024*1024 {return Err("The saved final report exceeds the audit read limit.".into());}
+    let mut saved=Vec::new();
+    let report_stamp=scope.verify(report,&mut saved,"registered final audit")?;
+    let old:Value=serde_json::from_slice(&saved).map_err(|_|"Invalid registered final audit.")?;
+    let old_audit=&old["audit"];
+    if old["sourceHash"]!=master.sha256 || old["outputHash"]!=model.sha256
+        || old["approvedWeightAuditSHA256"]!=final_model.weight_audit
+        || old_audit["ok"]!=true || old_audit["checkKey"]!="final-export-valid"
+        || old_audit["inputHashes"]!=json!([master.sha256]) || old_audit["outputHash"]!=model.sha256 {
+        return Err("The registered final audit does not bind the exact approved source and GLB.".into());
+    }
+    let temp=tempfile::Builder::new().prefix("af-reaudit-final-").tempdir().map_err(err)?;
+    let work=temp.path().canonicalize().map_err(err)?;
+    setup_final_worker(&work)?;
+    let source=work.join("approved-weight-master.blend");
+    let output=work.join("outputs/character.glb");
+    let exact=work.join("recorded").join("character.glb");
+    fs::create_dir(exact.parent().ok_or("Cannot prepare final audit scratch.")?).map_err(err)?;
+    let copy=|artifact:&Artifact,path:&Path|{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
+        let stamp=scope.verify(artifact,&mut f,"exact Final audit input")?;
+        f.sync_all().map_err(err)?;
+        Ok::<_,String>(stamp)
+    };
+    let source_stamp=copy(master,&source)?;
+    let model_stamp=copy(model,&exact)?;
+    let mut input=json!({"input":source,"inputHash":master.sha256,"output":output});
+    let generated=polish_request(&work,SCRIPT,"generate-final",&input)
+        .map_err(|_|"The reviewed Blender exporter could not reproduce provenance for the exact saved GLB. No project files changed.")?;
+    if generated["outputHash"]!=model.sha256 || generated["manifest"]["outputHash"]!=model.sha256
+        || generated["manifest"]["outputReopened"]!=true
+        || fs::metadata(&output).map_err(err)?.len()!=model.bytes
+        || generated["manifest"]["unpackedImageDependencies"].as_array().is_none_or(|x|!x.is_empty()) {
+        return Err("The scratch export differs from the saved GLB; no substitute was registered.".into());
+    }
+    input["output"]=json!(exact);
+    input["outputHash"]=json!(model.sha256);
+    let fresh=polish_request(&work,SCRIPT,"verify-final",&input)
+        .map_err(|_|"Blender could not independently revalidate the exact stored Final GLB. No project files changed.")?;
+    let audit=&fresh["audit"];
+    let d=&audit["details"];
+    let m=&d["animationVerification"];
+    if fresh["outputHash"]!=model.sha256 || audit["modelHash"]!=model.sha256
+        || audit["outputHash"]!=model.sha256 || audit["inputHashes"]!=json!([master.sha256])
+        || audit["ok"]!=true || audit["checkKey"]!="final-export-valid"
+        || d["profile"]!="rigged-unity" || d["deliveryDecision"]!="accepted"
+        || d["matchesAcceptedMaster"]!=true || d["fullMaterialEquivalence"]!=true
+        || d["materialChannelVerification"]["allUsedMaterialsEquivalent"]!=true
+        || d["triangleCorrespondence"]!=final_model.triangles || d["boneCount"]!=final_model.bones
+        || d["skinBindingVerification"]["verifiedSkinCount"].as_u64().unwrap_or(0)==0
+        || m["sampledActions"]!=final_model.checked_clips || m["sampledFrames"]!=final_model.sampled_frames
+        || d["actionNames"]!=old_audit["details"]["actionNames"] {
+        return Err("Fresh Final audit did not match the registered rig, geometry, materials and actions.".into());
+    }
+    let scene=glb::load_stream(exact.clone(),marked(&exact)?,None)?;
+    if !model.matches(&scene.bytes)||scene.triangles!=final_model.triangles||scene.bones!=final_model.bones {
+        return Err("Native viewer did not reopen the exact independently audited Final GLB.".into());
+    }
+    route.verify_final(&card)?;
+    scope.recheck(&references,&route,&[(master,source_stamp),(model,model_stamp),(report,report_stamp)])?;
+    Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+        "artifactId":model.sha256,"auditSha256":report.sha256,"masterSha256":master.sha256,
+        "blenderRan":true,"exactGlbReopened":true,"checkedClips":final_model.checked_clips,
+        "sampledFrames":final_model.sampled_frames,"projectFilesChanged":false,
+        "approvalChanged":false,"stageAdvanced":false,"unityImportVerified":false}))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a real reviewed-exporter native Final candidate fixture"]
+fn exact_final_glb_fresh_reaudit_is_read_only() {
+    use std::{io::Write,process::{Command,Stdio}};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_QA_FINAL_REAUDIT_BACKUP").unwrap());
+    let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
+    let temp=tempfile::tempdir().unwrap();
+    let project=crate::projects::Library::at(temp.path().join("library")).restore(&seed).unwrap();
+    let catalog=crate::characters::Catalog::open(&project.root).unwrap();
+    let card=catalog.selected().or_else(||catalog.entries.first()).unwrap();
+    let folder=card.path(&project.root);
+    let route=Route::open(&folder).unwrap();
+    let (master,model,report)=route.final_reaudit_pins().unwrap();
+    let snapshot=||{
+        fn walk(root:&Path,dir:&Path,files:&mut std::collections::BTreeMap<PathBuf,String>){
+            for row in fs::read_dir(dir).unwrap(){
+                let p=row.unwrap().path();
+                if p.is_dir(){walk(root,&p,files);}
+                else {files.insert(p.strip_prefix(root).unwrap().to_owned(),digest(&fs::read(p).unwrap()));}
+            }
+        }
+        let mut files=std::collections::BTreeMap::new();
+        walk(&project.root,&project.root,&mut files);
+        files
+    };
+    let args=json!({"projectId":project.info.id,"id":card.id,"stepKey":"finish","expectedRevision":route.revision,
+        "expectedMasterSha256":master.sha256,"expectedFinalGlbSha256":model.sha256,
+        "expectedFinalAuditSha256":report.sha256});
+    let exchange=|calls:Vec<Value>|{
+        let mut process=Command::new(&bin).arg("--project-mcp").arg(&project.root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut pipe=process.stdin.take().unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        for (i,params) in calls.into_iter().enumerate() {
+            writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":i+2,"method":"tools/call","params":params})).unwrap();
+        }
+        drop(pipe);
+        let result=process.wait_with_output().unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().lines().skip(1).map(|line|{
+            let v:Value=serde_json::from_str(line).unwrap();
+            serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }).collect::<Vec<_>>()
+    };
+    let validate=|arguments:Value|json!({"name":"guided_validate","arguments":arguments});
+    let mut stale=args.clone();
+    stale["expectedRevision"]=json!(route.revision+1);
+    let mut wrong=args.clone();
+    wrong["expectedFinalAuditSha256"]=json!(route.weight_candidate().unwrap().report.sha256);
+    let before=snapshot();
+    let result=exchange(vec![json!({"name":"guided_workflow_get","arguments":{"id":card.id}}),
+        validate(stale),validate(wrong),validate(args.clone())]);
+    assert_eq!(result[0]["data"]["savedFinalReaudit"]["arguments"],args);
+    assert_eq!(result[1]["ok"],false);
+    assert_eq!(result[2]["ok"],false);
+    assert_eq!(result[3]["data"]["exactGlbReopened"],true,"{:?}",result[3]);
+    assert_eq!(result[3]["data"]["blenderRan"],true);
+    assert_eq!(result[3]["data"]["unityImportVerified"],false);
+    assert_eq!(before,snapshot());
+    let path=model.path(&folder);
+    let mut corrupt=fs::read(&path).unwrap();corrupt[12]^=1;
+    fs::write(&path,&corrupt).unwrap();
+    let before=snapshot();
+    assert_eq!(exchange(vec![validate(args.clone())])[0]["ok"],false);
+    assert_eq!(before,snapshot());
+    fs::remove_file(&path).unwrap();
+    let before=snapshot();
+    assert_eq!(exchange(vec![validate(args)])[0]["ok"],false);
+    assert_eq!(before,snapshot());
 }

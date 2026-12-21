@@ -1348,12 +1348,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_validate",
-            "Audit Receive rig or texture keep, or reopen the exact active deterministic unjoined Weight candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare or savedWeightReaudit. No approval, stage advance, visual certification or Unity.",
+            "Audit Receive rig or texture keep, or reopen the exact active Weight or Final candidate read-only. Get pins in guided_workflow_get rigReturnAuditPrepare, textureKeepPrepare, savedWeightReaudit or savedFinalReaudit. No approval, stage advance, visual certification or Unity.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
                     "expectedRevision":{"type":"integer","minimum":0},
-                    "stepKey":{"enum":["receive-rig","texture-repair","weight-cleanup"]},
+                    "stepKey":{"enum":["receive-rig","texture-repair","weight-cleanup","finish"]},
+                    "expectedMasterSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedFinalGlbSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedFinalAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedWeightModelSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedWeightAuditSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                     "expectedPreviewSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
@@ -3040,7 +3043,13 @@ impl Scope {
                             .map_err(|_| "Supply the exact current Weight model, audit and preview pins.")?;
                     crate::production::reaudit_weight_candidate(&self.root,&self.id,req)
                 }
-                _ => Err("Choose an exact native Receive rig, texture keep or Weight candidate audit.".into()),
+                "finish" => {
+                    let req:crate::production::ReauditFinalRequest =
+                        serde_json::from_value(J::Object(args.clone()))
+                            .map_err(|_|"Supply the exact Final GLB, approved master and independent audit pins.")?;
+                    crate::production::reaudit_final_candidate(&self.root,&self.id,req)
+                }
+                _ => Err("Choose an exact native Receive rig, texture keep, Weight, or Final candidate audit.".into()),
             };
             return checked.map_err(|error| error.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
@@ -4000,6 +4009,14 @@ impl Scope {
                         "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
                             "stepKey":"weight-cleanup","expectedWeightModelSha256":model.sha256,
                             "expectedWeightAuditSha256":report.sha256,"expectedPreviewSha256":preview.sha256},
+                        "startsLocalBlender":true,"writesProject":false});
+                }
+                if route.check_source(&references).is_ok()
+                    && let Some((master,glb,report))=route.final_reaudit_pins() {
+                    out["savedFinalReaudit"]=json!({"tool":"guided_validate",
+                        "arguments":{"projectId":self.id,"id":ch.id,"expectedRevision":route.revision,
+                            "stepKey":"finish","expectedMasterSha256":master.sha256,
+                            "expectedFinalGlbSha256":glb.sha256,"expectedFinalAuditSha256":report.sha256},
                         "startsLocalBlender":true,"writesProject":false});
                 }
                 if route.completed == 0 && !references.is_empty() && route.check_source(&references).is_ok() {

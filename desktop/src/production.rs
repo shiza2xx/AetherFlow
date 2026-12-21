@@ -178,7 +178,7 @@ pub(crate) use surface_capture::{
 };
 pub(crate) use uv_mask::{UvMaskRequest, allowed_mask_payload, backup_uv_masks, save_uv_mask};
 pub(crate) use final_export::{FINAL_DELIVERY_INDEX, FinalDelivery, final_deliveries, final_delivery_backup};
-pub(crate) use final_export::{PrepareFinalRequest, prepare_final_candidate};
+pub(crate) use final_export::{PrepareFinalRequest, ReauditFinalRequest, prepare_final_candidate, reaudit_final_candidate};
 pub(crate) mod blender_jobs;
 pub(crate) mod early_handoff_directory;
 pub(crate) mod stage_artifact_read;

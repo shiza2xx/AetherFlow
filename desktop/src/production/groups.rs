@@ -1826,6 +1826,13 @@ mod tests {
         assert!(ready.advance(&dir, &src).is_err());
         assert!(ready.export_final(&dir, &base).is_err());
         let final_candidate = ready.prepare_final(&dir).unwrap();
+        if let Some(output)=std::env::var_os("AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR") {
+            let output=PathBuf::from(output);
+            assert!(final_candidate.final_reaudit_pins().is_some());
+            let saved=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("final-fixture.path"),saved.to_str().unwrap()).unwrap();
+            return;
+        }
         assert_eq!(final_candidate.completed, 15);
         assert!(final_candidate.export_final(&dir, &base).is_err());
         let c = final_candidate.final_candidate().unwrap();
