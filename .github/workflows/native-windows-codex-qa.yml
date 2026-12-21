@@ -127,6 +127,11 @@ jobs:
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             first_attempt_recovery_pins_durable_timestamp_of_same_thread_without_resend -- --ignored --nocapture
+      - name: Verify exact complete first send pins durable identity without a repeat
+        run: |
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            first_explicit_send_saves_durable_timestamp_without_a_repeat -- --ignored --nocapture
       - name: Verify the full offline native test suite
         run: |
           cargo +1.100.1 build --manifest-path desktop/Cargo.toml --locked \

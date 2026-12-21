@@ -802,9 +802,17 @@ impl Store {
         let Some(identity) = reserved.filter(|saved| saved.thread == thread) else {
             return Ok(FirstSend::Unlinked(Some(reply)));
         };
-        if membership.is_none() || cancel.load(Ordering::Acquire) || recheck().is_err()
-            || projects::write_json(&slot, HEADER, &identity, true).is_err()
+        let Some((durable,_))=membership else { return Ok(FirstSend::Unlinked(Some(reply))); };
+        let receipt_ok=FirstAttempt::read(&slot).ok().flatten().is_some_and(|attempt|
+            attempt.identity==identity && attempt.note_sha256==format!("{:x}",Sha256::digest(note.trim().as_bytes())));
+        if !receipt_ok || durable.id!=thread.id || durable.tree_sha256!=thread.tree_sha256
+            || cancel.load(Ordering::Acquire) || recheck().is_err()
         {
+            return Ok(FirstSend::Unlinked(Some(reply)));
+        }
+        let mut verified=identity;
+        verified.thread=durable;
+        if projects::write_json(&slot,HEADER,&verified,true).is_err() {
             return Ok(FirstSend::Unlinked(Some(reply)));
         }
         Ok(FirstSend::Bound(reply))
@@ -1521,7 +1529,7 @@ mod tests {
     #[test]
     #[ignore = "uses only an isolated synthetic CLI; no account or external prompt"]
     fn first_attempt_recovery_pins_durable_timestamp_of_same_thread_without_resend() {
-        for (fault,accept) in [("provisional-time",true),("split-durable-time",false),("foreign-durable-tree",false)] {
+        for (fault,accept) in [("provisional-archived",true),("split-durable-time",false),("foreign-durable-tree",false)] {
             let (temp,store,owner,_)=sample();
             let executable=temp.path().join("durable-first-attempt-peer");
             fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
@@ -1534,6 +1542,7 @@ mod tests {
             assert!(matches!(store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).unwrap(),
                 FirstSend::Unlinked(Some(_))));
             let receipt=fs::read(slot.join(FIRST_ATTEMPT)).unwrap();
+            if accept { fs::remove_file(profile.join("fixture-fault")).unwrap(); }
             let recovered=store.recover_first_note(&owner,&adapter,&cancel);
             if accept {
                 assert_eq!(recovered.unwrap(),Idle::Verified);
@@ -1544,6 +1553,38 @@ mod tests {
                 assert!(Header::read(&slot).unwrap().is_none());
             }
             assert_eq!(fs::read(slot.join(FIRST_ATTEMPT)).unwrap(),receipt);
+            assert!(store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).is_err());
+            let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
+            assert_eq!(trace.matches("thread/start").count(),1);
+            assert_eq!(trace.matches("turn/start").count(),1);
+            assert!(!trace.contains("thread/resume"));
+        }
+    }
+
+    #[test]
+    #[ignore = "uses only an isolated synthetic CLI; no account or network"]
+    fn first_explicit_send_saves_durable_timestamp_without_a_repeat() {
+        for (fault,accept) in [("provisional-time",true),("split-durable-time",false),("foreign-durable-tree",false)] {
+            let (temp,store,owner,_)=sample();
+            let executable=temp.path().join("durable-first-send-peer");
+            fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            let adapter=Adapter::fixture(executable);
+            let cancel=AtomicBool::new(false);
+            let slot=store.slot(&owner,true).unwrap().unwrap();
+            let profile=store.cli_home(&slot,true).unwrap().0;
+            fs::write(profile.join("fixture-fault"),fault).unwrap();
+            let result=store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).unwrap();
+            if accept {
+                assert!(matches!(result,FirstSend::Bound(_)));
+                assert_eq!(Header::read(&slot).unwrap().unwrap().thread.created_at,1760000001);
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_ok());
+            } else {
+                assert!(matches!(result,FirstSend::Unlinked(Some(_))));
+                assert!(Header::read(&slot).unwrap().is_none());
+            }
+            let attempt=FirstAttempt::read(&slot).unwrap().unwrap();
+            assert_eq!(attempt.identity.thread.created_at,1760000000);
             assert!(store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).is_err());
             let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
             assert_eq!(trace.matches("thread/start").count(),1);
