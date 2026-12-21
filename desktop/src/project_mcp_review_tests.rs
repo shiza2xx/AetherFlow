@@ -169,6 +169,7 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_reference_image_stage"
+            | "guided_mesh_slot_stage"
             | "guided_view_history_list"
             | "guided_view_history_restore"
             | "guided_texture_reference_batch_stage"
@@ -4773,4 +4774,68 @@ fn color_depth_history_over_stdio_distinguishes_same_bytes_under_different_color
     assert_eq!(after.get(depth),resumed.get(depth));
     assert_eq!(after.depth_pair_state(depth,None),DepthPairState::EarlierColor);
     assert_eq!(after.completed,route.completed);
+}
+
+#[test]
+#[ignore = "uses a real reviewed Blender executable for binary FBX conversion"]
+fn guided_character_fbx_mesh_slot_preserves_original_and_exact_backup_over_stdio() {
+    use crate::production::{Face, Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp, view, baseline) = character_mesh_inbox_fixture();
+    let scope = Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let relative="production-model-inbox/Editable Head.fbx";
+    let input=scope.root.join(relative);
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let worked=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(&input).output().unwrap();
+    assert!(worked.status.success(),"{}",String::from_utf8_lossy(&worked.stderr));
+    let raw=fs::read(&input).unwrap();
+    let pin=format!("{:x}",Sha256::digest(&raw));
+    const TOOL: &str="guided_mesh_slot_stage";
+    let args=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,"slot":"mesh-head","relativePath":relative,"expectedSha256":pin});
+    let before=hashes(&scope.root);
+    let mut bad=args.clone(); bad["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,TOOL,bad,Some("FBX SHA-256 does not match"));
+    let mut wrong=args.clone(); wrong["slot"]=json!("segmented-head");
+    call(&scope,TOOL,wrong,Some("active production"));
+    assert_eq!(hashes(&scope.root),before);
+    let receipt=call(&scope,TOOL,args.clone(),None);
+    assert_eq!(receipt["sourceFormat"],"fbx");
+    assert_eq!(receipt["originalSha256"],pin);
+    assert_eq!(receipt["reviewApproved"],false);
+    assert_eq!(receipt["stageAdvanced"],false);
+    let saved=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    let head=Slot::Mesh(Part::Head,false);
+    let body=Slot::Mesh(Part::Body,false);
+    assert_eq!(saved.completed,baseline.completed);
+    assert_eq!(saved.revision,baseline.revision+1);
+    assert_eq!(saved.get(body),baseline.get(body));
+    assert_eq!(saved.get(Slot::View(Part::Head,Face::Front,true)),baseline.get(Slot::View(Part::Head,Face::Front,true)));
+    let prefix=Path::new("characters").join(&view.card);
+    let stored=prefix.join("production-files").join(format!("{pin}.fbx"));
+    assert_eq!(fs::read(scope.root.join(&stored)).unwrap(),raw);
+    let artifact=saved.get(head).unwrap();
+    let canonical=artifact.path(&prefix);
+    let glb=fs::read(scope.root.join(&canonical)).unwrap();
+    assert_eq!(artifact.sha256,format!("{:x}",Sha256::digest(&glb)));
+    let mut replay=args;
+    replay["expectedRevision"]=json!(saved.revision);
+    let before=hashes(&scope.root);
+    call(&scope,TOOL,replay,Some("already has a current model"));
+    assert_eq!(hashes(&scope.root),before);
+    fs::remove_dir_all(&inbox).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let backup_dir=tmp.path().join("mesh-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("restored-mesh")).restore(&backup).unwrap();
+    assert_eq!(fs::read(restored.root.join(&stored)).unwrap(),raw);
+    assert_eq!(fs::read(restored.root.join(&canonical)).unwrap(),glb);
+    assert!(!restored.root.join("production-model-inbox").exists());
+    fs::write(scope.root.join(stored),b"damaged Character FBX").unwrap();
+    assert!(project.backup(&backup_dir).is_err());
 }
