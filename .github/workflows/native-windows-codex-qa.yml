@@ -297,6 +297,24 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             exact_saved_normal_reaudit_reopens_every_native_predecessor_read_only -- --ignored --test-threads=1
 
+      - name: Independently verify the saved ordinary Workbench correction
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AETHERFLOW_BLENDER="$RUNNER_TEMP/native-blender-5.3.1/blender"
+          test -x "$AETHERFLOW_BLENDER"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          export AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-local-workbench"
+          mkdir -p "$AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
+          export AETHERFLOW_QA_NATIVE_WORKBENCH_PROJECT="$(cat "$AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR/workbench-project.path")"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_saved_ordinary_workbench_reaudit_is_read_only -- --ignored --test-threads=1
+
       - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash

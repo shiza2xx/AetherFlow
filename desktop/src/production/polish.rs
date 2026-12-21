@@ -12,7 +12,8 @@ use workbench::Corrections;
 pub(crate) use workbench::{
     ManagedEditor, ManagedEditorKey, managed_working_sha,
     BeginCharacterCorrection, CharacterCorrectionReview, CharacterWorkingCopy, EditorOpen,
-    SubmitCharacterWorkbench, begin_character_correction, character_workbench_context,
+    SubmitCharacterWorkbench, ReauditWorkbenchMcp, reaudit_saved_workbench_mcp,
+    begin_character_correction, character_workbench_context,
     submit_character_workbench,
 };
 #[cfg(test)]
