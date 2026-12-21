@@ -8,7 +8,7 @@ use std::fs::Metadata;
 #[path = "view_pairing_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{appearance_history_fixture, character_mesh_inbox_fixture};
+pub(crate) use tests::{appearance_history_fixture, character_mesh_inbox_fixture, empty_view_replay_fixture};
 
 pub(super) const PARENT_REQUIRED: &str =
     "Import the matching Color view first, then import its Depth map.";
@@ -297,6 +297,16 @@ impl Route {
         inputs: &[(Slot, &Artifact, &[u8])],
         admit: impl FnOnce() -> R<()>,
     ) -> R<Self> {
+        self.record_depth_ingest_set_with_receipt(dir, inputs, None, admit)
+    }
+
+    pub(super) fn record_depth_ingest_set_with_receipt(
+        &self,
+        dir: &Path,
+        inputs: &[(Slot, &Artifact, &[u8])],
+        receipt: Option<super::mesh_pair_return::Receipt>,
+        admit: impl FnOnce() -> R<()>,
+    ) -> R<Self> {
         let mut unique = std::collections::BTreeSet::new();
         for &(slot, a, bytes) in inputs {
             self.check_stage(slot)?;
@@ -392,6 +402,9 @@ impl Route {
         staged.recheck()?;
         recheck_parents()?;
         admit()?;
+        if receipt.is_some() {
+            next.view_batch_receipt = receipt;
+        }
         next.save(dir)?;
         staged.keep();
         Ok(next)

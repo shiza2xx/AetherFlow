@@ -3877,3 +3877,5 @@ request text, exact source check and clipboard-only behavior are unchanged.
 [CI 50585874884](https://github.com/shiza2xx/AetherFlow/actions/runs/50585874884).
 
 Direct `guided_mesh_pair_stage` accepts an optional `idempotencyKey` for retry after response loss. An exact request can return the same response while the resulting route revision is current, after rechecking the saved models and original source bytes without opening the inbox; a different request cannot use that receipt. The receipt is written with the pair in the same revision. `guided_mesh_zip_stage` has the same scoped retry for an exact archive and member request; it rechecks the published original members, not the removed inbox archive. Neither command implements the generic Electron artifact-ID protocol.
+
+`guided_view_batch_stage` accepts an optional exact replay key while the published route revision is current. A lost response can be retrieved after removing the inbox originals; managed view bytes and the exact saved Color parent and source for a Depth return are rechecked. This does not change approval or implement legacy artifact IDs.

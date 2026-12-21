@@ -5390,3 +5390,38 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
     }
 
 }
+
+#[test]
+fn view_batch_exact_replay_survives_inbox_removal_over_stdio() {
+    use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot, DepthPairState};
+    let (_tmp, view, initial, color, depth) = empty_view_replay_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let c=Slot::View(Part::Head,Face::Front,false);
+    let d=Slot::View(Part::Head,Face::Front,true);
+    let inbox=scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::copy(&color,inbox.join("Color.png")).unwrap();
+    fs::copy(&depth,inbox.join("Depth.png")).unwrap();
+    let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+    let exact=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":initial.revision,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"paired-views-once","views":[
+        {"slot":c.key(),"fileName":"Color.png","expectedSha256":sha(&color)},
+        {"slot":d.key(),"fileName":"Depth.png","expectedSha256":sha(&depth)}]});
+    let saved=call(&scope,"guided_view_batch_stage",exact.clone(),None);
+    assert_eq!(saved["revision"],initial.revision+1);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.depth_pair_state(d,None),DepthPairState::Matched);
+    fs::remove_dir_all(&inbox).unwrap();
+    let before=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_view_batch_stage",exact.clone(),None),saved);
+    let mut wrong=exact.clone();
+    wrong["views"][0]["fileName"]=json!("Other.png");
+    call(&scope,"guided_view_batch_stage",wrong,Some("saved request"));
+    assert_eq!(hashes(&scope.root),before);
+    let folder=scope.root.join("characters").join(&view.card);
+    let saved_color=route.get(c).unwrap().path(&folder);
+    fs::write(saved_color,b"damaged").unwrap();
+    let damaged=hashes(&scope.root);
+    call(&scope,"guided_view_batch_stage",exact,Some("saved"));
+    assert_eq!(hashes(&scope.root),damaged);
+}
