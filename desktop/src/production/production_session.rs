@@ -1770,6 +1770,29 @@ mod tests {
         for (path,bytes) in evidence { fs::write(path,bytes).unwrap(); }
         assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7);
 
+        // Both manifests are built by the native packet planner and sealed on
+        // disk. A different real input must not masquerade as exact reuse.
+        let previous=store.verify(&a,&adapter,Intent::Check,&cancel).unwrap();
+        let old_pack=source_context::reopen_source_context(&previous.proof,&previous.exact,
+            &previous.work,SourceContextKind::SourceNote).unwrap().unwrap();
+        let thread=previous.exact.thread.id;
+        drop(previous);
+        let added=t.path().join("real-new-source-artwork.png");
+        image::RgbaImage::from_pixel(8,8,image::Rgba([218,40,103,255])).save(&added).unwrap();
+        let cat=characters::Catalog::open(&a.root).unwrap().import_reference(&a.root,&a.card,&added).unwrap();
+        let current=Owner {sources:cat.get(&a.card).unwrap().references.iter()
+            .map(|r|r.digest().to_owned()).collect(),..a.clone()};
+        let current=store.verify(&current,&adapter,Intent::Check,&cancel).unwrap();
+        assert_eq!(current.exact.thread.id,thread);
+        let new_pack=source_context::prepare(&current,&cancel,false).unwrap();
+        assert_ne!(old_pack.request_sha(),new_pack.request_sha());
+        assert_eq!(old_pack.artwork().len(),1);
+        assert_eq!(new_pack.artwork().len(),2);
+        assert_eq!(new_pack.plan_same_context_delta(&old_pack,&current,source_context::AckScope::Source),
+            source_context::ContinuationPlan::Full);
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7);
+
+
     }
 
     #[test]
