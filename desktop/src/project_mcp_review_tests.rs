@@ -5811,6 +5811,22 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     let folder=scope.root.join("characters").join(&view.card);
     assert_eq!(fs::read(route.get(d).unwrap().path(&folder)).unwrap(),fs::read(depth).unwrap());
     let frozen=hashes(&scope.root);
-    call(&scope,"guided_depth_view_revise",pins,Some("revision"));
+    call(&scope,"guided_depth_view_revise",pins.clone(),Some("revision"));
     assert_eq!(hashes(&scope.root),frozen);
+
+    // A native Color replacement leaves this Depth's original lineage stale.
+    // Updated request pins cannot retroactively reassign it to a different Color.
+    let replaced_color=inbox.join("Color-new.png");
+    image::RgbaImage::from_pixel(32,32,image::Rgba([173,91,35,255])).save(&replaced_color).unwrap();
+    let changed=next.ingest(&folder,c,&replaced_color).unwrap();
+    assert_ne!(changed.depth_pair_state(d,None),DepthPairState::Matched);
+    let mut stale=pins;
+    stale["expectedRevision"]=json!(changed.revision);
+    stale["expectedCurrentVersion"]=json!(1);
+    stale["expectedCurrentSha256"]=json!(sha(&fresh));
+    stale["expectedColorVersion"]=json!(1);
+    stale["expectedColorSha256"]=json!(sha(&replaced_color));
+    let snapshot=hashes(&scope.root);
+    call(&scope,"guided_depth_view_revise",stale,Some("not paired"));
+    assert_eq!(hashes(&scope.root),snapshot);
 }
