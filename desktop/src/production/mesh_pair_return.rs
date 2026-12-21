@@ -199,8 +199,8 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         return Err("A glTF manifest is only accepted for its matching loose glTF input.".into());
     }
     if uses(&req.head,"gltf") || uses(&req.body,"gltf") {
-        if [&req.head,&req.body].iter().any(|i| !uses(i,"gltf") && !uses(i,"glb")) {
-            return Err("Pair a loose glTF with another loose glTF or a self-contained GLB.".into());
+        if [&req.head,&req.body].iter().any(|i| !uses(i,"gltf") && !uses(i,"glb") && !uses(i,"fbx")) {
+            return Err("Pair a loose glTF with another loose glTF, a self-contained GLB, or a static binary FBX.".into());
         }
         return stage_gltf_pair(root,&scope,&req);
     }
@@ -298,6 +298,7 @@ fn stage_gltf_pair(root:&Path, scope:&Scope, req:&Request)->R<Value>{
     check_empty_for(&route,segmented)?;
     let mut budget=MESH_PAIR_BYTES;
     let mut inputs=Vec::with_capacity(2);
+    let mut fbx_sources=Vec::new();
     for (part,input) in [(Part::Head,&req.head),(Part::Body,&req.body)] {
         let slot=Slot::Mesh(part,segmented);
         let name=plain_basename(&input.file_name).ok_or("Use a plain mesh filename from production-model-inbox.")?;
@@ -307,6 +308,12 @@ fn stage_gltf_pair(root:&Path, scope:&Scope, req:&Request)->R<Value>{
             let loaded=PinnedGltf::from_inbox(root,&member,budget,pins,&input.expected_sha256,slot)?;
             let used=loaded.encoded_bytes();
             (PairMesh::Gltf(loaded), used, None)
+        } else if pinned_format(input)=="fbx" {
+            let source=super::FbxSourceSnapshot::from_inbox(root,&member,budget,&input.expected_sha256)?;
+            let used=source.original.bytes;
+            let prepared=source.prepare_mesh()?;
+            fbx_sources.push(source);
+            (PairMesh::Fbx(prepared), used, None)
         } else {
             let file=scope.open_inbox(&member)?;
             let stamp=file.metadata().map_err(|_|"Cannot inspect pair inbox GLB.")?;
@@ -323,6 +330,7 @@ fn stage_gltf_pair(root:&Path, scope:&Scope, req:&Request)->R<Value>{
     }
     let _locks=scope.lock_for_commit(&route)?;
     check_empty_for(&route,segmented)?;
+    for source in &fbx_sources { source.check_source()?; }
     for (_,value,member,stamp) in &inputs{
         value.recheck()?;
         if let Some(stamp)=stamp {

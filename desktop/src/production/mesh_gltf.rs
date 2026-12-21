@@ -307,6 +307,7 @@ impl PinnedGltf {
 
 pub(super) enum PairMesh {
     Gltf(PinnedGltf),
+    Fbx(super::mesh_fbx::PreparedMeshFbx),
     Glb(Artifact, std::sync::Arc<Vec<u8>>),
 }
 
@@ -325,8 +326,12 @@ impl Route {
         let mut next=self.clone();
         for (slot,item) in rows {
             self.check_stage(*slot)?;
+            if next.items.get(&slot.key()).is_some_and(|versions| versions.len()>=8) {return Err("This slot has reached its immutable revision limit.".into());}
+            if let PairMesh::Fbx(fbx)=item {
+                fbx.index_for_empty_pair(&mut next,*slot);
+                continue;
+            }
             let models=next.items.entry(slot.key()).or_default();
-            if models.len()>=8 {return Err("This slot has reached its immutable revision limit.".into());}
             match item {
                 PairMesh::Gltf(gltf)=>{
                     next.gltf_inputs.push(GltfInput{slot:slot.key(),version:models.len(),
@@ -335,6 +340,7 @@ impl Route {
                     models.push(gltf.model.clone());
                 }
                 PairMesh::Glb(model,_)=>models.push(model.clone()),
+                PairMesh::Fbx(_)=>unreachable!("FBX already indexed"),
             }
         }
         next.validate()?;
@@ -345,6 +351,7 @@ impl Route {
                     store_bytes(dir,&gltf.model,&gltf.bytes)?;
                 }
                 PairMesh::Glb(model,bytes)=>store_bytes(dir,model,bytes)?,
+                PairMesh::Fbx(fbx)=>fbx.write_pair_members(dir)?,
             }
         }
         next.save(dir)?;
