@@ -853,9 +853,20 @@ mod windows_tests {
                    "sandbox":"read-only","approvalPolicy":"never"}),
             RPC_TIMEOUT, &cancel,
         ).unwrap();
-        for found in [&received["thread"], &resumed["thread"]] {
+        // Report which RPC crosses a timestamp boundary. Retain all exact assertions.
+        let timestamp = |result: &serde_json::Value| result["thread"]["createdAt"].as_i64();
+        let start_time = wire["createdAt"].as_i64();
+        let delta = |left: Option<i64>, right: Option<i64>| left?.checked_sub(right?);
+        eprintln!(
+            "windows durable timestamp: read_minus_start={:?} resume_minus_start={:?} resume_minus_read={:?} live_read_minus_start={:?}",
+            delta(timestamp(&received), start_time),
+            delta(timestamp(&resumed), start_time),
+            delta(timestamp(&resumed), timestamp(&received)),
+            delta(live_read.as_ref().ok().and_then(timestamp), start_time),
+        );
+        for (method, found) in [("thread/read", &received["thread"]), ("thread/resume", &resumed["thread"])] {
             for field in ["id", "sessionId", "createdAt", "source", "cliVersion", "modelProvider"] {
-                assert_eq!(found[field], wire[field], "Cold thread changed {field}");
+                assert_eq!(found[field], wire[field], "Cold {method} changed {field}");
             }
             assert!(found["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
             assert_eq!(found["ephemeral"], false);
