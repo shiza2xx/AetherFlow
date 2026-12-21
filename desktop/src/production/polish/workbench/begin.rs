@@ -533,7 +533,8 @@ pub(crate) fn reaudit_scoped_workbench(root:&Path,project:&str,req:ReauditScoped
     let work=temp.path().canonicalize().map_err(err)?;
     setup_polish(&work)?;
     let input=work.join("verified-source.blend");
-    let output=work.join("saved-candidate.blend");
+    // The scoped worker writes packed-map evidence beside its output BLEND.
+    let output=work.join("outputs").join("saved-candidate.blend");
     for (a,path) in [(&rig.model,&input),(&c.model,&output)] {
         let mut file=OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
         stamps.push((a,scope.verify(a,&mut file,"scoped Workbench BLEND")?));
