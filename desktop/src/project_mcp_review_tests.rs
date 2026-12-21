@@ -5765,3 +5765,52 @@ fn manual_character_zip_import_uses_exact_nested_member_without_touching_other_s
     assert_eq!(fs::read(model.path(&restored.root.join(&character_dir))).unwrap(),selected);
     assert_eq!(fs::read(old_body.path(&restored.root.join(&character_dir))).unwrap(),sibling);
 }
+
+#[test]
+fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
+    use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot, DepthPairState};
+    let (_tmp, view, initial, color, depth) = empty_view_replay_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let c=Slot::View(Part::Head,Face::Front,false);
+    let d=Slot::View(Part::Head,Face::Front,true);
+    let inbox=scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::copy(&color,inbox.join("Color.png")).unwrap();
+    fs::copy(&depth,inbox.join("Depth.png")).unwrap();
+    let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+    let exact=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":initial.revision,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"paired-views-once","views":[
+        {"slot":c.key(),"fileName":"Color.png","expectedSha256":sha(&color)},
+        {"slot":d.key(),"fileName":"Depth.png","expectedSha256":sha(&depth)}]});
+    let saved=call(&scope,"guided_view_batch_stage",exact.clone(),None);
+    assert_eq!(saved["revision"],initial.revision+1);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.depth_pair_state(d,None),DepthPairState::Matched);
+
+    let fresh=inbox.join("New-depth.png");
+    image::RgbaImage::from_pixel(8,8,image::Rgba([104,104,104,255])).save(&fresh).unwrap();
+    let pins=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":route.revision,
+        "expectedSourceSha256s":view.source,"slot":d.key(),"expectedCurrentVersion":0,
+        "expectedCurrentSha256":sha(&depth),"expectedColorVersion":0,"expectedColorSha256":sha(&color),
+        "fileName":"New-depth.png","expectedSha256":sha(&fresh)});
+    let before=hashes(&scope.root);
+    let mut wrong=pins.clone();wrong["expectedColorVersion"]=json!(1);
+    call(&scope,"guided_depth_view_revise",wrong,Some("Color version"));
+    assert_eq!(hashes(&scope.root),before);
+    let mut wrong=pins.clone();wrong["expectedCurrentSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_depth_view_revise",wrong,Some("Depth version"));
+    assert_eq!(hashes(&scope.root),before);
+    let out=call(&scope,"guided_depth_view_revise",pins.clone(),None);
+    assert_eq!(out["version"],1);
+    assert_eq!(out["stageAdvanced"],false);
+    let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(next.completed,route.completed);
+    assert_eq!(next.get(c),route.get(c));
+    assert_eq!(next.depth_pair_state(d,None),DepthPairState::Matched);
+    assert_eq!(next.get(d).unwrap().sha256,sha(&fresh));
+    let folder=scope.root.join("characters").join(&view.card);
+    assert_eq!(fs::read(route.get(d).unwrap().path(&folder)).unwrap(),fs::read(depth).unwrap());
+    let frozen=hashes(&scope.root);
+    call(&scope,"guided_depth_view_revise",pins,Some("revision"));
+    assert_eq!(hashes(&scope.root),frozen);
+}

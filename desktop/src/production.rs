@@ -265,6 +265,7 @@ mod staged_return;
 mod view_return;
 pub(crate) use view_return::{
     ColorRevisionRequest, VIEW_BATCH_BYTES, VIEW_BATCH_ITEMS, pending_color_revision_targets,
+    pending_depth_revision_targets, revise_pending_depth, DepthRevisionRequest,
     revise_pending_color, stage_color_view, stage_texture_reference_batch, stage_texture_reference_image, stage_views,
 };
 mod local_weight_edit;
