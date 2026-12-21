@@ -605,7 +605,8 @@ fn mesh_zip_schema(stage: bool) -> J {
     let mut properties = json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
         "expectedRevision":{"type":"integer","minimum":0},
         "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
-            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"archive":archive});
+            "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"archive":archive,
+        "expectedStage":{"enum":["receive-mesh","receive-segments"],"description":"Defaults to receive-mesh. Required for segmented returns."}});
     let mut required = vec![
         "projectId",
         "characterId",
@@ -2168,13 +2169,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_zip_list",
-            "List safe GLB entry names in this exact staged ZIP for an empty initial mesh return. Verifies the archive digest; optionally hash and check CRC for two exact named entries without saving them.",
+            "List safe GLB or FBX entries from this exact staged ZIP for empty initial or segmented mesh slots. Verifies the archive digest; optionally hash and check CRC for two exact named entries without saving them.",
             true,
             mesh_zip_schema(false),
         ),
         tool(
             "guided_mesh_zip_stage",
-            "Stage exact head and body GLB entries from one checksum-bound ZIP in empty receive-mesh slots, with no extraction to disk or approval.",
+            "Stage exact head and body self-contained GLB or static binary FBX entries from one checksum-bound ZIP in explicitly scoped empty initial or segmented mesh slots, with no extraction to disk or approval.",
             false,
             mesh_zip_schema(true),
         ),

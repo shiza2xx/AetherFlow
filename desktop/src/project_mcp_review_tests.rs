@@ -5237,3 +5237,136 @@ fn guided_character_obj_fbx_pair_preserves_all_originals_over_stdio() {
     assert_eq!(fs::read(restored.root.join(body_path)).unwrap(),derived_body);
     assert_eq!(fs::read(restored.root.join(original_fbx)).unwrap(),body);
 }
+
+#[test]
+#[ignore = "requires real Blender for portable mixed Character ZIP pair"]
+fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
+    use async_zip::{Compression,ZipEntryBuilder,base::write::ZipFileWriter};
+    use crate::production::{Part,Route,Slot,character_mesh_inbox_fixture};
+    let (tmp,view,before)=character_mesh_inbox_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let external=tmp.path().join("source-assets");
+    fs::create_dir(&external).unwrap();
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-2],use_selection=True,object_types={'MESH'},bake_anim=False); bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB',use_selection=True)",
+        "--"]).arg(external.join("Head.fbx")).arg(external.join("Body.glb")).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let head=fs::read(external.join("Head.fbx")).unwrap();
+    let body=fs::read(external.join("Body.glb")).unwrap();
+    let entries=[("head/Head.fbx",head.as_slice()),("body/Body.glb",body.as_slice())];
+    let zip=futures_lite::future::block_on(async {
+        let mut archive=Vec::new();
+        let mut writer=ZipFileWriter::new(&mut archive);
+        for (name,bytes) in entries {
+            writer.write_entry_whole(ZipEntryBuilder::new(name.into(),Compression::Stored),bytes).await.unwrap();
+        }
+        writer.close().await.unwrap();
+        archive
+    });
+    let file="Pair.zip";
+    fs::write(inbox.join(file),&zip).unwrap();
+    let pin=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+    let base=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":before.revision,
+        "expectedSourceSha256s":view.source,"archive":{"fileName":file,"expectedSha256":pin(&zip)}});
+    let mut list=base.clone();
+    list["entryNames"]=json!([entries[0].0,entries[1].0]);
+    let items=call(&scope,"guided_mesh_zip_list",list,None);
+    assert_eq!(items["entries"][0]["format"],"FBX");
+    assert_eq!(items["entries"][0]["sha256"],pin(&head));
+    assert_eq!(items["entries"][1]["format"],"GLB");
+    let mut stage=base;
+    stage["head"]=json!({"entryName":entries[0].0,"expectedSha256":pin(&head)});
+    stage["body"]=json!({"entryName":entries[1].0,"expectedSha256":pin(&body)});
+    let unchanged=hashes(&scope.root);
+    let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),unchanged);
+    let result=call(&scope,"guided_mesh_zip_stage",stage,None);
+    assert_eq!(result["models"][0]["sourceFormat"],"fbx");
+    assert_eq!(result["models"][1]["sourceFormat"],"glb");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,before.revision+1);
+    assert_eq!(route.completed,before.completed);
+    let folder=Path::new("characters").join(&view.card);
+    let original=folder.join("production-files").join(format!("{}.fbx",pin(&head)));
+    let head_derived=route.get(Slot::Mesh(Part::Head,false)).unwrap().path(&folder);
+    let body_saved=route.get(Slot::Mesh(Part::Body,false)).unwrap().path(&folder);
+    let head_glb=fs::read(scope.root.join(&head_derived)).unwrap();
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("paired-zip-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let archive=projects::Project::open(&scope.root).unwrap().backup(&backup_dir).unwrap();
+    let recovered=projects::Library::at(tmp.path().join("paired-zip-restore")).restore(&archive).unwrap();
+    assert_eq!(fs::read(recovered.root.join(original)).unwrap(),head);
+    assert_eq!(fs::read(recovered.root.join(head_derived)).unwrap(),head_glb);
+    assert_eq!(fs::read(recovered.root.join(body_saved)).unwrap(),body);
+
+    // Reach segmented review through the native approval and handoff,
+    // then stage two distinct binary FBXs from one fresh pinned archive.
+    let directory=scope.root.join(&folder);
+    let approved=route.advance(&directory,&view.source).unwrap();
+    let handoff=tmp.path().join("segmented-pair-handoff");
+    fs::create_dir(&handoff).unwrap();
+    let (segmented,_)=approved.handoff(&directory,&handoff).unwrap();
+    assert_eq!(segmented.completed,6);
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let second_path=external.join("Segmented Body.fbx");
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); obj=bpy.data.objects['Cube']; obj.select_set(True); obj.scale=(2,1,3); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(&second_path).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let second=fs::read(second_path).unwrap();
+    assert_ne!(pin(&head),pin(&second));
+    let names=["head/Head.fbx","body/Segmented Body.fbx"];
+    let zip=futures_lite::future::block_on(async {
+        let mut bytes=Vec::new();
+        let mut writer=ZipFileWriter::new(&mut bytes);
+        for (name,source) in names.into_iter().zip([head.as_slice(),second.as_slice()]) {
+            writer.write_entry_whole(ZipEntryBuilder::new(name.into(),Compression::Stored),source).await.unwrap();
+        }
+        writer.close().await.unwrap();
+        bytes
+    });
+    fs::create_dir(&inbox).unwrap();
+    fs::write(inbox.join("Segmented.zip"),&zip).unwrap();
+    let mut stage=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":segmented.revision,
+        "expectedSourceSha256s":view.source,"archive":{"fileName":"Segmented.zip","expectedSha256":pin(&zip)},
+        "head":{"entryName":names[0],"expectedSha256":pin(&head)},
+        "body":{"entryName":names[1],"expectedSha256":pin(&second)}});
+    let unchanged=hashes(&scope.root);
+    call(&scope,"guided_mesh_zip_stage",stage.clone(),Some("active production"));
+    stage["expectedStage"]=json!("receive-segments");
+    let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),unchanged);
+    let receipt=call(&scope,"guided_mesh_zip_stage",stage,None);
+    assert_eq!(receipt["stage"],"receive-segments");
+    assert_eq!(receipt["models"][0]["slot"],"segmented-head");
+    assert_eq!(receipt["models"][1]["slot"],"segmented-body");
+    assert_eq!(receipt["reviewApproved"],false);
+    let checked=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(checked.revision,segmented.revision+1);
+    assert_eq!(checked.completed,6);
+    for part in [Part::Head,Part::Body] {
+        assert_eq!(checked.get(Slot::Mesh(part,false)),route.get(Slot::Mesh(part,false)));
+        assert!(checked.get(Slot::Mesh(part,true)).is_some());
+    }
+    fs::remove_dir_all(&inbox).unwrap();
+    let out=tmp.path().join("segmented-archive-backup");
+    fs::create_dir(&out).unwrap();
+    let backup=projects::Project::open(&scope.root).unwrap().backup(&out).unwrap();
+    let recovered=projects::Library::at(tmp.path().join("segmented-archive-restore")).restore(&backup).unwrap();
+    assert!(!recovered.root.join("production-model-inbox").exists());
+    for raw in [&head,&second] {
+        let member=folder.join("production-files").join(format!("{}.fbx",pin(raw)));
+        assert_eq!(&fs::read(recovered.root.join(member)).unwrap(),raw);
+    }
+
+}

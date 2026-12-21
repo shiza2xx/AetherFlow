@@ -1,6 +1,6 @@
 //! Inspect and read only explicitly named members; never extract to a path.
 use super::mesh_fbx::prepare_zip_mesh_fbx;
-use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty, publish_pair};
+use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty_for, publish_pair};
 use super::staged_return::{Scope, plain_basename};
 use super::{Artifact, Part, R, Slot, digest, valid_digest};
 use crate::{glb, projects, viewer_inspect::same_object};
@@ -28,6 +28,7 @@ pub(crate) struct Request {
     head: Option<Selection>,
     body: Option<Selection>,
     entry_names: Option<[String; 2]>,
+    expected_stage: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -299,11 +300,11 @@ impl CheckedArchive {
     }
 
     fn exact(&self, name: &str) -> R<(usize, u64)> {
-        if !member_glb(name) {
-            return Err("Use an exact safe GLB entry name from the ZIP listing.".into());
+        if manual_member_format(name).is_none() {
+            return Err("Use an exact safe GLB or FBX entry name from the ZIP listing.".into());
         }
         self.exact_member(name)
-            .ok_or_else(|| "Selected GLB entry was not found or is empty.".into())
+            .ok_or_else(|| "Selected mesh entry was not found or is empty.".into())
     }
 
     fn exact_member(&self, name: &str) -> Option<(usize, u64)> {
@@ -358,13 +359,22 @@ fn scope<'a>(root: &'a Path, session: &'a str, req: &'a Request) -> R<Scope<'a>>
     )
 }
 
+fn segmented_zip_stage(value: Option<&str>) -> R<bool> {
+    match value {
+        None|Some("receive-mesh")=>Ok(false),
+        Some("receive-segments")=>Ok(true),
+        _=>Err("Use the exact receive-mesh or receive-segments stage.".into()),
+    }
+}
+
 pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value> {
     if req.head.is_some() || req.body.is_some() {
         return Err("ZIP listing does not take a head or body selection.".into());
     }
+    let segmented = segmented_zip_stage(req.expected_stage.as_deref())?;
     let binding = scope(root, session, &req)?;
     let before = binding.load()?;
-    check_empty(&before)?;
+    check_empty_for(&before,segmented)?;
     let archive = load_archive(&binding, &req.archive)?;
     let mut verification = "notChecked";
     let entries = if let Some([h, b]) = &req.entry_names {
@@ -374,12 +384,12 @@ pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value
         let (hi, hl) = archive.exact(h)?;
         let (bi, bl) = archive.exact(b)?;
         if hl + bl > MESH_PAIR_BYTES {
-            return Err("The two selected GLBs exceed the 192 MiB total expanded limit.".into());
+            return Err("The two selected meshes exceed the 192 MiB total expanded limit.".into());
         }
         let mut entries = Vec::new();
         for (name, index, length) in [(h, hi, hl), (b, bi, bl)] {
             let bytes = archive.decompress(index, length, None)?;
-            entries.push(json!({"entryName":name, "sizeBytes":length, "sha256":digest(&bytes)}));
+            entries.push(json!({"entryName":name, "sizeBytes":length, "sha256":digest(&bytes),"format":manual_member_format(name)}));
         }
         verification = "lengthAndCrcChecked";
         entries
@@ -391,13 +401,13 @@ pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value
             .iter()
             .filter_map(|entry| {
                 let name = std::str::from_utf8(entry.filename().as_bytes()).ok()?;
-                (member_glb(name)
+                (manual_member_format(name).is_some()
                     && entry.uncompressed_size() > 0
                     && matches!(
                         entry.compression(),
                         Compression::Stored | Compression::Deflate
                     ))
-                .then(|| json!({"entryName":name,"sizeBytes":entry.uncompressed_size()}))
+                .then(|| json!({"entryName":name,"sizeBytes":entry.uncompressed_size(),"format":manual_member_format(name)}))
             })
             .collect::<Vec<_>>()
     };
@@ -407,7 +417,7 @@ pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value
     archive.recheck(&binding)?;
     Ok(json!({
         "projectId":session, "characterId":req.character_id, "archiveSha256":req.archive.expected_sha256,
-        "revision":before.revision, "entries":entries, "archiveByteVerification":"sha256Matched",
+        "revision":before.revision, "expectedStage":super::STEPS[before.completed].0, "entries":entries, "archiveByteVerification":"sha256Matched",
         "entryByteVerification":verification,
     }))
 }
@@ -416,35 +426,78 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
     if req.entry_names.is_some() {
         return Err("Specify head and body instead of listing entryNames when staging.".into());
     }
+    let segmented = segmented_zip_stage(req.expected_stage.as_deref())?;
     let binding = scope(root, session, &req)?;
     let head = req
         .head
         .as_ref()
-        .ok_or("Choose the exact head GLB entry.")?;
+        .ok_or("Choose the exact head GLB or FBX entry.")?;
     let body = req
         .body
         .as_ref()
-        .ok_or("Choose the exact body GLB entry.")?;
+        .ok_or("Choose the exact body GLB or FBX entry.")?;
     if !valid_digest(&head.expected_sha256)
         || !valid_digest(&body.expected_sha256)
         || head.expected_sha256 == body.expected_sha256
         || head.entry_name == body.entry_name
     {
-        return Err("Head and body must be distinct GLB entries with exact SHA-256.".into());
+        return Err("Head and body must be distinct mesh entries with exact SHA-256.".into());
     }
     let route = binding.load()?;
-    check_empty(&route)?;
+    check_empty_for(&route,segmented)?;
     let archive = load_archive(&binding, &req.archive)?;
     let (hi, hl) = archive.exact(&head.entry_name)?;
     let (bi, bl) = archive.exact(&body.entry_name)?;
     if hl + bl > MESH_PAIR_BYTES {
-        return Err("The two selected GLBs exceed the 192 MiB total expanded limit.".into());
+        return Err("The two selected meshes exceed the 192 MiB total expanded limit.".into());
     }
     let source_stamp = archive.stamp.clone();
     let source_path = archive.path.clone();
     let hb = archive.decompress(hi, hl, Some(&head.expected_sha256))?;
     let bb = archive.decompress(bi, bl, Some(&body.expected_sha256))?;
     drop(archive); // Allocation of decoded geometry need not overlap the ZIP buffer.
+
+    let head_fbx=manual_member_format(&head.entry_name)==Some("FBX");
+    let body_fbx=manual_member_format(&body.entry_name)==Some("FBX");
+    if head_fbx || body_fbx {
+        use super::mesh_fbx::prepare_zip_mesh_fbx;
+        let basename=|entry:&str|entry.rsplit('/').next().unwrap_or("").to_owned();
+        let next=if head_fbx && body_fbx {
+            let h=prepare_zip_mesh_fbx(&basename(&head.entry_name),hb)?;
+            let b=prepare_zip_mesh_fbx(&basename(&body.entry_name),bb)?;
+            let _locks=binding.lock_for_commit(&route)?;
+            check_empty_for(&route,segmented)?;
+            let after=binding.open_inbox(&source_path)?.metadata().map_err(|_|"Cannot recheck inbox ZIP.")?;
+            if !same_object(&source_stamp,&after){return Err("Inbox ZIP changed during verification.".into());}
+            route.publish_fbx_mesh_pair(&binding.folder,segmented,&h,&b)?
+        } else {
+            let (fbx_slot, fb, fbx_entry, glb_slot, gb, glb_entry)=if head_fbx {
+                (Slot::Mesh(Part::Head,segmented),hb,head,Slot::Mesh(Part::Body,segmented),bb,body)
+            } else {
+                (Slot::Mesh(Part::Body,segmented),bb,body,Slot::Mesh(Part::Head,segmented),hb,head)
+            };
+            let scene=glb::parse_staged_bytes(basename(&glb_entry.entry_name).into(),gb)
+                .map_err(|_|"The selected ZIP GLB is not a readable self-contained model.")?;
+            let a=Artifact {sha256:glb_entry.expected_sha256.clone(),original:basename(&glb_entry.entry_name),
+                extension:"glb".into(),bytes:scene.bytes.len() as u64,triangles:Some(scene.triangles)};
+            let f=prepare_zip_mesh_fbx(&basename(&fbx_entry.entry_name),fb)?;
+            let _locks=binding.lock_for_commit(&route)?;
+            check_empty_for(&route,segmented)?;
+            let after=binding.open_inbox(&source_path)?.metadata().map_err(|_|"Cannot recheck inbox ZIP.")?;
+            if !same_object(&source_stamp,&after){return Err("Inbox ZIP changed during verification.".into());}
+            route.publish_mixed_mesh_pair(&binding.folder,fbx_slot,&f,glb_slot,&a,&scene.bytes)?
+        };
+        let models=[(Part::Head,head),(Part::Body,body)].into_iter().map(|(part,input)|{
+            let slot=Slot::Mesh(part,segmented);
+            json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":
+                if manual_member_format(&input.entry_name)==Some("FBX") {"fbx"} else {"glb"},
+                "originalSha256":input.expected_sha256})
+        }).collect::<Vec<_>>();
+        return Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
+            "stage":super::STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+            "archiveSha256":req.archive.expected_sha256,
+            "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false}));
+    }
     let mut parsed = Vec::new();
     for (role, input, bytes) in [(Part::Head, head, hb), (Part::Body, body, bb)] {
         let label = input
@@ -465,10 +518,10 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
             bytes: scene.bytes.len() as u64,
             triangles: Some(scene.triangles),
         };
-        parsed.push((Slot::Mesh(role, false), artifact, scene.bytes));
+        parsed.push((Slot::Mesh(role, segmented), artifact, scene.bytes));
     }
     let _locks = binding.lock_for_commit(&route)?;
-    check_empty(&route)?;
+    check_empty_for(&route,segmented)?;
     let after = binding
         .open_inbox(&source_path)?
         .metadata()
