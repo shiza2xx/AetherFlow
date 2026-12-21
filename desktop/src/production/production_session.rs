@@ -18,6 +18,7 @@ pub(crate) use source_drafts::DraftKey;
 const STORE: &str = "production-sessions";
 const HEADER: &str = "header.json";
 const LOCK: &str = ".owner.lock";
+const CALLER_ACK: &str = "mcp-caller-context-ack.json";
 const FIRST_ATTEMPT: &str = "first-attempt.json";
 const MAX_HEADER: u64 = 8 * 1024;
 const MAX_SOURCE_PART: u64 = 32 * 1024 * 1024;
@@ -71,7 +72,7 @@ fn binding_status(root:&Path,project:&str,req:BindingStatusRequest,store:Option<
         "opensProvider":false,"mutatesProject":false,"repairsBinding":false}))
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum SourceContextKind {
     #[default]
@@ -80,6 +81,35 @@ pub(crate) enum SourceContextKind {
     DepthPrompt,
     ColorPrompt,
     TexturePrompt,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct CallerContextAck {
+    request_sha256: String,
+    skill_closure_sha256s: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct CallerContextReceipt {
+    format: u8,
+    binding: String,
+    revision: u64,
+    kind: SourceContextKind,
+    slot: Option<String>,
+    group: Option<String>,
+    request_sha256: String,
+    skill_closure_sha256s: std::collections::BTreeMap<String, String>,
+}
+impl CallerContextReceipt {
+    fn valid(&self) -> bool {
+        self.format == 1 && valid_digest(&self.binding) && valid_digest(&self.request_sha256)
+            && self.slot.as_ref().is_none_or(|s| s.len() <= 120)
+            && self.group.as_ref().is_none_or(|s| s.len() <= 128)
+            && self.skill_closure_sha256s.len() <= 24
+            && self.skill_closure_sha256s.iter().all(|(k,v)| !k.is_empty() && k.len() <= 128 && valid_digest(v))
+    }
 }
 
 enum ViewContext {
@@ -96,9 +126,25 @@ pub(crate) fn source_context_status_mcp(
     source_context_status(root, project, req, kind, slot, group, Store::native().as_ref())
 }
 
+
+pub(crate) fn acknowledge_source_context_mcp(
+    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
+    slot: Option<&str>, group: Option<&str>, ack: CallerContextAck,
+) -> R<serde_json::Value> {
+    source_context_access(root, project, req, kind, slot, group, Store::native().as_ref(), Some(&ack))
+}
+
 fn source_context_status(
     root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
     slot_id: Option<&str>, group_id: Option<&str>, store: Option<&Store>,
+) -> R<serde_json::Value> {
+    source_context_access(root, project, req, kind, slot_id, group_id, store, None)
+}
+
+fn source_context_access(
+    root: &Path, project: &str, req: BindingStatusRequest, kind: SourceContextKind,
+    slot_id: Option<&str>, group_id: Option<&str>, store: Option<&Store>,
+    caller: Option<&CallerContextAck>,
 ) -> R<serde_json::Value> {
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
@@ -155,17 +201,22 @@ fn source_context_status(
             None
         }
     };
-    let (state, snapshot, acknowledgment) = match store {
-        Some(store) => store.local_source_context(&proof, kind, view.as_ref())?,
-        None => ("metadata-store-unavailable", None, false),
+    let recheck = || -> R<()> {
+        match &view {
+            Some(ViewContext::Depth(depth)) => depth.recheck()?,
+            Some(ViewContext::Color(color)) => color.recheck()?,
+            Some(ViewContext::Texture(texture)) => texture.recheck()?,
+            None => {}
+        }
+        proof.recheck()
     };
-    match &view {
-        Some(ViewContext::Depth(depth)) => depth.recheck()?,
-        Some(ViewContext::Color(color)) => color.recheck()?,
-        Some(ViewContext::Texture(texture)) => texture.recheck()?,
-        None => {}
-    }
-    proof.recheck()?;
+    let (state, snapshot, acknowledgment, caller_ack, receipt_written) = match store {
+        Some(store) => store.local_source_context(&proof, kind, view.as_ref(),
+            slot_id, group_id, caller, &recheck)?,
+        None if caller.is_some() => return Err("No saved local session context is available to acknowledge.".into()),
+        None => ("metadata-store-unavailable", None, false, false, false),
+    };
+    if !receipt_written { recheck()?; }
     let request = snapshot.as_ref().map(|s| serde_json::json!({
         "requestSha256":s.request_sha(),"skillClosureSha256s":s.skill_hashes(),
         "expectedArtworkSha256s":owner.sources,
@@ -178,7 +229,8 @@ fn source_context_status(
             None => "source",
         },"slotId":slot_id,"groupId":group_id,
         "contextKind":kind,"status":state,"context":request,
-        "acknowledgmentVerified":acknowledgment,"startsCodex":false,"mutatesProject":false,
+        "acknowledgmentVerified":acknowledgment,"callerAcknowledgmentRecorded":caller_ack,
+        "callerReceiptWritten":receipt_written,"startsCodex":false,"mutatesProject":false,
     }))
 }
 
@@ -598,15 +650,22 @@ impl Store {
 
     fn local_source_context(
         &self, proof: &Proof, kind: SourceContextKind,
-        view: Option<&ViewContext>,
-    ) -> R<(&'static str, Option<source_context::Snapshot>, bool)>
+        view: Option<&ViewContext>, slot_id: Option<&str>, group_id: Option<&str>,
+        caller: Option<&CallerContextAck>, recheck: &dyn Fn() -> R<()>,
+    ) -> R<(&'static str, Option<source_context::Snapshot>, bool, bool, bool)>
     {
         let Some(slot) = self.slot(&proof.owner, false)? else {
-            return Ok(("no-saved-binding", None, false));
+            if caller.is_some() { return Err("No saved local session context is available to acknowledge.".into()); }
+            return Ok(("no-saved-binding", None, false, false, false));
         };
         let key = seal_path(&slot, true)?;
+        // Same lease as the native provider adapter, but no provider call.
+        let _lease = if caller.is_some() {
+            Some(projects::lease(&slot, LOCK).map_err(|_| "This production session is busy.")?)
+        } else { None };
         let Some(header) = Header::read(&slot)? else {
-            return Ok(("no-saved-binding", None, false));
+            if caller.is_some() { return Err("No saved local session context is available to acknowledge.".into()); }
+            return Ok(("no-saved-binding", None, false, false, false));
         };
         if header.owner != proof.key {
             return Err("The saved production session belongs to another project or character.".into());
@@ -633,8 +692,45 @@ impl Store {
         {
             return Err(UNSAFE.into());
         }
-        proof.recheck()?;
-        Ok((if snapshot.is_some() { "verified-saved-context" } else { "not-prepared" }, snapshot, acknowledgment))
+        recheck()?;
+        let Some(pack) = &snapshot else {
+            if caller.is_some() { return Err("No exact saved context is available to acknowledge.".into()); }
+            return Ok(("not-prepared", snapshot, acknowledgment, false, false));
+        };
+        let receipt = CallerContextReceipt {
+            format: 1,
+            binding: format!("{:x}", Sha256::digest(serde_json::to_vec(&header).map_err(|_| UNSAFE)?)),
+            revision: proof.owner.revision,
+            kind, slot:slot_id.map(str::to_owned), group:group_id.map(str::to_owned),
+            request_sha256:pack.request_sha().to_owned(),
+            skill_closure_sha256s:pack.skill_hashes().clone(),
+        };
+        let read = || -> R<Option<CallerContextReceipt>> {
+            let old: Option<CallerContextReceipt> = read_session_file(&slot, CALLER_ACK)?;
+            if old.as_ref().is_some_and(|old| !old.valid()) { return Err(UNSAFE.into()); }
+            Ok(old)
+        };
+        let mut written = false;
+        let mut recorded = read().ok().flatten().as_ref() == Some(&receipt);
+        if let Some(caller) = caller {
+            if !receipt.valid() || caller.request_sha256 != receipt.request_sha256
+                || caller.skill_closure_sha256s != receipt.skill_closure_sha256s
+            {
+                return Err("The caller acknowledgment does not match the exact saved request and skill hashes.".into());
+            }
+            let previous = read().map_err(|_| "The saved caller acknowledgment is damaged.")?;
+            recheck()?;
+            if seal_path(&slot, true)? != key || seal_path(&work, true)? != header.work
+                || Header::read(&slot)?.as_ref() != Some(&header)
+            { return Err(UNSAFE.into()); }
+            if previous.as_ref() != Some(&receipt) {
+                projects::write_json(&slot, CALLER_ACK, &receipt, previous.is_none())
+                    .map_err(|_| "Could not save the caller acknowledgment.")?;
+                written = true;
+            }
+            recorded = true;
+        }
+        Ok(("verified-saved-context", snapshot, acknowledgment, recorded, written))
     }
 
     /// Called only by an explicit first Send. Remains unhooked from native
@@ -1585,6 +1681,40 @@ mod tests {
         assert!(context().unwrap_err().contains("context or its files changed"));
         assert_eq!(fs::read(&request_file).unwrap(), damaged);
         fs::write(&request_file, &staged).unwrap();
+        assert_eq!(context().unwrap(),checked);
+        let caller = |ack: &CallerContextAck| source_context_access(&a.root, &a.project, BindingStatusRequest {
+            project_id:a.project.clone(), character_id:a.card.clone(),
+            expected_revision:a.revision, expected_source_sha256s:a.sources.clone(),
+        }, SourceContextKind::SourceNote, None, None, Some(&store), Some(ack));
+        let caller_file=slot.join(CALLER_ACK);
+        let mut pin: CallerContextAck=serde_json::from_value(serde_json::json!({
+            "requestSha256":checked["context"]["requestSha256"],
+            "skillClosureSha256s":checked["context"]["skillClosureSha256s"],
+        })).unwrap();
+        let original_pin=pin.request_sha256.clone();
+        pin.request_sha256="0".repeat(64);
+        assert!(caller(&pin).unwrap_err().contains("exact saved request"));
+        assert!(!caller_file.exists());
+        pin.request_sha256=original_pin;
+        let mut not_this_turn=initial[0].clone();
+        not_this_turn["requestSha256"]=serde_json::json!("f".repeat(64));
+        let not_this_turn = serde_json::to_vec(&not_this_turn).unwrap();
+        fs::write(&ack_file,&not_this_turn).unwrap();
+        let result=caller(&pin).unwrap();
+        assert_eq!(result["callerAcknowledgmentRecorded"],true);
+        assert_eq!(result["callerReceiptWritten"],true);
+        assert_eq!(result["acknowledgmentVerified"],false);
+        assert_eq!(fs::read(&ack_file).unwrap(),not_this_turn);
+        let saved_caller=fs::read(&caller_file).unwrap();
+        assert_eq!(caller(&pin).unwrap()["callerReceiptWritten"],false);
+        assert_eq!(fs::read(&caller_file).unwrap(),saved_caller);
+        assert_eq!(context().unwrap()["callerAcknowledgmentRecorded"],true);
+        fs::write(&caller_file,b"damaged caller receipt").unwrap();
+        assert_eq!(context().unwrap()["callerAcknowledgmentRecorded"],false);
+        assert!(caller(&pin).unwrap_err().contains("caller acknowledgment is damaged"));
+        assert_eq!(fs::read(&caller_file).unwrap(),b"damaged caller receipt");
+        fs::remove_file(caller_file).unwrap();
+        fs::write(&ack_file,&receipt).unwrap();
         assert_eq!(context().unwrap(),checked);
         assert_eq!(fs::read(&trace).unwrap(),methods,"reading local context must not start Codex");
         for case in ["prior-source-turn","wrong-current-attempt","duplicate-current-final","failed-source-turn","interrupted-source-turn"] {

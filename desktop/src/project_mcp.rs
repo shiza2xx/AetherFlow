@@ -1518,12 +1518,25 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_context_get",
-            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source, Color, Depth, or Texture acknowledgment was already recorded. Does not start Codex, return paths or prompt bodies, or acknowledge on the user's behalf. Other stages are not covered.",
+            "Read the native Source-note context (default) Reference Plan context, or a still-empty Color, Depth or Texture prompt slot with its exact current inputs. Prompt kinds require slotId; texture-prompt also requires groupId. Already-saved context only. Verifies the saved request and skill-closure hashes and reports whether a matching successful native Source, Color, Depth, or Texture acknowledgment was already recorded. Reports separately whether an unverified MCP caller acknowledgment was saved. Does not start Codex or return paths or prompt bodies. Other stages are not covered.",
             true,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan","depth-prompt","color-prompt","texture-prompt"]},"slotId":{"type":"string","pattern":"^((reference|depth)-(head|body)-(front|back|left|right)|texture-reference-[0-9]{1,2}-(front|back))$"},"groupId":{"type":"string","minLength":1,"maxLength":128},"expectedSourceSha256s":{"type":"array",
                     "minItems":1,"maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s"]),
+        ),
+        tool(
+            "guided_context_ack",
+            "Record a caller acknowledgment for one exact saved Source, Reference Plan, Color, Depth, or Texture context. Requires the saved request SHA-256 and exact skill closure map returned by guided_context_get. Does not verify a provider response, start Codex, change the project, or move the workflow.",
+            false,
+            schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+                "expectedRevision":{"type":"integer","minimum":0},"contextKind":{"type":"string","enum":["source-note","reference-plan","depth-prompt","color-prompt","texture-prompt"]},"slotId":{"type":"string","pattern":"^((reference|depth)-(head|body)-(front|back|left|right)|texture-reference-[0-9]{1,2}-(front|back))$"},"groupId":{"type":"string","minLength":1,"maxLength":128},
+                "acknowledgment":{"type":"object","additionalProperties":false,"required":["requestSha256","skillClosureSha256s"],"properties":{
+                    "requestSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "skillClosureSha256s":{"type":"object","maxProperties":24,"additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}},
+                "expectedSourceSha256s":{"type":"array",
+                    "minItems":1,"maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
+                &["projectId","characterId","expectedRevision","expectedSourceSha256s","acknowledgment"]),
         ),
         tool(
             "guided_session_binding_get",
@@ -3238,8 +3251,8 @@ impl Scope {
             return crate::production::stage_texture_correction(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
-        if name == "guided_context_get" {
-            use crate::production::production_session::{SourceContextKind, source_context_status_mcp};
+        if matches!(name, "guided_context_get" | "guided_context_ack") {
+            use crate::production::production_session::{SourceContextKind, acknowledge_source_context_mcp, source_context_status_mcp};
             let mut params = args.clone();
             let kind: SourceContextKind = match params.remove("contextKind") {
                 Some(value) => serde_json::from_value(value)
@@ -3256,11 +3269,17 @@ impl Scope {
                 Some(_) => return Err("Use one exact texture group ID.".into()),
                 None => None,
             };
+            let acknowledgment = if name == "guided_context_ack" {
+                Some(serde_json::from_value(params.remove("acknowledgment")
+                    .ok_or("Supply the saved request and skill hashes.")?)
+                    .map_err(|_| "Supply the exact request SHA-256 and skill closure hash map.")?)
+            } else { None };
             let request = serde_json::from_value(J::Object(params))
                 .map_err(|_| "Supply the exact Character revision and artwork hashes.")?;
-            return source_context_status_mcp(
-                &self.root, &self.id, request, kind, slot.as_deref(), group.as_deref(),
-            ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
+            return match acknowledgment {
+                Some(ack) => acknowledge_source_context_mcp(&self.root, &self.id, request, kind, slot.as_deref(), group.as_deref(), ack),
+                None => source_context_status_mcp(&self.root, &self.id, request, kind, slot.as_deref(), group.as_deref()),
+            }.map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_session_binding_get" {
             let request=serde_json::from_value(J::Object(args.clone()))
@@ -6553,6 +6572,7 @@ mod tests {
         assert!(names.contains(&"guided_rig_return_verify"));
         assert!(names.contains(&"guided_color_view_stage"));
         assert!(names.contains(&"guided_view_batch_stage"));
+        assert!(names.contains(&"guided_context_ack"));
         assert!(names.contains(&"guided_mesh_pair_stage"));
         assert!(names.contains(&"guided_mesh_slot_stage"));
         assert!(names.contains(&"guided_components_list"));
