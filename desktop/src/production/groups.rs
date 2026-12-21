@@ -1733,6 +1733,13 @@ mod tests {
         let updated = scanned
             .repair_texture(&dir, Some((normal_id, &normal)))
             .unwrap();
+        if let Some(output)=std::env::var_os("AETHERFLOW_QA_NORMAL_REAUDIT_FIXTURE_DIR") {
+            let output=PathBuf::from(output);
+            assert!(updated.saved_texture_reaudit_pins().is_some());
+            let saved=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("normal-fixture.path"),saved.to_str().unwrap()).unwrap();
+            return;
+        }
         assert_eq!(
             updated
                 .texture_candidate()

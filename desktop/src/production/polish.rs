@@ -331,73 +331,113 @@ pub(crate) fn reaudit_saved_texture_mcp(root:&Path,project:&str,req:ReauditSaved
     let scope=super::rig::RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
     let (refs,route)=scope.load()?;
     let (candidate,png,target)=route.saved_texture_reaudit_pins()
-        .ok_or("Choose a saved one-map Base Color repair of the exact returned rig.")?;
+        .ok_or("Choose a saved one-map Texture repair with an exact supported history.")?;
     if candidate.model.sha256!=req.expected_texture_model_sha256
         || candidate.report.sha256!=req.expected_texture_audit_sha256
         || candidate.preview.sha256!=req.expected_preview_sha256 || png.sha256!=req.expected_map_sha256 {
         return Err("The saved texture model, audit, preview or PNG changed.".into());
     }
     let rig=route.returned_rig().ok_or("Missing exact input rig.")?;
-    let (source,before)=route.texture_base().ok_or("Missing exact original texture model.")?;
+    let (base,base_preview)=route.texture_base().ok_or("Missing exact original texture model.")?;
+    let chain=route.texture_reaudit_chain().ok_or("The saved Texture predecessor changed.")?;
     let folder=root.join("characters").join(&req.id);
     route.verify_texture(&folder)?;
-    if candidate.report.bytes>2*1024*1024 {return Err("Saved texture audit exceeds its read limit.".into());}
-    let mut bytes=Vec::new();
-    let mut stamps=vec![(&candidate.report,scope.verify(&candidate.report,&mut bytes,"saved Texture audit")?)];
-    let stored:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid saved Texture audit.")?;
-    if stored["inputRigSha256"]!=rig.model.sha256 || stored["inputRigAuditSha256"]!=rig.proof.sha256
-        || stored["beforePreviewSha256"]!=before.sha256 || stored.get("acceptedWorkbenchSha256").is_some()
-        || stored["choice"]!="replaced" || stored["selected"]!=json!(target) || stored["mapSha256"]!=png.sha256 {
-        return Err("The saved Texture audit does not bind this exact one-map repair.".into());
-    }
-    for a in [before,&rig.proof,&candidate.preview] {
-        stamps.push((a,scope.verify(a,std::io::sink(),"saved Texture lineage")?));
-    }
-    let temp=tempfile::Builder::new().prefix("af-texture-reaudit-").tempdir().map_err(err)?;
-    let work=temp.path().canonicalize().map_err(err)?;
-    setup_polish(&work)?;
-    let source_blend=work.join("source.blend");
-    let edited_blend=work.join("existing-repair.blend");
-    let png_copy=work.join("existing-map.png");
-    for (a,p) in [(source,&source_blend),(&candidate.model,&edited_blend),(png,&png_copy)] {
-        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(p).map_err(err)?;
-        stamps.push((a,scope.verify(a,&mut file,"exact Texture repair input")?));
-        file.sync_all().map_err(err)?;
-    }
-    let preview=work.join("outputs").join("texture-reaudit.glb");
-    let fresh=polish_request(&work,"stage14_texture.py","audit",&json!({
-        "input":source_blend,"inputHash":source.sha256,"output":edited_blend,"outputHash":candidate.model.sha256,
-        "target":target,"png":png_copy,"pngHash":png.sha256,"preview":preview,
-    })).map_err(|_|"Blender could not independently re-audit the stored Base Color repair.")?;
-    if !texture_audit_ok(&fresh,rig.triangles,rig.bones)
-        || !fresh.as_object().is_some_and(|fields|fields.iter().all(|(key,value)|
-            key=="blenderVersion" || stored.get(key)==Some(value))) {
-        return Err("Fresh Texture repair evidence differs from the saved audit.".into());
-    }
-    let (_,scene)=checked_preview(preview,&fresh,rig.triangles,rig.bones)?;
-    if !candidate.preview.matches(&scene.bytes) {
-        return Err("The fresh preview is not byte-identical to the registered Texture repair preview.".into());
+    let mut stamps=vec![(&rig.proof,scope.verify(&rig.proof,std::io::sink(),"saved original rig audit")?)];
+    let (mut source,mut before)=(base,base_preview);
+    for step in &chain {
+        if step.parent!=source.sha256 || &step.before_preview!=before || step.report.bytes>2*1024*1024 {
+            return Err("A saved Texture audit no longer matches the verified predecessor.".into());
+        }
+        let mut bytes=Vec::new();
+        stamps.push((&step.report,scope.verify(&step.report,&mut bytes,"saved Texture audit")?));
+        let stored:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid saved Texture audit.")?;
+        let expected_choice=if step.target.is_some(){"replaced"}else{"keep"};
+        let map_hash=step.png.as_ref().map(|a|a.sha256.as_str());
+        if stored["inputRigSha256"]!=rig.model.sha256 || stored["inputRigAuditSha256"]!=rig.proof.sha256
+            || stored["beforePreviewSha256"]!=before.sha256 || stored.get("acceptedWorkbenchSha256").is_some()
+            || stored["choice"]!=expected_choice || stored["selected"]!=json!(step.target)
+            || stored["mapSha256"]!=json!(map_hash) {
+            return Err("The saved Texture audit does not bind the exact input, repair and map.".into());
+        }
+        for artifact in [before,&step.preview] {
+            stamps.push((artifact,scope.verify(artifact,std::io::sink(),"saved Texture lineage")?));
+        }
+        let temp=tempfile::Builder::new().prefix("af-texture-reaudit-").tempdir().map_err(err)?;
+        let work=temp.path().canonicalize().map_err(err)?;
+        setup_polish(&work)?;
+        let source_blend=work.join("source.blend");
+        let (output,png_copy)=if step.target.is_some(){
+            (work.join("existing-repair.blend"),Some(work.join("existing-map.png")))
+        }else{(source_blend.clone(),None)};
+        let mut inputs=vec![(source,&source_blend)];
+        if let Some(path)=&png_copy {
+            inputs.push((&step.model,&output));
+            inputs.push((step.png.as_ref().ok_or("The saved map is missing.")?,path));
+        }
+        for (artifact,path) in inputs {
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
+            stamps.push((artifact,scope.verify(artifact,&mut file,"exact Texture repair input")?));
+            file.sync_all().map_err(err)?;
+        }
+        let preview=work.join("outputs").join("texture-reaudit.glb");
+        let mut request=json!({"input":source_blend,"inputHash":source.sha256,"output":output,
+            "outputHash":step.model.sha256,"preview":preview});
+        if let Some(path)=png_copy {
+            request["target"]=json!(step.target);
+            request["png"]=json!(path);
+            request["pngHash"]=json!(map_hash);
+        }
+        let fresh=polish_request(&work,"stage14_texture.py","audit",&request)
+            .map_err(|_|"Blender could not independently re-audit an exact saved Texture repair.")?;
+        if !texture_audit_ok(&fresh,rig.triangles,rig.bones)
+            || !fresh.as_object().is_some_and(|fields|fields.iter().all(|(key,value)|
+                key=="blenderVersion" || stored.get(key)==Some(value))) {
+            return Err("Fresh Texture repair evidence differs from the saved audit.".into());
+        }
+        let (_,scene)=checked_preview(preview,&fresh,rig.triangles,rig.bones)?;
+        if !step.preview.matches(&scene.bytes) {
+            return Err("The fresh preview is not byte-identical to the registered Texture repair preview.".into());
+        }
+        source=&step.model;
+        before=&step.preview;
     }
     route.verify_texture(&folder)?;
     scope.recheck(&refs,&route,&stamps)?;
     Ok(json!({"projectId":project,"id":req.id,"stepKey":"texture-repair","choice":"reaudit",
         "workflowRevision":route.revision,"modelSha256":candidate.model.sha256,"auditSha256":candidate.report.sha256,
-        "previewSha256":candidate.preview.sha256,"mapSha256":png.sha256,"channel":"base-color",
-        "blenderRan":true,"restPreviewMatches":true,"geometryUvAndRigPreserved":true,
+        "previewSha256":candidate.preview.sha256,"mapSha256":png.sha256,"channel":target.channel,
+        "verifiedAuditSteps":chain.len(),"blenderRan":true,"restPreviewMatches":true,"geometryUvAndRigPreserved":true,
         "otherMaterialGraphsPreserved":true,"projectFilesChanged":false,"approved":false,
         "stageAdvanced":false,"artisticQualityVerified":false,"deformationQualityVerified":false}))
 }
 
 impl Route {
-    pub(crate) fn saved_texture_reaudit_pins(&self)->Option<(&TextureCandidate,&Artifact,&TextureTarget)> {
+    fn texture_reaudit_chain(&self)->Option<Vec<&TextureCandidate>> {
         if self.completed!=13 || self.accepted_character_correction().is_some()
             || self.pending_character_correction().is_some() {return None;}
         let (base,before)=self.texture_base()?;
+        let history=&self.polish.versions;
+        let mut index=self.polish.current?;
+        let mut chain=Vec::new();
+        loop {
+            let c=history.get(index)?;
+            if c.origin!=base.sha256 || chain.len()>=3 {return None;}
+            chain.push(c);
+            if c.parent==base.sha256 && &c.before_preview==before {break;}
+            let mut matches=history[..index].iter().enumerate().filter(|(_,p)|
+                p.origin==c.origin && p.model.sha256==c.parent && p.preview==c.before_preview);
+            index=matches.next()?.0;
+            if matches.next().is_some(){return None;}
+        }
+        chain.reverse();
+        Some(chain)
+    }
+    pub(crate) fn saved_texture_reaudit_pins(&self)->Option<(&TextureCandidate,&Artifact,&TextureTarget)> {
+        self.texture_reaudit_chain()?;
         let c=self.texture_candidate()?;
         let target=c.target.as_ref()?;
         let png=c.png.as_ref()?;
-        (target.channel=="base-color" && c.parent==base.sha256 && c.origin==base.sha256
-            && &c.before_preview==before && c.model.sha256!=base.sha256).then_some((c,png,target))
+        (c.model.sha256!=c.parent).then_some((c,png,target))
     }
 }
 
@@ -757,8 +797,19 @@ fn checked_preview(
 #[test]
 #[ignore="requires exact registered Base Color repair on native portable fixture and reviewed Blender"]
 fn exact_saved_base_color_reaudit_keeps_entire_project_unchanged(){
+    check_saved_texture_reaudit("AETHERFLOW_QA_TEXTURE_REAUDIT_BACKUP","base-color",1);
+}
+
+#[test]
+#[ignore="requires genuine chained Keep, Base Color and tangent Normal candidate in Blender"]
+fn exact_saved_normal_reaudit_reopens_every_native_predecessor_read_only(){
+    check_saved_texture_reaudit("AETHERFLOW_QA_NORMAL_REAUDIT_BACKUP","normal",3);
+}
+
+#[cfg(test)]
+fn check_saved_texture_reaudit(env:&str,channel:&str,steps:usize){
     use std::{io::Write,process::{Command,Stdio}};
-    let fixture=PathBuf::from(std::env::var_os("AETHERFLOW_QA_TEXTURE_REAUDIT_BACKUP").unwrap());
+    let fixture=PathBuf::from(std::env::var_os(env).unwrap());
     let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
     let scratch=tempfile::tempdir().unwrap();
     let project=crate::projects::Library::at(scratch.path().join("projects")).restore(&fixture).unwrap();
@@ -767,8 +818,15 @@ fn exact_saved_base_color_reaudit_keeps_entire_project_unchanged(){
     let folder=card.path(&project.root);
     let route=Route::open(&folder).unwrap();
     let (repair,png,target)=route.saved_texture_reaudit_pins().unwrap();
-    assert_eq!(target.channel,"base-color");
+    assert_eq!(target.channel,channel);
+    let chain=route.texture_reaudit_chain().unwrap();
+    assert_eq!(chain.len(),steps);
     assert_ne!(repair.origin,repair.model.sha256);
+    if channel=="normal" {
+        assert_eq!(target.color_space,"Non-Color");
+        assert!(chain[0].target.is_none());
+        assert_eq!(chain[1].target.as_ref().unwrap().channel,"base-color");
+    }
     let capture=|| {
         fn walk(root:&Path,here:&Path,seen:&mut std::collections::BTreeMap<PathBuf,String>) {
             for f in fs::read_dir(here).unwrap() {
@@ -815,8 +873,14 @@ fn exact_saved_base_color_reaudit_keeps_entire_project_unchanged(){
     for key in ["blenderRan","restPreviewMatches","otherMaterialGraphsPreserved","geometryUvAndRigPreserved"] {
         assert_eq!(out[3]["data"][key],true);
     }
+    assert_eq!(out[3]["data"]["verifiedAuditSteps"],steps);
+    assert_eq!(out[3]["data"]["channel"],channel);
     assert_eq!(capture(),original);
-    for artifact in [png,&repair.preview] {
+    let mut failures=vec![png,&repair.preview];
+    if channel=="normal" {
+        failures.extend([chain[1].png.as_ref().unwrap(),&chain[0].report]);
+    }
+    for artifact in failures {
         let path=artifact.path(&folder);
         let bytes=fs::read(&path).unwrap();
         let mut tampered=bytes.clone(); tampered[12]^=1;
