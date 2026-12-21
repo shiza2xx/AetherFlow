@@ -5489,3 +5489,75 @@ fn guided_single_loose_gltf_preserves_exact_bin_and_texture_over_stdio() {
     }
     assert_eq!(fs::read(restored.root.join(model)).unwrap(),glb);
 }
+
+#[test]
+fn guided_gltf_pair_keeps_both_sources_and_replays_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp,view,before)=character_mesh_inbox_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    crate::production::minimal_gltf_bundle(&inbox);
+    let base=fs::read(inbox.join("Sample one.gltf")).unwrap();
+    let mut other: J=serde_json::from_slice(&base).unwrap();
+    other["asset"]["generator"]=json!("distinct fixture");
+    let other=serde_json::to_vec(&other).unwrap();
+    fs::write(inbox.join("Body.gltf"),&other).unwrap();
+    let sha=|b:&[u8]|format!("{:x}",Sha256::digest(b));
+    let make=|name:&str,bytes:&[u8]|{
+        let mut pins=std::collections::BTreeMap::new();
+        for sidecar in ["positions.bin","sparse.bin","Local maps/red.png"] {
+            pins.insert(sidecar,sha(&fs::read(inbox.join(sidecar)).unwrap()));
+        }
+        pins.insert(name,sha(bytes));
+        json!({"fileName":name,"expectedSha256":sha(bytes),"gltfManifest":pins})
+    };
+    let exact=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":before.revision,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"gltf-pair","head":make("Sample one.gltf",&base),"body":make("Body.gltf",&other)});
+    let pristine=hashes(&scope.root);
+    let mut wrong=exact.clone();wrong["body"]["gltfManifest"]["sparse.bin"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",wrong,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),pristine);
+    let result=call(&scope,"guided_mesh_pair_stage",exact.clone(),None);
+    assert_eq!(result["revision"],before.revision+1);
+    assert_eq!(result["models"][0]["sourceFormat"],"gltf");
+    assert_eq!(result["models"][1]["originalSha256"],sha(&other));
+    assert_eq!(result["stageAdvanced"],false);
+    fs::remove_dir_all(&inbox).unwrap();
+    let frozen=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_mesh_pair_stage",exact,None),result);
+    assert_eq!(hashes(&scope.root),frozen);
+    let out=tmp.path().join("gltf-pair-backup");
+    fs::create_dir(&out).unwrap();
+    let backup=projects::Project::open(&scope.root).unwrap().backup(&out).unwrap();
+    let restored=projects::Library::at(tmp.path().join("gltf-pair-restored")).restore(&backup).unwrap();
+    let dir=Path::new("characters").join(&view.card);
+    for original in [&base,&other]{
+        assert_eq!(&fs::read(restored.root.join(&dir).join("production-files").join(format!("{}.gltf",sha(original)))).unwrap(),original);
+    }
+    let route=Route::read_owned_review_route(&restored.root,&view.card).unwrap();
+    for part in [Part::Head,Part::Body] {assert!(route.get(Slot::Mesh(part,false)).is_some());}
+    let (_tmp, mixed, fresh)=character_mesh_inbox_fixture();
+    let mixed_scope=Scope{root:mixed.root.clone(),id:mixed.project.clone()};
+    let inbox=mixed_scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    crate::production::minimal_gltf_bundle(&inbox);
+    let loose=fs::read(inbox.join("Sample one.gltf")).unwrap();
+    let mut pins=std::collections::BTreeMap::new();
+    for path in ["Sample one.gltf","positions.bin","sparse.bin","Local maps/red.png"] {
+        pins.insert(path,sha(&fs::read(inbox.join(path)).unwrap()));
+    }
+    let glb=crate::glb::test_triangle(2);
+    fs::write(inbox.join("Body.glb"),&glb).unwrap();
+    let mixed_req=json!({"projectId":mixed_scope.id,"characterId":mixed.card,"expectedRevision":fresh.revision,
+        "expectedSourceSha256s":mixed.source,"idempotencyKey":"gltf-and-glb",
+        "head":{"fileName":"Sample one.gltf","expectedSha256":sha(&loose),"gltfManifest":pins},
+        "body":{"fileName":"Body.glb","expectedSha256":sha(&glb)}});
+    let mixed_result=call(&mixed_scope,"guided_mesh_pair_stage",mixed_req.clone(),None);
+    assert_eq!(mixed_result["models"][1]["sourceFormat"],"glb");
+    assert_eq!(mixed_result["models"][1]["artifact"]["sha256"],sha(&glb));
+    fs::remove_dir_all(&inbox).unwrap();
+    let frozen=hashes(&mixed_scope.root);
+    assert_eq!(call(&mixed_scope,"guided_mesh_pair_stage",mixed_req,None),mixed_result);
+    assert_eq!(hashes(&mixed_scope.root),frozen);
+}
