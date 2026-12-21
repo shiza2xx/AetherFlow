@@ -469,7 +469,7 @@ impl Adapter {
         let closed_cleanly = child.server.finish_stdio(cancel).is_ok();
         drop(child);
         let membership = if closed_cleanly {
-            self.check(pin, work, profile, &account, &thread, cancel).ok()
+            self.check_first_attempt(pin,work,profile,&account,&thread,cancel).ok()
         } else {
             None
         };
@@ -538,7 +538,7 @@ impl Adapter {
 #[allow(dead_code)]
 pub(crate) enum FirstNote {
     Unconfirmed { thread: Thread },
-    Completed { thread: Thread, reply: NoteCompletion, membership: Option<Idle> },
+    Completed { thread: Thread, reply: NoteCompletion, membership: Option<(Thread,Idle)> },
 }
 
 struct Session {

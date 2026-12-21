@@ -61,7 +61,7 @@ for raw in sys.stdin:
                   "status": {"type": "idle"}, "cliVersion": "0.172.0-alpha.2", "modelProvider": "openai"}
         if fault != "vanishes":
             saved = dict(thread)
-            if fault in {"provisional-time", "split-durable-time", "foreign-durable-tree"}:
+            if fault in {"provisional-time", "provisional-archived", "split-durable-time", "foreign-durable-tree"}:
                 saved["createdAt"] += 1
             if fault == "foreign-durable-tree":
                 saved["sessionId"] = "sibling-private-tree"
@@ -70,7 +70,7 @@ for raw in sys.stdin:
     elif method == "thread/list":
         assert params == {"archived": False, "currentAccountOnly": True, "cwd": cwd,
                           "includedThreadIds": [identity], "limit": 1, "useStateDbOnly": True}
-        rows = [json.loads(durable.read_text())] if durable.exists() and fault != "archived" else []
+        rows = [json.loads(durable.read_text())] if durable.exists() and fault not in {"archived","provisional-archived"} else []
         response(i, {"data": rows, "nextCursor": None})
     elif method == "thread/read":
         assert params == {"threadId": identity, "includeTurns": False}
