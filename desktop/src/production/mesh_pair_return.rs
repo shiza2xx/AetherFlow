@@ -76,7 +76,7 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         Path::new(&input.file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
     };
     match (is_fbx(&req.head), is_fbx(&req.body)) {
-        (true, true) => return Err("For a mixed mesh pair, choose one binary FBX and one GLB.".into()),
+        (true, true) => return stage_fbx_pair(root, session, &scope, &req),
         (true, false) => return stage_mixed_pair(root, session, &scope, &req, Part::Head),
         (false, true) => return stage_mixed_pair(root, session, &scope, &req, Part::Body),
         (false, false) => {}
@@ -196,6 +196,42 @@ fn stage_mixed_pair(
             "sourceFormat":if slot == fbx_slot {"fbx"} else {"glb"},
             "originalSha256":if slot == fbx_slot {&source.original.sha256} else {&glb_input.expected_sha256},
         })).collect::<Vec<_>>();
+    Ok(json!({
+        "projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,
+        "anatomicalRoleVerified":false,
+    }))
+}
+
+fn stage_fbx_pair(root: &Path, session: &str, scope: &Scope, req: &Request) -> R<Value> {
+    use super::FbxSourceSnapshot;
+    let segmented = req.expected_stage.segmented();
+    let route = scope.load()?;
+    check_empty_for(&route, segmented)?;
+    let head = plain_basename(&req.head.file_name)
+        .ok_or("Use a plain Head FBX name from this project's production-model-inbox.")?;
+    let body = plain_basename(&req.body.file_name)
+        .ok_or("Use a plain Body FBX name from this project's production-model-inbox.")?;
+    if req.head.file_name.eq_ignore_ascii_case(&req.body.file_name) {
+        return Err("Head and body must use distinct inbox FBX filenames.".into());
+    }
+    let head = FbxSourceSnapshot::from_inbox(root, &Path::new(INBOX).join(head),
+        MESH_PAIR_BYTES, &req.head.expected_sha256)?;
+    let body = FbxSourceSnapshot::from_inbox(root, &Path::new(INBOX).join(body),
+        MESH_PAIR_BYTES - head.original.bytes, &req.body.expected_sha256)?;
+    let fbx_head = head.prepare_mesh()?;
+    let fbx_body = body.prepare_mesh()?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_empty_for(&route, segmented)?;
+    head.check_source()?;
+    body.check_source()?;
+    let next = route.publish_fbx_mesh_pair(&scope.folder, segmented, &fbx_head, &fbx_body)?;
+    let models = [(Part::Head, &head.original), (Part::Body, &body.original)]
+        .into_iter().map(|(part, source)| {
+            let slot = Slot::Mesh(part, segmented);
+            json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":"fbx","originalSha256":source.sha256})
+        }).collect::<Vec<_>>();
     Ok(json!({
         "projectId":session,"characterId":req.character_id,"revision":next.revision,
         "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",

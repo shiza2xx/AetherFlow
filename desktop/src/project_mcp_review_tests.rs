@@ -5003,3 +5003,56 @@ fn guided_character_mixed_mesh_pairs_cover_initial_and_segmented_stages_over_std
     assert_eq!(fs::read(restored.root.join(&prefix).join("production-files").join(format!("{fbx_pin}.fbx"))).unwrap(),fbx);
 }
 
+
+#[test]
+#[ignore = "uses real Blender to verify two original binary FBXs in one native route publication"]
+fn guided_character_dual_binary_fbx_preserves_both_originals_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp,view,baseline)=character_mesh_inbox_fixture();
+    let scope=Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let names=["Head Raw.fbx","Body Raw.fbx"];
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); obj=bpy.data.objects['Cube']; obj.select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-2],use_selection=True,object_types={'MESH'},bake_anim=False); obj.scale=(1,2,3); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(inbox.join(names[0])).arg(inbox.join(names[1])).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let originals=names.map(|name|fs::read(inbox.join(name)).unwrap());
+    let pins=originals.each_ref().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
+    assert_ne!(pins[0],pins[1]);
+    let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,
+        "head":{"fileName":names[0],"expectedSha256":pins[0]},
+        "body":{"fileName":names[1],"expectedSha256":pins[1]}});
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_mesh_pair_stage",request,None);
+    for i in 0..2 {
+        assert_eq!(result["models"][i]["sourceFormat"],"fbx");
+        assert_eq!(result["models"][i]["originalSha256"],pins[i]);
+    }
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,baseline.revision+1);
+    assert_eq!(route.completed,baseline.completed);
+    let prefix=Path::new("characters").join(&view.card);
+    let derived=[Part::Head,Part::Body].map(|part|route.get(Slot::Mesh(part,false)).unwrap().path(&prefix));
+    let derivatives=derived.each_ref().map(|p|fs::read(scope.root.join(p)).unwrap());
+    let stored=pins.each_ref().map(|pin|prefix.join("production-files").join(format!("{pin}.fbx")));
+    for i in 0..2 { assert_eq!(fs::read(scope.root.join(&stored[i])).unwrap(),originals[i]); }
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("dual-fbx-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let archive=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("dual-fbx-restore")).restore(&archive).unwrap();
+    for i in 0..2 {
+        assert_eq!(fs::read(restored.root.join(&stored[i])).unwrap(),originals[i]);
+        assert_eq!(fs::read(restored.root.join(&derived[i])).unwrap(),derivatives[i]);
+    }
+}
