@@ -192,6 +192,89 @@ pub(crate) fn revise_pending_color(root: &Path, project: &str, req: ColorRevisio
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DepthRevisionRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    slot: String,
+    expected_current_version: usize,
+    expected_current_sha256: String,
+    expected_color_version: usize,
+    expected_color_sha256: String,
+    file_name: String,
+    expected_sha256: String,
+}
+
+
+fn revise_depth_pins(route:&Route,slot:Slot)->R<(usize,&Artifact,usize,&Artifact)>{
+    let color_slot=color_for_depth(slot).ok_or("Choose an exact pending Depth view slot.")?;
+    route.check_stage(slot)?;
+    if route.items.get(&slot.key()).is_some_and(|h|h.len()>=8){
+        return Err("This slot already has eight immutable revisions.".into());
+    }
+    let (version,current)=route.current_view(slot).ok_or("The exact pending Depth view is missing.")?;
+    let (cv,color)=route.current_view(color_slot).ok_or(PARENT_REQUIRED)?;
+    if route.depth_pair_state(slot,Some(version))!=super::DepthPairState::Matched {
+        return Err("The pending Depth is not paired with the current Color. Review the pair in the app.".into());
+    }
+    Ok((version,current,cv,color))
+}
+
+pub(crate) fn pending_depth_revision_targets(route:&Route)->Vec<Value>{
+    route.stage_slots(1).into_iter().filter_map(|slot|{
+        let (v,a,cv,color)=revise_depth_pins(route,slot).ok()?;
+        Some(json!({"slot":slot.key(),"expectedCurrentVersion":v,"expectedCurrentSha256":a.sha256,
+            "expectedColorVersion":cv,"expectedColorSha256":color.sha256}))
+    }).collect()
+}
+
+pub(crate) fn revise_pending_depth(root:&Path,project:&str,req:DepthRevisionRequest)->R<Value>{
+    if ![&req.expected_current_sha256,&req.expected_color_sha256,&req.expected_sha256]
+        .into_iter().all(|sha|valid_digest(sha)) {
+        return Err("Supply exact current Depth, paired Color and inbox SHA-256 values.".into());
+    }
+    let scope=Scope::new(root,project,&req.project_id,&req.character_id,req.expected_revision,&req.expected_source_sha256s)?;
+    let slot=slot_for(&req.slot).ok_or("Choose an exact pending Depth view slot.")?;
+    let route=scope.load()?;
+    let (version,current,cv,color)=revise_depth_pins(&route,slot)?;
+    if version!=req.expected_current_version || current.sha256!=req.expected_current_sha256 {
+        return Err("The current Depth version or SHA-256 changed.".into());
+    }
+    if cv!=req.expected_color_version || color.sha256!=req.expected_color_sha256 {
+        return Err("The paired Color version or SHA-256 changed.".into());
+    }
+    if route.items.get(&req.slot).is_some_and(|h|h.iter().any(|a|a.sha256==req.expected_sha256)) {
+        return Err("That Depth image is already in this slot's history.".into());
+    }
+    let (name,format)=image_basename(&req.file_name)?;
+    let member=Path::new(INBOX).join(name);
+    let file=scope.open_inbox(&member)?;
+    let stamp=file.metadata().map_err(|_|"Cannot inspect inbox image.")?;
+    let (candidate,bytes)=Route::prepare_ingest(slot,name,file,Some(stamp.len()),None)?;
+    if candidate.extension!=format || candidate.sha256!=req.expected_sha256 {
+        return Err("Inbox image format or SHA-256 does not match the request.".into());
+    }
+    let _locks=scope.lock_for_commit(&route)?;
+    let sources=verified_view_sources(&scope,&req.character_id,&req.expected_source_sha256s)?;
+    let original=verify_view(&scope.folder,current)?;
+    let color_proof=verify_view(&scope.folder,color).map_err(|_|PARENT_UNVERIFIED)?;
+    let saved=route.record_depth_ingest_set_checked(&scope.folder,&[(slot,&candidate,bytes.as_slice())],||{
+        let after=scope.open_inbox(&member)?.metadata().map_err(|_|"Cannot recheck inbox image.")?;
+        if !same_object(&stamp,&after){return Err("Inbox image changed during verification.".into());}
+        original.recheck(&scope.folder)?;
+        color_proof.recheck(&scope.folder)?;
+        recheck_view_sources(&scope,&sources)
+    })?;
+    let (next_version,_)=saved.current_view(slot).ok_or("The saved Depth is missing.")?;
+    Ok(json!({"status":"pending-review","projectId":project,"characterId":req.character_id,
+        "revision":saved.revision,"slot":req.slot,"version":next_version,
+        "candidateSha256":candidate.sha256,"previousVersion":version,"previousSha256":current.sha256,
+        "colorVersion":cv,"colorSha256":color.sha256,"reviewApproved":false,"stageAdvanced":false}))
+}
+
 fn view_batch_result(session_id: &str, character: &str, revision: u64, views: Vec<Value>) -> Value {
     json!({"projectId":session_id,"characterId":character,"revision":revision,
         "stage":STEPS[1].0,"views":views,"reviewApproved":false,"stageAdvanced":false,
