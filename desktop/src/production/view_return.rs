@@ -393,14 +393,14 @@ fn stage(
         .iter()
         .map(|p| (p.slot, &p.artifact, p.bytes.as_slice()))
         .collect::<Vec<_>>();
-    let mut publication = route.clone();
-    publication.view_batch_receipt = receipt;
     let result = if let Some(sources) = &sources {
-        publication.record_depth_ingest_set_checked(&scope.folder, &records, || {
+        route.record_depth_ingest_set_with_receipt(&scope.folder, &records, receipt, || {
             recheck_inbox()?;
             recheck_view_sources(&scope, sources)
         })
     } else {
+        let mut publication = route.clone();
+        publication.view_batch_receipt = receipt;
         publication.record_ingest_set(&scope.folder, &records)
     }
     .map_err(|error| {

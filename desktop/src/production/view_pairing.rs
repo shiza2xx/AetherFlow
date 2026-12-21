@@ -297,6 +297,16 @@ impl Route {
         inputs: &[(Slot, &Artifact, &[u8])],
         admit: impl FnOnce() -> R<()>,
     ) -> R<Self> {
+        self.record_depth_ingest_set_with_receipt(dir, inputs, None, admit)
+    }
+
+    pub(super) fn record_depth_ingest_set_with_receipt(
+        &self,
+        dir: &Path,
+        inputs: &[(Slot, &Artifact, &[u8])],
+        receipt: Option<super::mesh_pair_return::Receipt>,
+        admit: impl FnOnce() -> R<()>,
+    ) -> R<Self> {
         let mut unique = std::collections::BTreeSet::new();
         for &(slot, a, bytes) in inputs {
             self.check_stage(slot)?;
@@ -392,6 +402,9 @@ impl Route {
         staged.recheck()?;
         recheck_parents()?;
         admit()?;
+        if receipt.is_some() {
+            next.view_batch_receipt = receipt;
+        }
         next.save(dir)?;
         staged.keep();
         Ok(next)
