@@ -1653,32 +1653,42 @@ mod tests {
         let rig_approved = candidate.advance(&dir, &src).unwrap();
         assert_eq!(rig_approved.completed, 13);
         assert!(rig_approved.advance(&dir, &src).is_err());
-        if let Some(out)=std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR") {
+        let history=std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_HISTORY_FIXTURE_DIR");
+        if let Some(out)=history.clone().or_else(||std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_REAUDIT_FIXTURE_DIR")) {
             use super::super::polish::{setup_polish,polish_request};
             let out=PathBuf::from(out);
-            let route=rig_approved.scan_textures(&dir).unwrap();
-            let target=route.texture_targets().unwrap().iter()
-                .find(|t|t.material=="OfflineTexture_head" && t.channel=="base-color").unwrap();
-            let working=route.prepare_character_correction(&dir,&base).unwrap();
-            let work=base.join("qa-only-one-edit");
-            fs::create_dir(&work).unwrap();
-            setup_polish(&work).unwrap();
-            let original=work.join("source.blend");
-            let edit=work.join("outputs").join("edited.blend");
-            let png=work.join("test-map.png");
-            let managed=working.directory.join("working.blend");
-            fs::copy(&managed,&original).unwrap();
-            image::RgbImage::from_pixel(target.width,target.height,image::Rgb([212,91,22])).save(&png).unwrap();
-            let input_hash=route.returned_rig().unwrap().model.sha256.clone();
-            let png_hash=digest(&fs::read(&png).unwrap());
-            let report=polish_request(&work,"stage14_texture.py","apply",&json!({
-                "input":original,"inputHash":input_hash,"output":edit,"target":target,"png":png,"pngHash":png_hash
-            })).unwrap();
-            assert_ne!(report["outputHash"],input_hash);
-            fs::copy(edit,&managed).unwrap();
-            let next=route.submit_character_correction(&dir,&working.directory).unwrap();
-            assert!(next.saved_workbench_reaudit_pins(&dir).is_some());
-            fs::remove_dir_all(&working.directory).unwrap();
+            let mut route=rig_approved;
+            let channels=if history.is_some(){&["base-color","normal"][..]}else{&["base-color"][..]};
+            for channel in channels {
+                route=route.scan_textures(&dir).unwrap();
+                let target=route.texture_targets().unwrap().iter()
+                    .find(|t|t.material=="OfflineTexture_head" && t.channel==*channel).unwrap();
+                let working=route.prepare_character_correction(&dir,&base).unwrap();
+                let work=base.join(format!("qa-only-{channel}-edit"));
+                fs::create_dir(&work).unwrap();
+                setup_polish(&work).unwrap();
+                let original=work.join("source.blend");
+                let edit=work.join("outputs").join("edited.blend");
+                let png=work.join("test-map.png");
+                let managed=working.directory.join("working.blend");
+                fs::copy(&managed,&original).unwrap();
+                let rgb=if *channel=="base-color"{[212,91,22]}else{[142,124,254]};
+                image::RgbImage::from_pixel(target.width,target.height,image::Rgb(rgb)).save(&png).unwrap();
+                let input_hash=route.texture_base().unwrap().0.sha256.clone();
+                let png_hash=digest(&fs::read(&png).unwrap());
+                let report=polish_request(&work,"stage14_texture.py","apply",&json!({
+                    "input":original,"inputHash":input_hash,"output":edit,"target":target,"png":png,"pngHash":png_hash
+                })).unwrap();
+                assert_ne!(report["outputHash"],input_hash);
+                fs::copy(edit,&managed).unwrap();
+                route=route.submit_character_correction(&dir,&working.directory).unwrap();
+                assert!(route.saved_workbench_reaudit_pins(&dir).is_some());
+                if history.is_some(){
+                    let hash=route.pending_character_correction().unwrap().model.sha256.clone();
+                    route=route.review_character_correction(&dir,&hash,true).unwrap();
+                }
+                fs::remove_dir_all(&working.directory).unwrap();
+            }
             fs::write(out.join("workbench-project.path"),project.root.to_str().unwrap()).unwrap();
             let _=temp.keep();
             return;
