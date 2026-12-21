@@ -1809,7 +1809,7 @@ fn scoped_module_registration_over_stdio_fails_closed_on_stale_inputs() {
         (
             "paths",
             json!(["production-model-inbox/model.obj"]),
-            "self-contained GLB",
+            "exact expectedSidecars",
         ),
         (
             "paths",
@@ -4349,6 +4349,10 @@ fn scoped_module_obj_registration_pins_every_original_and_uses_derived_glb(){
     invalid["expectedSidecars"][1]["expectedSha256"]=json!("0".repeat(64));
     let bad=rpc(&scope,"tools/call",json!({"name":MODEL_IMPORT,"arguments":invalid}));
     assert_eq!(bad["isError"],true,"{bad:?}");
+    assert_eq!(hashes(&scope.root),before);
+    let mut missing=args.clone();
+    missing.as_object_mut().unwrap().remove("expectedSidecars");
+    call(&scope,MODEL_IMPORT,missing,Some("exact expectedSidecars"));
     assert_eq!(hashes(&scope.root),before);
     let r=call(&scope,MODEL_IMPORT,args.clone(),None);
     assert_eq!(r["created"],true);
