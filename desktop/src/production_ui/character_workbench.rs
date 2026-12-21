@@ -617,7 +617,7 @@ impl Studio {
                         &cmd.operation_id[..12],&cmd.working_sha256[..12])
                 }))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("confirm-managed-editor",if cmd.inspect_only {"Inspect in Workbench"} else {"Open managed copy in Blender"},true,cx,|s,cx|s.confirm_managed_editor(cx)))
+                    .child(button("confirm-managed-editor",if cmd.inspect_only {"Confirm inspection"} else {"Open managed copy in Blender"},!cmd.inspect_only,cx,|s,cx|s.confirm_managed_editor(cx)))
                     .child(button("decline-managed-editor","Decline",false,cx,|s,cx|{
                         s.production_ui.character_workbench.managed_offer=None;cx.notify();
                     })))

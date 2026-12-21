@@ -235,6 +235,7 @@ jobs:
           unset AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP AETHERFLOW_QA_WEIGHT_FIXTURE_DIR
           cargo +1.100.1 build --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0'
+          export AETHERFLOW_QA_CHARACTER_SCREENSHOTS="$RUNNER_TEMP/aetherflow-native-screen/character-workbench"
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24" python3 desktop/tools/smoke_character_workbench_offer.py \
             "$AETHERFLOW_QA_REVIEW_BINARY" "$(cat "$AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR/character-fixture.path")"
           unset AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR

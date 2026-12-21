@@ -114,6 +114,11 @@ with tempfile.TemporaryDirectory(prefix="af-character-window-") as tmp:
                     step+=1
                     time.sleep(.4)
                 # Only synthetic fixture UI text; the temporary capability is never displayed or printed.
+                capture=os.environ.get("AETHERFLOW_QA_CHARACTER_SCREENSHOTS")
+                if capture:
+                    import shutil
+                    Path(capture).mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(shot,Path(capture)/"missing-confirm-control.png")
                 print("Relevant fixture labels:",sorted({s for s in last_words
                       if any(k in s.lower() for k in ("workbench","character","decline","inspect","texture"))})[:40],
                       flush=True)
@@ -131,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="af-character-window-") as tmp:
             assert offered.get("status") == "awaiting-user-confirmation", "the native offer did not paint"
             assert offered.get("blenderStarted") is False and offered.get("workbenchOpened") is False
             assert snapshot() == before, "the native offer altered the Character"
-            tap_words("Inspect in Workbench")
+            tap_words("Confirm inspection")
             until(lambda: context().get("mode") == "model-workbench","native confirm did not open Workbench",28)
             tap_words("Back to Texture repair")
             again=until(lambda: context().get("editorOpenTarget"),"did not return to exact Texture repair")
