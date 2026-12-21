@@ -5288,13 +5288,14 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
     assert_eq!(items["entries"][0]["sha256"],pin(&head));
     assert_eq!(items["entries"][1]["format"],"GLB");
     let mut stage=base;
+    stage["idempotencyKey"]=json!("initial-character-zip");
     stage["head"]=json!({"entryName":entries[0].0,"expectedSha256":pin(&head)});
     stage["body"]=json!({"entryName":entries[1].0,"expectedSha256":pin(&body)});
     let unchanged=hashes(&scope.root);
     let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
     call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
     assert_eq!(hashes(&scope.root),unchanged);
-    let result=call(&scope,"guided_mesh_zip_stage",stage,None);
+    let result=call(&scope,"guided_mesh_zip_stage",stage.clone(),None);
     assert_eq!(result["models"][0]["sourceFormat"],"fbx");
     assert_eq!(result["models"][1]["sourceFormat"],"glb");
     assert_eq!(result["reviewApproved"],false);
@@ -5308,6 +5309,12 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
     let body_saved=route.get(Slot::Mesh(Part::Body,false)).unwrap().path(&folder);
     let head_glb=fs::read(scope.root.join(&head_derived)).unwrap();
     fs::remove_dir_all(&inbox).unwrap();
+    let after_import=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_mesh_zip_stage",stage.clone(),None),result);
+    let mut conflict=stage.clone();
+    conflict["archive"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_zip_stage",conflict,Some("saved request"));
+    assert_eq!(hashes(&scope.root),after_import);
     let backup_dir=tmp.path().join("paired-zip-backup");
     fs::create_dir(&backup_dir).unwrap();
     let archive=projects::Project::open(&scope.root).unwrap().backup(&backup_dir).unwrap();
@@ -5352,10 +5359,11 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
     let unchanged=hashes(&scope.root);
     call(&scope,"guided_mesh_zip_stage",stage.clone(),Some("active production"));
     stage["expectedStage"]=json!("receive-segments");
+    stage["idempotencyKey"]=json!("segmented-character-zip");
     let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
     call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
     assert_eq!(hashes(&scope.root),unchanged);
-    let receipt=call(&scope,"guided_mesh_zip_stage",stage,None);
+    let receipt=call(&scope,"guided_mesh_zip_stage",stage.clone(),None);
     assert_eq!(receipt["stage"],"receive-segments");
     assert_eq!(receipt["models"][0]["slot"],"segmented-head");
     assert_eq!(receipt["models"][1]["slot"],"segmented-body");
@@ -5368,6 +5376,9 @@ fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
         assert!(checked.get(Slot::Mesh(part,true)).is_some());
     }
     fs::remove_dir_all(&inbox).unwrap();
+    let replayed=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_mesh_zip_stage",stage,None),receipt);
+    assert_eq!(hashes(&scope.root),replayed);
     let out=tmp.path().join("segmented-archive-backup");
     fs::create_dir(&out).unwrap();
     let backup=projects::Project::open(&scope.root).unwrap().backup(&out).unwrap();

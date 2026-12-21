@@ -1,12 +1,12 @@
 //! Inspect and read only explicitly named members; never extract to a path.
 use super::mesh_fbx::prepare_zip_mesh_fbx;
-use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty_for, publish_pair};
+use super::mesh_pair_return::{INBOX, MESH_PAIR_BYTES, check_empty_for, receipt_for};
 use super::staged_return::{Scope, plain_basename};
-use super::{Artifact, Part, R, Slot, digest, valid_digest};
+use super::{Artifact, Part, R, Route, Slot, digest, valid_digest};
 use crate::{glb, projects, viewer_inspect::same_object};
 use async_zip::{Compression, base::read::mem::ZipFileReader};
 use futures_lite::{future::block_on, io::AsyncReadExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
@@ -17,7 +17,7 @@ const MAX_ARCHIVE: u64 = 192 * 1024 * 1024;
 const MAX_MEMBERS: usize = 128;
 const MAX_DECLARED_TOTAL: u64 = 384 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
     project_id: String,
@@ -29,16 +29,17 @@ pub(crate) struct Request {
     body: Option<Selection>,
     entry_names: Option<[String; 2]>,
     expected_stage: Option<String>,
+    idempotency_key: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Archive {
     file_name: String,
     expected_sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     entry_name: String,
@@ -368,6 +369,9 @@ fn segmented_zip_stage(value: Option<&str>) -> R<bool> {
 }
 
 pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value> {
+    if req.idempotency_key.is_some() {
+        return Err("ZIP listing does not take an idempotency key.".into());
+    }
     if req.head.is_some() || req.body.is_some() {
         return Err("ZIP listing does not take a head or body selection.".into());
     }
@@ -422,6 +426,25 @@ pub(crate) fn list_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value
     }))
 }
 
+fn staged_zip_result(
+    route: &Route, req: &Request, head: &Selection, body: &Selection, segmented: bool,
+) -> Value {
+    let has_fbx = [head, body].iter().any(|input| manual_member_format(&input.entry_name) == Some("FBX"));
+    let models = [(Part::Head, head), (Part::Body, body)].into_iter().map(|(part, input)| {
+        let slot = Slot::Mesh(part, segmented);
+        let mut row = json!({"slot":slot.key(),"artifact":route.get(slot)});
+        if has_fbx {
+            row["sourceFormat"] = json!(if manual_member_format(&input.entry_name) == Some("FBX") { "fbx" } else { "glb" });
+            row["originalSha256"] = json!(input.expected_sha256);
+        }
+        row
+    }).collect::<Vec<_>>();
+    json!({"projectId":req.project_id,"characterId":req.character_id,"revision":route.revision,
+        "stage":super::STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+        "archiveSha256":req.archive.expected_sha256,"reviewApproved":false,"stageAdvanced":false,
+        "providerOriginVerified":false,"anatomicalRoleVerified":false})
+}
+
 pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Value> {
     if req.entry_names.is_some() {
         return Err("Specify head and body instead of listing entryNames when staging.".into());
@@ -443,8 +466,40 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
     {
         return Err("Head and body must be distinct mesh entries with exact SHA-256.".into());
     }
+    let receipt = receipt_for(req.idempotency_key.as_deref(), req.expected_revision, &("mesh-zip-pair-v1", &req))?;
+    if let Some(exact) = &receipt {
+        let current = binding.load_snapshot()?;
+        if current.revision == exact.published_revision && current.mesh_pair_receipt.is_some() {
+            if current.mesh_pair_receipt.as_ref() != Some(exact) {
+                return Err("The exact mesh-pair retry does not match the saved request.".into());
+            }
+            let _locks = binding.lock_snapshot(&current)?;
+            for (part, selected) in [(Part::Head, head), (Part::Body, body)] {
+                let slot = Slot::Mesh(part, segmented);
+                current.check_stage(slot)?;
+                let model = current.get(slot).ok_or("The saved ZIP mesh pair is no longer available.")?;
+                super::check_artifact(&binding.folder, model)?;
+                if manual_member_format(&selected.entry_name) == Some("FBX") {
+                    let key = slot.key();
+                    let version = current.items[&key].len() - 1;
+                    let source = &current.fbx_inputs.iter()
+                        .find(|r| r.slot == key && r.version == version)
+                        .ok_or("Missing saved ZIP FBX original.")?.source;
+                    if source.sha256 != selected.expected_sha256 {
+                        return Err("Saved ZIP FBX original does not match the request.".into());
+                    }
+                    super::check_artifact(&binding.folder, source)?;
+                } else if model.sha256 != selected.expected_sha256 {
+                    return Err("Saved ZIP GLB does not match the request.".into());
+                }
+            }
+            return Ok(staged_zip_result(&current, &req, head, body, segmented));
+        }
+    }
     let route = binding.load()?;
     check_empty_for(&route,segmented)?;
+    let mut publication = route.clone();
+    publication.mesh_pair_receipt = receipt;
     let archive = load_archive(&binding, &req.archive)?;
     let (hi, hl) = archive.exact(&head.entry_name)?;
     let (bi, bl) = archive.exact(&body.entry_name)?;
@@ -469,7 +524,7 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
             check_empty_for(&route,segmented)?;
             let after=binding.open_inbox(&source_path)?.metadata().map_err(|_|"Cannot recheck inbox ZIP.")?;
             if !same_object(&source_stamp,&after){return Err("Inbox ZIP changed during verification.".into());}
-            route.publish_fbx_mesh_pair(&binding.folder,segmented,&h,&b)?
+            publication.publish_fbx_mesh_pair(&binding.folder,segmented,&h,&b)?
         } else {
             let (fbx_slot, fb, fbx_entry, glb_slot, gb, glb_entry)=if head_fbx {
                 (Slot::Mesh(Part::Head,segmented),hb,head,Slot::Mesh(Part::Body,segmented),bb,body)
@@ -485,18 +540,9 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
             check_empty_for(&route,segmented)?;
             let after=binding.open_inbox(&source_path)?.metadata().map_err(|_|"Cannot recheck inbox ZIP.")?;
             if !same_object(&source_stamp,&after){return Err("Inbox ZIP changed during verification.".into());}
-            route.publish_mixed_mesh_pair(&binding.folder,fbx_slot,&f,glb_slot,&a,&scene.bytes)?
+            publication.publish_mixed_mesh_pair(&binding.folder,fbx_slot,&f,glb_slot,&a,&scene.bytes)?
         };
-        let models=[(Part::Head,head),(Part::Body,body)].into_iter().map(|(part,input)|{
-            let slot=Slot::Mesh(part,segmented);
-            json!({"slot":slot.key(),"artifact":next.get(slot),"sourceFormat":
-                if manual_member_format(&input.entry_name)==Some("FBX") {"fbx"} else {"glb"},
-                "originalSha256":input.expected_sha256})
-        }).collect::<Vec<_>>();
-        return Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
-            "stage":super::STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
-            "archiveSha256":req.archive.expected_sha256,
-            "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false}));
+        return Ok(staged_zip_result(&next, &req, head, body, segmented));
     }
     let mut parsed = Vec::new();
     for (role, input, bytes) in [(Part::Head, head, hb), (Part::Body, body, bb)] {
@@ -533,9 +579,9 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
         .iter()
         .map(|(slot, a, bytes)| (*slot, a, bytes.as_slice()))
         .collect::<Vec<_>>();
-    let mut result = publish_pair(&binding, &route, session, &req.character_id, &records)?;
-    result["archiveSha256"] = json!(req.archive.expected_sha256);
-    Ok(result)
+    let next = publication.record_ingest_set(&binding.folder, &records)
+        .map_err(|_| "Could not publish both GLBs in native production storage.")?;
+    Ok(staged_zip_result(&next, &req, head, body, segmented))
 }
 
 pub(crate) const ASSET_ZIP_BYTES: u64 = MAX_ARCHIVE;
