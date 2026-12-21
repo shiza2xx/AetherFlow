@@ -232,6 +232,9 @@ jobs:
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             exact_weight_preview_retry_does_not_replace_other_lineage -- --ignored --test-threads=1
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_saved_weight_candidate_is_reaudited_without_changing_project_files -- --ignored --test-threads=1
           unset AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP AETHERFLOW_QA_WEIGHT_FIXTURE_DIR
           cargo +1.100.1 build --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0'

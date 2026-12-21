@@ -267,7 +267,7 @@ mod weights;
 pub(crate) use local_weight_edit::Request as WeightRepairMcp;
 pub(crate) use weights::prepare_local_weight_edit;
 pub(crate) use weight_transfer_worker::contract::Request as WeightTransferMcp;
-pub(crate) use weights::{WeightPrepareMcp, prepare_weight_candidate, prepare_weight_transfer};
+pub(crate) use weights::{WeightPrepareMcp, WeightReauditMcp, prepare_weight_candidate, prepare_weight_transfer, reaudit_weight_candidate};
 pub use assembly::FitTransform;
 mod groups;
 pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
