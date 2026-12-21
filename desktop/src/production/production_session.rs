@@ -1942,6 +1942,19 @@ mod tests {
         assert_eq!(saved["acknowledgmentVerified"],true);
         assert_eq!(status("reference-head-right").unwrap()["status"],"not-prepared");
         assert_eq!(status("reference-head-right").unwrap()["acknowledgmentVerified"],false);
+        let caller = |slot| source_context_access(&owner.root,&owner.project,BindingStatusRequest {
+            project_id:owner.project.clone(),character_id:owner.card.clone(),
+            expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
+        },SourceContextKind::ColorPrompt,Some(slot),None,Some(&store),Some(&CallerContextAck{
+            request_sha256:saved["context"]["requestSha256"].as_str().unwrap().to_owned(),
+            skill_closure_sha256s:serde_json::from_value(saved["context"]["skillClosureSha256s"].clone()).unwrap(),
+        }));
+        assert!(caller("reference-head-right").is_err());
+        assert!(!binding.parent().unwrap().join(CALLER_ACK).exists());
+        assert_eq!(caller("reference-head-left").unwrap()["callerReceiptWritten"],true);
+        assert_eq!(status("reference-head-left").unwrap()["callerAcknowledgmentRecorded"],true);
+        assert_eq!(status("reference-head-right").unwrap()["callerAcknowledgmentRecorded"],false);
+
         assert_eq!(fs::read(&trace).unwrap(),before_read);
         assert_eq!(fs::read(&index).unwrap(),original);
         assert_eq!(fs::read(&binding).unwrap(),original_binding);
@@ -2157,6 +2170,22 @@ mod tests {
         assert_eq!(saved["context"]["requestSha256"],format!("{:x}",Sha256::digest(&bytes)));
         assert_eq!(saved["acknowledgmentVerified"],true);
         assert!(status("texture-reference-1-back","lower_body").is_err());
+        let caller = |slot, selected_group| source_context_access(&owner.root,&owner.project,BindingStatusRequest {
+            project_id:owner.project.clone(),character_id:owner.card.clone(),
+            expected_revision:owner.revision,expected_source_sha256s:owner.sources.clone(),
+        },SourceContextKind::TexturePrompt,Some(slot),Some(selected_group),Some(&store),Some(&CallerContextAck{
+            request_sha256:saved["context"]["requestSha256"].as_str().unwrap().to_owned(),
+            skill_closure_sha256s:serde_json::from_value(saved["context"]["skillClosureSha256s"].clone()).unwrap(),
+        }));
+        assert!(caller("texture-reference-1-back","lower_body").is_err());
+        assert!(caller("texture-reference-1-front",group).is_err());
+        let receipt_file=binding.parent().unwrap().join(CALLER_ACK);
+        assert!(!receipt_file.exists());
+        assert_eq!(caller("texture-reference-1-back",group).unwrap()["callerReceiptWritten"],true);
+        let original_receipt=fs::read(&receipt_file).unwrap();
+        assert_eq!(status("texture-reference-1-back",group).unwrap()["callerAcknowledgmentRecorded"],true);
+        assert!(caller("texture-reference-1-back","lower_body").is_err());
+        assert_eq!(fs::read(&receipt_file).unwrap(),original_receipt);
         assert_eq!(fs::read(&trace).unwrap(),methods);
         let request:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
         let selected=&request["target"];
