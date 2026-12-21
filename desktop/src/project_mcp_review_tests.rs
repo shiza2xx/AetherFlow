@@ -169,6 +169,8 @@ fn call(scope: &Scope, name: &str, args: J, error: Option<&str>) -> J {
             | "guided_handoff_prepare"
             | "guided_handoff_export_directory"
             | "guided_texture_reference_image_stage"
+            | "guided_texture_reference_history_list"
+            | "guided_texture_reference_history_restore"
             | "guided_texture_return_stage"
             | "guided_texture_return_batch_stage"
             | "plan_update"
@@ -4597,4 +4599,58 @@ fn texture_reference_image_stage_uses_exact_group_and_current_lineage_over_stdio
     let after = hashes(&scope.root);
     call(&scope, TOOL, duplicate, Some("empty texture reference slot"));
     assert_eq!(hashes(&scope.root), after);
+}
+
+#[test]
+fn texture_reference_history_can_restore_only_the_exact_verified_variant_as_pending_over_stdio() {
+    use crate::production::{Face, Route, Slot, texture_handoff_fixture};
+    const LIST: &str = "guided_texture_reference_history_list";
+    const RESTORE: &str = "guided_texture_reference_history_restore";
+    let (_temp, view, baseline) = texture_handoff_fixture();
+    let scope = Scope { root: view.root.clone(), id: view.project.clone() };
+    let front = Slot::Texture(0, Face::Front);
+    let back = Slot::Texture(0, Face::Back);
+    assert!(baseline.texture_accepted(front) && baseline.texture_accepted(back));
+    let original = baseline.get(front).unwrap();
+    let (version, past) = baseline.view_history(front).next().unwrap();
+    assert_ne!(past.sha256, original.sha256);
+    let req = json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":view.revision,
+        "expectedSourceSha256s":view.source,"groupId":"head","slot":front.key()});
+    let before = hashes(&scope.root);
+    let history = call(&scope, LIST, req.clone(), None);
+    assert_eq!(history["versions"][0]["version"], version);
+    assert_eq!(history["versions"][0]["imageSha256"], past.sha256);
+    assert_eq!(hashes(&scope.root), before);
+    let mut args = req.clone();
+    args["version"] = json!(version);
+    args["expectedSha256"] = json!(past.sha256);
+    args["expectedLineageHash"] = history["lineageHash"].clone();
+    let mut cross = args.clone();
+    cross["slot"] = json!(back.key());
+    assert_eq!(rpc(&scope,"tools/call",json!({"name":RESTORE,"arguments":cross}))["isError"], true);
+    let mut wrong = args.clone();
+    wrong["expectedLineageHash"] = json!("0".repeat(64));
+    call(&scope, RESTORE, wrong, Some("different group, face or partition"));
+    assert_eq!(Route::read_owned_review_route(&scope.root,&view.card).unwrap(), baseline);
+    let file = past.path(&scope.root.join("characters").join(&view.card));
+    let bytes = fs::read(&file).unwrap();
+    fs::write(&file, b"damaged historical reference").unwrap();
+    let damaged = hashes(&scope.root);
+    call(&scope, LIST, req.clone(), Some("image file size changed"));
+    call(&scope, RESTORE, args.clone(), Some("image file size changed"));
+    assert_eq!(hashes(&scope.root),damaged);
+    fs::write(&file,&bytes).unwrap();
+    let result = call(&scope, RESTORE, args, None);
+    assert_eq!(result["status"],"pending-review");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    assert_eq!(result["imageSha256"],past.sha256);
+    assert_eq!(result["revision"],baseline.revision+1);
+    let saved = Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert!(saved.texture_accepted(back));
+    assert!(!saved.texture_accepted(front));
+    assert_eq!(saved.get(back),baseline.get(back));
+    assert_eq!(saved.completed,baseline.completed);
+    assert_eq!(saved.get(front).unwrap(),past);
+    assert_eq!(fs::read(&file).unwrap(),bytes);
 }

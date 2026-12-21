@@ -29,6 +29,22 @@ struct Tool {
     schema: J,
 }
 
+fn texture_reference_history_schema(restore: bool) -> J {
+    let mut props = json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
+        "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,
+            "maxItems":40,"items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+        "groupId":{"type":"string","minLength":1,"maxLength":128},
+        "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"}});
+    let mut required = vec!["projectId","characterId","expectedRevision","expectedSourceSha256s","groupId","slot"];
+    if restore {
+        props["version"] = json!({"type":"integer","minimum":0,"maximum":7});
+        props["expectedSha256"] = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        props["expectedLineageHash"] = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+        required.extend(["version","expectedSha256","expectedLineageHash"]);
+    }
+    schema(props,&required)
+}
+
 fn schema(properties: J, required: &[&str]) -> J {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
@@ -1954,6 +1970,18 @@ fn catalog() -> Vec<Tool> {
             ),
         ),
         tool(
+            "guided_texture_reference_history_list",
+            "List verified earlier images for one exact active Texture Reference group and direction. Returns hashes and version IDs only. No lock files, approval or stage advance.",
+            true,
+            texture_reference_history_schema(false),
+        ),
+        tool(
+            "guided_texture_reference_history_restore",
+            "Restore one exact listed Texture Reference version to that same group and direction as pending. Pass its version, hash and history lineage. Does not approve or advance.",
+            false,
+            texture_reference_history_schema(true),
+        ),
+        tool(
             "guided_texture_reference_image_stage",
             "Store one checked image from the project inbox for an empty Front or Back slot of the exact texture group. Use lineageHash from guided_manual_image_prompts_context for purpose texture-reference. No replacement, approval, generation or stage advance.",
             false,
@@ -3408,6 +3436,13 @@ impl Scope {
             let request = serde_json::from_value(J::Object(args.clone()))
                 .map_err(|_| "Invalid view batch staging arguments.")?;
             return crate::production::stage_views(&self.root, &self.id, request);
+        }
+        if matches!(name, "guided_texture_reference_history_list" | "guided_texture_reference_history_restore") {
+            let req = serde_json::from_value(J::Object(args.clone()))
+                .map_err(|_| "Use the exact native Texture Reference history arguments.")?;
+            return crate::production::texture_reference_history_mcp(
+                &self.root, &self.id, req, name == "guided_texture_reference_history_restore",
+            ).map_err(|e| e.replace(self.root.to_string_lossy().as_ref(), "<project>"));
         }
         if name == "guided_texture_reference_image_stage" {
             let req = serde_json::from_value(J::Object(args.clone()))
