@@ -2174,7 +2174,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_zip_stage",
-            "Stage exact head and body GLB entries from one checksum-bound ZIP in empty receive-mesh slots, with no extraction to disk or approval.",
+            "Stage exact head and body self-contained GLB or static binary FBX entries from one checksum-bound ZIP in empty receive-mesh slots, with no extraction to disk or approval.",
             false,
             mesh_zip_schema(true),
         ),

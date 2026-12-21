@@ -5237,3 +5237,73 @@ fn guided_character_obj_fbx_pair_preserves_all_originals_over_stdio() {
     assert_eq!(fs::read(restored.root.join(body_path)).unwrap(),derived_body);
     assert_eq!(fs::read(restored.root.join(original_fbx)).unwrap(),body);
 }
+
+#[test]
+#[ignore = "requires real Blender for portable mixed Character ZIP pair"]
+fn guided_character_zip_fbx_glb_preserves_originals_over_stdio() {
+    use async_zip::{Compression,ZipEntryBuilder,base::write::ZipFileWriter};
+    use crate::production::{Part,Route,Slot,character_mesh_inbox_fixture};
+    let (tmp,view,before)=character_mesh_inbox_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let external=tmp.path().join("source-assets");
+    fs::create_dir(&external).unwrap();
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-2],use_selection=True,object_types={'MESH'},bake_anim=False); bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB',use_selection=True)",
+        "--"]).arg(external.join("Head.fbx")).arg(external.join("Body.glb")).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let head=fs::read(external.join("Head.fbx")).unwrap();
+    let body=fs::read(external.join("Body.glb")).unwrap();
+    let entries=[("head/Head.fbx",head.as_slice()),("body/Body.glb",body.as_slice())];
+    let zip=futures_lite::future::block_on(async {
+        let mut archive=Vec::new();
+        let mut writer=ZipFileWriter::new(&mut archive);
+        for (name,bytes) in entries {
+            writer.write_entry_whole(ZipEntryBuilder::new(name.into(),Compression::Stored),bytes).await.unwrap();
+        }
+        writer.close().await.unwrap();
+        archive
+    });
+    let file="Pair.zip";
+    fs::write(inbox.join(file),&zip).unwrap();
+    let pin=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+    let base=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":before.revision,
+        "expectedSourceSha256s":view.source,"archive":{"fileName":file,"expectedSha256":pin(&zip)}});
+    let mut list=base.clone();
+    list["entryNames"]=json!([entries[0].0,entries[1].0]);
+    let items=call(&scope,"guided_mesh_zip_list",list,None);
+    assert_eq!(items["entries"][0]["format"],"FBX");
+    assert_eq!(items["entries"][0]["sha256"],pin(&head));
+    assert_eq!(items["entries"][1]["format"],"GLB");
+    let mut stage=base;
+    stage["head"]=json!({"entryName":entries[0].0,"expectedSha256":pin(&head)});
+    stage["body"]=json!({"entryName":entries[1].0,"expectedSha256":pin(&body)});
+    let unchanged=hashes(&scope.root);
+    let mut bad=stage.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_zip_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),unchanged);
+    let result=call(&scope,"guided_mesh_zip_stage",stage,None);
+    assert_eq!(result["models"][0]["sourceFormat"],"fbx");
+    assert_eq!(result["models"][1]["sourceFormat"],"glb");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,before.revision+1);
+    assert_eq!(route.completed,before.completed);
+    let folder=Path::new("characters").join(&view.card);
+    let original=folder.join("production-files").join(format!("{}.fbx",pin(&head)));
+    let head_derived=route.get(Slot::Mesh(Part::Head,false)).unwrap().path(&folder);
+    let body_saved=route.get(Slot::Mesh(Part::Body,false)).unwrap().path(&folder);
+    let head_glb=fs::read(scope.root.join(&head_derived)).unwrap();
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("paired-zip-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let archive=projects::Project::open(&scope.root).unwrap().backup(&backup_dir).unwrap();
+    let recovered=projects::Library::at(tmp.path().join("paired-zip-restore")).restore(&archive).unwrap();
+    assert_eq!(fs::read(recovered.root.join(original)).unwrap(),head);
+    assert_eq!(fs::read(recovered.root.join(head_derived)).unwrap(),head_glb);
+    assert_eq!(fs::read(recovered.root.join(body_saved)).unwrap(),body);
+}

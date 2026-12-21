@@ -219,13 +219,14 @@ which stays usable until its replacement has passed the acceptance scenarios.
 - **Stage the initial pair directly from one ZIP:** bind the same project,
   card, revision and ordered source digests, and pass an `archive` with
   `fileName` in `production-model-inbox` and `expectedSha256`. Call
-  `guided_mesh_zip_list` to discover exact GLB entry names without
+  `guided_mesh_zip_list` to discover exact GLB and FBX entry names without
   decompressing or saving them. Call it with `entryNames:[headName,bodyName]`
   to read just those two members and obtain their size, CRC validation
   and SHA-256, with no GLB preview or import. Then
   `guided_mesh_zip_stage` takes `head` and `body`, each with the exact
-  `entryName` and `expectedSha256`. The two original GLBs are validated
-  and registered as one route revision; the ZIP is never extracted to
+  `entryName` and `expectedSha256`. Static binary FBX uses Blender and
+  preserves the original separately from the derived GLB. Both slots are
+  registered in one route revision; the ZIP is never extracted to
   the filesystem. Only ordinary single-disk Stored/Deflate ZIP with
   ASCII names and a maximum of 128 members is supported. Archive size
   and total expanded selected bytes are each limited to 192 MiB.
