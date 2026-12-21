@@ -1739,11 +1739,37 @@ mod tests {
         assert_ne!(now[0]["attemptId"],now[1]["attemptId"]);
         assert_ne!(now[0]["turnId"],now[1]["turnId"]);
         assert_ne!(now[0]["noteSha256"],now[1]["noteSha256"]);
-        assert_eq!(fs::read_to_string(trace).unwrap().matches("turn/start").count(),7,
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7,
                    "no failures or ambiguous replies automatically retry");
         assert_eq!(fs::read(slot.join(HEADER)).unwrap(),header);
         assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
         assert!(!a.root.join(a.relative()).join(INDEX).exists());
+        // A real saved native completion from the isolated peer admits an
+        // exact-repeat plan. Neither getting this plan nor reading a caller
+        // receipt dispatches anything, and a caller receipt alone is not proof.
+        let evaluate = |scope| {
+            let verified=store.verify(&a,&adapter,Intent::Check,&cancel).unwrap();
+            let pack=source_context::reopen_source_context(&verified.proof,&verified.exact,
+                &verified.work,SourceContextKind::SourceNote).unwrap().unwrap();
+            pack.plan_same_context_delta(&pack,&verified,scope)
+        };
+        assert_eq!(evaluate(source_context::AckScope::Source),source_context::ContinuationPlan::Delta {
+            changed_files:vec!["request.json".into()],removed_files:vec![],
+            changed_skills:vec![],removed_skills:vec![],
+        });
+        assert_eq!(evaluate(source_context::AckScope::Color),source_context::ContinuationPlan::Full);
+        let evidence=now.iter().map(|row| {
+            let path=slot.join(format!("source-ack-{}.json",row["attemptId"].as_str().unwrap()));
+            let bytes=fs::read(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            (path,bytes)
+        }).collect::<Vec<_>>();
+        assert_eq!(caller(&pin).unwrap()["acknowledgmentVerified"],false);
+        assert_eq!(caller(&pin).unwrap()["callerAcknowledgmentRecorded"],true);
+        assert_eq!(evaluate(source_context::AckScope::Source),source_context::ContinuationPlan::Full);
+        for (path,bytes) in evidence { fs::write(path,bytes).unwrap(); }
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7);
+
     }
 
     #[test]
