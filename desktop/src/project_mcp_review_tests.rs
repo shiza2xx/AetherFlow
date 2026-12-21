@@ -4902,3 +4902,58 @@ fn guided_character_obj_mesh_slot_pins_sidecars_and_restores_originals_over_stdi
     fs::write(scope.root.join(&paths[2]),b"damaged OBJ sidecar").unwrap();
     assert!(project.backup(&backup_dir).is_err());
 }
+
+#[test]
+#[ignore = "uses real Blender to test one atomic mixed Character mesh pair and restore"]
+fn guided_character_mixed_mesh_pair_is_atomic_and_preserves_fbx_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp, view, baseline) = character_mesh_inbox_fixture();
+    let scope = Scope { root: view.root.clone(), id: view.project.clone() };
+    let inbox = scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    let head_name="Editable Head.fbx";
+    let body_name="Plain Body.glb";
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-2],use_selection=True,object_types={'MESH'},bake_anim=False); bpy.data.objects['Cube'].scale=(1,2,1); bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB',use_selection=True)",
+        "--"]).arg(inbox.join(head_name)).arg(inbox.join(body_name)).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let fbx=fs::read(inbox.join(head_name)).unwrap();
+    let glb=fs::read(inbox.join(body_name)).unwrap();
+    let fbx_pin=format!("{:x}",Sha256::digest(&fbx));
+    let glb_pin=format!("{:x}",Sha256::digest(&glb));
+    let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,
+        "head":{"fileName":head_name,"expectedSha256":fbx_pin},
+        "body":{"fileName":body_name,"expectedSha256":glb_pin}});
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();
+    bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let receipt=call(&scope,"guided_mesh_pair_stage",request,None);
+    assert_eq!(receipt["models"][0]["sourceFormat"],"fbx");
+    assert_eq!(receipt["models"][1]["sourceFormat"],"glb");
+    assert_eq!(receipt["reviewApproved"],false);
+    assert_eq!(receipt["stageAdvanced"],false);
+    let saved=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(saved.revision,baseline.revision+1);
+    assert_eq!(saved.completed,baseline.completed);
+    let prefix=Path::new("characters").join(&view.card);
+    let head=saved.get(Slot::Mesh(Part::Head,false)).unwrap().path(&prefix);
+    let body=saved.get(Slot::Mesh(Part::Body,false)).unwrap().path(&prefix);
+    let original=prefix.join("production-files").join(format!("{fbx_pin}.fbx"));
+    assert_eq!(fs::read(scope.root.join(&body)).unwrap(),glb);
+    assert_eq!(fs::read(scope.root.join(&original)).unwrap(),fbx);
+    let derived=fs::read(scope.root.join(&head)).unwrap();
+    fs::remove_dir_all(&inbox).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let backup_dir=tmp.path().join("mixed-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("mixed-restore")).restore(&backup).unwrap();
+    assert_eq!(fs::read(restored.root.join(original)).unwrap(),fbx);
+    assert_eq!(fs::read(restored.root.join(head)).unwrap(),derived);
+    assert_eq!(fs::read(restored.root.join(body)).unwrap(),glb);
+}

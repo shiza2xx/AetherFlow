@@ -196,7 +196,9 @@ which stays usable until its replacement has passed the acceptance scenarios.
   register-and-submit workflow, not an arbitrary-path artifact registry.
 - **Stage the initial mesh pair:** for active `receive-mesh`, read the
   project ID, revision and `meshPairReturn` from `guided_workflow_get(id)`.
-  Put two distinct self-contained binary glTFs in `production-model-inbox`.
+  Put two distinct self-contained GLBs, or one static binary FBX and one
+  self-contained GLB, in `production-model-inbox`. The mixed pair keeps the
+  original FBX tied to its derived GLB in the same publication.
   Call `guided_mesh_pair_stage(projectId, characterId, expectedRevision,
   expectedSourceSha256s, head, body)` with `fileName` and
   `expectedSha256` for each input and the complete saved source digest

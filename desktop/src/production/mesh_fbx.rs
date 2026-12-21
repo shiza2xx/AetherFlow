@@ -291,6 +291,41 @@ impl Route {
         Ok(next)
     }
 }
+impl Route {
+    // Mixed receive is a single Route publication. Do not publish either
+    // model until both records and the original FBX binding are validated.
+    pub(super) fn publish_mixed_mesh_pair(
+        &self,
+        dir: &Path,
+        fbx_slot: Slot,
+        fbx: &PreparedMeshFbx,
+        glb_slot: Slot,
+        glb: &Artifact,
+        glb_bytes: &[u8],
+    ) -> R<Self> {
+        super::mesh_pair_return::check_empty(self)?;
+        if fbx.model.bytes.checked_add(glb.bytes).is_none_or(|total| total > MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
+        let mut next = self.clone();
+        let fbx_versions = next.items.entry(fbx_slot.key()).or_default();
+        next.fbx_inputs.push(FbxInput {
+            slot: fbx_slot.key(),
+            version: fbx_versions.len(),
+            model_sha256: fbx.model.sha256.clone(),
+            source: fbx.source.clone(),
+        });
+        fbx_versions.push(fbx.model.clone());
+        next.items.entry(glb_slot.key()).or_default().push(glb.clone());
+        next.validate()?;
+        store_bytes(dir, &fbx.source, &fbx.original)?;
+        store_bytes(dir, &fbx.model, &fbx.bytes)?;
+        store_bytes(dir, glb, glb_bytes)?;
+        next.save(dir)?;
+        Ok(next)
+    }
+}
+
 fn convert_snapshot(work: &Path, input: &Path, hash: &str) -> R<(glb::Scene, String)> {
     blender_version(work)?;
     fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;
