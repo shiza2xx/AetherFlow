@@ -1481,6 +1481,40 @@ mod tests {
         }
     }
 
+
+    #[test]
+    #[ignore = "uses only an isolated synthetic CLI with no prompts"]
+    fn exact_new_binding_uses_verified_durable_timestamp_without_sending() {
+        for (fault,accept) in [("provisional-time",true),("split-durable-time",false),("foreign-durable-tree",false)] {
+            let (temp,store,owner,_)=sample();
+            let executable=temp.path().join("durable-create-peer");
+            fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            let adapter=Adapter::fixture(executable);
+            let cancel=AtomicBool::new(false);
+            let slot=store.slot(&owner,true).unwrap().unwrap();
+            let profile=store.cli_home(&slot,true).unwrap().0;
+            fs::write(profile.join("fixture-fault"),fault).unwrap();
+            let proof=store.verify(&owner,&adapter,Intent::Start,&cancel);
+            if accept {
+                assert_eq!(proof.unwrap().dispatch().unwrap(),Idle::Verified);
+                let header=Header::read(&slot).unwrap().unwrap();
+                assert_eq!(header.thread.created_at,1760000001);
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_ok());
+                let durable=profile.join("fixture-durable.json");
+                let mut changed:serde_json::Value=serde_json::from_slice(&fs::read(&durable).unwrap()).unwrap();
+                changed["createdAt"]=serde_json::json!(1760000002);
+                fs::write(durable,serde_json::to_vec(&changed).unwrap()).unwrap();
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_err());
+            } else {
+                assert!(proof.is_err());
+                assert!(Header::read(&slot).unwrap().is_none());
+            }
+            let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
+            assert_eq!(trace.matches("thread/start").count(),1);
+            assert!(!trace.contains("thread/resume") && !trace.contains("turn/start"));
+        }
+    }
     #[test]
     #[ignore = "runs only a synthetic read-only production chat fixture in isolated subprocesses"]
     fn explicit_fixture_note_uses_only_the_same_verified_cold_production_thread() {
@@ -1739,11 +1773,60 @@ mod tests {
         assert_ne!(now[0]["attemptId"],now[1]["attemptId"]);
         assert_ne!(now[0]["turnId"],now[1]["turnId"]);
         assert_ne!(now[0]["noteSha256"],now[1]["noteSha256"]);
-        assert_eq!(fs::read_to_string(trace).unwrap().matches("turn/start").count(),7,
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7,
                    "no failures or ambiguous replies automatically retry");
         assert_eq!(fs::read(slot.join(HEADER)).unwrap(),header);
         assert_eq!(fs::read(a.root.join(characters::INDEX)).unwrap(),catalog);
         assert!(!a.root.join(a.relative()).join(INDEX).exists());
+        // A real saved native completion from the isolated peer admits an
+        // exact-repeat plan. Neither getting this plan nor reading a caller
+        // receipt dispatches anything, and a caller receipt alone is not proof.
+        let evaluate = |scope| {
+            let verified=store.verify(&a,&adapter,Intent::Check,&cancel).unwrap();
+            let pack=source_context::reopen_source_context(&verified.proof,&verified.exact,
+                &verified.work,SourceContextKind::SourceNote).unwrap().unwrap();
+            pack.plan_same_context_delta(&pack,&verified,scope)
+        };
+        assert_eq!(evaluate(source_context::AckScope::Source),source_context::ContinuationPlan::Delta {
+            changed_files:vec!["request.json".into()],removed_files:vec![],
+            changed_skills:vec![],removed_skills:vec![],
+        });
+        assert_eq!(evaluate(source_context::AckScope::Color),source_context::ContinuationPlan::Full);
+        let evidence=now.iter().map(|row| {
+            let path=slot.join(format!("source-ack-{}.json",row["attemptId"].as_str().unwrap()));
+            let bytes=fs::read(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            (path,bytes)
+        }).collect::<Vec<_>>();
+        assert_eq!(caller(&pin).unwrap()["acknowledgmentVerified"],false);
+        assert_eq!(caller(&pin).unwrap()["callerAcknowledgmentRecorded"],true);
+        assert_eq!(evaluate(source_context::AckScope::Source),source_context::ContinuationPlan::Full);
+        for (path,bytes) in evidence { fs::write(path,bytes).unwrap(); }
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7);
+
+        // Both manifests are built by the native packet planner and sealed on
+        // disk. A different real input must not masquerade as exact reuse.
+        let previous=store.verify(&a,&adapter,Intent::Check,&cancel).unwrap();
+        let old_pack=source_context::reopen_source_context(&previous.proof,&previous.exact,
+            &previous.work,SourceContextKind::SourceNote).unwrap().unwrap();
+        let thread=previous.exact.thread.id;
+        drop(previous);
+        let added=t.path().join("real-new-source-artwork.png");
+        image::RgbaImage::from_pixel(8,8,image::Rgba([218,40,103,255])).save(&added).unwrap();
+        let cat=characters::Catalog::open(&a.root).unwrap().import_reference(&a.root,&a.card,&added).unwrap();
+        let current=Owner {sources:cat.get(&a.card).unwrap().references.iter()
+            .map(|r|r.digest().to_owned()).collect(),..a.clone()};
+        let current=store.verify(&current,&adapter,Intent::Check,&cancel).unwrap();
+        assert_eq!(current.exact.thread.id,thread);
+        let new_pack=source_context::prepare(&current,&cancel,false).unwrap();
+        assert_ne!(old_pack.request_sha(),new_pack.request_sha());
+        assert_eq!(old_pack.artwork().len(),1);
+        assert_eq!(new_pack.artwork().len(),2);
+        assert_eq!(new_pack.plan_same_context_delta(&old_pack,&current,source_context::AckScope::Source),
+            source_context::ContinuationPlan::Full);
+        assert_eq!(fs::read_to_string(&trace).unwrap().matches("turn/start").count(),7);
+
+
     }
 
     #[test]
