@@ -491,6 +491,8 @@ pub struct Route {
     pub revision: u64,
     pub completed: usize,
     pub items: BTreeMap<String, Vec<Artifact>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mesh_pair_receipt: Option<mesh_pair_return::Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fbx_inputs: Vec<mesh_fbx::FbxInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -549,6 +551,7 @@ impl Default for Route {
             revision: 0,
             completed: 0,
             items: BTreeMap::new(),
+            mesh_pair_receipt: None,
             fbx_inputs: Vec::new(),
             obj_inputs: Vec::new(),
             gltf_inputs: Vec::new(),
@@ -931,6 +934,9 @@ impl Route {
         // origin check is relative to the revision about to be persisted.
         self.validate_with_rig_return_revision(revision)?;
         self.revision = revision;
+        if self.mesh_pair_receipt.as_ref().is_some_and(|r| r.published_revision != revision) {
+            self.mesh_pair_receipt = None;
+        }
         let bytes = serde_json::to_vec_pretty(self).map_err(err)?;
         if bytes.len() as u64 > MAX_INDEX {
             return Err("Production index is too large.".into());

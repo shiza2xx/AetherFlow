@@ -2154,6 +2154,7 @@ fn catalog() -> Vec<Tool> {
                     "expectedRevision":{"type":"integer","minimum":0},
                     "expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
                         "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+                    "idempotencyKey":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$","description":"Optional exact replay after response loss while the published route revision is still current."},
                     "expectedStage":{"enum":["receive-mesh","receive-segments"],"description":"Defaults to receive-mesh. Required for a segmented pair."},
                     "head":input,"body":input}),
                     &[

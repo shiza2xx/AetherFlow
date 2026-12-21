@@ -93,9 +93,16 @@ impl<'a> Scope<'a> {
 
     // Same lock order as image returns. The long decodes run before this.
     pub fn lock_for_commit(&self, route: &Route) -> R<(File, File)> {
+        if route.revision != self.revision {
+            return Err("The production revision changed; read guided_workflow_get again.".into());
+        }
+        self.lock_snapshot(route)
+    }
+
+    pub(super) fn lock_snapshot(&self, route: &Route) -> R<(File, File)> {
         let catalog = projects::lease(self.root, ".characters.lock")
             .map_err(|_| "Character catalog is busy or its lock is unsafe.")?;
-        if &self.load()? != route {
+        if &self.load_snapshot()? != route {
             return Err("The production revision changed; read guided_workflow_get again.".into());
         }
         let production = route
