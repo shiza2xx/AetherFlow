@@ -4255,3 +4255,71 @@ fn offline_unity_report_keeps_exact_evidence_and_unlocks_only_after_explicit_don
     assert_eq!(final_board.tasks.iter().filter(|t| t.name == "Verify the scene" && t.status == plan::Status::Todo).count(), 1);
     assert_eq!(u::Book::open(&s.root).unwrap().reports[0].task_ids, report.task_ids);
 }
+
+#[test]
+#[ignore="requires real Blender to create and convert a binary static FBX"]
+fn scoped_module_fbx_registration_preserves_source_mapping_and_backup(){
+    use crate::asset_studio_jobs::{self as jobs,catalog::image_roles::module_return as m};
+    let temp=tempfile::tempdir().unwrap();
+    let (scope,project,draft,_model,mut args)=module_registration_fixture(temp.path());
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let member="production-model-inbox/real-module.fbx";
+    let inbox=scope.root.join(member);
+    let r=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(&inbox).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    let original=fs::read(&inbox).unwrap();
+    let original_sha=format!("{:x}",Sha256::digest(&original));
+    args["paths"]=json!([member]);args["expectedSha256"]=json!(original_sha);
+    let binding_before=jobs::open_drafts(&scope.root,&scope.id).unwrap();
+    let mut wrong=args.clone();wrong["expectedSha256"]=json!("a".repeat(64));
+    let before=hashes(&scope.root);
+    call(&scope,MODEL_IMPORT,wrong,Some("SHA-256 does not match"));
+    assert_eq!(hashes(&scope.root),before);
+    let returned=call(&scope,MODEL_IMPORT,args.clone(),None);
+    assert_eq!(returned["created"],true);
+    for key in ["pending","reviewApproved","stageAdvanced"]{assert_eq!(returned[key],false);}
+    let source=&returned["source"];
+    assert_eq!(source["sourceFormat"],"fbx");assert_eq!(source["originalSha256"],original_sha);
+    assert_ne!(source["sha256"],original_sha);
+    assert_eq!(jobs::open_drafts(&scope.root,&scope.id).unwrap(),binding_before);
+    let path=Path::new(m::STORE).join(&draft.id).join(args["itemId"].as_str().unwrap())
+        .join(format!("{}.fbx",source["id"].as_str().unwrap()));
+    let canonical=path.with_extension("glb");
+    assert_eq!(fs::read(scope.root.join(&path)).unwrap(),original);
+    let glb_bytes=fs::read(scope.root.join(&canonical)).unwrap();
+    assert_eq!(source["sha256"],format!("{:x}",Sha256::digest(&glb_bytes)));
+    let registered=hashes(&scope.root);
+    let replay=call(&scope,MODEL_IMPORT,args.clone(),None);
+    assert_eq!(replay["created"],false);
+    assert_eq!(replay["source"],*source);
+    assert_eq!(hashes(&scope.root),registered);
+    let backups=temp.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let backup=project.backup(&backups).unwrap();
+    let restored=projects::Library::at(temp.path().join("restored")).restore(&backup).unwrap();
+    assert_eq!(jobs::backup_files(&restored.root).unwrap(),jobs::backup_files(&scope.root).unwrap());
+    assert_eq!(fs::read(restored.root.join(&path)).unwrap(),original);
+    assert_eq!(fs::read(restored.root.join(&canonical)).unwrap(),glb_bytes);
+    assert!(!restored.root.join(member).exists());
+    let map=json!({"projectId":scope.id,"id":draft.id,"expectedRevision":args["expectedRevision"],
+        "stage":"geometry","operationId":args["operationId"],"itemId":args["itemId"],"artifactIds":[source["id"]]});
+    assert_eq!(call(&scope,RETURN_MAP,map.clone(),None)["rows"][0]["blocked"],false);
+    fs::write(scope.root.join(&path),b"corrupt retained fbx").unwrap();
+    let damaged=hashes(&scope.root);
+    assert_eq!(call(&scope,RETURN_MAP,map.clone(),None)["rows"][0]["blocker"],"damaged");
+    assert!(project.backup(&backups).is_err());
+    let submit=json!({"projectId":scope.id,"id":draft.id,"expectedRevision":args["expectedRevision"],
+        "stage":"geometry","operationId":args["operationId"],
+        "assignments":[{"itemId":args["itemId"],"artifactId":source["id"]}]});
+    call(&scope,RETURN_SUBMIT,submit.clone(),Some("failed verification"));
+    assert_eq!(hashes(&scope.root),damaged);
+    fs::write(scope.root.join(&path),&original).unwrap();
+    let pending=call(&scope,RETURN_SUBMIT,submit,None);
+    assert_eq!(pending["candidateIds"].as_array().unwrap().len(),1);
+    let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
+    assert!(row.review.is_some());
+    assert!(row.accepted_name.is_none());
+}

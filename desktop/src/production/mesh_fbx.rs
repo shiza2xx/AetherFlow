@@ -140,13 +140,12 @@ impl FbxSourceSnapshot {
         Ok(scene)
     }
     pub fn copy_original(&self, destination: &Path) -> R<()> {
-        let source = self.work.join("source.fbx");
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)
-            .map_err(err)?;
-        if crate::projects::stream(marked(&source)?, &mut output, self.original.bytes)?
+        let mut output=OpenOptions::new().write(true).create_new(true).open(destination).map_err(err)?;
+        self.write_original(&mut output)
+    }
+    pub(crate) fn write_original(&self, output:&mut File) -> R<()> {
+        let source=self.work.join("source.fbx");
+        if crate::projects::stream(marked(&source)?, &mut *output, self.original.bytes)?
             != (self.original.bytes, self.original.sha256.clone())
         {
             return Err("Selected FBX snapshot bytes changed before saving.".into());
