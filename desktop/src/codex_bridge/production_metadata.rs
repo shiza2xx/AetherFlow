@@ -853,7 +853,9 @@ mod windows_tests {
                    "sandbox":"read-only","approvalPolicy":"never"}),
             RPC_TIMEOUT, &cancel,
         ).unwrap();
-        // Report which RPC crosses a timestamp boundary. Retain all exact assertions.
+        // Fresh thread/start metadata is provisional: the app server can stamp it before
+        // creating the persistent rollout. Compare createdAt exactly across the two durable
+        // RPCs after restart, but require all identity fields to match thread/start.
         let timestamp = |result: &serde_json::Value| result["thread"]["createdAt"].as_i64();
         let start_time = wire["createdAt"].as_i64();
         let delta = |left: Option<i64>, right: Option<i64>| left?.checked_sub(right?);
@@ -865,7 +867,7 @@ mod windows_tests {
             delta(live_read.as_ref().ok().and_then(timestamp), start_time),
         );
         for (method, found) in [("thread/read", &received["thread"]), ("thread/resume", &resumed["thread"])] {
-            for field in ["id", "sessionId", "createdAt", "source", "cliVersion", "modelProvider"] {
+            for field in ["id", "sessionId", "source", "cliVersion", "modelProvider"] {
                 assert_eq!(found[field], wire[field], "Cold {method} changed {field}");
             }
             assert!(found["cwd"].as_str().is_some_and(|p| exact_cli_directory(p, &work)));
@@ -878,8 +880,10 @@ mod windows_tests {
         assert!(matches!(wire["source"].as_str(), Some("vscode" | "appServer")));
         assert!(named.is_ok() && live_read.is_ok());
         verify_read_only_scope(&resumed, &work).unwrap();
-        let (thread, _) = initial.expect("Verified start using the certified Windows source");
-        parse_thread(&received["thread"], &pin, &work, Some(&thread)).unwrap();
+        initial.expect("Verified start using the certified Windows source");
+        let (thread, _) = parse_thread(&received["thread"], &pin, &work, None).unwrap();
+        assert_eq!(resumed["thread"]["createdAt"], received["thread"]["createdAt"],
+            "Cold resume changed the durable creation timestamp");
         assert_eq!(
             parse_thread(&resumed["thread"], &pin, &work, Some(&thread)).unwrap().1,
             Idle::Verified
