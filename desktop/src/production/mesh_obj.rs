@@ -758,6 +758,40 @@ impl Route {
     }
 }
 
+impl Route {
+    pub(super) fn publish_obj_glb_mesh_pair(
+        &self, dir: &Path, obj_slot: Slot, obj: &ObjSourceSnapshot, scene: glb::Scene,
+        glb_slot: Slot, glb: &Artifact, glb_bytes: &[u8],
+    ) -> R<Self> {
+        let Slot::Mesh(part, segmented) = obj_slot else { return Err("Use a mesh slot.".into()); };
+        let other = if part == Part::Head { Part::Body } else { Part::Head };
+        if glb_slot != Slot::Mesh(other, segmented) { return Err("Use the other mesh slot in the same stage.".into()); }
+        super::mesh_pair_return::check_empty_for(self, segmented)?;
+        if (scene.bytes.len() as u64).checked_add(glb.bytes).is_none_or(|total| total > MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
+        obj.check_input_members()?;
+        let mut next = self.clone();
+        let model = Artifact {
+            original: obj.name().into(), sha256: digest(&scene.bytes), extension: "glb".into(),
+            bytes: scene.bytes.len() as u64, triangles: Some(scene.triangles),
+        };
+        let obj_versions = next.items.entry(obj_slot.key()).or_default();
+        next.obj_inputs.push(ObjInput {
+            slot: obj_slot.key(), version: obj_versions.len(), model_sha256: model.sha256.clone(),
+            originals: obj.originals().map(|(a, _)| a.clone()).collect(),
+        });
+        obj_versions.push(model.clone());
+        next.items.entry(glb_slot.key()).or_default().push(glb.clone());
+        next.validate()?;
+        for (entry, bytes) in obj.originals() { store_bytes(dir, entry, bytes)?; }
+        store_bytes(dir, &model, &scene.bytes)?;
+        store_bytes(dir, glb, glb_bytes)?;
+        next.save(dir)?;
+        Ok(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
