@@ -4839,3 +4839,66 @@ fn guided_character_fbx_mesh_slot_preserves_original_and_exact_backup_over_stdio
     fs::write(scope.root.join(stored),b"damaged Character FBX").unwrap();
     assert!(project.backup(&backup_dir).is_err());
 }
+
+#[test]
+#[ignore = "uses real Blender for a textured loose OBJ conversion"]
+fn guided_character_obj_mesh_slot_pins_sidecars_and_restores_originals_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp, view, baseline) = character_mesh_inbox_fixture();
+    let scope = Scope { root: view.root.clone(), id: view.project.clone() };
+    let inbox = scope.root.join("production-model-inbox");
+    fs::create_dir_all(inbox.join("materials/maps")).unwrap();
+    let members = ["Body.obj", "materials/cloth.mtl", "materials/maps/cloth.png"];
+    fs::write(inbox.join(members[0]), b"mtllib materials/cloth.mtl\no Coat\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Cloth\nf 1/1/1 2/2/1 3/3/1\n").unwrap();
+    fs::write(inbox.join(members[1]), b"newmtl Cloth\nKd 1 1 1\nmap_Kd maps/cloth.png\n").unwrap();
+    image::save_buffer(inbox.join(members[2]), &[214, 31, 51], 1, 1, image::ColorType::Rgb8).unwrap();
+    let raw = members.map(|name| fs::read(inbox.join(name)).unwrap());
+    let pins = raw.each_ref().map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+    let manifest = members.into_iter().zip(pins.iter().cloned()).collect::<std::collections::BTreeMap<_,_>>();
+    let request = json!({"projectId":scope.id,"characterId":view.card,
+        "expectedRevision":baseline.revision,"expectedSourceSha256s":view.source,
+        "slot":"mesh-body","relativePath":"production-model-inbox/Body.obj",
+        "expectedSha256":pins[0],"objManifest":manifest});
+    let before = hashes(&scope.root);
+    let mut bad = request.clone();
+    bad["objManifest"][members[2]] = json!("0".repeat(64));
+    call(&scope,"guided_mesh_slot_stage",bad,Some("SHA-256"));
+    let mut missing = request.clone();
+    missing["objManifest"].as_object_mut().unwrap().remove(members[2]);
+    call(&scope,"guided_mesh_slot_stage",missing,Some("not pinned"));
+    assert_eq!(hashes(&scope.root),before);
+    let receipt = call(&scope,"guided_mesh_slot_stage",request,None);
+    assert_eq!(receipt["sourceFormat"],"obj");
+    assert_eq!(receipt["sourceMemberCount"],3);
+    assert_eq!(receipt["reviewApproved"],false);
+    assert_eq!(receipt["stageAdvanced"],false);
+    let saved = Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(saved.revision,baseline.revision+1);
+    assert_eq!(saved.completed,baseline.completed);
+    let head=Slot::Mesh(Part::Head,false);
+    let body=Slot::Mesh(Part::Body,false);
+    assert_eq!(saved.get(head),baseline.get(head));
+    let prefix=Path::new("characters").join(&view.card);
+    let paths=["obj","mtl","png"].into_iter().zip(pins.iter())
+        .map(|(ext,pin)| prefix.join("production-files").join(format!("{pin}.{ext}")))
+        .collect::<Vec<_>>();
+    for (path, bytes) in paths.iter().zip(&raw) {
+        assert_eq!(&fs::read(scope.root.join(path)).unwrap(),bytes);
+    }
+    let artifact=saved.get(body).unwrap();
+    let canonical=artifact.path(&prefix);
+    let glb=fs::read(scope.root.join(&canonical)).unwrap();
+    assert_eq!(artifact.sha256,format!("{:x}",Sha256::digest(&glb)));
+    fs::remove_dir_all(&inbox).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let backup_dir=tmp.path().join("obj-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("restored-obj")).restore(&backup).unwrap();
+    for (path, bytes) in paths.iter().zip(&raw) {
+        assert_eq!(&fs::read(restored.root.join(path)).unwrap(),bytes);
+    }
+    assert_eq!(fs::read(restored.root.join(canonical)).unwrap(),glb);
+    fs::write(scope.root.join(&paths[2]),b"damaged OBJ sidecar").unwrap();
+    assert!(project.backup(&backup_dir).is_err());
+}

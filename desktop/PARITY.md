@@ -182,12 +182,15 @@ which stays usable until its replacement has passed the acceptance scenarios.
   without external sidecars, encryption, or ZIP64. The MCP ZIP tools
   remain unchanged and accept only GLB members.
 - **Stage one exact local mesh:** `guided_mesh_slot_stage` assigns a
-  self-contained GLB from `production-model-inbox/<filename>.glb` to an
+  self-contained GLB, static binary FBX, or loose OBJ from `production-model-inbox/` to an
   explicitly named currently empty mesh slot (including a rejected one),
   in Receive head and body or Review segmented models. Get the project/card,
   revision, exact reference hashes and eligible row keys from
   `guided_workflow_get` → `meshSlotReturn`; send those plus `slot`,
-  `relativePath` and `expectedSha256`. The app checks the same file before
+  `relativePath` and `expectedSha256`. For OBJ, also send `objManifest`, the
+  exact OBJ basename and used MTL/texture paths relative to the inbox with
+  their original SHA-256 values. The original OBJ and its pinned sidecars are
+  retained separately from the converted GLB. The app checks the same source before
   publishing one version, leaves the inbox and other row alone, and does
   not replace, approve or advance. This is the one-file portion of the old
   register-and-submit workflow, not an arbitrary-path artifact registry.

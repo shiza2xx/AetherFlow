@@ -9,7 +9,7 @@ use super::{
 use crate::viewer_inspect::same_object;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 pub(crate) const MESH_SLOT_BYTES: u64 = MESH_PAIR_BYTES;
 
@@ -23,6 +23,8 @@ pub(crate) struct Request {
     slot: String,
     relative_path: String,
     expected_sha256: String,
+    #[serde(default)]
+    obj_manifest: Option<BTreeMap<String, String>>,
 }
 
 pub(crate) fn mesh_path(path: &str) -> R<&Path> {
@@ -74,7 +76,8 @@ pub(crate) fn mesh_slot_options(route: &Route, references: &[String]) -> Option<
             .map(Slot::key).collect::<Vec<_>>(),
         "inbox":INBOX,
         "relativePathExample":"production-model-inbox/model.glb",
-        "maxInputBytes":MESH_SLOT_BYTES,"formats":["glb","fbx"],
+        "maxInputBytes":MESH_SLOT_BYTES,"formats":["glb","fbx","obj"],
+        "objRequiresExactManifest":true,
     }))
 }
 
@@ -89,7 +92,14 @@ pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Val
     )?;
     let slot = slot_for(&req.slot).filter(|s| matches!(s,Slot::Mesh(..)))
         .ok_or("Choose one exact manual mesh slot: mesh-head, mesh-body, segmented-head or segmented-body.")?;
-    if Path::new(&req.relative_path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
+    let extension = Path::new(&req.relative_path).extension();
+    if extension.is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+        return stage_mesh_slot_obj(root, session, &scope, slot, &req);
+    }
+    if req.obj_manifest.is_some() {
+        return Err("The OBJ manifest is only valid for a loose OBJ input.".into());
+    }
+    if extension.is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
         return stage_mesh_slot_fbx(root, session, &scope, slot, &req);
     }
     if !valid_digest(&req.expected_sha256) {
@@ -155,6 +165,35 @@ fn stage_mesh_slot_fbx(
         "projectId":session, "characterId":req.character_id, "revision":next.revision,
         "stage":STEPS[slot.phase()].0, "slot":slot.key(), "artifact":artifact,
         "sourceFormat":"fbx", "originalSha256":snapshot.original.sha256, "originalBytes":snapshot.original.bytes,
+        "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
+        "providerOriginVerified":false,"anatomicalRoleVerified":false
+    }))
+}
+
+fn stage_mesh_slot_obj(
+    root: &Path, session: &str, scope: &Scope, slot: Slot, req: &Request,
+) -> R<Value> {
+    use super::ObjSourceSnapshot;
+    let member = inbox_model_path(&req.relative_path, "obj")?;
+    let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid OBJ basename.")?;
+    let manifest = req.obj_manifest.as_ref().ok_or("Provide the exact OBJ and sidecar manifest.")?;
+    if !valid_digest(&req.expected_sha256) || manifest.get(name) != Some(&req.expected_sha256) {
+        return Err("The manifest must pin the same exact original OBJ SHA-256.".into());
+    }
+    let route = scope.load()?;
+    check_target(&route, slot)?;
+    let snapshot = ObjSourceSnapshot::from_inbox(root, member, MESH_SLOT_BYTES, manifest.clone())?;
+    let scene = snapshot.scene()?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_target(&route, slot)?;
+    snapshot.check_input_members()?;
+    let next = route.publish_prepared_obj(&scope.folder, slot, &snapshot, scene)?;
+    let artifact = next.get(slot).ok_or("The pending Character mesh is missing.")?;
+    Ok(json!({
+        "projectId":session, "characterId":req.character_id, "revision":next.revision,
+        "stage":STEPS[slot.phase()].0, "slot":slot.key(), "artifact":artifact,
+        "sourceFormat":"obj", "originalSha256":req.expected_sha256,
+        "sourceMemberCount":snapshot.originals().count(),
         "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
         "providerOriginVerified":false,"anatomicalRoleVerified":false
     }))
