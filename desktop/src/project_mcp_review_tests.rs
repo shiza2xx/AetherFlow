@@ -4690,7 +4690,7 @@ fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
     // Keep client order rather than sorting by internal identity.
     rows.reverse();
     let args = json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":view.revision,
-        "expectedSourceSha256s":view.source,"images":rows});
+        "expectedSourceSha256s":view.source,"images":rows,"idempotencyKey":"texture-view-batch"});
     let pristine = hashes(&scope.root);
     let mut bad = args.clone();
     bad["images"][1]["expectedSha256"] = json!("0".repeat(64));
@@ -4700,13 +4700,20 @@ fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
     duplicate["images"][1] = duplicate["images"][0].clone();
     call(&scope,TOOL,duplicate,Some("distinct exact slots"));
     assert_eq!(hashes(&scope.root),pristine);
-    let r=call(&scope,TOOL,args,None);
+    let r=call(&scope,TOOL,args.clone(),None);
     assert_eq!(r["status"],"pending-review");
     assert_eq!(r["revision"],view.revision+1);
     assert_eq!(r["images"][0]["groupId"],"upper_body");
     assert_eq!(r["images"][1]["groupId"],"head");
     assert_eq!(r["reviewApproved"],false);
     assert_eq!(r["stageAdvanced"],false);
+    fs::remove_dir_all(&inbox).unwrap();
+    let after=hashes(&scope.root);
+    assert_eq!(call(&scope,TOOL,args.clone(),None),r);
+    let mut changed=args.clone();
+    changed["images"].as_array_mut().unwrap().reverse();
+    call(&scope,TOOL,changed,Some("saved request"));
+    assert_eq!(hashes(&scope.root),after);
     let newer = Route::read_owned_review_route(&scope.root,&view.card).unwrap();
     assert_eq!(newer.completed,original.completed);
     for (slot,sha,bytes) in originals {
@@ -4719,6 +4726,12 @@ fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
         let slot = Slot::Texture(index,Face::Front);
         assert_eq!(newer.get(slot),original.get(slot));
     }
+    let damaged = newer.get(Slot::Texture(1,Face::Back)).unwrap()
+        .path(&scope.root.join("characters").join(&view.card));
+    fs::write(damaged,b"changed").unwrap();
+    let after_damage=hashes(&scope.root);
+    call(&scope,TOOL,args,Some("saved view file"));
+    assert_eq!(hashes(&scope.root),after_damage);
 }
 
 #[test]

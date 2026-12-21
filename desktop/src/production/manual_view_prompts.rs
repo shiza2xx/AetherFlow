@@ -1154,6 +1154,14 @@ impl ViewPromptScope {
     }
 
     pub(super) fn texture_turn_context(&self, slot: Slot) -> R<TextureTurnContext> {
+        self.texture_context_for_slot(slot, false)
+    }
+
+    pub(super) fn saved_texture_replay_context(&self, slot: Slot) -> R<TextureTurnContext> {
+        self.texture_context_for_slot(slot, true)
+    }
+
+    fn texture_context_for_slot(&self, slot: Slot, replay: bool) -> R<TextureTurnContext> {
         let Slot::Texture(_, face @ (Face::Front | Face::Back)) = slot else {
             return Err("Choose one exact front or back texture reference slot.".into());
         };
@@ -1163,7 +1171,11 @@ impl ViewPromptScope {
             let route = scope.load()?;
             let inputs = texture_inputs(&scope, &self.card, &route, &self.source, group)?;
             let (recipe, lineage) = inputs.recipe(&self.project, &self.card, slot)?;
-            if route.get(slot).is_some() {
+            if replay {
+                if route.get(slot).is_none() || route.texture_accepted(slot) {
+                    return Err("The saved texture reference is no longer pending.".into());
+                }
+            } else if route.get(slot).is_some() {
                 return Err("Choose an empty texture reference slot. Existing images use separate review.".into());
             }
             let mut files = Vec::new();
@@ -1180,7 +1192,7 @@ impl ViewPromptScope {
             }
             let description = json!({
                 "slotId":slot.key(),"groupId":inputs.group_id,"part":inputs.part.key(),"view":face.key(),
-                "purpose":"texture-reference","state":"empty","recipeSha256":recipe,"lineageHash":lineage,
+                "purpose":"texture-reference","state":if replay {"occupied"} else {"empty"},"recipeSha256":recipe,"lineageHash":lineage,
                 "partitionManifestSha256":inputs.manifest_sha,"groupGeometrySha256":inputs.model_sha,
                 "savedPrompt":existing(&route,slot,&recipe),"references":rows
             });
