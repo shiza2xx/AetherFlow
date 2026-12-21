@@ -1809,7 +1809,7 @@ fn scoped_module_registration_over_stdio_fails_closed_on_stale_inputs() {
         (
             "paths",
             json!(["production-model-inbox/model.obj"]),
-            "self-contained GLB",
+            "exact expectedSidecars",
         ),
         (
             "paths",
@@ -4322,4 +4322,85 @@ fn scoped_module_fbx_registration_preserves_source_mapping_and_backup(){
     let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
     assert!(row.review.is_some());
     assert!(row.accepted_name.is_none());
+}
+
+#[test]
+#[ignore="requires native Blender OBJ conversion and registered module photo fixture"]
+fn scoped_module_obj_registration_pins_every_original_and_uses_derived_glb(){
+    use crate::asset_studio_jobs::{self as jobs,catalog::image_roles::module_return as m};
+    let temp=tempfile::tempdir().unwrap();
+    let (scope,project,draft,_model,mut args)=module_registration_fixture(temp.path());
+    let inbox=scope.root.join("production-model-inbox");
+    let mesh=b"mtllib material.mtl\no CheckedMesh\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl TestMat\nf 1/1 2/2 3/3\n";
+    let mat=b"newmtl TestMat\nKd 1 1 1\nmap_Kd maps/paint.png\n";
+    fs::create_dir(inbox.join("maps")).unwrap();
+    fs::write(inbox.join("checked.obj"),mesh).unwrap();
+    fs::write(inbox.join("material.mtl"),mat).unwrap();
+    image::RgbImage::from_pixel(8,8,image::Rgb([174,69,128])).save(inbox.join("maps/paint.png")).unwrap();
+    let png=fs::read(inbox.join("maps/paint.png")).unwrap();
+    let hash=|data:&[u8]|format!("{:x}",Sha256::digest(data));
+    args["paths"]=json!(["production-model-inbox/checked.obj"]);args["expectedSha256"]=json!(hash(mesh));
+    args["expectedSidecars"]=json!([
+        {"relativePath":"material.mtl","expectedSha256":hash(mat)},
+        {"relativePath":"maps/paint.png","expectedSha256":hash(&png)}
+    ]);
+    let before=hashes(&scope.root);
+    let mut invalid=args.clone();
+    invalid["expectedSidecars"][1]["expectedSha256"]=json!("0".repeat(64));
+    let bad=rpc(&scope,"tools/call",json!({"name":MODEL_IMPORT,"arguments":invalid}));
+    assert_eq!(bad["isError"],true,"{bad:?}");
+    assert_eq!(hashes(&scope.root),before);
+    let mut missing=args.clone();
+    missing.as_object_mut().unwrap().remove("expectedSidecars");
+    call(&scope,MODEL_IMPORT,missing,Some("exact expectedSidecars"));
+    assert_eq!(hashes(&scope.root),before);
+    let r=call(&scope,MODEL_IMPORT,args.clone(),None);
+    assert_eq!(r["created"],true);
+    assert_eq!(r["pending"],false);
+    let source=&r["source"];
+    assert_eq!(source["sourceFormat"],"obj");
+    assert_eq!(source["originalFiles"],3);
+    let base=Path::new(m::STORE).join(&draft.id).join(args["itemId"].as_str().unwrap())
+        .join(source["id"].as_str().unwrap());
+    let originals=[("obj",mesh.as_slice()),("mtl",mat.as_slice()),("png",png.as_slice())];
+    let model=base.with_extension("glb");
+    let stored=|ext,data:&[u8]|base.join(format!("{}.{}",hash(data),ext));
+    for (ext,data) in originals {
+        assert_eq!(fs::read(scope.root.join(stored(ext,data))).unwrap(),data);
+    }
+    let glb=fs::read(scope.root.join(&model)).unwrap();
+    assert_eq!(source["sha256"],hash(&glb));
+    let replay=call(&scope,MODEL_IMPORT,args.clone(),None);
+    assert_eq!(replay["created"],false);
+    assert_eq!(replay["source"],*source);
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=temp.path().join("backups");fs::create_dir(&backup_dir).unwrap();
+    let backup=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(temp.path().join("restored")).restore(&backup).unwrap();
+    assert_eq!(jobs::backup_files(&restored.root).unwrap(),jobs::backup_files(&scope.root).unwrap());
+    for (ext,data) in originals {
+        assert_eq!(fs::read(restored.root.join(stored(ext,data))).unwrap(),data);
+    }
+    assert_eq!(fs::read(restored.root.join(&model)).unwrap(),glb);
+    assert!(!restored.root.join("production-model-inbox").exists());
+    let query=json!({"projectId":scope.id,"id":draft.id,"expectedRevision":args["expectedRevision"],
+        "stage":"geometry","operationId":args["operationId"],"itemId":args["itemId"],"artifactIds":[source["id"]]});
+    assert_eq!(call(&scope,RETURN_MAP,query.clone(),None)["rows"][0]["blocked"],false);
+    let submit=json!({"projectId":scope.id,"id":draft.id,"expectedRevision":args["expectedRevision"],
+        "stage":"geometry","operationId":args["operationId"],
+        "assignments":[{"itemId":args["itemId"],"artifactId":source["id"]}]});
+    for (ext,data) in [("mtl",mat.as_slice()),("png",png.as_slice())] {
+        let file=scope.root.join(stored(ext,data));
+        fs::write(&file,b"tampered").unwrap();
+        let damaged=hashes(&scope.root);
+        assert_eq!(call(&scope,RETURN_MAP,query.clone(),None)["rows"][0]["blocker"],"damaged");
+        assert!(project.backup(&backup_dir).is_err());
+        call(&scope,RETURN_SUBMIT,submit.clone(),Some("failed verification"));
+        assert_eq!(hashes(&scope.root),damaged);
+        fs::write(file,data).unwrap();
+    }
+    let pending=call(&scope,RETURN_SUBMIT,submit,None);
+    assert_eq!(pending["candidateIds"].as_array().unwrap().len(),1);
+    let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
+    assert!(row.review.is_some()&&row.accepted_name.is_none());
 }
