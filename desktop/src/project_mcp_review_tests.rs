@@ -5561,3 +5561,73 @@ fn guided_gltf_pair_keeps_both_sources_and_replays_over_stdio() {
     assert_eq!(call(&mixed_scope,"guided_mesh_pair_stage",mixed_req,None),mixed_result);
     assert_eq!(hashes(&mixed_scope.root),frozen);
 }
+
+#[test]
+#[ignore = "uses real Blender to verify intact textured glTF and FBX pair staging"]
+fn guided_character_gltf_fbx_pair_preserves_all_originals_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp,view,baseline)=character_mesh_inbox_fixture();
+    let scope=Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    crate::production::minimal_gltf_bundle(&inbox);
+    let names=["Sample one.gltf","positions.bin","sparse.bin","Local maps/red.png"];
+    let original=names.map(|name|fs::read(inbox.join(name)).unwrap());
+    let pins=original.each_ref().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(inbox.join("Body.fbx")).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let body=fs::read(inbox.join("Body.fbx")).unwrap();
+    let body_pin=format!("{:x}",Sha256::digest(&body));
+    let manifest=names.into_iter().zip(pins.iter().cloned()).collect::<std::collections::BTreeMap<_,_>>();
+    let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"gltf-fbx-retry-1",
+        "head":{"fileName":names[0],"expectedSha256":pins[0],"gltfManifest":manifest},
+        "body":{"fileName":"Body.fbx","expectedSha256":body_pin}});
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();bad["head"]["gltfManifest"][names[3]]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    let mut bad=request.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_mesh_pair_stage",request.clone(),None);
+    assert_eq!(result["models"][0]["sourceFormat"],"gltf");
+    assert_eq!(result["models"][1]["sourceFormat"],"fbx");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,baseline.revision+1);
+    assert_eq!(route.completed,baseline.completed);
+    let prefix=Path::new("characters").join(&view.card);
+    let output=route.get(Slot::Mesh(Part::Head,false)).unwrap().path(&prefix);
+    let body_path=route.get(Slot::Mesh(Part::Body,false)).unwrap().path(&prefix);
+    let glb=fs::read(scope.root.join(&output)).unwrap();
+    let derived_body=fs::read(scope.root.join(&body_path)).unwrap();
+    let original_fbx=prefix.join("production-files").join(format!("{body_pin}.fbx"));
+    let stored=["gltf","bin","bin","png"].into_iter().zip(pins.iter())
+        .map(|(ext,pin)|prefix.join("production-files").join(format!("{pin}.{ext}"))).collect::<Vec<_>>();
+    fs::remove_dir_all(&inbox).unwrap();
+    let saved=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_mesh_pair_stage",request.clone(),None),result);
+    let mut different=request.clone();different["body"]["expectedSha256"]=json!("e".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",different,Some("does not match"));
+    assert_eq!(hashes(&scope.root),saved);
+    let damaged=scope.root.join(&stored[2]);
+    fs::write(&damaged, vec![0u8; original[2].len()]).unwrap();
+    call(&scope,"guided_mesh_pair_stage",request,Some("checksum mismatch"));
+    fs::write(&damaged,&original[2]).unwrap();
+    let backup_dir=tmp.path().join("pair-gltf-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let archive=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("pair-gltf-restore")).restore(&archive).unwrap();
+    for (path,bytes) in stored.iter().zip(&original) {
+        assert_eq!(&fs::read(restored.root.join(path)).unwrap(),bytes);
+    }
+    assert_eq!(fs::read(restored.root.join(output)).unwrap(),glb);
+    assert_eq!(fs::read(restored.root.join(body_path)).unwrap(),derived_body);
+    assert_eq!(fs::read(restored.root.join(original_fbx)).unwrap(),body);
+}
