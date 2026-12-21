@@ -3883,3 +3883,5 @@ Direct `guided_mesh_pair_stage` accepts an optional `idempotencyKey` for retry a
 `guided_texture_reference_batch_stage` also supports exact optional retries in the same published revision. The original ordered group and slot inputs and the pending managed images, group geometry, and Color lineage are all checked again; the retry does not need the inbox or approve a result.
 
 `guided_texture_return_batch_stage` supports opt-in exact replay in the resulting route revision. Replay validates the same ordered pending group GLBs, partition receipts and saved source geometry, without opening the inbox, rerunning Blender, or approving any group.
+
+`guided_mesh_slot_stage` accepts an exact local loose glTF 2.0 JSON plus every referenced BIN and image pinned in `gltfManifest`, for one empty initial or segmented model slot. The native repacker retains the originals and generates a self-contained GLB without Blender; no remote URI, unused sidecar pins, replacement, approval, or stage advance. Pair/ZIP glTF submission is separate.

@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const JSON_LIMIT: u64 = 8 * 1024 * 1024;
 const MAX_BUFFERS: usize = 16;
@@ -260,6 +260,53 @@ fn pack(bundle: &mut Bundle, source: &str, output: &Path) -> R<()> {
     file.flush().map_err(err)
 }
 
+pub(super) struct PinnedGltf {
+    bundle: Bundle,
+    model: Artifact,
+    bytes: std::sync::Arc<Vec<u8>>,
+}
+
+impl PinnedGltf {
+    pub(super) fn from_inbox(
+        root: &Path, member: &Path, budget: u64, manifest: BTreeMap<String, String>,
+        expected: &str, slot: Slot,
+    ) -> R<Self> {
+        let filename = member.file_name().and_then(|name| name.to_str()).ok_or("Invalid inbox glTF name.")?;
+        if manifest.is_empty() || manifest.len() > FILES_LIMIT || !valid_digest(expected)
+            || manifest.get(filename).map(String::as_str) != Some(expected)
+            || manifest.keys().map(|path| path.to_lowercase()).collect::<BTreeSet<_>>().len() != manifest.len()
+            || manifest.iter().any(|(path, sha)| {
+                relative(path).as_deref() != Ok(path.as_str()) || !valid_digest(sha)
+                    || if path == filename { extension(path) != "gltf" }
+                        else { !matches!(extension(path).as_str(), "bin" | "png" | "jpg" | "jpeg") }
+            }) {
+            return Err("Supply the exact safe glTF and sidecar paths with their SHA-256 values.".into());
+        }
+        let parent = member.parent().ok_or("Missing glTF inbox directory.")?;
+        let mut bundle = Bundle::new(root, "glTF").with_pixel_limit(MAX_EXTERNAL_TEXELS)
+            .pin_local_members(parent, budget, manifest);
+        let scratch = tempfile::Builder::new().prefix("aetherflow-pinned-gltf-").tempdir().map_err(err)?;
+        let output = scratch.path().join("model.glb");
+        pack(&mut bundle, filename, &output)?;
+        if !bundle.uses_every_pin() {
+            return Err("The glTF manifest contains files not used by this exact import.".into());
+        }
+        let (mut model, bytes) = Route::prepare_ingest(slot, &output, marked(&output)?, None, None)?;
+        model.original = filename.into();
+        Ok(Self { bundle, model, bytes })
+    }
+
+    pub(super) fn member_count(&self) -> usize { self.bundle.contents().count() }
+
+    pub(super) fn publish(&self, route: &Route, dir: &Path, slot: Slot) -> R<Route> {
+        self.bundle.check()?;
+        route.publish_gltf_bundle(dir, slot, &self.bundle, &self.model, self.bytes.as_slice())
+    }
+}
+
+#[cfg(test)]
+pub(crate) use tests::tiny as minimal_gltf_bundle;
+
 impl Route {
     pub(super) fn gltf_artifacts(&self) -> impl Iterator<Item = &Artifact> {
         self.gltf_inputs.iter().flat_map(|r| &r.originals)
@@ -371,6 +418,12 @@ impl Route {
         model.original = name.into();
         let _guard = self.guard(dir)?;
         bundle.check()?;
+        self.publish_gltf_bundle(dir, slot, &bundle, &model, &bytes)
+    }
+
+    fn publish_gltf_bundle(&self, dir: &Path, slot: Slot, bundle: &Bundle, model: &Artifact, bytes: &[u8]) -> R<Self> {
+        self.check_stage(slot)?;
+        let originals = bundle.contents().map(|i| i.raw.clone()).collect();
         let mut next = self.clone();
         let versions = next.items.entry(slot.key()).or_default();
         next.gltf_inputs.push(GltfInput {
@@ -384,7 +437,7 @@ impl Route {
         for entry in bundle.contents() {
             store_bytes(dir, &entry.raw, &entry.bytes)?;
         }
-        store_bytes(dir, &model, &bytes)?;
+        store_bytes(dir, model, bytes)?;
         next.save(dir)?;
         Ok(next)
     }
@@ -398,7 +451,7 @@ mod tests {
         projects::{Library, Project},
     };
 
-    fn tiny(folder: &Path) -> PathBuf {
+    pub(crate) fn tiny(folder: &Path) -> PathBuf {
         let glb = crate::glb::test_triangle(1);
         let chunks = gltf::binary::Glb::from_slice(&glb).unwrap();
         let data = chunks.bin.unwrap();

@@ -5438,3 +5438,54 @@ fn view_batch_exact_replay_survives_inbox_removal_over_stdio() {
     call(&scope,"guided_view_batch_stage",exact,Some("saved"));
     assert_eq!(hashes(&scope.root),damaged);
 }
+
+#[test]
+fn guided_single_loose_gltf_preserves_exact_bin_and_texture_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp, view, before) = character_mesh_inbox_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir(&inbox).unwrap();
+    crate::production::minimal_gltf_bundle(&inbox);
+    let digest=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+    let paths=["Sample one.gltf","positions.bin","sparse.bin","Local maps/red.png"];
+    let originals=paths.map(|name|fs::read(inbox.join(name)).unwrap());
+    let pins=paths.into_iter().zip(&originals).map(|(name,bytes)|(name.to_owned(),digest(bytes)))
+        .collect::<std::collections::BTreeMap<_,_>>();
+    let exact=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":before.revision,
+        "expectedSourceSha256s":view.source,"slot":"mesh-head","relativePath":"production-model-inbox/Sample one.gltf",
+        "expectedSha256":pins["Sample one.gltf"],"gltfManifest":pins});
+    let state=hashes(&scope.root);
+    let mut wrong=exact.clone();
+    wrong["gltfManifest"]["positions.bin"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_slot_stage",wrong,Some("SHA-256"));
+    let mut extra=exact.clone();
+    extra["gltfManifest"]["unreferenced.bin"]=json!("1".repeat(64));
+    call(&scope,"guided_mesh_slot_stage",extra,Some("not used"));
+    assert_eq!(hashes(&scope.root),state);
+    let result=call(&scope,"guided_mesh_slot_stage",exact,None);
+    assert_eq!(result["sourceFormat"],"gltf");
+    assert_eq!(result["sourceMemberCount"],4);
+    assert_eq!(result["revision"],before.revision+1);
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let saved=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert!(saved.get(Slot::Mesh(Part::Body,false)).is_none());
+    let folder=Path::new("characters").join(&view.card);
+    let model=saved.get(Slot::Mesh(Part::Head,false)).unwrap().path(&folder);
+    let glb=fs::read(scope.root.join(&model)).unwrap();
+    let data=gltf::Gltf::from_slice(&glb).unwrap();
+    assert_eq!(data.images().count(),1);
+    assert!(matches!(data.images().next().unwrap().source(),gltf::image::Source::View{..}));
+    fs::remove_dir_all(&inbox).unwrap();
+    let out=tmp.path().join("gltf-native-backup");
+    fs::create_dir(&out).unwrap();
+    let backup=projects::Project::open(&scope.root).unwrap().backup(&out).unwrap();
+    let restored=projects::Library::at(tmp.path().join("gltf-restored")).restore(&backup).unwrap();
+    for (name,bytes) in paths.into_iter().zip(&originals) {
+        let ext=Path::new(name).extension().unwrap().to_str().unwrap();
+        let retained=folder.join("production-files").join(format!("{}.{ext}",digest(bytes)));
+        assert_eq!(&fs::read(restored.root.join(retained)).unwrap(),bytes);
+    }
+    assert_eq!(fs::read(restored.root.join(model)).unwrap(),glb);
+}

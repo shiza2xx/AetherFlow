@@ -227,6 +227,8 @@ pub(crate) use rig::{
 mod mesh_fbx;
 pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
 mod mesh_gltf;
+#[cfg(test)]
+pub(crate) use mesh_gltf::minimal_gltf_bundle;
 mod mesh_history;
 pub(crate) use mesh_history::{
     MeshHistory, list_guided_mesh_candidates, reject_mesh_revision, restore_guided_mesh_candidate,
