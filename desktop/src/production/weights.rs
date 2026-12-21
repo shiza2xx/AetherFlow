@@ -816,3 +816,167 @@ fn weight_preview_requires_exact_audited_preview_and_rig_binding(){
         assert!(candidate.check_preview_audit_binding(&wrong,&rig).is_err(),"unexpected acceptance: {field}");
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all="camelCase")]
+pub(crate) struct WeightReauditMcp {
+    project_id: String,
+    id: String,
+    expected_revision: u64,
+    step_key: String,
+    expected_weight_model_sha256: String,
+    expected_weight_audit_sha256: String,
+    expected_preview_sha256: String,
+}
+
+impl Route {
+    pub(crate) fn saved_weight_reaudit_pins(&self)->Option<(&Artifact,&Artifact,&Artifact)> {
+        let w=self.weight_candidate()?;
+        (self.completed==14 && w.join_audit.is_none() && w.transfer_donor.is_none() && !w.local_edit
+            && self.texture_candidate()?.model.sha256==w.source).then_some((&w.model,&w.report,&w.preview))
+    }
+}
+
+pub(crate) fn reaudit_weight_candidate(root:&Path,project:&str,req:WeightReauditMcp)->R<Value> {
+    if req.project_id!=project || req.step_key!="weight-cleanup" {
+        return Err("Choose the exact project and Weight cleanup step.".into());
+    }
+    let scope=super::rig::RigMcpScope::new(root,project,&req.id,req.expected_revision)?;
+    let (references,route)=scope.load()?;
+    let (model,report,preview)=route.saved_weight_reaudit_pins().ok_or(
+        "Choose the current deterministic, unjoined Weight cleanup candidate.")?;
+    if model.sha256!=req.expected_weight_model_sha256 || report.sha256!=req.expected_weight_audit_sha256
+        || preview.sha256!=req.expected_preview_sha256 {
+        return Err("The exact Weight model, audit or preview changed.".into());
+    }
+    let source=&route.texture_candidate().ok_or("No verified texture source.")?.model;
+    let rig=route.returned_rig().ok_or("No approved input rig.")?;
+    let weight=route.weight_candidate().ok_or("No active Weight cleanup candidate.")?;
+    let folder=root.join("characters").join(&req.id);
+    route.verify_weights(&folder)?;
+    if report.bytes>2*1024*1024 {return Err("The registered Weight audit exceeds its read limit.".into());}
+    let mut body=Vec::new();
+    let report_stamp=scope.verify(report,&mut body,"saved Weight audit")?;
+    let stored:Value=serde_json::from_slice(&body).map_err(|_|"Invalid saved Weight audit.")?;
+    weight.check_preview_audit_binding(&stored,&rig.proof.sha256)?;
+    let preview_stamp=scope.verify(preview,io::sink(),"saved Weight rest preview")?;
+    let temp=tempfile::Builder::new().prefix("af-weight-reaudit-").tempdir().map_err(err)?;
+    let work=temp.path().canonicalize().map_err(err)?;
+    setup_polish(&work)?;
+    fs::write(work.join(SCRIPT),TOOL).map_err(err)?;
+    let input=work.join("source.blend");
+    let copy=|artifact:&Artifact,path:&Path|{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
+        let stamp=scope.verify(artifact,&mut f,"exact Weight audit BLEND")?;
+        f.sync_all().map_err(err)?;
+        Ok::<_,String>(stamp)
+    };
+    let source_stamp=copy(source,&input)?;
+    let cap=source.sha256!=model.sha256;
+    let (output,model_stamp)=if cap {
+        let path=work.join("candidate.blend");
+        let stamp=copy(model,&path)?;
+        (path,stamp)
+    } else {
+        (input.clone(),scope.verify(model,io::sink(),"unchanged Weight BLEND")?)
+    };
+    let scratch_preview=work.join("outputs").join("reaudit.glb");
+    let fresh=polish_request(&work,SCRIPT,"audit",&json!({"input":input,"inputHash":source.sha256,
+        "output":output,"outputHash":model.sha256,"choice":if cap {"cap"} else {"keep"},
+        "cap":LIMIT,"preview":scratch_preview}))
+        .map_err(|_|"Blender could not independently verify this exact Weight candidate. No project files changed.")?;
+    if fresh["exactWeightRowsVerified"]!=true || fresh["nonWeightStatePreserved"]!=true
+        || fresh["untouchedRowsPreserved"]!=true || fresh["previewIsRestPose"]!=true
+        || fresh["deformationQualityVerified"]!=false
+        || fresh["triangles"]!=rig.triangles || fresh["bones"]!=rig.bones
+        || !fresh.as_object().is_some_and(|fields|fields.iter().all(|(key,value)|
+            key=="blenderVersion" || stored.get(key)==Some(value))) {
+        return Err("Fresh Weight evidence differs from the registered candidate. Nothing was changed.".into());
+    }
+    let scene=glb::load_stream(scratch_preview.clone(),marked(&scratch_preview)?,None)?;
+    if !preview.matches(&scene.bytes) || scene.triangles!=rig.triangles || scene.bones!=rig.bones {
+        return Err("The fresh rest preview is not byte-identical to the registered Weight preview.".into());
+    }
+    route.verify_weights(&folder)?;
+    scope.recheck(&references,&route,&[(source,source_stamp),(model,model_stamp),
+        (report,report_stamp),(preview,preview_stamp)])?;
+    Ok(json!({"projectId":project,"characterId":req.id,"workflowRevision":route.revision,
+        "artifactId":model.sha256,"auditSha256":report.sha256,"previewSha256":preview.sha256,
+        "blenderRan":true,"exactWeightRowsVerified":true,"nonWeightStatePreserved":true,
+        "untouchedRowsPreserved":true,"restPreviewMatches":true,"projectFilesChanged":false,
+        "stageAdvanced":false,"approvalChanged":false,"deformationQualityVerified":false}))
+}
+
+#[test]
+#[ignore = "runs fresh Blender against the genuine portable Weight cleanup candidate"]
+fn exact_saved_weight_candidate_is_reaudited_without_changing_project_files() {
+    use std::{io::Write,process::{Command,Stdio}};
+    let seed=PathBuf::from(std::env::var_os("AETHERFLOW_STAGE15_WEIGHT_RETRY_BACKUP").unwrap());
+    let bin=std::env::var_os("AETHERFLOW_QA_REVIEW_BINARY").unwrap();
+    let temp=tempfile::tempdir().unwrap();
+    let project=crate::projects::Library::at(temp.path().join("library")).restore(&seed).unwrap();
+    let catalog=crate::characters::Catalog::open(&project.root).unwrap();
+    let card=catalog.selected().or_else(||catalog.entries.first()).unwrap();
+    let folder=card.path(&project.root);
+    let route=Route::open(&folder).unwrap();
+    let (model,proof,preview)=route.saved_weight_reaudit_pins().unwrap();
+    let snapshot=|| {
+        // The command must not rewrite any existing file, add a candidate, or emit an audit.
+        fn collect(root:&Path,dir:&Path,map:&mut std::collections::BTreeMap<PathBuf,String>) {
+            for e in fs::read_dir(dir).unwrap(){
+                let e=e.unwrap();let p=e.path();
+                if p.is_dir(){collect(root,&p,map);}
+                else {map.insert(p.strip_prefix(root).unwrap().to_owned(),digest(&fs::read(&p).unwrap()));}
+            }
+        }
+        let mut files=std::collections::BTreeMap::new();
+        collect(&project.root,&project.root,&mut files);
+        files
+    };
+    let args=json!({"projectId":project.info.id,"id":card.id,"stepKey":"weight-cleanup",
+        "expectedRevision":route.revision,"expectedWeightModelSha256":model.sha256,
+        "expectedWeightAuditSha256":proof.sha256,"expectedPreviewSha256":preview.sha256});
+    let exchange=|calls:Vec<Value>|{
+        let mut child=Command::new(&bin).arg("--project-mcp").arg(&project.root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut pipe=child.stdin.take().unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        writeln!(pipe,"{}",json!({"jsonrpc":"2.0","method":"notifications/initialized"})).unwrap();
+        for (n,params) in calls.into_iter().enumerate(){
+            writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":2+n,"method":"tools/call","params":params})).unwrap();
+        }
+        drop(pipe);
+        let result=child.wait_with_output().unwrap();assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap().lines().skip(1).map(|line|{
+            let v:Value=serde_json::from_str(line).unwrap();
+            serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }).collect::<Vec<_>>()
+    };
+    let validate=|arguments:Value|json!({"name":"guided_validate","arguments":arguments});
+    let mut stale=args.clone();stale["expectedRevision"]=json!(route.revision+1);
+    let mut decoy=args.clone();decoy["expectedWeightModelSha256"]=json!(route.texture_candidate().unwrap().model.sha256);
+    let before=snapshot();
+    let reply=exchange(vec![json!({"name":"guided_workflow_get","arguments":{"id":card.id}}),
+        validate(stale),validate(decoy),validate(args.clone())]);
+    assert_eq!(reply[0]["data"]["savedWeightReaudit"]["arguments"],args);
+    assert_eq!(reply[1]["ok"],false,"{:?}",reply[1]);
+    assert_eq!(reply[2]["ok"],false,"{:?}",reply[2]);
+    let success=&reply[3]["data"];
+    assert_eq!(success["blenderRan"],true,"{:?}",reply[3]);
+    assert_eq!(success["restPreviewMatches"],true);
+    assert_eq!(success["projectFilesChanged"],false);
+    assert_eq!(success["deformationQualityVerified"],false);
+    assert_eq!(snapshot(),before);
+    let path=preview.path(&folder);
+    let mut broken=fs::read(&path).unwrap();
+    broken[12]^=1;
+    fs::write(&path,&broken).unwrap();
+    let broken_before=snapshot();
+    let failed=exchange(vec![validate(args.clone())]);
+    assert_eq!(failed[0]["ok"],false);
+    assert_eq!(snapshot(),broken_before);
+    fs::remove_file(&path).unwrap();
+    let missing_before=snapshot();
+    assert_eq!(exchange(vec![validate(args)])[0]["ok"],false);
+    assert_eq!(snapshot(),missing_before);
+}
