@@ -845,9 +845,11 @@ impl Store {
             Ok(())
         };
         recheck()?;
-        let idle = adapter.check(&pin, &work, &profile, &saved.account, &saved.thread, cancel)?;
+        let (durable,idle) = adapter.check_first_attempt(&pin,&work,&profile,&saved.account,&saved.thread,cancel)?;
         recheck()?;
-        projects::write_json(&slot, HEADER, saved, true)
+        let mut verified=saved.clone();
+        verified.thread=durable;
+        projects::write_json(&slot,HEADER,&verified,true)
             .map_err(|_| "The verified production session could not be saved safely.")?;
         Ok(idle)
     }
@@ -1513,6 +1515,40 @@ mod tests {
             let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
             assert_eq!(trace.matches("thread/start").count(),1);
             assert!(!trace.contains("thread/resume") && !trace.contains("turn/start"));
+        }
+    }
+
+    #[test]
+    #[ignore = "uses only an isolated synthetic CLI; no account or external prompt"]
+    fn first_attempt_recovery_pins_durable_timestamp_of_same_thread_without_resend() {
+        for (fault,accept) in [("provisional-time",true),("split-durable-time",false),("foreign-durable-tree",false)] {
+            let (temp,store,owner,_)=sample();
+            let executable=temp.path().join("durable-first-attempt-peer");
+            fs::write(&executable,include_str!("production_session_test_peer.py")).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            let adapter=Adapter::fixture(executable);
+            let cancel=AtomicBool::new(false);
+            let slot=store.slot(&owner,true).unwrap().unwrap();
+            let profile=store.cli_home(&slot,true).unwrap().0;
+            fs::write(profile.join("fixture-fault"),fault).unwrap();
+            assert!(matches!(store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).unwrap(),
+                FirstSend::Unlinked(Some(_))));
+            let receipt=fs::read(slot.join(FIRST_ATTEMPT)).unwrap();
+            let recovered=store.recover_first_note(&owner,&adapter,&cancel);
+            if accept {
+                assert_eq!(recovered.unwrap(),Idle::Verified);
+                assert_eq!(Header::read(&slot).unwrap().unwrap().thread.created_at,1760000001);
+                assert!(store.verify(&owner,&adapter,Intent::Check,&cancel).is_ok());
+            } else {
+                assert!(recovered.is_err());
+                assert!(Header::read(&slot).unwrap().is_none());
+            }
+            assert_eq!(fs::read(slot.join(FIRST_ATTEMPT)).unwrap(),receipt);
+            assert!(store.send_first_note(&owner,&adapter,"One explicit fixture note.",&cancel).is_err());
+            let trace=fs::read_to_string(profile.join("fixture-methods.log")).unwrap();
+            assert_eq!(trace.matches("thread/start").count(),1);
+            assert_eq!(trace.matches("turn/start").count(),1);
+            assert!(!trace.contains("thread/resume"));
         }
     }
     #[test]
