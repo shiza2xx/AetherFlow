@@ -242,6 +242,25 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             exact_final_glb_fresh_reaudit_is_read_only -- --ignored --test-threads=1
 
+
+      - name: Independently re-audit joined Weight cleanup with reviewed Blender 5.3.1
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AETHERFLOW_BLENDER="$RUNNER_TEMP/native-blender-5.3.1/blender"
+          test -x "$AETHERFLOW_BLENDER"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          export AETHERFLOW_QA_JOINED_WEIGHT_FIXTURE_DIR="$RUNNER_TEMP/aetherflow-joined-weight"
+          mkdir -p "$AETHERFLOW_QA_JOINED_WEIGHT_FIXTURE_DIR"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
+          export AETHERFLOW_STAGE15_JOINED_WEIGHT_BACKUP="$(cat "$AETHERFLOW_QA_JOINED_WEIGHT_FIXTURE_DIR/joined-weight-fixture.path")"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            exact_saved_joined_weight_candidate_is_reaudited_without_changing_project_files -- --ignored --test-threads=1
+
       - name: Verify native Shared Prop preview diagnosis and recovery with Blender 5.3
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash
@@ -256,7 +275,7 @@ jobs:
             https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.3 \
             https://mirror.blender.org/release/Blender5.3; do
             if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --connect-timeout 10 --max-time 120 "$endpoint/blender-5.3.0-linux-x64.tar.xz" -o "$package"; then
+              --connect-timeout 10 --max-time 240 "$endpoint/blender-5.3.0-linux-x64.tar.xz" -o "$package"; then
               fetched=1
               break
             fi

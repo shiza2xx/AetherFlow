@@ -1791,6 +1791,34 @@ mod tests {
             "The keep path must not bypass the four-influence limit."
         );
         assert_eq!(Route::open(&dir).unwrap(), tex);
+        if let Some(output)=std::env::var_os("AETHERFLOW_QA_JOINED_WEIGHT_FIXTURE_DIR") {
+            let output=PathBuf::from(output);
+            let list=base.join("approved-weight-meshes.json");
+            let blend=tex.texture_candidate().unwrap().model.path(&dir);
+            run_blender(&base,&[
+                std::ffi::OsStr::new("--background"),std::ffi::OsStr::new("--factory-startup"),
+                std::ffi::OsStr::new("--disable-autoexec"),std::ffi::OsStr::new("--python-exit-code"),
+                std::ffi::OsStr::new("2"),blend.as_os_str(),std::ffi::OsStr::new("--python-expr"),
+                std::ffi::OsStr::new("import bpy,json,sys; from pathlib import Path; Path(sys.argv[-1]).write_text(json.dumps(sorted(o.name for o in bpy.context.scene.objects if o.type == 'MESH')),encoding='utf-8')"),
+                std::ffi::OsStr::new("--"),list.as_os_str(),
+            ],"joined-weight-fixture-meshes.log",Duration::from_secs(60)).unwrap();
+            let names:Vec<String>=serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+            assert!(names.len()>=2,"need an actual multi-mesh rig: {names:?}");
+            let req=serde_json::from_value(json!({"projectId":project.info.id,"id":card.id,
+                "expectedRevision":tex.revision,"expectedTextureSha256":tex.texture_candidate().unwrap().model.sha256,
+                "objects":names})).unwrap();
+            let receipt=super::super::rigged_join::prepare_character(&project.root,&project.info.id,req).unwrap();
+            let key=receipt["joinAuditSha256"].as_str().unwrap();
+            let with_join=Route::open(&dir).unwrap().select_joined_weight_input(&dir,Some(key)).unwrap();
+            assert_eq!(with_join.joined_weight_audit(),Some(key));
+            let weight=with_join.cleanup_weights(&dir,true).unwrap();
+            let candidate=weight.weight_candidate().unwrap();
+            assert_eq!((candidate.before_max,candidate.after_max),(6,4));
+            assert_ne!(candidate.model.sha256,tex.texture_candidate().unwrap().model.sha256);
+            let saved=lib.backup(&project,Some(&output)).unwrap();
+            fs::write(output.join("joined-weight-fixture.path"),saved.to_str().unwrap()).unwrap();
+            return;
+        }
         let capped = tex.cleanup_weights(&dir, true).unwrap();
         let c = capped.weight_candidate().unwrap();
         assert_eq!((c.before_max, c.after_max), (6, 4));
