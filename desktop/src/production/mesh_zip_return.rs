@@ -426,6 +426,7 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
     if req.entry_names.is_some() {
         return Err("Specify head and body instead of listing entryNames when staging.".into());
     }
+    let segmented = segmented_zip_stage(req.expected_stage.as_deref())?;
     let binding = scope(root, session, &req)?;
     let head = req
         .head
@@ -475,7 +476,7 @@ pub(crate) fn stage_mesh_zip(root: &Path, session: &str, req: Request) -> R<Valu
             } else {
                 (Slot::Mesh(Part::Body,segmented),bb,body,Slot::Mesh(Part::Head,segmented),hb,head)
             };
-            let scene=glb::parse_staged_bytes(basename(&glb_entry.entry_name),gb)
+            let scene=glb::parse_staged_bytes(basename(&glb_entry.entry_name).into(),gb)
                 .map_err(|_|"The selected ZIP GLB is not a readable self-contained model.")?;
             let a=Artifact {sha256:glb_entry.expected_sha256.clone(),original:basename(&glb_entry.entry_name),
                 extension:"glb".into(),bytes:scene.bytes.len() as u64,triangles:Some(scene.triangles)};
