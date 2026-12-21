@@ -23,6 +23,8 @@ struct Source {
     fbx: Option<crate::assets_catalog::FbxImport>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     obj: Option<ObjSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zip: Option<crate::assets_catalog::ZipImport>,
 }
 
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
@@ -72,7 +74,23 @@ impl Source {
         self.path().with_extension("").join(format!("{}.{}",a.sha256,a.extension))
     }
 
+    fn original_zip_path(&self) -> PathBuf {
+        self.path().with_extension("zip")
+    }
+
     fn verify_original(&self,root:&Path)->R<()> {
+        if let Some(zip) = &self.zip {
+            verify_file(root, &self.original_zip_path(), zip.archive_bytes, &zip.archive_sha256)
+                .map_err(|_| "The retained exact module ZIP archive is missing or changed.")?;
+            if crate::production::asset_zip_model_format(&zip.entry) == Some("FBX") {
+                verify_file(root, &self.original_fbx_path(), zip.member_bytes, &zip.member_sha256)
+                    .map_err(|_| "The retained exact module ZIP FBX member is missing or changed.")?;
+            }
+            for a in &zip.obj_originals {
+                verify_file(root, &self.original_obj_path(a), a.bytes, &a.sha256)
+                    .map_err(|_| "The retained exact module ZIP OBJ member or dependency is missing or changed.")?;
+            }
+        }
         if let Some(fbx)=&self.fbx {
             verify_file(root,&self.original_fbx_path(),fbx.source_bytes,&fbx.source_sha256)
                 .map_err(|_|"The retained exact module FBX is missing or changed.")?;
@@ -92,8 +110,9 @@ impl Source {
             self.item_id,
             self.operation_id,
             &self.lineage_sha256,
-            if self.obj.is_some(){"obj"}else if self.fbx.is_some(){"fbx"}else{"glb"},
-            if let Some(obj)=&self.obj {&obj.manifest_sha256}
+            if self.zip.is_some(){"zip"}else if self.obj.is_some(){"obj"}else if self.fbx.is_some(){"fbx"}else{"glb"},
+            if let Some(zip)=&self.zip {&zip.archive_sha256}
+            else if let Some(obj)=&self.obj {&obj.manifest_sha256}
             else if let Some(fbx)=&self.fbx {&fbx.source_sha256}else{&self.sha256},
         )
     }
@@ -142,12 +161,15 @@ impl Sources {
                 && digest(&s.lineage_sha256)
                 && digest(&s.sha256)
                 && (1..=MAX_BYTES).contains(&s.bytes)
-                && match (&s.fbx,&s.obj) {
-                    (Some(f),None)=>f.valid() && f.original==s.name && f.model_sha256==s.sha256
+                && match (&s.fbx,&s.obj,&s.zip) {
+                    (Some(f),None,None)=>f.valid() && f.original==s.name && f.model_sha256==s.sha256
                         && f.model_bytes==s.bytes && crate::production::inbox_model_path(
                             &format!("production-model-inbox/{}",s.name),"fbx").is_ok(),
-                    (None,Some(obj))=>obj.valid_for(s),
-                    (None,None)=>crate::production::inbox_glb_path(&format!("production-model-inbox/{}",s.name)).is_ok(),
+                    (None,Some(obj),None)=>obj.valid_for(s),
+                    (None,None,Some(zip))=>zip.valid() && zip.model_sha256==s.sha256
+                        && zip.model_bytes==s.bytes && crate::production::inbox_model_path(
+                            &format!("production-model-inbox/{}",s.name),"zip").is_ok(),
+                    (None,None,None)=>crate::production::inbox_glb_path(&format!("production-model-inbox/{}",s.name)).is_ok(),
                     _=>false,
                 }
                 && drafts
@@ -166,9 +188,16 @@ impl Sources {
             if let Some(fbx)=&s.fbx {
                 files.push((s.original_fbx_path(),fbx.source_sha256.clone()));
             }
-            if let Some(obj)=&s.obj {
+            if let Some(zip)=&s.zip {
+                files.push((s.original_zip_path(), zip.archive_sha256.clone()));
+                if crate::production::asset_zip_model_format(&zip.entry) == Some("FBX") {
+                    files.push((s.original_fbx_path(), zip.member_sha256.clone()));
+                }
+            }
+            if let Some(originals) = s.obj.as_ref().map(|obj| &obj.origin.originals)
+                .or_else(|| s.zip.as_ref().map(|zip| &zip.obj_originals)) {
                 let mut seen=BTreeSet::new();
-                for a in &obj.origin.originals {
+                for a in originals {
                     let p=s.original_obj_path(a);
                     if seen.insert(p.clone()){files.push((p,a.sha256.clone()));}
                 }
@@ -405,6 +434,9 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         return register_obj(root,project,req,item,operation);
     }
     if req.expected_sidecars.is_some(){return Err("Expected sidecars are only valid for loose OBJ registration.".into());}
+    if Path::new(&req.paths[0]).extension().is_some_and(|e|e.eq_ignore_ascii_case("zip")) {
+        return register_zip(root,project,req,item,operation);
+    }
     if Path::new(&req.paths[0]).extension().is_some_and(|e|e.eq_ignore_ascii_case("fbx")) {
         return register_fbx(root,project,req,item,operation);
     }
@@ -434,7 +466,7 @@ pub(crate) fn register(root: &Path, project: &str, req: Request) -> R<Value> {
         sha256: req.expected_sha256.clone(),
         bytes: stamp.len(),
         name: inbox.name.into(),
-        fbx:None,obj:None,
+        fbx:None,obj:None,zip:None,
     });
     let path = source.path();
     let mut commit = || {
@@ -509,7 +541,7 @@ fn register_fbx(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R
         source_bytes:capture.original.bytes,model_sha256:sha256.clone(),model_bytes:bytes.len() as u64};
     if !origin.valid(){return Err("Invalid captured module FBX and derived GLB receipt.".into());}
     let source=Source{id:Uuid::new_v4(),job_id:req.id.clone(),item_id:item,operation_id:operation,
-        lineage_sha256:lineage,sha256,bytes:bytes.len() as u64,name:name.clone(),fbx:Some(origin),obj:None};
+        lineage_sha256:lineage,sha256,bytes:bytes.len() as u64,name:name.clone(),fbx:Some(origin),obj:None,zip:None};
     let fbx_path=source.original_fbx_path();
     let glb_path=source.path();
     candidate::with_candidate_writer(root,&fbx_path,|f|capture.write_original(f),||
@@ -584,7 +616,7 @@ fn register_obj(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R
         model_sha256:sha256.clone(),model_bytes:scene.bytes.len() as u64};
     let source=Source{id:Uuid::new_v4(),job_id:req.id.clone(),item_id:item,operation_id:operation,
         lineage_sha256:lineage,sha256,bytes:scene.bytes.len() as u64,name:name.into(),fbx:None,
-        obj:Some(ObjSource{manifest_sha256:manifest_sha.clone(),origin})};
+        obj:Some(ObjSource{manifest_sha256:manifest_sha.clone(),origin}),zip:None};
     if !source.obj.as_ref().is_some_and(|o|o.valid_for(&source)){
         return Err("Invalid original OBJ or complete retained member manifest.".into());
     }
@@ -605,4 +637,80 @@ fn register_obj(root:&Path,project:&str,req:Request,item:Uuid,operation:Uuid)->R
             book.save(root)?;
             Ok(reply(&source,false))
         }))
+}
+
+fn register_zip(root: &Path, project: &str, req: Request, item: Uuid, operation: Uuid) -> R<Value> {
+    use crate::production::{AssetZipSnapshot, asset_zip_model_format};
+    use sha2::{Digest, Sha256};
+    if !digest(&req.expected_sha256) {
+        return Err("Supply the exact original module ZIP SHA-256.".into());
+    }
+    let member = crate::production::inbox_model_path(&req.paths[0], "zip")?;
+    let name = member.file_name().and_then(|n| n.to_str()).ok_or("Missing safe module ZIP name.")?;
+    let (_lease, mut book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+    let binding = || lineage(root, project, &draft, operation, item);
+    let lineage = binding()?;
+    let key = (req.id.as_str(), item, operation, lineage.as_str(), "zip", req.expected_sha256.as_str());
+    let reply = |source: &Source, origin: &crate::assets_catalog::ZipImport, replayed: bool| json!({
+        "projectId":project,"jobId":source.job_id,"itemId":item,"workflowRevision":req.expected_revision,
+        "operationId":operation,"source":{"id":source.id,"parentId":item,"sha256":source.sha256,
+            "bytes":source.bytes,"sourceFormat":"zip","originalSha256":origin.archive_sha256,
+            "memberSha256":origin.member_sha256,"memberFormat":asset_zip_model_format(&origin.entry),
+            "lineageSha256":source.lineage_sha256},"created":!replayed,"status":"registered","pending":false,
+        "reviewApproved":false,"stageAdvanced":false
+    });
+    if let Some(saved) = book.module_sources.0.iter().find(|s| s.identity() == key) {
+        if saved.name != name {
+            return Err("Registered ZIP belongs to another exact archive name.".into());
+        }
+        let origin = saved.zip.as_ref().ok_or("Missing retained ZIP receipt.")?;
+        saved.load(root)?;
+        // Replay still requires the explicitly named managed input, never reruns a worker.
+        verify_file(root, member, origin.archive_bytes, &origin.archive_sha256)?;
+        check_project(root, project)?;
+        if binding()? != saved.lineage_sha256 || Book::load(root)? != book {
+            return Err("The job or its exact Geometry inputs changed.".into());
+        }
+        return Ok(reply(saved, origin, true));
+    }
+    let (snapshot, scene) = AssetZipSnapshot::from_inbox(root, member, 1024 * 1024 * 1024, &req.expected_sha256)?;
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > MAX_BYTES {
+        return Err("The module ZIP model has no geometry or exceeds its byte budget.".into());
+    }
+    let sha256 = format!("{:x}", Sha256::digest(scene.bytes.as_slice()));
+    let origin = crate::assets_catalog::ZipImport {
+        entry: snapshot.entry.clone(), archive_sha256: snapshot.archive_sha256.clone(),
+        archive_bytes: snapshot.bytes().len() as u64, member_sha256: snapshot.member_sha256.clone(),
+        member_bytes: snapshot.member_bytes, model_sha256: sha256.clone(), model_bytes: scene.bytes.len() as u64,
+        obj_originals: snapshot.obj.as_ref().map_or_else(Vec::new, |obj| obj.originals().map(|(a, _)| a.clone()).collect()),
+    };
+    if !origin.valid() || origin.archive_sha256 != req.expected_sha256 {
+        return Err("Invalid retained module ZIP archive, member, or GLB receipt.".into());
+    }
+    let source = Source {
+        id: Uuid::new_v4(), job_id: req.id.clone(), item_id: item, operation_id: operation, lineage_sha256: lineage,
+        sha256, bytes: scene.bytes.len() as u64, name: name.to_owned(), fbx: None, obj: None, zip: Some(origin.clone()),
+    };
+    let model_path = source.path();
+    let mut files = vec![(source.original_zip_path(), snapshot.bytes())];
+    if let Some(fbx) = &snapshot.fbx {
+        files.push((source.original_fbx_path(), fbx.as_slice()));
+    }
+    if let Some(obj) = &snapshot.obj {
+        let mut seen = BTreeSet::new();
+        files.extend(obj.originals().map(|(a, bytes)| (source.original_obj_path(a), bytes))
+            .filter(|(path, _)| seen.insert(path.clone())));
+    }
+    candidate::with_candidate_file(root, &model_path, &scene.bytes, || with_obj_members(root, &files, || {
+        verify_file(root, &model_path, source.bytes, &source.sha256)?;
+        source.verify_original(root)?;
+        snapshot.check_inbox_source()?;
+        check_project(root, project)?;
+        if binding()? != source.lineage_sha256 || Book::load(root)? != book {
+            return Err("The exact Geometry inputs changed; the ZIP was not registered.".into());
+        }
+        book.module_sources.0.push(source.clone());
+        book.save(root)?;
+        Ok(reply(&source, &origin, false))
+    }))
 }

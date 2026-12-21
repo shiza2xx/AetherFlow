@@ -4404,3 +4404,118 @@ fn scoped_module_obj_registration_pins_every_original_and_uses_derived_glb(){
     let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
     assert!(row.review.is_some()&&row.accepted_name.is_none());
 }
+
+#[test]
+#[ignore = "requires real Blender and native stdio for archived FBX and OBJ"]
+fn scoped_module_zip_pins_the_archive_and_exact_single_model() {
+    use crate::asset_studio_jobs::{self as jobs, catalog::image_roles::module_return as m};
+    use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        futures_lite::future::block_on(async {
+            let mut bytes = Vec::new();
+            let mut writer = ZipFileWriter::new(&mut bytes);
+            for &(name, contents) in entries {
+                let entry = ZipEntryBuilder::new(name.into(), Compression::Stored);
+                writer.write_entry_whole(entry, contents).await.unwrap();
+            }
+            writer.close().await.unwrap();
+            bytes
+        })
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let (scope, project, draft, model, mut args) = module_registration_fixture(temp.path());
+    let inbox = scope.root.join("production-model-inbox");
+    let glb = fs::read(model).unwrap();
+    let fbx_path = inbox.join("cube.fbx");
+    let blender = std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let worker = Command::new(blender).args(["--background", "--factory-startup", "--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.fbx(filepath=sys.argv[-1],use_selection=True,object_types={'MESH'},bake_anim=False)",
+        "--"]).arg(&fbx_path).output().unwrap();
+    assert!(worker.status.success(), "{}", String::from_utf8_lossy(&worker.stderr));
+    let fbx = fs::read(fbx_path).unwrap();
+    let obj = b"mtllib paint.mtl\no Cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n";
+    let mtl = b"newmtl Paint\nKd 1 1 1\nmap_Kd maps/paint.png\n";
+    let png_path = inbox.join("sample.png");
+    image::RgbImage::from_pixel(8,8,image::Rgb([181,69,128])).save(&png_path).unwrap();
+    let png = fs::read(png_path).unwrap();
+    let hash = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+    args["paths"] = json!(["production-model-inbox/returned.zip"]);
+    let payload = inbox.join("returned.zip");
+    let bad = archive(&[("a.glb", &glb), ("b.glb", &glb)]);
+    fs::write(&payload, &bad).unwrap();
+    args["expectedSha256"] = json!(hash(&bad));
+    let before = hashes(&scope.root);
+    call(&scope, MODEL_IMPORT, args.clone(), Some("exactly one"));
+    assert_eq!(hashes(&scope.root), before);
+    let mut sources = Vec::new();
+    let mut expected = Vec::new();
+    for (format, member, packed) in [
+        ("GLB", glb.as_slice(), archive(&[("model/a.glb", &glb)])),
+        ("FBX", fbx.as_slice(), archive(&[("model/a.fbx", &fbx)])),
+        ("OBJ", obj.as_slice(), archive(&[("model/a.obj", obj), ("model/paint.mtl", mtl), ("model/maps/paint.png", &png)])),
+    ] {
+        fs::write(&payload, &packed).unwrap();
+        args["expectedSha256"] = json!(hash(&packed));
+        let before = hashes(&scope.root);
+        let mut pin = args.clone();
+        pin["expectedSha256"] = json!("0".repeat(64));
+        call(&scope, MODEL_IMPORT, pin, Some("SHA-256"));
+        assert_eq!(hashes(&scope.root), before);
+        let receipt = call(&scope, MODEL_IMPORT, args.clone(), None);
+        assert_eq!(receipt["created"], true);
+        for f in ["pending", "reviewApproved", "stageAdvanced"] {
+            assert_eq!(receipt[f], false);
+        }
+        let source = &receipt["source"];
+        assert_eq!(source["sourceFormat"], "zip");
+        assert_eq!(source["memberFormat"], format);
+        assert_eq!(source["originalSha256"], hash(&packed));
+        assert_eq!(source["memberSha256"], hash(member));
+        let replay = call(&scope, MODEL_IMPORT, args.clone(), None);
+        assert_eq!(replay["created"], false);
+        assert_eq!(replay["source"], *source);
+        let base = Path::new(m::STORE).join(&draft.id).join(args["itemId"].as_str().unwrap())
+            .join(source["id"].as_str().unwrap());
+        let derived = base.with_extension("glb");
+        let derived_bytes = fs::read(scope.root.join(&derived)).unwrap();
+        assert_eq!(source["sha256"], hash(&derived_bytes));
+        if format == "GLB" {
+            assert_eq!(derived_bytes, member);
+        }
+        expected.push((derived, derived_bytes));
+        expected.push((base.with_extension("zip"), packed.clone()));
+        if format == "FBX" {
+            expected.push((base.with_extension("fbx"), fbx.clone()));
+        }
+        if format == "OBJ" {
+            for (ext,data) in [("obj",obj.as_slice()),("mtl",mtl.as_slice()),("png",png.as_slice())] {
+                expected.push((base.join(format!("{}.{}",hash(data),ext)),data.to_vec()));
+            }
+        }
+        sources.push((source["id"].clone(), base.with_extension("zip"), packed));
+    }
+    fs::remove_dir_all(&inbox).unwrap();
+    let backups = temp.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let backup = project.backup(&backups).unwrap();
+    let restored = projects::Library::at(temp.path().join("restored")).restore(&backup).unwrap();
+    assert_eq!(jobs::backup_files(&restored.root).unwrap(), jobs::backup_files(&scope.root).unwrap());
+    for (path, bytes) in expected {
+        assert_eq!(fs::read(scope.root.join(&path)).unwrap(), bytes);
+        assert_eq!(fs::read(restored.root.join(path)).unwrap(), bytes);
+    }
+    assert!(!restored.root.join("production-model-inbox").exists());
+    for (source, path, packed) in sources {
+        let query = json!({"projectId":scope.id,"id":draft.id,"expectedRevision":args["expectedRevision"],
+            "stage":"geometry","operationId":args["operationId"],"itemId":args["itemId"],"artifactIds":[source]});
+        assert_eq!(call(&scope, RETURN_MAP, query.clone(), None)["rows"][0]["blocked"], false);
+        let path = scope.root.join(path);
+        fs::write(&path,b"tampered archive").unwrap();
+        let damaged=hashes(&scope.root);
+        assert_eq!(call(&scope, RETURN_MAP, query, None)["rows"][0]["blocker"], "damaged");
+        assert!(project.backup(&backups).is_err());
+        assert_eq!(hashes(&scope.root), damaged);
+        fs::write(path, packed).unwrap();
+    }
+}
