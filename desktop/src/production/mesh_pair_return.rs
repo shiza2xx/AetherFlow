@@ -4,7 +4,7 @@ use super::{Artifact, MAX_MODEL, Part, R, Route, STEPS, Slot, valid_digest};
 use crate::viewer_inspect::same_object;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 pub(crate) const MESH_PAIR_BYTES: u64 = 192 * 1024 * 1024;
 pub(super) const INBOX: &str = "production-model-inbox";
@@ -39,6 +39,8 @@ impl MeshPairStage {
 struct Input {
     file_name: String,
     expected_sha256: String,
+    #[serde(default)]
+    obj_manifest: Option<BTreeMap<String, String>>,
 }
 
 fn glb_name(name: &str) -> R<&Path> {
@@ -72,6 +74,20 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         return Err("Head and body must be distinct mesh files.".into());
     }
     let segmented = req.expected_stage.segmented();
+    let uses = |input: &Input, format: &str| {
+        Path::new(&input.file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case(format))
+    };
+    if (&req.head.obj_manifest).is_some() && !uses(&req.head, "obj")
+        || (&req.body.obj_manifest).is_some() && !uses(&req.body, "obj")
+    {
+        return Err("An OBJ manifest is only accepted for its matching loose OBJ input.".into());
+    }
+    match (uses(&req.head, "obj"), uses(&req.body, "obj")) {
+        (true,true) => return Err("A loose OBJ pair currently requires one other self-contained GLB.".into()),
+        (true,false) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Head),
+        (false,true) => return stage_obj_glb_pair(root, session, &scope, &req, Part::Body),
+        (false,false) => {}
+    }
     let is_fbx = |input: &Input| {
         Path::new(&input.file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
     };
@@ -237,6 +253,53 @@ fn stage_fbx_pair(root: &Path, session: &str, scope: &Scope, req: &Request) -> R
         "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
         "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,
         "anatomicalRoleVerified":false,
+    }))
+}
+
+fn stage_obj_glb_pair(root: &Path, session: &str, scope: &Scope, req: &Request, part: Part) -> R<Value> {
+    use super::ObjSourceSnapshot;
+    let (obj_input, glb_input, other) = if part == Part::Head {
+        (&req.head, &req.body, Part::Body)
+    } else { (&req.body, &req.head, Part::Head) };
+    let segmented = req.expected_stage.segmented();
+    let route = scope.load()?;
+    check_empty_for(&route, segmented)?;
+    let base = plain_basename(&obj_input.file_name)
+        .ok_or("Use a plain OBJ filename from this project's inbox.")?;
+    let name = base.to_str().ok_or("Invalid OBJ filename.")?;
+    let bag = obj_input.obj_manifest.as_ref().ok_or("Provide the exact loose OBJ source manifest.")?;
+    if bag.get(name) != Some(&obj_input.expected_sha256) {
+        return Err("The manifest must pin the same exact original OBJ SHA-256.".into());
+    }
+    let glb_base = glb_name(&glb_input.file_name)?;
+    let glb_member = Path::new(INBOX).join(glb_base);
+    let file = scope.open_inbox(&glb_member)?;
+    let stamp = file.metadata().map_err(|_| "Cannot inspect inbox GLB.")?;
+    if stamp.len() == 0 || stamp.len() > MAX_MODEL || stamp.len() >= MESH_PAIR_BYTES {
+        return Err("The inbox GLB is empty or exceeds the mixed pair budget.".into());
+    }
+    let obj = ObjSourceSnapshot::from_inbox(root, &Path::new(INBOX).join(base),
+        MESH_PAIR_BYTES - stamp.len(), bag.clone())?;
+    let glb_slot=Slot::Mesh(other,segmented);
+    let obj_slot=Slot::Mesh(part,segmented);
+    let (glb,bytes) = Route::prepare_ingest(
+        glb_slot, glb_base, file, Some(stamp.len()), Some(&glb_input.expected_sha256),
+    ).map_err(|_| "The other mesh GLB could not be verified against its exact SHA-256 and shape.")?;
+    let scene=obj.scene()?;
+    let _locks=scope.lock_for_commit(&route)?;
+    check_empty_for(&route,segmented)?;
+    let after=scope.open_inbox(&glb_member)?.metadata().map_err(|_| "Cannot recheck inbox GLB.")?;
+    if !same_object(&stamp,&after) { return Err("An inbox mesh changed during verification.".into()); }
+    let next=route.publish_obj_glb_mesh_pair(&scope.folder,obj_slot,&obj,scene,glb_slot,&glb,&bytes)?;
+    let models=[Slot::Mesh(Part::Head,segmented),Slot::Mesh(Part::Body,segmented)]
+        .into_iter().map(|slot|json!({"slot":slot.key(),"artifact":next.get(slot),
+            "sourceFormat":if slot==obj_slot {"obj"} else {"glb"},
+            "originalSha256":if slot==obj_slot {&obj_input.expected_sha256} else {&glb_input.expected_sha256},
+        })).collect::<Vec<_>>();
+    Ok(json!({
+        "projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[route.completed].0,"models":models,"byteVerification":"sha256Matched",
+        "reviewApproved":false,"stageAdvanced":false,"providerOriginVerified":false,"anatomicalRoleVerified":false,
     }))
 }
 

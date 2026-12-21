@@ -2137,12 +2137,15 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_pair_stage",
-            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs) from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
+            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs), or a loose OBJ paired with a GLB, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
             false,
             {
                 let input = schema(
                     json!({"fileName":{"type":"string","maxLength":160},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "objManifest":{"type":"object","minProperties":1,"maxProperties":32,
+                        "description":"Only for a loose OBJ, complete relative source and sidecar paths mapped to SHA-256.",
+                        "additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}),
                     &["fileName", "expectedSha256"],
                 );
                 schema(
@@ -4120,7 +4123,7 @@ impl Scope {
                         "expectedStage":crate::production::STEPS[route.completed].0,
                         "emptySlots":empty_slots,
                         "maxInputBytes":crate::production::MESH_PAIR_BYTES,
-                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"],["fbx","fbx"]],
+                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"],["fbx","fbx"],["obj","glb"],["glb","obj"]],
                     });
                 }
                 if route.check_source(&references).is_ok()

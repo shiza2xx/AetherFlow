@@ -441,6 +441,18 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             guided_character_dual_binary_fbx_preserves_both_originals_over_stdio -- --ignored --test-threads=1
 
+      - name: Verify a textured loose OBJ and GLB Character pair and restore
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AETHERFLOW_BLENDER="$RUNNER_TEMP/native-blender-5.3.1/blender"
+          test -x "$AETHERFLOW_BLENDER"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            guided_character_obj_glb_pair_preserves_exact_sources_over_stdio -- --ignored --test-threads=1
+
       - name: Verify exact loose OBJ and its sidecars in a Character mesh slot
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash

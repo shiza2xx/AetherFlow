@@ -5056,3 +5056,63 @@ fn guided_character_dual_binary_fbx_preserves_both_originals_over_stdio() {
         assert_eq!(fs::read(restored.root.join(&derived[i])).unwrap(),derivatives[i]);
     }
 }
+
+#[test]
+#[ignore = "uses real Blender to verify intact textured OBJ and GLB pair staging"]
+fn guided_character_obj_glb_pair_preserves_exact_sources_over_stdio() {
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
+    let (tmp,view,baseline)=character_mesh_inbox_fixture();
+    let scope=Scope {root:view.root.clone(),id:view.project.clone()};
+    let inbox=scope.root.join("production-model-inbox");
+    fs::create_dir_all(inbox.join("m/maps")).unwrap();
+    let names=["Head.obj","m/cloth.mtl","m/maps/cloth.png"];
+    fs::write(inbox.join(names[0]),b"mtllib m/cloth.mtl\no Head\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nusemtl Cloth\nf 1/1/1 2/2/1 3/3/1\n").unwrap();
+    fs::write(inbox.join(names[1]),b"newmtl Cloth\nKd 1 1 1\nmap_Kd maps/cloth.png\n").unwrap();
+    image::save_buffer(inbox.join(names[2]),&[49,111,255],1,1,image::ColorType::Rgb8).unwrap();
+    let original=names.map(|name|fs::read(inbox.join(name)).unwrap());
+    let pins=original.each_ref().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let done=Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","2","--python-expr",
+        "import bpy,sys; bpy.ops.object.select_all(action='DESELECT'); bpy.data.objects['Cube'].select_set(True); bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB',use_selection=True)",
+        "--"]).arg(inbox.join("Body.glb")).output().unwrap();
+    assert!(done.status.success(),"{}",String::from_utf8_lossy(&done.stderr));
+    let body=fs::read(inbox.join("Body.glb")).unwrap();
+    let body_pin=format!("{:x}",Sha256::digest(&body));
+    let manifest=names.into_iter().zip(pins.iter().cloned()).collect::<std::collections::BTreeMap<_,_>>();
+    let request=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":baseline.revision,
+        "expectedSourceSha256s":view.source,
+        "head":{"fileName":names[0],"expectedSha256":pins[0],"objManifest":manifest},
+        "body":{"fileName":"Body.glb","expectedSha256":body_pin}});
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();bad["head"]["objManifest"][names[2]]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    let mut bad=request.clone();bad["body"]["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_mesh_pair_stage",bad,Some("SHA-256"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_mesh_pair_stage",request,None);
+    assert_eq!(result["models"][0]["sourceFormat"],"obj");
+    assert_eq!(result["models"][1]["sourceFormat"],"glb");
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(route.revision,baseline.revision+1);
+    assert_eq!(route.completed,baseline.completed);
+    let prefix=Path::new("characters").join(&view.card);
+    let output=route.get(Slot::Mesh(Part::Head,false)).unwrap().path(&prefix);
+    let body_path=route.get(Slot::Mesh(Part::Body,false)).unwrap().path(&prefix);
+    let glb=fs::read(scope.root.join(&output)).unwrap();
+    let stored=["obj","mtl","png"].into_iter().zip(pins.iter())
+        .map(|(ext,pin)|prefix.join("production-files").join(format!("{pin}.{ext}"))).collect::<Vec<_>>();
+    fs::remove_dir_all(&inbox).unwrap();
+    let backup_dir=tmp.path().join("pair-obj-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let project=projects::Project::open(&scope.root).unwrap();
+    let archive=project.backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("pair-obj-restore")).restore(&archive).unwrap();
+    for (path,bytes) in stored.iter().zip(&original) {
+        assert_eq!(&fs::read(restored.root.join(path)).unwrap(),bytes);
+    }
+    assert_eq!(fs::read(restored.root.join(output)).unwrap(),glb);
+    assert_eq!(fs::read(restored.root.join(body_path)).unwrap(),body);
+}
