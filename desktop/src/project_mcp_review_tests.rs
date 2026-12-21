@@ -5703,3 +5703,65 @@ fn guided_character_gltf_obj_pair_preserves_all_originals_over_stdio() {
         assert_eq!(&fs::read(restored.root.join(path)).unwrap(),bytes);
     }
 }
+
+#[test]
+fn manual_character_zip_import_uses_exact_nested_member_without_touching_other_slot() {
+    use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
+    use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture, open_user_mesh_zip};
+    let (tmp,view,before)=character_mesh_inbox_fixture();
+    let character_dir=Path::new("characters").join(&view.card);
+    let head=Slot::Mesh(Part::Head,false);
+    let body=Slot::Mesh(Part::Body,false);
+    let downloads=tmp.path().join("Downloads");
+    fs::create_dir(&downloads).unwrap();
+    assert!(!downloads.starts_with(&view.root));
+    crate::production::minimal_gltf_bundle(&downloads);
+    let native_dir=view.root.join(&character_dir);
+    let sibling=crate::glb::test_triangle(1);
+    fs::write(downloads.join("Existing.glb"),&sibling).unwrap();
+    let current=before.ingest(&native_dir,body,&downloads.join("Existing.glb")).unwrap();
+    let old_body=current.get(body).unwrap().clone();
+    let (_other_tmp,other,other_route)=character_mesh_inbox_fixture();
+    let other_dir=other.root.join("characters").join(&other.card);
+    let textured=other_route.ingest_mesh_gltf(&other_dir,head,&downloads.join("Sample one.gltf")).unwrap();
+    let selected=fs::read(textured.get(head).unwrap().path(&other_dir)).unwrap();
+    let original_scene=crate::glb::parse_staged_bytes("Model.glb".into(),selected.clone()).unwrap();
+    assert_eq!(original_scene.images.len(),1);
+    let decoy=crate::glb::test_triangle(2);
+    let archive=futures_lite::future::block_on(async {
+        let mut zip=Vec::new();
+        let mut writer=ZipFileWriter::new(&mut zip);
+        for (name,bytes) in [("decoy/Model.glb",decoy.as_slice()),("studio/export/Model.glb",selected.as_slice())] {
+            writer.write_entry_whole(ZipEntryBuilder::new(name.into(),Compression::Deflate),bytes).await.unwrap();
+        }
+        writer.close().await.unwrap();
+        zip
+    });
+    let file=downloads.join("Studio export.zip");
+    fs::write(&file,archive).unwrap();
+    let chooser=open_user_mesh_zip(&current,head,&file).unwrap();
+    assert_eq!(chooser.names,vec!["decoy/Model.glb","studio/export/Model.glb"]);
+    let untouched=hashes(&view.root);
+    assert!(chooser.import(&view.root,&view.project,&view.card,&view.source,"Model.glb").is_err());
+    assert_eq!(hashes(&view.root),untouched);
+    let updated=chooser.import(&view.root,&view.project,&view.card,&view.source,"studio/export/Model.glb").unwrap();
+    assert_eq!(updated.revision,current.revision+1);
+    assert_eq!(updated.completed,current.completed);
+    assert_eq!(updated.get(body),Some(&old_body));
+    let model=updated.get(head).unwrap().clone();
+    assert_eq!(model.sha256,format!("{:x}",Sha256::digest(&selected)));
+    fs::remove_file(file).unwrap();
+    let loaded=Route::read_owned_review_route(&view.root,&view.card).unwrap();
+    assert_eq!(loaded.get(head),Some(&model));
+    assert_eq!(loaded.get(body),Some(&old_body));
+    let reopened=fs::read(model.path(&native_dir)).unwrap();
+    let decoded=crate::glb::parse_staged_bytes("Model.glb".into(),reopened).unwrap();
+    assert_eq!(decoded.images.len(),1);
+    assert_eq!(decoded.images[0].as_raw(),original_scene.images[0].as_raw());
+    let backup_dir=tmp.path().join("manual-zip-backup");
+    fs::create_dir(&backup_dir).unwrap();
+    let backup=projects::Project::open(&view.root).unwrap().backup(&backup_dir).unwrap();
+    let restored=projects::Library::at(tmp.path().join("manual-zip-restore")).restore(&backup).unwrap();
+    assert_eq!(fs::read(model.path(&restored.root.join(&character_dir))).unwrap(),selected);
+    assert_eq!(fs::read(old_body.path(&restored.root.join(&character_dir))).unwrap(),sibling);
+}
