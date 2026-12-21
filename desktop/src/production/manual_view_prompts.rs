@@ -2211,7 +2211,7 @@ pub(crate) fn save_manual_view_prompts(
 }
 
 #[cfg(test)]
-pub(crate) use tests::{empty_texture_prompt_fixture, texture_handoff_fixture, textured_triangle};
+pub(crate) use tests::{empty_texture_batch_fixture, empty_texture_prompt_fixture, texture_handoff_fixture, textured_triangle};
 
 #[cfg(test)]
 mod tests {
@@ -2449,6 +2449,16 @@ mod tests {
         view.revision = route.revision;
         view.texture_group = Some("head".into());
         (temp, view, dir, route)
+    }
+
+    pub(crate) fn empty_texture_batch_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {
+        let (temp, mut view, dir, mut route) = texture_group_fixture();
+        for slot in [Slot::Texture(0, Face::Back), Slot::Texture(1, Face::Back)] {
+            route.items.remove(&slot.key());
+        }
+        route.save(&dir).unwrap();
+        view.revision = route.revision;
+        (temp, view, route)
     }
 
     pub(crate) fn empty_texture_prompt_fixture() -> (tempfile::TempDir, ViewPromptScope, Route) {

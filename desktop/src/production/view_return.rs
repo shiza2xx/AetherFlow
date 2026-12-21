@@ -393,51 +393,126 @@ pub(crate) struct TextureReferenceImageRequest {
     expected_sha256: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TextureReferenceBatchRequest {
+    project_id: String,
+    character_id: String,
+    expected_revision: u64,
+    expected_source_sha256s: Vec<String>,
+    images: Vec<TextureReferenceBatchInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextureReferenceBatchInput {
+    group_id: String,
+    slot: String,
+    expected_lineage_hash: String,
+    file_name: String,
+    expected_sha256: String,
+}
+
+fn stage_texture_reference_set(
+    root: &Path, project: &str, request: &TextureReferenceBatchRequest,
+) -> R<(Route, Vec<Value>)> {
+    use super::{Face, manual_view_prompts::{ViewPromptScope, TextureTurnContext}};
+    let scope = Scope::new(root, project, &request.project_id, &request.character_id,
+        request.expected_revision, &request.expected_source_sha256s)?;
+    let route = scope.load()?;
+    let mut slots = BTreeSet::new();
+    let mut total = 0;
+    let mut prepared = Vec::<(ViewPromptScope, TextureTurnContext, PreparedView)>::new();
+    for item in &request.images {
+        if !valid_digest(&item.expected_lineage_hash) || !valid_digest(&item.expected_sha256) {
+            return Err("Supply the exact texture reference lineage and image SHA-256.".into());
+        }
+        let slot = slot_for(&item.slot).filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
+            .ok_or("Choose an exact front or back texture reference slot.")?;
+        if !slots.insert(slot.key()) {
+            return Err("A texture reference batch needs distinct exact slots.".into());
+        }
+        let owner = ViewPromptScope {
+            root: root.to_owned(), project: project.to_owned(), card: request.character_id.clone(),
+            revision: request.expected_revision, source: request.expected_source_sha256s.clone(),
+            texture_group: Some(item.group_id.clone()),
+        };
+        let context = owner.texture_turn_context(slot)?;
+        if context.description["lineageHash"].as_str() != Some(item.expected_lineage_hash.as_str()) {
+            return Err("The exact texture reference lineage changed. Read the current group context again.".into());
+        }
+        let (name, format) = image_basename(&item.file_name)?;
+        let member = Path::new(INBOX).join(name);
+        let file = scope.open_inbox(&member)?;
+        let stamp = file.metadata().map_err(|_| "Cannot inspect inbox reference image.")?;
+        total = u64::saturating_add(total, stamp.len());
+        if total > VIEW_BATCH_BYTES {
+            return Err("Texture reference batch exceeds the combined 64 MiB image budget.".into());
+        }
+        let (artifact, bytes) = Route::prepare_ingest(slot, name, file, Some(stamp.len()), None)?;
+        if artifact.extension != format || artifact.sha256 != item.expected_sha256 {
+            return Err("Inbox image format or SHA-256 does not match the request.".into());
+        }
+        prepared.push((owner, context, PreparedView { slot, member, stamp, artifact, bytes }));
+    }
+    let _locks = scope.lock_for_commit(&route)?;
+    let mut final_contexts = Vec::with_capacity(prepared.len());
+    // The first lease can create lock files. The final identity checks must
+    // start after both leases and verify all rows before publishing anything.
+    for (owner, context, view) in &prepared {
+        let current = owner.texture_turn_context(view.slot)?;
+        if current.description != context.description || current.files != context.files {
+            return Err("The exact texture reference inputs changed before saving.".into());
+        }
+        final_contexts.push(current);
+    }
+    for (current, (_, _, view)) in final_contexts.iter().zip(&prepared) {
+        current.recheck()?;
+        let after = scope.open_inbox(&view.member)?.metadata().map_err(|_| "Cannot recheck inbox reference image.")?;
+        if !same_object(&view.stamp, &after) {
+            return Err("Inbox reference image changed during verification.".into());
+        }
+    }
+    let inputs: Vec<_> = prepared.iter().map(|(_, _, view)|
+        (view.slot, &view.artifact, view.bytes.as_slice())
+    ).collect();
+    let saved = route.record_ingest_set(&scope.folder, &inputs)?;
+    let rows = request.images.iter().zip(&prepared).map(|(item, (_, _, view))| json!({
+        "groupId": item.group_id, "slot": view.slot.key(),
+        "lineageHash": item.expected_lineage_hash, "imageSha256": view.artifact.sha256,
+    })).collect();
+    Ok((saved, rows))
+}
+
 /// This confirms the selected local input, not human texture approval.
 pub(crate) fn stage_texture_reference_image(
     root: &Path, project: &str, req: TextureReferenceImageRequest,
 ) -> R<Value> {
-    use super::{Face, manual_view_prompts::ViewPromptScope};
-    if !valid_digest(&req.expected_lineage_hash) || !valid_digest(&req.expected_sha256) {
-        return Err("Supply the exact texture reference lineage and image SHA-256.".into());
-    }
-    let scope = Scope::new(root, project, &req.project_id, &req.character_id,
-        req.expected_revision, &req.expected_source_sha256s)?;
-    let route = scope.load()?;
-    let slot = slot_for(&req.slot).filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
-        .ok_or("Choose an exact front or back texture reference slot.")?;
-    let owner = ViewPromptScope {
-        root: root.to_owned(), project: project.to_owned(), card: req.character_id.clone(),
-        revision: req.expected_revision, source: req.expected_source_sha256s.clone(),
-        texture_group: Some(req.group_id.clone()),
+    let batch = TextureReferenceBatchRequest {
+        project_id: req.project_id, character_id: req.character_id, expected_revision: req.expected_revision,
+        expected_source_sha256s: req.expected_source_sha256s,
+        images: vec![TextureReferenceBatchInput {group_id:req.group_id,slot:req.slot,
+            expected_lineage_hash:req.expected_lineage_hash,file_name:req.file_name,expected_sha256:req.expected_sha256}],
     };
-    let context = owner.texture_turn_context(slot)?;
-    if context.description["lineageHash"].as_str() != Some(req.expected_lineage_hash.as_str()) {
-        return Err("The exact texture reference lineage changed. Read the current group context again.".into());
+    let (saved, mut rows) = stage_texture_reference_set(root, project, &batch)?;
+    let mut result = rows.pop().ok_or("The saved texture reference receipt is missing.")?;
+    result["projectId"] = json!(project);
+    result["characterId"] = json!(batch.character_id);
+    result["revision"] = json!(saved.revision);
+    result["stage"] = json!(STEPS[8].0);
+    result["status"] = json!("pending-review");
+    result["reviewApproved"] = json!(false);
+    result["stageAdvanced"] = json!(false);
+    Ok(result)
+}
+
+pub(crate) fn stage_texture_reference_batch(
+    root: &Path, project: &str, req: TextureReferenceBatchRequest,
+) -> R<Value> {
+    if !(2..=VIEW_BATCH_ITEMS).contains(&req.images.len()) {
+        return Err("Stage two to eight exact texture reference images per batch.".into());
     }
-    let (name, format) = image_basename(&req.file_name)?;
-    let member = Path::new(INBOX).join(name);
-    let file = scope.open_inbox(&member)?;
-    let before = file.metadata().map_err(|_| "Cannot inspect inbox reference image.")?;
-    let (artifact, bytes) = Route::prepare_ingest(slot, name, file, Some(before.len()), None)?;
-    if artifact.extension != format || artifact.sha256 != req.expected_sha256 {
-        return Err("Inbox image format or SHA-256 does not match the request.".into());
-    }
-    let _locks = scope.lock_for_commit(&route)?;
-    // The first lease can create lock files next to checked inputs. Capture
-    // the final object and directory identities only after taking both leases.
-    let current = owner.texture_turn_context(slot)?;
-    if current.description != context.description || current.files != context.files {
-        return Err("The exact texture reference inputs changed before saving.".into());
-    }
-    current.recheck()?;
-    let after = scope.open_inbox(&member)?.metadata().map_err(|_| "Cannot recheck inbox reference image.")?;
-    if !same_object(&before, &after) {
-        return Err("Inbox reference image changed during verification.".into());
-    }
-    let saved = route.record_ingest_set(&scope.folder, &[(slot, &artifact, bytes.as_slice())])?;
+    let (saved, rows) = stage_texture_reference_set(root, project, &req)?;
     Ok(json!({"projectId":project,"characterId":req.character_id,"revision":saved.revision,
-        "stage":STEPS[8].0,"groupId":req.group_id,"slot":slot.key(),
-        "lineageHash":req.expected_lineage_hash,"imageSha256":artifact.sha256,
-        "status":"pending-review","reviewApproved":false,"stageAdvanced":false}))
+        "stage":STEPS[8].0,"images":rows,"status":"pending-review","reviewApproved":false,"stageAdvanced":false}))
 }
