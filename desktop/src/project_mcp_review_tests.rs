@@ -5633,6 +5633,7 @@ fn guided_character_gltf_fbx_pair_preserves_all_originals_over_stdio() {
 }
 
 #[test]
+#[ignore = "requires real Blender 5.3 for OBJ conversion and textured mixed-pair restore"]
 fn guided_character_gltf_obj_pair_preserves_all_originals_over_stdio() {
     use crate::production::{Part, Route, Slot, character_mesh_inbox_fixture};
     let (tmp,view,baseline)=character_mesh_inbox_fixture();
