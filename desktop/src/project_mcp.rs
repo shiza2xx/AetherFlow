@@ -622,6 +622,7 @@ fn mesh_zip_schema(stage: bool) -> J {
         );
         properties["head"] = input.clone();
         properties["body"] = input;
+        properties["idempotencyKey"] = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$","description":"Optional exact replay while the published route revision is still current."});
         required.extend(["head", "body"]);
     } else {
         properties["entryNames"] = json!({"type":"array","minItems":2,"maxItems":2,

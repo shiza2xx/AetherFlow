@@ -81,12 +81,18 @@ fn pair_result(route: &Route, req: &Request) -> Value {
 }
 
 fn request_receipt(req: &Request) -> R<Option<Receipt>> {
-    let Some(key) = &req.idempotency_key else { return Ok(None); };
+    receipt_for(req.idempotency_key.as_deref(), req.expected_revision, req)
+}
+
+pub(super) fn receipt_for<T: Serialize>(
+    key: Option<&str>, expected_revision: u64, request: &T,
+) -> R<Option<Receipt>> {
+    let Some(key) = key else { return Ok(None); };
     if key.is_empty() || key.len() > 96 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
         return Err("Use an idempotency key of 1–96 ASCII letters, digits, hyphens, underscores or periods.".into());
     }
-    let published_revision = req.expected_revision.checked_add(1).ok_or("Production revision limit reached.")?;
-    let bytes = serde_json::to_vec(req).map_err(|_| "Cannot encode the exact mesh-pair request.")?;
+    let published_revision = expected_revision.checked_add(1).ok_or("Production revision limit reached.")?;
+    let bytes = serde_json::to_vec(request).map_err(|_| "Cannot encode the exact mesh-pair request.")?;
     Ok(Some(Receipt { published_revision, request_sha256: super::digest(&bytes) }))
 }
 
@@ -439,22 +445,3 @@ pub(super) fn check_empty_for(route: &Route, segmented: bool) -> R<()> {
     Ok(())
 }
 
-pub(super) fn publish_pair(
-    scope: &Scope<'_>,
-    route: &Route,
-    session: &str,
-    character: &str,
-    records: &[(Slot, &Artifact, &[u8])],
-) -> R<Value> {
-    let next = route
-        .record_ingest_set(&scope.folder, records)
-        .map_err(|_| "Could not publish both GLBs in native production storage.")?;
-    Ok(json!({
-        "projectId":session, "characterId":character, "revision":next.revision,
-        "stage":STEPS[route.completed].0, "models":records.iter().map(|(slot, a, ..)| json!({
-            "slot":slot.key(), "artifact":a
-        })).collect::<Vec<_>>(), "byteVerification":"sha256Matched",
-        "reviewApproved":false, "stageAdvanced":false, "providerOriginVerified":false,
-        "anatomicalRoleVerified":false,
-    }))
-}
