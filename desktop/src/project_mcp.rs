@@ -2137,7 +2137,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_mesh_pair_stage",
-            "Store two distinct self-contained GLBs, or one static binary FBX and one self-contained GLB, from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
+            "Store two distinct self-contained GLBs or static binary FBXs (including mixed pairs) from production-model-inbox, one for head and one for body, in empty slots of the explicitly selected active receive-mesh or receive-segments stage. No approval or progression.",
             false,
             {
                 let input = schema(
@@ -4120,7 +4120,7 @@ impl Scope {
                         "expectedStage":crate::production::STEPS[route.completed].0,
                         "emptySlots":empty_slots,
                         "maxInputBytes":crate::production::MESH_PAIR_BYTES,
-                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"]],
+                        "formatPairs":[["glb","glb"],["fbx","glb"],["glb","fbx"],["fbx","fbx"]],
                     });
                 }
                 if route.check_source(&references).is_ok()

@@ -333,6 +333,34 @@ impl Route {
     }
 }
 
+impl Route {
+    pub(super) fn publish_fbx_mesh_pair(
+        &self, dir: &Path, segmented: bool, head: &PreparedMeshFbx, body: &PreparedMeshFbx,
+    ) -> R<Self> {
+        super::mesh_pair_return::check_empty_for(self, segmented)?;
+        if head.model.bytes.checked_add(body.model.bytes).is_none_or(|total| total > MAX_MODEL) {
+            return Err("The prepared GLB pair exceeds the 384 MiB storage budget.".into());
+        }
+        let mut next = self.clone();
+        for (part, staged) in [(Part::Head, head), (Part::Body, body)] {
+            let slot = Slot::Mesh(part, segmented);
+            let versions = next.items.entry(slot.key()).or_default();
+            next.fbx_inputs.push(FbxInput {
+                slot: slot.key(), version: versions.len(), model_sha256: staged.model.sha256.clone(),
+                source: staged.source.clone(),
+            });
+            versions.push(staged.model.clone());
+        }
+        next.validate()?;
+        for staged in [head, body] {
+            store_bytes(dir, &staged.source, &staged.original)?;
+            store_bytes(dir, &staged.model, &staged.bytes)?;
+        }
+        next.save(dir)?;
+        Ok(next)
+    }
+}
+
 fn convert_snapshot(work: &Path, input: &Path, hash: &str) -> R<(glb::Scene, String)> {
     blender_version(work)?;
     fs::write(work.join(SCRIPT), include_str!("mesh_fbx.py")).map_err(err)?;
