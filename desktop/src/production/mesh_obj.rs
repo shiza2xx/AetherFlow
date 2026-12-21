@@ -116,6 +116,15 @@ impl Bundle {
         self.max_pixels = max_pixels;
         self
     }
+    pub(super) fn pin_local_members(mut self, prefix: &Path, budget: u64, pins: BTreeMap<String, String>) -> Self {
+        self.prefix = prefix.to_owned();
+        self.max_bytes = TOTAL.min(budget);
+        self.pinned = Some(pins);
+        self
+    }
+    pub(super) fn uses_every_pin(&self) -> bool {
+        self.pinned.as_ref().is_some_and(|pins| pins.len() == self.originals.len())
+    }
     pub(super) fn contents(&self) -> impl Iterator<Item = &Input> {
         self.originals.values()
     }
@@ -125,7 +134,7 @@ impl Bundle {
                 return Err(format!("{} package has more than 32 files.", self.format));
             }
             let pinned_sha = self.pinned.as_ref().map(|manifest| {
-                manifest.get(path).cloned().ok_or("OBJ source or dependency was not pinned in the request.")
+                manifest.get(path).cloned().ok_or_else(|| format!("{} source or dependency was not pinned in the request.", self.format))
             }).transpose()?;
             let max = limit.min(self.max_bytes - self.size);
             let (bytes, hash, stamp) = if let Some(archive) = &self.archive {
@@ -163,7 +172,7 @@ impl Bundle {
                 (bytes, hash, Some(stamp))
             };
             if pinned_sha.as_ref().is_some_and(|expected| expected != &hash) {
-                return Err("Pinned OBJ source or dependency SHA-256 does not match.".into());
+                return Err(format!("Pinned {} source or dependency SHA-256 does not match.", self.format));
             }
             let size = bytes.len() as u64;
             if matches!(ext, "png" | "jpg") {

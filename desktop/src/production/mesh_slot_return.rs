@@ -25,6 +25,7 @@ pub(crate) struct Request {
     expected_sha256: String,
     #[serde(default)]
     obj_manifest: Option<BTreeMap<String, String>>,
+    gltf_manifest: Option<BTreeMap<String, String>>,
 }
 
 pub(crate) fn mesh_path(path: &str) -> R<&Path> {
@@ -76,8 +77,8 @@ pub(crate) fn mesh_slot_options(route: &Route, references: &[String]) -> Option<
             .map(Slot::key).collect::<Vec<_>>(),
         "inbox":INBOX,
         "relativePathExample":"production-model-inbox/model.glb",
-        "maxInputBytes":MESH_SLOT_BYTES,"formats":["glb","fbx","obj"],
-        "objRequiresExactManifest":true,
+        "maxInputBytes":MESH_SLOT_BYTES,"formats":["glb","fbx","obj","gltf"],
+        "objRequiresExactManifest":true,"gltfRequiresExactManifest":true,
     }))
 }
 
@@ -93,11 +94,17 @@ pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Val
     let slot = slot_for(&req.slot).filter(|s| matches!(s,Slot::Mesh(..)))
         .ok_or("Choose one exact manual mesh slot: mesh-head, mesh-body, segmented-head or segmented-body.")?;
     let extension = Path::new(&req.relative_path).extension();
+    if req.gltf_manifest.is_some() && !extension.is_some_and(|e| e.eq_ignore_ascii_case("gltf")) {
+        return Err("The glTF manifest is only valid for a loose glTF input.".into());
+    }
     if extension.is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
         return stage_mesh_slot_obj(root, session, &scope, slot, &req);
     }
     if req.obj_manifest.is_some() {
         return Err("The OBJ manifest is only valid for a loose OBJ input.".into());
+    }
+    if extension.is_some_and(|e| e.eq_ignore_ascii_case("gltf")) {
+        return stage_mesh_slot_gltf(root, session, &scope, slot, &req);
     }
     if extension.is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
         return stage_mesh_slot_fbx(root, session, &scope, slot, &req);
@@ -142,6 +149,24 @@ pub(crate) fn stage_mesh_slot(root: &Path, session: &str, req: Request) -> R<Val
         "reviewApproved":false,"stageAdvanced":false,
         "providerOriginVerified":false,"anatomicalRoleVerified":false,
     }))
+}
+
+fn stage_mesh_slot_gltf(root: &Path, session: &str, scope: &Scope, slot: Slot, req: &Request) -> R<Value> {
+    let member = inbox_model_path(&req.relative_path, "gltf")?;
+    let pins = req.gltf_manifest.clone().ok_or("Provide the exact glTF and sidecar manifest.")?;
+    let route = scope.load()?;
+    check_target(&route, slot)?;
+    let prepared = super::mesh_gltf::PinnedGltf::from_inbox(
+        root, member, MESH_SLOT_BYTES, pins, &req.expected_sha256, slot)?;
+    let _locks = scope.lock_for_commit(&route)?;
+    check_target(&route, slot)?;
+    let next = prepared.publish(&route, &scope.folder, slot)?;
+    let artifact = next.get(slot).ok_or("Missing saved glTF version.")?;
+    Ok(json!({"projectId":session,"characterId":req.character_id,"revision":next.revision,
+        "stage":STEPS[slot.phase()].0,"slot":slot.key(),"artifact":artifact,
+        "sourceFormat":"gltf","originalSha256":req.expected_sha256,"sourceMemberCount":prepared.member_count(),
+        "byteVerification":"sha256Matched","reviewApproved":false,"stageAdvanced":false,
+        "providerOriginVerified":false,"anatomicalRoleVerified":false}))
 }
 
 fn stage_mesh_slot_fbx(
