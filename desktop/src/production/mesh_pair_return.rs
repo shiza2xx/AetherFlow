@@ -199,8 +199,8 @@ pub(crate) fn stage_mesh_pair(root: &Path, session: &str, req: Request) -> R<Val
         return Err("A glTF manifest is only accepted for its matching loose glTF input.".into());
     }
     if uses(&req.head,"gltf") || uses(&req.body,"gltf") {
-        if [&req.head,&req.body].iter().any(|i| !uses(i,"gltf") && !uses(i,"glb") && !uses(i,"fbx")) {
-            return Err("Pair a loose glTF with another loose glTF, a self-contained GLB, or a static binary FBX.".into());
+        if [&req.head,&req.body].iter().any(|i| !uses(i,"gltf") && !uses(i,"glb") && !uses(i,"fbx") && !uses(i,"obj")) {
+            return Err("Pair a loose glTF with another loose glTF, a self-contained GLB, a loose OBJ, or a static binary FBX.".into());
         }
         return stage_gltf_pair(root,&scope,&req);
     }
@@ -314,6 +314,17 @@ fn stage_gltf_pair(root:&Path, scope:&Scope, req:&Request)->R<Value>{
             let prepared=source.prepare_mesh()?;
             fbx_sources.push(source);
             (PairMesh::Fbx(prepared), used, None)
+        } else if pinned_format(input)=="obj" {
+            let manifest=input.obj_manifest.clone().ok_or("Provide the exact loose OBJ source manifest.")?;
+            if manifest.get(input.file_name.as_str())!=Some(&input.expected_sha256){
+                return Err("The manifest must pin the same exact original OBJ SHA-256.".into());
+            }
+            let source=super::ObjSourceSnapshot::from_inbox(root,&member,budget,manifest)?;
+            let used=source.encoded_size();
+            let scene=source.scene()?;
+            let model=Artifact{original:source.name().into(),sha256:super::digest(&scene.bytes),
+                extension:"glb".into(),bytes:scene.bytes.len() as u64,triangles:Some(scene.triangles)};
+            (PairMesh::Obj(source,model,scene),used,None)
         } else {
             let file=scope.open_inbox(&member)?;
             let stamp=file.metadata().map_err(|_|"Cannot inspect pair inbox GLB.")?;

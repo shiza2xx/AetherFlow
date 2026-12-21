@@ -16,7 +16,7 @@ const SCRIPT: &str = "mesh_obj.py";
 pub(super) struct ObjInput {
     pub(super) slot: String,
     pub(super) version: usize,
-    model_sha256: String,
+    pub(super) model_sha256: String,
     pub(super) originals: Vec<Artifact>,
 }
 
