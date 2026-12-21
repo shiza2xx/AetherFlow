@@ -5788,7 +5788,7 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     assert_eq!(route.depth_pair_state(d,None),DepthPairState::Matched);
 
     let fresh=inbox.join("New-depth.png");
-    image::RgbaImage::from_pixel(8,8,image::Rgba([104,104,104,255])).save(&fresh).unwrap();
+    image::RgbaImage::from_fn(32,32,|x,y|{let v=(34+4*x+y) as u8; image::Rgba([v,v,v,255])}).save(&fresh).unwrap();
     let pins=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":route.revision,
         "expectedSourceSha256s":view.source,"slot":d.key(),"expectedCurrentVersion":0,
         "expectedCurrentSha256":sha(&depth),"expectedColorVersion":0,"expectedColorSha256":sha(&color),
