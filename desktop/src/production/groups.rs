@@ -1659,20 +1659,28 @@ mod tests {
             let snapshot=lib.backup(&project,Some(&output)).unwrap();
             fs::write(output.join("character-fixture.path"),snapshot.to_str().unwrap()).unwrap();
         }
-        let unchanged = rig_approved.repair_texture(&dir, None).unwrap();
-        assert_eq!(
-            unchanged.texture_candidate().unwrap().model.sha256,
-            unchanged.returned_rig().unwrap().model.sha256
-        );
-        assert_eq!(unchanged.completed, 13);
-        let audit = json_read(
-            &unchanged.texture_candidate().unwrap().report.path(&dir),
-            1 << 20,
-        )
-        .unwrap();
-        assert_eq!(audit["choice"], "keep");
-        assert_eq!(audit["packedPbrVerified"], true);
-        let scanned = unchanged.scan_textures(&dir).unwrap();
+        // The independent fixture is a direct map edit of the original rig.
+        // The normal round trip still exercises Keep followed by a map edit.
+        let texture_input=if std::env::var_os("AETHERFLOW_QA_TEXTURE_REAUDIT_FIXTURE_DIR").is_some() {
+            rig_approved
+        } else {
+            let unchanged = rig_approved.repair_texture(&dir, None).unwrap();
+            assert_eq!(
+                unchanged.texture_candidate().unwrap().model.sha256,
+                unchanged.returned_rig().unwrap().model.sha256
+            );
+            assert_eq!(unchanged.completed, 13);
+            let audit = json_read(
+                &unchanged.texture_candidate().unwrap().report.path(&dir),
+                1 << 20,
+            )
+            .unwrap();
+            assert_eq!(audit["choice"], "keep");
+            assert_eq!(audit["packedPbrVerified"], true);
+            unchanged
+
+        };
+        let scanned=texture_input.scan_textures(&dir).unwrap();
         let wanted = scanned
             .texture_targets()
             .unwrap()
