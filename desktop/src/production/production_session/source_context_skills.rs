@@ -90,6 +90,8 @@ mod tests {
         assert!(guide.contains("guided_texture_reference_batch_stage"));
         assert!(guide.contains("status: pending-review"));
         assert!(guide.contains("fill empty active slots only"));
+        assert!(guide.contains("guided_texture_reference_history_list"));
+        assert!(guide.contains("guided_correction_submit"));
         assert!(guide.contains("request to save prompt text alone never authorizes"));
         assert!(!guide.contains("guided_output_submit"));
         assert!(!guide.contains("submission.selected"));

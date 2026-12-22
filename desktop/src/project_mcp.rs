@@ -2063,7 +2063,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_texture_reference_image_stage",
-            "Store one checked image from the project inbox for an empty Front or Back slot of the exact texture group. Use lineageHash from guided_manual_image_prompts_context for purpose texture-reference. No replacement, approval, generation or stage advance.",
+            "Store one checked image from the project inbox for an empty Front or Back slot of the exact texture group. Use lineageHash from guided_manual_image_prompts_context for purpose texture-reference. To revise an exact pending reference, use both pendingRevision pins and lineageHash from guided_texture_reference_history_list. No accepted replacement, approval, generation or stage advance.",
             false,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
@@ -2071,6 +2071,8 @@ fn catalog() -> Vec<Tool> {
                 "groupId":{"type":"string","minLength":1,"maxLength":128},
                 "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"},
                 "expectedLineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                "expectedCurrentVersion":{"type":"integer","minimum":0,"maximum":7},
+                "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "fileName":{"type":"string","maxLength":160},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s","groupId",
                     "slot","expectedLineageHash","fileName","expectedSha256"]),
