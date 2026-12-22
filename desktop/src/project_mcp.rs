@@ -1950,7 +1950,8 @@ fn catalog() -> Vec<Tool> {
                         "items":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
                     "slot":{"type":"string","maxLength":40},
                     "fileName":{"type":"string","maxLength":160},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "reconstructionNote":{"type":"string","maxLength":400,"description":"Optional assumed detail on a Color candidate only; does not approve it."}}),
                 &[
                     "projectId",
                     "characterId",
@@ -2009,7 +2010,8 @@ fn catalog() -> Vec<Tool> {
                     "idempotencyKey":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$"},
                     "views":{"type":"array","minItems":1,"maxItems":crate::production::VIEW_BATCH_ITEMS,"items":schema(
                         json!({"slot":{"type":"string","maxLength":40},"fileName":{"type":"string","maxLength":160},
-                        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                        "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "reconstructionNote":{"type":"string","maxLength":400,"description":"Optional assumed detail on a Color candidate only; does not approve it."}}),
                         &["slot","fileName","expectedSha256"])}}),
                 &[
                     "projectId",
@@ -2022,7 +2024,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_view_history_list",
-            "List verified older Color/Depth versions in one exact active view slot. Reports exact Color pairing, correction notes on older Depth versions, and currentDepthRevision separately if the current Depth has a note. No changes.",
+            "List verified older Color/Depth versions in one exact active view slot. Reports exact Color pairing and any note belonging to a saved version. A current noted version is returned separately as currentColorRevision or currentDepthRevision. No changes.",
             true, appearance_view_history_schema(false),
         ),
         tool(

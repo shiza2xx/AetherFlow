@@ -527,6 +527,8 @@ pub struct Route {
     depth_parents: BTreeMap<String, BTreeMap<usize, view_pairing::DepthParent>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     depth_revision_notes: BTreeMap<String,BTreeMap<usize,String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    color_reconstruction_notes: BTreeMap<String,BTreeMap<usize,String>>,
     #[serde(default, skip_serializing_if = "character_reference_plan::PlanState::is_empty")]
     character_plan: character_reference_plan::PlanState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,6 +577,7 @@ impl Default for Route {
             manual_view_prompts: BTreeMap::new(),
             depth_parents: BTreeMap::new(),
             depth_revision_notes: BTreeMap::new(),
+            color_reconstruction_notes: BTreeMap::new(),
             character_plan: character_reference_plan::PlanState::default(),
             head_hair_mode: None,
             source: Vec::new(),
@@ -735,6 +738,7 @@ impl Route {
         self.validate_view_prompts()?;
         self.validate_depth_parents()?;
         self.validate_depth_revision_notes()?;
+        self.validate_color_reconstruction_notes()?;
         if !self.character_plan.valid() {
             return Err("Invalid saved Character reference plan.".into());
         }

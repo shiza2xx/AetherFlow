@@ -307,12 +307,12 @@ impl Route {
         receipt: Option<super::mesh_pair_return::Receipt>,
         admit: impl FnOnce() -> R<()>,
     ) -> R<Self> {
-        self.record_depth_ingest_with_note(dir,inputs,receipt,None,admit)
+        self.record_view_ingest_with_notes(dir,inputs,receipt,&[],admit)
     }
 
-    pub(super) fn record_depth_ingest_with_note(
+    pub(super) fn record_view_ingest_with_notes(
         &self,dir:&Path,inputs:&[(Slot,&Artifact,&[u8])],
-        receipt:Option<super::mesh_pair_return::Receipt>, note:Option<(Slot,&str)>,
+        receipt:Option<super::mesh_pair_return::Receipt>, notes:&[(Slot,&str)],
         admit:impl FnOnce()->R<()>,
     )->R<Self>{
         let mut unique = std::collections::BTreeSet::new();
@@ -372,8 +372,10 @@ impl Route {
                     .or_default()
                     .insert(version, parent);
             }
-            if let Some((noted,text))=note && noted==slot {
-                next.depth_revision_notes.entry(slot.key()).or_default().insert(version,text.to_owned());
+            if let Some((_,text))=notes.iter().find(|(noted,_)|*noted==slot) {
+                let target=if color_for_depth(slot).is_some(){&mut next.depth_revision_notes}
+                    else{&mut next.color_reconstruction_notes};
+                target.entry(slot.key()).or_default().insert(version,(*text).to_owned());
             }
             writes.push((slot, a, raw));
         }
@@ -383,8 +385,8 @@ impl Route {
                 .try_for_each(|seal| seal.recheck(dir).map_err(|_| PARENT_DRIFT.to_owned()))
         };
         recheck_parents()?;
-        if let Some((slot,_))=note && !writes.iter().any(|(s,..)| *s==slot) {
-            return Err("A Depth correction note requires a new exact version.".into());
+        if notes.iter().any(|(slot,_)|!writes.iter().any(|(s,..)| s==slot)) {
+            return Err("An image note requires a new exact version.".into());
         }
         if writes.is_empty() {
             // Identical Depth replay is a no-op only under its original

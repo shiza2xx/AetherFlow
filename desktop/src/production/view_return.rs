@@ -31,6 +31,7 @@ pub(crate) struct ColorViewRequest {
     slot: String,
     file_name: String,
     expected_sha256: String,
+    reconstruction_note: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,6 +51,8 @@ struct ViewInput {
     slot: String,
     file_name: String,
     expected_sha256: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    reconstruction_note: Option<String>,
 }
 
 struct PreparedView {
@@ -92,6 +95,7 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
             slot: slot.clone(),
             file_name: req.file_name,
             expected_sha256: req.expected_sha256,
+            reconstruction_note: req.reconstruction_note,
         }],
         true,
         None,
@@ -267,8 +271,9 @@ pub(crate) fn revise_pending_depth(root:&Path,project:&str,req:DepthRevisionRequ
     let sources=verified_view_sources(&scope,&req.character_id,&req.expected_source_sha256s)?;
     let original=verify_view(&scope.folder,current)?;
     let color_proof=verify_view(&scope.folder,color).map_err(|_|PARENT_UNVERIFIED)?;
-    let saved=route.record_depth_ingest_with_note(&scope.folder,&[(slot,&candidate,bytes.as_slice())],
-        None,note.map(|text|(slot,text)),||{
+    let notes=note.map(|text|(slot,text)).into_iter().collect::<Vec<_>>();
+    let saved=route.record_view_ingest_with_notes(&scope.folder,&[(slot,&candidate,bytes.as_slice())],
+        None,&notes,||{
         let after=scope.open_inbox(&member)?.metadata().map_err(|_|"Cannot recheck inbox image.")?;
         if !same_object(&stamp,&after){return Err("Inbox image changed during verification.".into());}
         original.recheck(&scope.folder)?;
@@ -307,7 +312,8 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
                 current.check_stage(slot)?;
                 let (version, artifact) = current.current_view(slot)
                     .ok_or("A saved batch view is no longer available.")?;
-                if artifact.sha256 != view.expected_sha256 || artifact.original != view.file_name {
+                if artifact.sha256 != view.expected_sha256 || artifact.original != view.file_name
+                    || current.color_reconstruction_note(slot,version)!=view.reconstruction_note.as_deref().map(str::trim) {
                     return Err("Saved batch view does not match the request.".into());
                 }
                 stamps.push(verify_view(&scope.folder, artifact)?);
@@ -318,7 +324,7 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
                 }
                 rows.push(json!({"slot":slot.key(),"artifact":artifact}));
             }
-            let sources = has_depth.then(|| verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)).transpose()?;
+            let sources = (has_depth || req.views.iter().any(|v|v.reconstruction_note.is_some())).then(|| verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)).transpose()?;
             for stamp in stamps { stamp.recheck(&scope.folder)?; }
             if let Some(sources) = &sources { recheck_view_sources(&scope, sources)?; }
             return Ok(view_batch_result(session_id, &req.character_id, current.revision, rows));
@@ -370,6 +376,7 @@ fn stage(
     }
     let mut keys = BTreeSet::new();
     let mut specs = Vec::new();
+    let mut notes = Vec::new();
     for input in inputs {
         let slot = slot_for(&input.slot)
             .filter(|s| matches!(s, Slot::View(_, _, depth) if !color_only || !depth))
@@ -380,6 +387,12 @@ fn stage(
             })?;
         if !keys.insert(input.slot.as_str()) {
             return Err("A view slot cannot appear twice in a batch.".into());
+        }
+        if let Some(note)=input.reconstruction_note.as_deref().map(str::trim) {
+            if !matches!(slot,Slot::View(_,_,false)) || !super::view_history::valid_color_reconstruction_note(note) {
+                return Err("A reconstruction note requires Color and 1–400 printable characters.".into());
+            }
+            notes.push((slot,note));
         }
         let (basename, expected_format) = image_basename(&input.file_name)?;
         specs.push((input, slot, basename, expected_format));
@@ -461,9 +474,7 @@ fn stage(
 
     let _locks = scope.lock_for_commit(&route)?;
     ensure_empty(&route)?;
-    let sources = prepared
-        .iter()
-        .any(|view| color_for_depth(view.slot).is_some())
+    let sources = (!notes.is_empty() || prepared.iter().any(|view| color_for_depth(view.slot).is_some()))
         .then(|| verified_view_sources(&scope, character_id, expected_source))
         .transpose()?;
     let recheck_inbox = || -> R<()> {
@@ -484,7 +495,7 @@ fn stage(
         .map(|p| (p.slot, &p.artifact, p.bytes.as_slice()))
         .collect::<Vec<_>>();
     let result = if let Some(sources) = &sources {
-        route.record_depth_ingest_set_with_receipt(&scope.folder, &records, receipt, || {
+        route.record_view_ingest_with_notes(&scope.folder, &records, receipt, &notes, || {
             recheck_inbox()?;
             recheck_view_sources(&scope, sources)
         })
