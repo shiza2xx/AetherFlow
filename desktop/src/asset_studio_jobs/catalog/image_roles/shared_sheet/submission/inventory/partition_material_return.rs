@@ -123,7 +123,7 @@ pub(crate) struct MaterialSubmitRequest {
     id: String,
     expected_revision: u64,
     stage: MaterialRole,
-    assignments: [Assignment; 1],
+    assignments: Vec<Assignment>,
 }
 
 #[derive(Deserialize)]
@@ -1791,69 +1791,29 @@ pub(crate) fn submit_prop_material(
     if req.project_id != project {
         return Err("The requested project does not match this session.".into());
     }
-    let [a] = req.assignments;
-    let (item, artifact) = (exact_uuid(&a.item_id)?, exact_uuid(&a.artifact_id)?);
-    let submitted = submit_bound_material(
-        root,
-        project,
-        Target {
-            job: &req.id,
-            revision: req.expected_revision,
-            item,
-        },
-        artifact,
-        || Ok(()),
-    )?;
-    let (ids, duplicates) = if submitted.reused {
-        (
-            json!([]),
-            json!([{"artifactId":artifact,"itemId":item,"candidateId":submitted.candidate}]),
-        )
-    } else {
-        (json!([submitted.candidate]), json!([]))
-    };
+    if !(1..=4).contains(&req.assignments.len()) {
+        return Err("Choose one to four exact material assignments.".into());
+    }
+    let assignments: Vec<_> = req.assignments.iter()
+        .map(|a| Ok((exact_uuid(&a.item_id)?, exact_uuid(&a.artifact_id)?)))
+        .collect::<R<_>>()?;
+    let (draft, completed) = submit_material_set(root, project, &req.id, req.expected_revision, &assignments, || Ok(()))?;
+    let ids: Vec<_> = completed.iter().filter_map(|(_,_,id,reused)| (!reused).then_some(*id)).collect();
+    let duplicates: Vec<_> = completed.iter().filter(|(_,_,_,reused)| *reused)
+        .map(|(item,artifact,id,_)| json!({"artifactId":artifact,"itemId":item,"candidateId":id})).collect();
     Ok(json!({"projectId":project,"jobId":req.id,"stage":req.stage,
-        "workflowRevision":revision(&submitted.draft,project,b"workflow"),"candidateIds":ids,"duplicates":duplicates}))
+        "workflowRevision":revision(&draft,project,b"workflow"),"candidateIds":ids,"duplicates":duplicates}))
 }
 
-fn submit_bound_material(
-    root: &Path,
-    project: &str,
-    target: Target<'_>,
-    artifact: Uuid,
-    running: impl Fn() -> R<()>,
-) -> R<Submitted> {
-    running()?;
-    let item = target.item;
-    check_project(root, project)?;
-    let snapshot = Book::load(root)?;
-    let draft = geometry(&snapshot, project, target.job, target.revision)?;
-    let (source, fbx) = scoped(root, project, &snapshot, draft, item, artifact)?;
-    let current = active_material_return(draft, item, source);
-    if let Some(old) = current {
-        if old.source_sha256 != source.original.sha256 {
-            return Err(if old.status == ReturnStatus::Pending {
-                "This shared prop already has a different current Pending material."
-            } else {
-                "This shared prop already has a different current accepted material."
-            }
-            .into());
-        }
-        old.read(root, &old.folder(&draft.id), draft, source)?;
-        check_project(root, project)?;
-        if Book::load(root)? != snapshot {
-            return Err(CHANGED.into());
-        }
-        running()?;
-        return Ok(Submitted {
-            draft: draft.clone(),
-            candidate: old.id,
-            reused: true,
-        });
-    }
-    if draft.shared_material_returns.0.len() >= MAX_ROWS {
-        return Err("The shared prop material history is full.".into());
-    }
+struct PreparedMaterial {
+    record: MaterialReturn,
+    raw: Vec<u8>,
+    preview: Vec<u8>,
+}
+
+fn audit_new_material(
+    root: &Path, draft: &Draft, item: Uuid, source: &SourceRecord, fbx: &Path, running: &impl Fn() -> R<()>,
+) -> R<PreparedMaterial> {
     let (baseline_id, baseline_size, baseline_sha) = source.binding.baseline();
     // Real Blender runs outside the lease, on independent verified copies.
     running()?;
@@ -1862,17 +1822,12 @@ fn submit_bound_material(
         source.original.bytes,
         &source.original.sha256,
         MaterialBaseline {
-            file: projects::open_regular_member(root, &fbx).map_err(|_| UNSAFE)?,
+            file: projects::open_regular_member(root, fbx).map_err(|_| UNSAFE)?,
             size: baseline_size,
             sha256: baseline_sha,
         },
     )?;
     running()?;
-    let (_lease, mut latest, selected) = lock_geometry(root, project, target.job, target.revision)?;
-    if latest != snapshot || selected != *draft {
-        return Err(CHANGED.into());
-    }
-    scoped(root, project, &latest, &selected, item, artifact)?;
     let candidate = Uuid::new_v4();
     let preview = FilePin {
         bytes: verified.preview.len() as u64,
@@ -1914,43 +1869,116 @@ fn submit_bound_material(
     if !record.receipt.valid(MAX_RECEIPT) {
         return Err("The material receipt exceeds its byte limit.".into());
     }
-    let actual_folder = record.folder(&draft.id);
-    let saved = latest
-        .drafts
-        .iter_mut()
-        .find(|d| d.id == selected.id)
-        .ok_or(CHANGED)?;
-    saved.shared_material_returns.0.push(record.clone());
+    Ok(PreparedMaterial { record, raw, preview: verified.preview })
+}
+
+type MaterialResult = (Uuid, Uuid, Uuid, bool);
+
+fn submit_material_set(
+    root: &Path, project: &str, job: &str, expected_revision: u64, assignments: &[(Uuid,Uuid)],
+    running: impl Fn() -> R<()>,
+) -> R<(Draft, Vec<MaterialResult>)> {
+    running()?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let draft = geometry(&snapshot, project, job, expected_revision)?;
+    let mut items = HashSet::new();
+    let mut sources = HashSet::new();
+    let mut checked = Vec::new();
+    // Preflight every binding before any expensive material audit.
+    for &(item, artifact) in assignments {
+        if !items.insert(item) || !sources.insert(artifact) {
+            return Err("Each material source and shared prop may be assigned only once.".into());
+        }
+        let (source, fbx) = scoped(root, project, &snapshot, draft, item, artifact)?;
+        let reuse = if let Some(old) = active_material_return(draft, item, source) {
+            if old.source_sha256 != source.original.sha256 {
+                return Err(if old.status == ReturnStatus::Pending {
+                    "This shared prop already has a different current Pending material."
+                } else { "This shared prop already has a different current accepted material." }.into());
+            }
+            old.read(root, &old.folder(&draft.id), draft, source)?;
+            Some(old.id)
+        } else { None };
+        checked.push((item, artifact, source, fbx, reuse));
+    }
+    if draft.shared_material_returns.0.len() + checked.iter().filter(|row| row.4.is_none()).count() > MAX_ROWS {
+        return Err("The shared prop material history is full.".into());
+    }
+    let mut payloads = Vec::new();
+    let mut results = Vec::new();
+    let mut bytes = 0u64;
+    for (item, artifact, source, fbx, reuse) in checked {
+        if let Some(id) = reuse {
+            results.push((item, artifact, id, true));
+            continue;
+        }
+        let prepared = audit_new_material(root, draft, item, source, &fbx, &running)?;
+        bytes = bytes.saturating_add(prepared.preview.len() as u64).saturating_add(prepared.raw.len() as u64);
+        if bytes > glb::MAX_FILE + MAX_RECEIPT {
+            return Err("The combined material previews exceed their byte budget.".into());
+        }
+        results.push((item, artifact, prepared.record.id, false));
+        payloads.push(prepared);
+    }
+    let (_lease, mut latest, selected) = lock_geometry(root, project, job, expected_revision)?;
+    if latest != snapshot || selected != *draft { return Err(CHANGED.into()); }
+    for &(item, artifact, id, reuse) in &results {
+        let (source, _) = scoped(root, project, &latest, &selected, item, artifact)?;
+        if reuse {
+            let old = active_material_return(&selected, item, source).filter(|old| old.id == id).ok_or(CHANGED)?;
+            old.read(root, &old.folder(&selected.id), &selected, source)?;
+        }
+    }
+    if payloads.is_empty() { running()?; return Ok((selected, results)); }
+    let saved = latest.drafts.iter_mut().find(|d| d.id == selected.id).ok_or(CHANGED)?;
+    saved.shared_material_returns.0.extend(payloads.iter().map(|p| p.record.clone()));
     let saved = saved.clone();
     if !latest.shared_material_sources.valid(&latest) {
         return Err("The Pending material does not match the saved source and evidence.".into());
     }
     latest.check_size()?;
-    publish(
-        root,
-        &actual_folder,
-        &[(RECEIPT, &raw), (PREVIEW, verified.preview.as_slice())],
-        |stage| {
-            let fresh = Book::load(root)?;
-            if fresh != snapshot {
-                return Err(CHANGED.into());
-            }
-            let actual = geometry(&fresh, project, target.job, target.revision)?;
-            let (registered, _) = scoped(root, project, &fresh, actual, item, artifact)?;
-            record.read(root, stage, actual, registered)?;
-            check_project(root, project)?;
-            running()
-        },
-        || {
-            running()?;
-            latest.save(root)?;
-            Ok(Submitted {
-                draft: saved,
-                candidate,
-                reused: false,
-            })
-        },
-    )
+    let recheck = |stage: &Path, record: &MaterialReturn| {
+        let fresh = Book::load(root)?;
+        if fresh != snapshot { return Err(CHANGED.into()); }
+        let actual = geometry(&fresh, project, job, expected_revision)?;
+        let (registered, _) = scoped(root, project, &fresh, actual, record.item_id, record.source_id)?;
+        record.read(root, stage, actual, registered)?;
+        check_project(root, project)?;
+        running()
+    };
+    publish_material_set(root, &draft.id, &payloads, &recheck, || {
+        for payload in &payloads {
+            recheck(&payload.record.folder(&draft.id), &payload.record)?;
+        }
+        running()?;
+        latest.save(root)?;
+        Ok((saved, results))
+    })
+}
+
+fn publish_material_set<T>(
+    root: &Path, job: &str, remaining: &[PreparedMaterial],
+    recheck: &impl Fn(&Path, &MaterialReturn) -> R<()>,
+    save: impl FnOnce() -> R<T>,
+) -> R<T> {
+    match remaining.split_first() {
+        None => save(),
+        Some((one, rest)) => publish(root, &one.record.folder(job),
+            &[(RECEIPT, &one.raw), (PREVIEW, &one.preview)],
+            |stage| recheck(stage, &one.record),
+            || publish_material_set(root, job, rest, recheck, save)),
+    }
+}
+
+fn submit_bound_material(
+    root: &Path, project: &str, target: Target<'_>, artifact: Uuid,
+    running: impl Fn() -> R<()>,
+) -> R<Submitted> {
+    let (draft, done) = submit_material_set(root, project, target.job, target.revision,
+        &[(target.item, artifact)], running)?;
+    let (_, _, candidate, reused) = done.into_iter().next().ok_or(CHANGED)?;
+    Ok(Submitted { draft, candidate, reused })
 }
 
 fn local_note(error: String) -> String {

@@ -437,6 +437,10 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_shared_prop_inbox_obj_maps_exact_bundle_and_keeps_base_color -- --ignored --test-threads=1
 
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            scoped_shared_prop_material_batch_checks_all_mappings_before_one_pending_commit -- --ignored --test-threads=1
+
       - name: Verify module loose OBJ source, exact sidecars and restore
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash

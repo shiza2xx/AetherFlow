@@ -734,3 +734,54 @@ for archive in (out, incomplete):
         assert!(project.backup(&backup_dir).is_err());
     }
 }
+
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a material batch round trip"]
+fn scoped_shared_prop_material_batch_checks_all_mappings_before_one_pending_commit() {
+    let tmp=tempfile::tempdir().unwrap();
+    let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
+    let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let draft=readiness::finish_shared_geometry(&scope.root,&scope.id,d,&color);
+    let job=&draft.id;
+    let item=|label|job_get(&scope,job)["workflow"]["items"].as_array().unwrap()
+        .iter().find(|r|r["name"]==label).unwrap()["id"].clone();
+    let (zinc,ash)=(item("Zinc Lantern"),item("Ash Barrel"));
+    fs::create_dir(scope.root.join("production-model-inbox")).unwrap();
+    let partition=produce(&scope,job,&zinc,&ash,2.);
+    for i in [&zinc,&ash] { select(&scope,job,i,&partition,Decision::Accept); }
+    let import=|p:&J,name:&str| {
+        let row=partition["outputs"].as_array().unwrap().iter()
+            .find(|r|r["itemId"]==*p && r["format"]=="glb").unwrap();
+        let bytes=fs::read(scope.root.join(row["path"].as_str().unwrap())).unwrap();
+        call(&scope,REGISTER,register(&scope,job,p,name,&bytes),None)["source"]["id"].clone()
+    };
+    let z=import(&zinc,"zinc.glb");
+    let a=import(&ash,"ash.glb");
+    let mut bad=submit(&scope,job,&z,&zinc);
+    bad["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":a,"itemId":zinc}]);
+    fail(&scope,SUBMIT,bad,"assigned only once");
+    let mut wrong=submit(&scope,job,&a,&zinc);
+    wrong["assignments"]=json!([{"artifactId":a,"itemId":zinc},{"artifactId":z,"itemId":ash}]);
+    fail(&scope,SUBMIT,wrong,"");
+    let mut request=submit(&scope,job,&z,&zinc);
+    request["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":a,"itemId":ash}]);
+    let result=call(&scope,SUBMIT,request.clone(),None);
+    let ids=result["candidateIds"].as_array().unwrap();
+    assert_eq!(ids.len(),2);
+    let saved=job_get(&scope,job);
+    let rows=saved["workflow"]["sharedMaterialReturns"].as_array().unwrap();
+    assert_eq!(rows.len(),2);
+    for (i,(item,source)) in [(zinc,z),(ash,a)].into_iter().enumerate() {
+        assert_eq!(rows[i]["id"], ids[i]);
+        assert_eq!(rows[i]["itemId"],item);
+        assert_eq!(rows[i]["sourceId"],source);
+        assert_eq!(rows[i]["status"],"pending");
+    }
+    assert_eq!(saved["job"]["stage"],"geometry");
+    request["expectedRevision"]=result["workflowRevision"].clone();
+    let before=hashes(&scope.root);
+    let replay=call(&scope,SUBMIT,request,None);
+    assert_eq!(replay["candidateIds"],json!([]));
+    assert_eq!(replay["duplicates"].as_array().unwrap().len(),2);
+    assert_eq!(hashes(&scope.root),before);
+}
