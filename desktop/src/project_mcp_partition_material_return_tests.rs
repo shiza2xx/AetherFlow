@@ -468,3 +468,97 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
     );
     assert_absent(&copy.root);
 }
+
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
+fn scoped_shared_prop_packed_fbx_maps_exact_source_and_keeps_base_color() {
+    let tmp=tempfile::tempdir().unwrap();
+    let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
+    let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
+    let geom=readiness::finish_shared_geometry(&scope.root,&scope.id,d,&color);
+    let job=&geom.id;
+    let item=|label|job_get(&scope,job)["workflow"]["items"].as_array().unwrap().iter()
+        .find(|r|r["name"]==label).unwrap()["id"].clone();
+    let (zinc,ash)=(item("Zinc Lantern"),item("Ash Barrel"));
+    fs::create_dir(scope.root.join("production-model-inbox")).unwrap();
+    let partition=produce(&scope,job,&zinc,&ash,2.);
+    for i in [&zinc,&ash] {select(&scope,job,i,&partition,Decision::Accept);}
+    let row=partition["outputs"].as_array().unwrap().iter()
+        .find(|r|r["itemId"]==zinc && r["format"]=="glb").unwrap();
+    let glb=scope.root.join(row["path"].as_str().unwrap());
+    let rgb=[29u8,131,217];
+    let png=tmp.path().join("unique-base-color.png");
+    image::RgbaImage::from_pixel(4,4,image::Rgba([rgb[0],rgb[1],rgb[2],255])).save(&png).unwrap();
+    let fbx=tmp.path().join("packed.fbx");
+    let script=tmp.path().join("make_packed.py");
+    fs::write(&script,r#"
+import sys
+import bpy
+src, png_path, out = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=src)
+material = bpy.data.materials.new("AetherFlow Distinct Base Color")
+material.use_nodes = True
+nodes = material.node_tree.nodes
+shader = next(node for node in nodes if node.type == 'BSDF_PRINCIPLED')
+tex = nodes.new("ShaderNodeTexImage")
+tex.image = bpy.data.images.load(png_path, check_existing=False)
+tex.image.pack()
+material.node_tree.links.new(tex.outputs["Color"],shader.inputs["Base Color"])
+meshes=[obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+assert meshes and all(obj.data.uv_layers for obj in meshes)
+for obj in meshes:
+    obj.data.materials.clear()
+    obj.data.materials.append(material)
+    for poly in obj.data.polygons:
+        poly.material_index = 0
+bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
+"#).unwrap();
+    let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let output=std::process::Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
+        "--python-exit-code","9","--python"]).arg(script).arg("--").arg(glb).arg(&png).arg(&fbx).output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+    let bytes=fs::read(&fbx).unwrap();
+    fs::remove_file(&png).unwrap(); // Only embedded material bytes can survive intake.
+    let before=job_get(&scope,job);
+    let args=register(&scope,job,&zinc,"packed-material.fbx",&bytes);
+    let source=call(&scope,REGISTER,args,None);
+    let id=&source["source"]["id"];
+    assert_eq!(source["pending"],false);
+    let request=map(&scope,job,id,&zinc);
+    let unchanged=hashes(&scope.root);
+    let mapped=call(&scope,MAP,request,None);
+    assert_eq!(mapped["rows"][0]["artifactId"],*id);
+    assert_eq!(mapped["rows"][0]["itemId"],zinc);
+    assert_eq!(hashes(&scope.root),unchanged);
+    fail(&scope,MAP,map(&scope,job,id,&ash),"exact job and shared prop");
+    let staged=call(&scope,SUBMIT,submit(&scope,job,id,&zinc),None);
+    let cid=&staged["candidateIds"][0];
+    let after=job_get(&scope,job);
+    let rows=after["workflow"]["sharedMaterialReturns"].as_array().unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["id"],*cid);
+    assert_eq!(rows[0]["sourceId"],*id);
+    assert_eq!(rows[0]["status"],"pending");
+    assert_eq!(after["job"]["stage"],"geometry");
+    assert_eq!(after["workflow"]["sharedGeometryReturns"],before["workflow"]["sharedGeometryReturns"]);
+    let data=fs::read(pkg(&scope,shared_sheet::MATERIAL_RETURNS_STORE,job,&zinc,cid).join("preview.glb")).unwrap();
+    let proxy=gltf::binary::Glb::from_slice(&data).unwrap();
+    let doc: J=serde_json::from_slice(&proxy.json).unwrap();
+    let bin=proxy.bin.as_ref().unwrap();
+    let mut matched=false;
+    for mat in doc["materials"].as_array().unwrap() {
+        let Some(i)=mat["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64() else{continue;};
+        let image_index=doc["textures"][i as usize]["source"].as_u64().unwrap() as usize;
+        let Some(view)=doc["images"][image_index]["bufferView"].as_u64() else{continue;};
+        let view=&doc["bufferViews"][view as usize];
+        let offset=view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len=view["byteLength"].as_u64().unwrap() as usize;
+        let image=image::load_from_memory(&bin[offset..offset+len]).unwrap().to_rgb8();
+        if image.dimensions()==(4,4) && image.pixels().all(|p|
+            p.0.iter().zip(rgb).all(|(actual,expected)|actual.abs_diff(expected)<=2)) {
+            matched=true;
+        }
+    }
+    assert!(matched,"the exact packed FBX Base Color pixels did not reach the candidate preview");
+}
