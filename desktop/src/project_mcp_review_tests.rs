@@ -301,7 +301,7 @@ fn scoped_plan_milestone_progress_over_stdio_persists_and_reopens_without_touchi
     let milestones = &spec["inputSchema"]["properties"]["data"]["properties"]["milestones"];
     assert_eq!(milestones["minItems"], 1);
     assert_eq!(milestones["maxItems"], 1);
-    assert_eq!(milestones["items"]["required"], json!(["id", "progress"]));
+    assert_eq!(milestones["items"]["required"], json!(["id"]));
     assert_eq!(milestones["items"]["additionalProperties"], false);
     assert_eq!(
         milestones["items"]["properties"]["progress"]["maximum"],
@@ -440,23 +440,23 @@ fn scoped_plan_milestone_progress_over_stdio_rejects_other_scopes_and_mixed_patc
         ),
         (
             json!({"milestones":[{"id":target}]}),
-            "only id and progress",
+            "at least one supported milestone field",
         ),
         (
             json!({"milestones":[{"progress":40}]}),
-            "only id and progress",
+            "at least one supported milestone field",
         ),
         (
             json!({"milestones":[{"id":target,"progress":40,"status":"Done"}]}),
-            "only id and progress",
+            "at least one supported milestone field",
         ),
         (
-            json!({"milestones":[{"id":target,"progress":40,"name":"Renamed"}]}),
-            "only id and progress",
+            json!({"milestones":[{"id":target,"progress":40,"unrelatedField":"Renamed"}]}),
+            "at least one supported milestone field",
         ),
         (
             json!({"milestones":args["data"]["milestones"],"description":"Changed"}),
-            "progress separately",
+            "fields separately",
         ),
         (
             json!({"milestones":args["data"]["milestones"],"delete":true}),
@@ -469,7 +469,7 @@ fn scoped_plan_milestone_progress_over_stdio_rejects_other_scopes_and_mixed_patc
     }
     let mut mixed = args.clone();
     mixed["name"] = json!("Also rename");
-    check(mixed, "progress separately");
+    check(mixed, "fields separately");
     call(
         &s,
         "plan_create",
