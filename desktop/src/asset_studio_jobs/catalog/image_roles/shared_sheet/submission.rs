@@ -283,7 +283,7 @@ impl PendingReturns {
 
     fn matching(&self, sheet: &SheetBinding, model: &Model) -> Option<&Pending> {
         self.0.iter().find(|p| {
-            p.status != ReturnStatus::Rejected && p.sheet == *sheet && p.sha256 == model.sha256
+            p.status != ReturnStatus::Rejected && p.sheet == *sheet && p.artifact_id == model.id() && p.sha256 == model.sha256
         })
     }
 }

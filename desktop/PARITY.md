@@ -1265,7 +1265,9 @@ Before submission use `asset_job_return_map` with `stage: "material"`,
 the exact shared-prop `itemId` and `artifactIds: [source.id]`. Do not pass a
 Geometry photo `operationId`. For a batch, replace `itemId` and `artifactIds`
 with one to four distinct `assignments: [{itemId, artifactId}]` at the same
-workflow revision. The read verifies the current source and approved
+workflow revision. Preflight the exact pairs in one call and stop if any row
+is blocked. Submit only those pairs at the same revision, and only when
+requested. The read verifies the current source and approved
 geometry, reports the exact destination and any occupancy blocker, and can
 return an independently checked `duplicateCandidateId` for an exact replay.
 It does not create a Candidate, stage files, or call Blender. CI 50476580453
@@ -3415,7 +3417,7 @@ copies never overwrite an existing folder. No provider is started.
 | `unity_report_replace_evidence` | Native endpoint (see scope below) |
 | `unity_report_list` | Native title/summary search before pagination; no media or arbitrary field search |
 | `asset_job_return_map` | Read-only exact owner and blockers for one registered native Geometry module or one to four exact shared-prop material assignments. Only Geometry takes the photo operation ID. Material reports an exact existing candidate on replay or blocks a different occupied return. No fallback mapping, Blender, or submission. |
-| `asset_job_return_submit` | Partial: one exact registered GLB assignment. Existing `geometry` branch still takes the module photo operation ID; `material` takes the exact shared prop, with verified Blender preview and warning evidence. Pending only. |
+| `asset_job_return_submit` | Geometry takes one exact assignment and the module photo operation ID. Material takes one to four distinct exact shared-prop assignments, with verified Blender previews and warning evidence before one saved revision. Pending only. |
 | `asset_job_validate` | Native manual Prop integrity or exact Asset Studio Assembly readiness, per-master blockers, separate Pending / Accepted scene checks and export eligibility; read-only. |
 | `asset_job_export` | Native local folder for current Composite or Prop Set; every retained master gets FBX and optional GLB. Foliage also gets its exact loose atlas and a bundle README. Only Composite copies the current human-accepted scene. No approval, Unity launch, or folder open. |
 | `asset_job_components_list` | Partial: read bounded metadata or one component's face page from an exact verified inventory for a current Accepted shared source. No Blender or writes. |
@@ -3431,7 +3433,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_view_history_list` / `guided_view_history_restore` | Partial legacy candidate history for exact active Color/Depth slots. Only Depth with its original current Color version and hash can be restored to pending. Reopening Color marks dependent Depth stale. No approval or advance. |
 | `guided_texture_reference_history_list` / `guided_texture_reference_history_restore` | Partial legacy image candidate history: exact active native texture reference group, face and partition; read verified earlier hashes, restore only as pending with the active-lineage proof. No approval or progression. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
-| `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
+| `asset_job_shared_import` | Partial: register one verified inbox GLB or static binary FBX for the whole accepted sheet and owning job. FBX keeps the original and converted working GLB separately, including in backups. No pending review or split. |
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |
