@@ -3433,7 +3433,7 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_view_history_list` / `guided_view_history_restore` | Partial legacy candidate history for exact active Color/Depth slots. Only Depth with its original current Color version and hash can be restored to pending. Reopening Color marks dependent Depth stale. No approval or advance. |
 | `guided_texture_reference_history_list` / `guided_texture_reference_history_restore` | Partial legacy image candidate history: exact active native texture reference group, face and partition; read verified earlier hashes, restore only as pending with the active-lineage proof. No approval or progression. |
 | `asset_job_shared_sheets` | Scoped read-only listing of the current accepted native sheet and verified members; no imports or submission. |
-| `asset_job_shared_import` | Partial: register one verified inbox GLB for the whole accepted sheet and owning job. No pending review or split. |
+| `asset_job_shared_import` | Partial: register one verified inbox GLB or static binary FBX for the whole accepted sheet and owning job. FBX keeps the original and converted working GLB separately, including in backups. No pending review or split. |
 | `asset_job_shared_submit` | Partial: verify one registered whole-sheet GLB in local Blender and append a job-owned Pending source. Fresh replay reuses Pending or Accepted; a rejected return needs a new explicit submit. The tool never decides review or partitions the model. |
 | `asset_job_create` | Partial: saved native Composite / Prop Set drafts, isolated at Source. No job editor, catalog, source, runs or exports. |
 | `asset_job_list` | Native manual Prop jobs by default, or active Composite / Prop Set drafts; archived jobs are excluded. |

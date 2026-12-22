@@ -322,6 +322,68 @@ fn scoped_shared_submit_verifies_real_two_meshes_and_restores_the_pending_histor
     assert_eq!(restored_repeat["duplicate"], true);
     assert_eq!(restored_repeat["source"], candidate);
     assert_eq!(hashes(&copy.root), before);
+    verify_whole_sheet_fbx_original_and_working_copy();
+}
+
+fn verify_whole_sheet_fbx_original_and_working_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let (scope, project, draft, sheet, import) = shared_model_fixture(temp.path());
+    let output = temp.path().join("whole-sheet.fbx");
+    let script = temp.path().join("whole-sheet.py");
+    fs::write(&script, r#"
+import sys
+import bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+for name, x in [("Lantern", 0), ("Barrel", 3)]:
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x, 0, 0))
+    bpy.context.object.name=name
+bpy.ops.export_scene.fbx(filepath=sys.argv[sys.argv.index("--")+1])
+"#).unwrap();
+    let blender = std::env::var_os("AETHERFLOW_BLENDER").unwrap();
+    let result = std::process::Command::new(blender)
+        .args(["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "9", "--python"])
+        .arg(script).arg("--").arg(&output).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    let bytes = fs::read(&output).unwrap();
+    let registration = put_model(&scope, &import, "whole-sheet.fbx", &bytes);
+    assert_eq!(registration["source"]["sourceFormat"], "fbx");
+    assert_eq!(registration["source"]["originalSha256"], json!(format!("{:x}", Sha256::digest(&bytes))));
+    assert_ne!(registration["source"]["originalSha256"],registration["source"]["sha256"]);
+    assert_eq!(registration["sheetArtifactId"], sheet["artifactId"]);
+    assert_eq!(registration["stageAdvanced"],false);
+    assert_eq!(registration["reviewApproved"],false);
+    assert_eq!(registration["pending"],false);
+    let working = managed_source(&scope, &registration);
+    let original = working.with_extension("fbx");
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    let working_bytes = fs::read(&working).unwrap();
+    assert_eq!(registration["source"]["sha256"], json!(format!("{:x}", Sha256::digest(&working_bytes))));
+    let mut replay = import;
+    replay["paths"] = json!(["production-model-inbox/whole-sheet.fbx"]);
+    replay["expectedSha256"] = registration["source"]["originalSha256"].clone();
+    let before = hashes(&scope.root);
+    let repeated = call(&scope, SHARED_IMPORT, replay.clone(), None);
+    assert_eq!(repeated["created"], false);
+    assert_eq!(repeated["source"], registration["source"]);
+    assert_eq!(hashes(&scope.root), before);
+    let mut foreign = replay.clone();
+    foreign["sheetArtifactId"] = sheet["members"][0]["itemId"].clone();
+    call(&scope, SHARED_IMPORT, foreign, Some("current verified accepted shared sheet"));
+    assert_eq!(hashes(&scope.root), before);
+    let backups = temp.path().join("fbx-backups");
+    fs::create_dir(&backups).unwrap();
+    let backup = project.backup(&backups).unwrap();
+    let restored = projects::Library::at(temp.path().join("fbx-restore")).restore(&backup).unwrap();
+    let restored = Scope{root:restored.root.clone(),id:restored.info.id.clone()};
+    let restored_working = managed_source(&restored,&registration);
+    assert_eq!(fs::read(&restored_working).unwrap(),working_bytes);
+    assert_eq!(fs::read(restored_working.with_extension("fbx")).unwrap(),bytes);
+    assert_eq!(jobs::backup_files(&restored.root).unwrap(),jobs::backup_files(&scope.root).unwrap());
+    let staged = call(&scope, SUBMIT, input(&scope,&draft,&registration), None);
+    assert_eq!(staged["source"]["sha256"],registration["source"]["sha256"]);
+    assert_eq!(staged["source"]["verification"]["meshCount"],2);
+    assert_eq!(staged["source"]["status"],"pending");
+    eprintln!("whole_sheet_fbx_original_and_working_copy_verified");
 }
 
 #[test]

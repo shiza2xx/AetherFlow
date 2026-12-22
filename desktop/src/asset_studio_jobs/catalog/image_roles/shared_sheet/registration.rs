@@ -21,6 +21,25 @@ pub(super) struct Model {
     pub(super) sha256: String,
     pub(super) bytes: u64,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fbx: Option<OriginalFbx>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OriginalFbx {
+    name: String,
+    sha256: String,
+    bytes: u64,
+}
+impl OriginalFbx {
+    fn valid(&self) -> bool {
+        valid_digest(&self.sha256)
+            && (1..=crate::production::STATIC_FBX_BYTES).contains(&self.bytes)
+            && crate::production::inbox_model_path(
+                &format!("production-model-inbox/{}", self.name), "fbx",
+            ).is_ok()
+    }
 }
 
 impl Model {
@@ -44,10 +63,21 @@ impl Model {
             .map_err(|_| "Cannot open this job's registered shared GLB.".into())
     }
 
+    fn original_path(&self) -> PathBuf {
+        self.path().with_extension("fbx")
+    }
+
     pub(super) fn verify(&self, root: &Path) -> R<()> {
         let file = self.open(root)?;
         if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
             return Err("Registered shared model failed its SHA-256 check.".into());
+        }
+        if let Some(fbx) = &self.fbx {
+            let file = projects::open_regular_member(root, &self.original_path())
+                .map_err(|_| "Cannot open this job's original shared FBX.")?;
+            if projects::stream(file, std::io::sink(), fbx.bytes)?.1 != fbx.sha256 {
+                return Err("Original shared FBX failed its SHA-256 check.".into());
+            }
         }
         Ok(())
     }
@@ -76,7 +106,8 @@ impl Models {
             !m.id.is_nil()
                 && m.id != m.sheet_artifact_id
                 && ids.insert(m.id)
-                && keys.insert((&m.job_id, m.sheet_artifact_id, &m.sha256))
+                && keys.insert((&m.job_id, m.sheet_artifact_id, m.fbx.as_ref().map(|f|f.sha256.as_str()), m.fbx.as_ref().map_or(m.sha256.as_str(), |_| "")))
+                && m.fbx.as_ref().is_none_or(OriginalFbx::valid)
                 && valid_digest(&m.sha256)
                 && (1..=crate::glb::MAX_FILE).contains(&m.bytes)
                 && crate::production::inbox_glb_path(&format!("production-model-inbox/{}", m.name)).is_ok()
@@ -88,13 +119,15 @@ impl Models {
     }
 
     pub(crate) fn backup_files(&self, root: &Path) -> R<Vec<(PathBuf, String)>> {
-        self.0
-            .iter()
-            .map(|m| {
-                m.verify(root)?;
-                Ok((m.path(), m.sha256.clone()))
-            })
-            .collect()
+        let mut files = Vec::new();
+        for m in &self.0 {
+            m.verify(root)?;
+            files.push((m.path(), m.sha256.clone()));
+            if let Some(fbx) = &m.fbx {
+                files.push((m.original_path(), fbx.sha256.clone()));
+            }
+        }
+        Ok(files)
     }
 }
 
@@ -121,13 +154,14 @@ fn current_sheet<'a>(root: &Path, project: &str, draft: &'a Draft, sheet_id: Uui
 
 fn prior<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha256: &str) -> Option<&'a Model> {
     book.shared_model_sources.0.iter()
-        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.sha256 == sha256)
+        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.fbx.is_none() && m.sha256 == sha256)
 }
 
 struct CheckedInput<'a> {
     name: &'a str,
     sha256: &'a str,
     bytes: &'a [u8],
+    fbx: Option<(&'a OriginalFbx, &'a [u8])>,
 }
 
 fn commit_checked(
@@ -140,7 +174,11 @@ fn commit_checked(
     still_current: impl Fn() -> R<()>,
     stage_error: &str,
 ) -> R<(Model, bool)> {
-    let existing = prior(&book, draft, sheet, input.sha256);
+    let existing = if let Some((fbx, _)) = input.fbx {
+        prior_fbx(&book, draft, sheet, &fbx.sha256)
+    } else {
+        prior(&book, draft, sheet, input.sha256)
+    };
     let created = existing.is_none();
     let model = existing.cloned().unwrap_or_else(|| Model {
         id: Uuid::new_v4(),
@@ -151,6 +189,7 @@ fn commit_checked(
         sha256: input.sha256.into(),
         bytes: input.bytes.len() as u64,
         name: input.name.into(),
+        fbx: input.fbx.map(|(fbx, _)| fbx.clone()),
     });
     let mut commit = || {
         model.verify(root)
@@ -169,8 +208,13 @@ fn commit_checked(
         Ok(())
     };
     if created {
-        candidate::with_candidate_file(root, &model.path(), input.bytes, commit)
-            .map_err(|_| stage_error.to_owned())?;
+        let publish = || candidate::with_candidate_file(root, &model.path(), input.bytes, commit);
+        if let Some((_, bytes)) = input.fbx {
+            candidate::with_candidate_file(root, &model.original_path(), bytes, publish)
+                .map_err(|_| stage_error.to_owned())?;
+        } else {
+            publish().map_err(|_| stage_error.to_owned())?;
+        }
     } else {
         commit()?;
     }
@@ -182,26 +226,114 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
         return Err("The requested project does not match this session.".into());
     }
     let sheet_id = exact_uuid(&req.sheet_artifact_id)?;
+    if Path::new(&req.paths[0]).extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("fbx"))
+    {
+        return register_fbx(root, project, &req, sheet_id);
+    }
     let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
     let (_lease, book, draft) = lock_geometry(root, project, &req.id, req.expected_revision)?;
     let sheet = current_sheet(root, project, &draft, sheet_id)?;
     let (stamp, bytes) = inbox.read(root)?;
     let (model, created) = commit_checked(
         root, project, book, &draft, sheet,
-        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes},
+        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes, fbx: None},
         || if inbox.unchanged(root, &stamp)? { Ok(()) } else {
             Err("The model or its accepted sheet changed. Reopen the job.".into())
         },
         "Could not register this shared model. Recheck the inbox file and accepted sheet.",
     )?;
-    Ok(json!({
-            "projectId":project, "jobId":model.job_id, "workflowRevision":req.expected_revision,
-            "sheetArtifactId":sheet.id,"sheetHash":sheet.png.sha256,
-            "sheetInputFingerprint":sheet.source_fingerprint,
-            "source":{"id":model.id, "parentId":model.job_id, "sha256":model.sha256, "bytes":model.bytes},
-            "created":created, "status":"registered", "pending":false,
-            "reviewApproved":false, "stageAdvanced":false
-        }))
+    Ok(registration_result(project, &req, sheet, &model, created))
+}
+
+fn prior_fbx<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha: &str) -> Option<&'a Model> {
+    book.shared_model_sources.0.iter().find(|m| {
+        m.job_id == draft.id && m.matches(sheet)
+            && m.fbx.as_ref().is_some_and(|fbx| fbx.sha256 == sha)
+    })
+}
+
+fn register_fbx(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<Value> {
+    use std::io::{Read, Seek};
+    use sha2::{Digest, Sha256};
+    if !valid_digest(&req.expected_sha256) {
+        return Err("Supply the exact original FBX SHA-256.".into());
+    }
+    let member = crate::production::inbox_model_path(&req.paths[0], "fbx")?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let before = geometry(&snapshot, project, &req.id, req.expected_revision)?;
+    let sheet = current_sheet(root, project, before, sheet_id)?;
+    let stamp = projects::open_regular_member(root, member)?.metadata()
+        .map_err(|_| "Cannot capture the exact shared FBX.")?;
+    let capture = crate::production::FbxSourceSnapshot::from_inbox(
+        root, member, crate::production::STATIC_FBX_BYTES, &req.expected_sha256,
+    )?;
+    let unchanged = || -> R<()> {
+        capture.check_source()?;
+        let now = projects::open_regular_member(root, member)?.metadata()
+            .map_err(|_| "Cannot recheck the exact shared FBX.")?;
+        if !crate::viewer_inspect::same_object(&stamp, &now) {
+            return Err("The exact original shared FBX changed.".into());
+        }
+        Ok(())
+    };
+    if let Some(old) = prior_fbx(&snapshot, before, sheet, &req.expected_sha256) {
+        let (_lease, latest, fresh) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+        let current = current_sheet(root, project, &fresh, sheet_id)?;
+        if latest != snapshot || !old.matches(current) {
+            return Err("The exact shared sheet changed before FBX replay.".into());
+        }
+        old.verify(root)?;
+        unchanged()?;
+        return Ok(registration_result(project, req, current, old, false));
+    }
+    let scene = capture.scene()?;
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
+        return Err("The converted shared GLB is empty or exceeds its limit.".into());
+    }
+    let working_sha = format!("{:x}", Sha256::digest(&scene.bytes));
+    let mut original_file = tempfile::tempfile().map_err(|_| "Cannot stage the original shared FBX.")?;
+    capture.write_original(&mut original_file)?;
+    original_file.rewind().map_err(|_| "Cannot rewind the original shared FBX.")?;
+    let mut raw = Vec::new();
+    original_file.read_to_end(&mut raw).map_err(|_| "Cannot read the original shared FBX.")?;
+    let origin = OriginalFbx {
+        name: capture.original.original.clone(),
+        sha256: format!("{:x}", Sha256::digest(&raw)),
+        bytes: raw.len() as u64,
+    };
+    if !origin.valid() || origin.sha256 != req.expected_sha256 || origin.bytes != stamp.len() {
+        return Err("The exact original shared FBX changed while preparing it.".into());
+    }
+    let (_lease, latest, fresh) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+    let current = current_sheet(root, project, &fresh, sheet_id)?.clone();
+    if latest != snapshot {
+        return Err("The exact shared sheet changed while preparing the FBX.".into());
+    }
+    unchanged()?;
+    let (model, created) = commit_checked(root, project, latest, &fresh, &current,
+        CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:&scene.bytes,
+            fbx:Some((&origin, &raw))}, unchanged,
+        "Could not register the shared FBX and its verified GLB together.")?;
+    Ok(registration_result(project, req, &current, &model, created))
+}
+
+fn registration_result(project: &str, req: &Import, sheet: &Record, model: &Model, created: bool) -> Value {
+    let mut reply = json!({
+        "projectId":project, "jobId":model.job_id, "workflowRevision":req.expected_revision,
+        "sheetArtifactId":sheet.id, "sheetHash":sheet.png.sha256,
+        "sheetInputFingerprint":sheet.source_fingerprint,
+        "source":{"id":model.id, "parentId":model.job_id, "sha256":model.sha256, "bytes":model.bytes},
+        "created":created,"status":"registered","pending":false,"reviewApproved":false,"stageAdvanced":false
+    });
+    if let Some(fbx) = &model.fbx {
+        reply["source"]["sourceFormat"] = json!("fbx");
+        reply["source"]["originalName"] = json!(fbx.name);
+        reply["source"]["originalSha256"] = json!(fbx.sha256);
+        reply["source"]["originalBytes"] = json!(fbx.bytes);
+    }
+    reply
 }
 
 pub(super) fn register_local(
@@ -250,7 +382,7 @@ pub(super) fn register_local(
     let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?;
     commit_checked(
         root, project, latest, &fresh, sheet,
-        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes},
+        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes, fbx: None},
         still_current,
         "Could not register the local shared GLB. Recheck the file and reopen Geometry.",
     ).map(|(model, _)| model)
