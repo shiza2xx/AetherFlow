@@ -119,6 +119,7 @@ pub(crate) struct ColorRevisionRequest {
     expected_current_sha256: String,
     file_name: String,
     expected_sha256: String,
+    reconstruction_note: Option<String>,
 }
 
 fn revise_color_pins(route: &Route, slot: Slot) -> R<(usize, &Artifact)> {
@@ -147,6 +148,10 @@ pub(crate) fn pending_color_revision_targets(route: &Route) -> Vec<Value> {
 /// Views have one human confirmation for the entire stage, not per-image
 /// approval. Limit the MCP revision to a pending Color without a live Depth.
 pub(crate) fn revise_pending_color(root: &Path, project: &str, req: ColorRevisionRequest) -> R<Value> {
+    let note = req.reconstruction_note.as_deref().map(str::trim);
+    if note.is_some_and(|text| !super::view_history::valid_color_reconstruction_note(text)) {
+        return Err("Color reconstruction note must contain 1–400 printable UTF-16 units.".into());
+    }
     if !valid_digest(&req.expected_current_sha256) || !valid_digest(&req.expected_sha256) {
         return Err("Supply the exact current Color and inbox SHA-256.".into());
     }
@@ -176,8 +181,9 @@ pub(crate) fn revise_pending_color(root: &Path, project: &str, req: ColorRevisio
     let _locks = scope.lock_for_commit(&route)?;
     let source = verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)?;
     let original = verify_view(&scope.folder, current)?;
-    let saved = route.record_depth_ingest_set_checked(
-        &scope.folder, &[(slot, &candidate, bytes.as_slice())], || {
+    let notes = note.map(|text| (slot, text)).into_iter().collect::<Vec<_>>();
+    let saved = route.record_view_ingest_with_notes(
+        &scope.folder, &[(slot, &candidate, bytes.as_slice())], None, &notes, || {
             let after = scope.open_inbox(&member)?.metadata()
                 .map_err(|_| "Cannot recheck inbox image.")?;
             if !same_object(&stamp, &after) {

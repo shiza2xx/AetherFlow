@@ -1975,6 +1975,7 @@ fn catalog() -> Vec<Tool> {
                 "expectedCurrentVersion":{"type":"integer","minimum":0,"maximum":7},
                 "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "fileName":{"type":"string","maxLength":160},
+                "reconstructionNote":{"type":"string","minLength":1,"maxLength":400},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s","slot",
                     "expectedCurrentVersion","expectedCurrentSha256","fileName","expectedSha256"]),

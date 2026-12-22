@@ -5850,6 +5850,26 @@ fn guided_color_reconstruction_notes_are_exact_pending_version_data() {
     let reread=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
     assert_eq!(reread.color_reconstruction_note(c,0),reread.color_reconstruction_note(c,2));
     assert_eq!(reread.color_reconstruction_note(c,1),None);
+
+    // A new pending revision may declare its own inferred detail.
+    fs::copy(&color,inbox.join("Body-revision.png")).unwrap();
+    let mut revise=json!({"projectId":scope.id,"characterId":view.card,
+        "expectedRevision":reread.revision,"expectedSourceSha256s":view.source,"slot":body.key(),
+        "expectedCurrentVersion":0,"expectedCurrentSha256":sha(&replaced),
+        "fileName":"Body-revision.png","expectedSha256":sha(&color),
+        "reconstructionNote":" "});
+    let frozen=hashes(&scope.root);
+    call(&scope,"guided_color_view_revise",revise.clone(),Some("400"));
+    assert_eq!(hashes(&scope.root),frozen);
+    revise["reconstructionNote"]=json!("  Исправлена реконструкция манжеты.  ");
+    let replacement=call(&scope,"guided_color_view_revise",revise,None);
+    assert_eq!(replacement["version"],1);
+    assert_eq!(replacement["reviewApproved"],false);
+    assert_eq!(replacement["stageAdvanced"],false);
+    let updated=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(updated.color_reconstruction_note(body,0),Some("Trim inferred from the opposite side."));
+    assert_eq!(updated.color_reconstruction_note(body,1),Some("Исправлена реконструкция манжеты."));
+    assert_eq!(updated.color_reconstruction_note(c,2),reread.color_reconstruction_note(c,2));
 }
 
 #[test]
