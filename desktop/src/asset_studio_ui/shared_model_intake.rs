@@ -44,7 +44,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(self.language.text("Choose one shared model (GLB or FBX)", "Выберите одну общую модель (GLB или FBX)").into()),
+            prompt: Some(self.language.text("Choose one shared model (GLB, FBX or OBJ)", "Выберите одну общую модель (GLB, FBX или OBJ)").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -73,7 +73,7 @@ impl Studio {
                         s.asset_studio_ui.shared_model_action = None;
                         match other {
                             Ok(Ok(None)) => (),
-                            Ok(Ok(Some(_))) => s.status = Some(s.language.text("Choose exactly one shared model (GLB or FBX).", "Выберите ровно одну общую модель (GLB или FBX).").into()),
+                            Ok(Ok(Some(_))) => s.status = Some(s.language.text("Choose exactly one shared model (GLB, FBX or OBJ).", "Выберите ровно одну общую модель (GLB, FBX или OBJ).").into()),
                             _ => s.status = Some(s.language.text("Cannot open the shared model file chooser.", "Не удалось открыть окно выбора файла общей модели.").into()),
                         }
                     }
@@ -89,7 +89,7 @@ impl Studio {
         }
         let Some(target) = self.shared_model_target(&key) else { return; };
         let [path] = paths.paths() else {
-            self.status = Some(self.language.text("Drop exactly one shared model (GLB or FBX).", "Перетащите ровно одну общую модель (GLB или FBX).").into());
+            self.status = Some(self.language.text("Drop exactly one shared model (GLB, FBX or OBJ).", "Перетащите ровно одну общую модель (GLB, FBX или OBJ).").into());
             cx.notify();
             return;
         };
@@ -223,7 +223,7 @@ impl Studio {
         }
         let (pick, drop_key) = (key.clone(), key.clone());
         div().child(panel.id("studio-shared-model-drop")
-            .child(small(t("Drop one segmented shared model here or choose a GLB or FBX file.", "Перетащите сюда одну сегментированную общую модель или выберите GLB или FBX.")))
+            .child(small(t("Drop one segmented shared model here or choose a GLB, FBX or OBJ file.", "Перетащите сюда одну сегментированную общую модель или выберите GLB, FBX или OBJ.")))
             .child(div().flex().child(button(
                 "studio-shared-model-choose", t("Choose shared model", "Выбрать общую модель"), false, cx,
                 move |s, cx| s.pick_shared_model(pick.clone(), cx),

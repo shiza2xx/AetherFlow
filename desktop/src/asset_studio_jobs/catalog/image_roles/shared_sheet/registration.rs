@@ -677,6 +677,71 @@ pub(super) fn register_local_fbx(
     },unchanged,"Could not register the selected FBX and its working GLB together.").map(|(model,_)|model)
 }
 
+pub(super) fn register_local_obj(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    binding: &SheetBinding,
+    path: &Path,
+    running: &impl Fn() -> R<()>,
+) -> R<Model> {
+    use crate::production::ObjSourceSnapshot;
+    let expected_revision = revision(expected, project, b"workflow");
+    let still_current = || -> R<()> {
+        running()?;
+        if SheetBinding::read(root, project, expected, binding.artifact_id)? != *binding {
+            return Err("The accepted sheet changed. Reopen Geometry.".into());
+        }
+        Ok(())
+    };
+    still_current()?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let draft = geometry(&snapshot, project, &expected.id, expected_revision)?;
+    if draft != expected { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet = current_sheet(root, project, draft, binding.artifact_id)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Choose one local OBJ with a valid filename.")?;
+    crate::production::inbox_model_path(&format!("production-model-inbox/{name}"), "obj")
+        .map_err(|_| "Choose one local OBJ with a valid filename.")?;
+    let capture = ObjSourceSnapshot::from_path(path, 192 * 1024 * 1024)
+        .map_err(|_| "Cannot read the selected OBJ and all of its referenced materials and textures.")?;
+    let unchanged = || -> R<()> {
+        still_current()?;
+        capture.check_input_members().map_err(|_| "The selected OBJ or one of its dependencies changed.")?;
+        running()
+    };
+    let mut files: Vec<_> = capture.originals().collect();
+    files.sort_by(|a,b| a.0.original.cmp(&b.0.original));
+    let members: Vec<_> = files.iter().map(|(a,_)| (*a).clone()).collect();
+    let manifest = members.iter().map(|a| (a.original.clone(), a.sha256.clone())).collect();
+    let origin = OriginalObj { name: name.to_owned(), manifest_sha256: manifest_sha(&manifest)?, members };
+    if !origin.valid() { return Err("Invalid exact shared OBJ provenance.".into()); }
+    if let Some(old) = prior_obj(&snapshot, draft, sheet, &origin.manifest_sha256) {
+        old.verify(root)?;
+        unchanged()?;
+        check_project(root, project)?;
+        if Book::load(root)? != snapshot {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        return Ok(old.clone());
+    }
+    running()?;
+    let scene = capture.scene().map_err(|_| "Blender could not convert the selected OBJ.")?;
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
+        return Err("The converted shared GLB is empty or exceeds its limit.".into());
+    }
+    unchanged()?;
+    let working_sha = format!("{:x}", Sha256::digest(scene.bytes.as_slice()));
+    let (_lease, latest, fresh) = lock_geometry(root, project, &expected.id, expected_revision)?;
+    if fresh != *expected || latest != snapshot { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?.clone();
+    unchanged()?;
+    commit_checked(root, project, latest, &fresh, &sheet, CheckedInput {
+        name: "converted-shared.glb", sha256: &working_sha, bytes: scene.bytes.as_slice(),
+        fbx: None, obj: Some((&origin, files)), zip: None,
+    }, unchanged, "Could not register the selected OBJ bundle and its working GLB together.").map(|(model,_)| model)
+}
+
 pub(super) fn register_local(
     root: &Path,
     project: &str,
