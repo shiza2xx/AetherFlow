@@ -493,6 +493,12 @@ fn scoped_shared_prop_local_zip_keeps_archive_and_base_color() {
     packed_fbx_material_round_trip(true, true, true);
 }
 
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a textured ZIP material round trip"]
+fn scoped_shared_prop_inbox_zip_maps_exact_archive_and_keeps_base_color() {
+    packed_fbx_material_round_trip(false, true, true);
+}
+
 fn packed_fbx_material_round_trip(local: bool, obj: bool, zip: bool) {
     let tmp=tempfile::tempdir().unwrap();
     let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
@@ -618,10 +624,28 @@ for archive in (out, incomplete):
         }
         (id,json!(candidate))
     } else {
-    let args=register(&scope,job,&zinc,"packed-material.fbx",&bytes);
-    let source=call(&scope,REGISTER,args,None);
+    let archive_bytes=if zip { fs::read(&archive).unwrap() } else { bytes.clone() };
+    let name=if zip { "packed-material.zip" } else { "packed-material.fbx" };
+    let args=register(&scope,job,&zinc,name,&archive_bytes);
+    if zip {
+        let mut wrong=args.clone();
+        wrong["expectedSha256"]=json!("0".repeat(64));
+        let old=hashes(&scope.root);
+        fail(&scope,REGISTER,wrong,"");
+        assert_eq!(hashes(&scope.root),old);
+    }
+    let source=call(&scope,REGISTER,args.clone(),None);
     let id=&source["source"]["id"];
     assert_eq!(source["pending"],false);
+    if zip {
+        assert_eq!(source["source"]["sourceFormat"],"zip");
+        assert_eq!(source["source"]["archiveEntry"],"nested/packed.obj");
+        let duplicate=call(&scope,REGISTER,args,None);
+        assert_eq!(duplicate["source"],source["source"]);
+        assert_eq!(duplicate["created"],false);
+        let path=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,id);
+        assert_eq!(fs::read(path.join("original.zip")).unwrap(),archive_bytes);
+    }
     let request=map(&scope,job,id,&zinc);
     let unchanged=hashes(&scope.root);
     let mapped=call(&scope,MAP,request,None);
