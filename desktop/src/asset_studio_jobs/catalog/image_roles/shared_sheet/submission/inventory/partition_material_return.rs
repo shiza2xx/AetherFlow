@@ -1808,7 +1808,7 @@ pub(crate) fn submit_prop_material(
 struct PreparedMaterial {
     record: MaterialReturn,
     raw: Vec<u8>,
-    preview: Vec<u8>,
+    preview: std::sync::Arc<Vec<u8>>,
 }
 
 fn audit_new_material(
@@ -1965,7 +1965,7 @@ fn publish_material_set<T>(
     match remaining.split_first() {
         None => save(),
         Some((one, rest)) => publish(root, &one.record.folder(job),
-            &[(RECEIPT, &one.raw), (PREVIEW, &one.preview)],
+            &[(RECEIPT, one.raw.as_slice()), (PREVIEW, one.preview.as_slice())],
             |stage| recheck(stage, &one.record),
             || publish_material_set(root, job, rest, recheck, save)),
     }
