@@ -1091,7 +1091,7 @@ fn allowed_payload(path: &Path) -> bool {
                 uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s)
             };
             crate::asset_studio_jobs::valid_id(id) && uuid(item) && uuid(operation)
-                && if *store == MATERIAL_SOURCES_STORE {matches!(*file,"source.glb"|"original.fbx") || file.strip_prefix("original-obj-").and_then(|s| s.strip_suffix(".bin")).is_some_and(|s| s.len() == 2 && s.parse::<u8>().is_ok_and(|n| n < 32) && s.bytes().all(|v| v.is_ascii_digit()))}
+                && if *store == MATERIAL_SOURCES_STORE {matches!(*file,"source.glb"|"original.fbx"|"original.zip") || file.strip_prefix("original-obj-").and_then(|s| s.strip_suffix(".bin")).is_some_and(|s| s.len() == 2 && s.parse::<u8>().is_ok_and(|n| n < 32) && s.bytes().all(|v| v.is_ascii_digit()))}
                 else {matches!(*file,"receipt.json"|"preview.glb")}
         }
         [

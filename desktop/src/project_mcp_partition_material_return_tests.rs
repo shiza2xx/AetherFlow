@@ -472,22 +472,28 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
 fn scoped_shared_prop_packed_fbx_maps_exact_source_and_keeps_base_color() {
-    packed_fbx_material_round_trip(false, false);
+    packed_fbx_material_round_trip(false, false, false);
 }
 
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
 fn scoped_shared_prop_packed_fbx_local_chooser_keeps_base_color() {
-    packed_fbx_material_round_trip(true, false);
+    packed_fbx_material_round_trip(true, false, false);
 }
 
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a textured OBJ material round trip"]
 fn scoped_shared_prop_local_obj_keeps_sidecars_and_base_color() {
-    packed_fbx_material_round_trip(true, true);
+    packed_fbx_material_round_trip(true, true, false);
 }
 
-fn packed_fbx_material_round_trip(local: bool, obj: bool) {
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a textured ZIP material round trip"]
+fn scoped_shared_prop_local_zip_keeps_archive_and_base_color() {
+    packed_fbx_material_round_trip(true, true, true);
+}
+
+fn packed_fbx_material_round_trip(local: bool, obj: bool, zip: bool) {
     let tmp=tempfile::tempdir().unwrap();
     let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
     let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
@@ -551,6 +557,29 @@ else:
     } else {
         fs::remove_file(&png).unwrap(); // Only embedded material bytes can survive intake.
     }
+    let archive=tmp.path().join("material.zip");
+    let incomplete=tmp.path().join("incomplete.zip");
+    if zip {
+        let script=tmp.path().join("archive.py");
+        fs::write(&script,r#"
+import sys, zipfile
+obj, mtl, png, out, incomplete = sys.argv[sys.argv.index("--") + 1:]
+for archive in (out, incomplete):
+    with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+        z.write(obj,"nested/packed.obj")
+        z.write(mtl,"nested/packed.mtl")
+        if archive == out:
+            z.write(png,"nested/maps/albedo.png")
+"#).unwrap();
+        let output=std::process::Command::new(std::env::var_os("AETHERFLOW_BLENDER").unwrap())
+            .args(["--background","--factory-startup","--disable-autoexec","--python-exit-code","9","--python"])
+            .arg(script).arg("--").arg(&fbx).arg(&mtl).arg(&texture).arg(&archive).arg(&incomplete).output().unwrap();
+        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+        fs::remove_file(&fbx).unwrap();
+        fs::remove_file(&mtl).unwrap();
+        fs::remove_file(&texture).unwrap();
+    }
+    let picked=if zip {&archive} else {&fbx};
     let before=job_get(&scope,job);
     let (id,cid) = if local {
         let draft = live(&scope,job);
@@ -559,23 +588,28 @@ else:
             .find(|key| json!(key.item) == zinc).unwrap();
         let off=std::sync::atomic::AtomicBool::new(false);
         let unchanged=hashes(&scope.root);
-        assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&off).is_err());
+        assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,picked,&off).is_err());
         assert_eq!(hashes(&scope.root),unchanged);
         let on=std::sync::atomic::AtomicBool::new(true);
-        if obj {
+        if zip {
+            assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&incomplete,&on).is_err());
+            assert_eq!(hashes(&scope.root),unchanged);
+        } else if obj {
             let held=texture.with_extension("tmp");
             fs::rename(&texture,&held).unwrap();
             assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&on).is_err());
             assert_eq!(hashes(&scope.root),unchanged);
             fs::rename(held,&texture).unwrap();
         }
-        let result=shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&on).unwrap();
+        let result=shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,picked,&on).unwrap();
         let shared_sheet::LocalMaterialResult::Pending{candidate,..}=result else{panic!("local FBX did not queue a pending material");};
         assert_eq!(fs::read_dir(scope.root.join("production-model-inbox")).unwrap().count(),0);
         let current=job_get(&scope,job);
         let id=current["workflow"]["sharedMaterialReturns"][0]["sourceId"].clone();
         let original=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
-        if obj {
+        if zip {
+            assert_eq!(fs::read(original.join("original.zip")).unwrap(),fs::read(&archive).unwrap());
+        } else if obj {
             assert_eq!(fs::read(original.join("original-obj-00.bin")).unwrap(),fs::read(&texture).unwrap());
             assert_eq!(fs::read(original.join("original-obj-01.bin")).unwrap(),fs::read(&mtl).unwrap());
             assert_eq!(fs::read(original.join("original-obj-02.bin")).unwrap(),bytes);
@@ -633,11 +667,12 @@ else:
         let copy=Scope{root:clone.root.clone(),id:clone.info.id.clone()};
         let selected=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
         let archived=pkg(&copy,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
-        for member in ["original-obj-00.bin","original-obj-01.bin","original-obj-02.bin","source.glb"] {
+        let members: &[&str] = if zip { &["original.zip","source.glb"] } else { &["original-obj-00.bin","original-obj-01.bin","original-obj-02.bin","source.glb"] };
+        for member in members {
             assert_eq!(fs::read(archived.join(member)).unwrap(),fs::read(selected.join(member)).unwrap());
         }
         assert_eq!(job_get(&copy,job)["workflow"]["sharedMaterialReturns"],after["workflow"]["sharedMaterialReturns"]);
-        let damaged=selected.join("original-obj-00.bin");
+        let damaged=selected.join(if zip {"original.zip"} else {"original-obj-00.bin"});
         let mut corrupted=fs::read(&damaged).unwrap();
         corrupted[0] ^= 1;
         fs::write(damaged,corrupted).unwrap();
