@@ -624,5 +624,23 @@ else:
             matched=true;
         }
     }
-    assert!(matched,"the exact packed FBX Base Color pixels did not reach the candidate preview");
+    assert!(matched,"the exact source Base Color pixels did not reach the candidate preview");
+    if obj {
+        let backup_dir=tmp.path().join("obj-backups");
+        fs::create_dir(&backup_dir).unwrap();
+        let backup=project.backup(&backup_dir).unwrap();
+        let clone=projects::Library::at(tmp.path().join("obj-clone")).restore(&backup).unwrap();
+        let copy=Scope{root:clone.root.clone(),id:clone.info.id.clone()};
+        let selected=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
+        let archived=pkg(&copy,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
+        for member in ["original-obj-00.bin","original-obj-01.bin","original-obj-02.bin","source.glb"] {
+            assert_eq!(fs::read(archived.join(member)).unwrap(),fs::read(selected.join(member)).unwrap());
+        }
+        assert_eq!(job_get(&copy,job)["workflow"]["sharedMaterialReturns"],after["workflow"]["sharedMaterialReturns"]);
+        let damaged=selected.join("original-obj-00.bin");
+        let mut corrupted=fs::read(&damaged).unwrap();
+        corrupted[0] ^= 1;
+        fs::write(damaged,corrupted).unwrap();
+        assert!(project.backup(&backup_dir).is_err());
+    }
 }
