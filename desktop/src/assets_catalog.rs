@@ -1357,9 +1357,9 @@ bar"
         let scene=glb::load(&origin.model_path(&folder)).unwrap();
         assert_eq!(scene.triangles,1);
         assert_eq!(scene.images[0].get_pixel(0,0).0,[181,16,24,255]);
-        let check_manifest=|p:&crate::projects::Project|crate::viewer_inspect::get_manifest_snapshot(
-            &p.root,&p.info.id,&asset.id,crate::viewer_inspect::ManifestSlot::Live(crate::workspace::Slot::Current),
-            &origin.model_sha256,true);
+        let check_manifest=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":asset.id,"slot":"current",
+                "artifactId":origin.model_sha256,"verifyOriginalSource":true}));
         let manifest=check_manifest(&project).unwrap();
         assert_eq!(manifest["verifiedOriginalSource"]["kind"],"loose-gltf");
         assert_eq!(manifest["verifiedOriginalSource"]["files"].as_array().unwrap().len(),4);
