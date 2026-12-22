@@ -2016,6 +2016,7 @@ fn catalog() -> Vec<Tool> {
                         "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                         "expectedColorVersion":{"type":"integer","minimum":0,"maximum":7},
                         "expectedColorSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "correctionNote":{"type":"string","minLength":1,"maxLength":2000,"description":"Optional correction note on an explicitly pinned pending Depth revision only."},
                         "reconstructionNote":{"type":"string","maxLength":400,"description":"Optional assumed detail on a Color candidate only; does not approve it."}}),
                         &["slot","fileName","expectedSha256"])}}),
                 &[

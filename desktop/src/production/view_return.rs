@@ -61,6 +61,8 @@ struct ViewInput {
     expected_color_version: Option<usize>,
     #[serde(skip_serializing_if="Option::is_none")]
     expected_color_sha256: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    correction_note: Option<String>,
 }
 
 impl ViewInput {
@@ -139,6 +141,7 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
             expected_current_sha256: None,
             expected_color_version: None,
             expected_color_sha256: None,
+            correction_note: None,
         }],
         true,
         None,
@@ -362,7 +365,8 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
                 let (version, artifact) = current.current_view(slot)
                     .ok_or("A saved batch view is no longer available.")?;
                 if artifact.sha256 != view.expected_sha256 || artifact.original != view.file_name
-                    || current.color_reconstruction_note(slot,version)!=view.reconstruction_note.as_deref().map(str::trim) {
+                    || current.color_reconstruction_note(slot,version)!=view.reconstruction_note.as_deref().map(str::trim)
+                    || current.depth_revision_note(slot,version)!=view.correction_note.as_deref().map(str::trim) {
                     return Err("Saved batch view does not match the request.".into());
                 }
                 stamps.push(verify_view(&scope.folder, artifact)?);
@@ -455,6 +459,13 @@ fn stage(
         if let Some(note)=input.reconstruction_note.as_deref().map(str::trim) {
             if !matches!(slot,Slot::View(_,_,false)) || !super::view_history::valid_color_reconstruction_note(note) {
                 return Err("A reconstruction note requires Color and 1–400 printable characters.".into());
+            }
+            notes.push((slot,note));
+        }
+        if let Some(note)=input.correction_note.as_deref().map(str::trim) {
+            if color_for_depth(slot).is_none() || input.revision_pin(slot)?.is_none()
+                || !super::view_history::valid_depth_revision_note(note) {
+                return Err("A correction note requires a pending Depth revision and 1–2000 printable characters.".into());
             }
             notes.push((slot,note));
         }

@@ -177,10 +177,16 @@ which stays usable until its replacement has passed the acceptance scenarios.
   direct FBX and retains its exact original bytes. Other rows and stage
   approval stay unchanged. ZIP can be in Downloads or another selected
   local folder, not the MCP inbox. No MCP connection, Tripo account or
-  manually extracted folder is required. Supported ZIP subset: ordinary
+  manually extracted folder is required. Windows cutover check: using the
+  exact installer and a disposable Character, import a local ZIP from
+  outside the project, select an exact nested member if there are multiple,
+  then check the other row and approval are unchanged, the texture remains
+  visible after reopening, and the original bytes survive native backup
+  and restore. Supported ZIP subset: ordinary
   Stored/Deflate, self-contained GLB or binary FBX with embedded PNG/JPEG,
-  without external sidecars, encryption, or ZIP64. The MCP ZIP tools
-  remain unchanged and accept only GLB members.
+  without external sidecars, encryption, or ZIP64. Separately, the MCP
+  inbox ZIP commands below support an exact two-slot pair of GLB and/or
+  static binary FBX members. Neither route accepts loose glTF inside ZIP.
 - **Stage one exact local mesh:** `guided_mesh_slot_stage` assigns a
   self-contained GLB, static binary FBX, or loose OBJ from `production-model-inbox/` to an
   explicitly named currently empty mesh slot (including a rejected one),
@@ -3359,7 +3365,7 @@ copies never overwrite an existing folder. No provider is started.
 | `project_get_status` | Native endpoint (see scope below) |
 | `asset_list` | Native endpoint (see scope below) |
 | `asset_get` | Native endpoint (see scope below) |
-| `asset_register` | Partial: register one byte-pinned GLB, static binary FBX, loose OBJ with exact digest-bound sidecars, or guarded single-model ZIP from the project model inbox as an unapproved Prop or Modular baseline. Replay verifies the saved model and the original FBX, ZIP, or complete OBJ dependency set when applicable. Active selection is not changed. |
+| `asset_register` | Partial: register one byte-pinned GLB, static binary FBX, loose OBJ or glTF with exact digest-bound sidecars, or guarded single-model ZIP from the project model inbox as an unapproved Prop or Modular baseline. Replay verifies the saved model and original dependencies; the glTF JSON, referenced buffers and images are retained in portable backup alongside the derived GLB. Active selection is not changed. |
 | `reference_import` | Exact new Gallery concept from one project-inbox image: checksum and idempotency key pin original and preview. Current native `gallery_import` adds to existing concepts. No outside path, batch creation or implicit Character. |
 | `reference_list` | Native endpoint (see scope below) |
 | `reference_update` | Native endpoint (see scope below) |
@@ -3371,7 +3377,7 @@ copies never overwrite an existing folder. No provider is started.
 | `task_update` | Native endpoint (see scope below) |
 | `task_link` | Native endpoint (see scope below) |
 | `task_update_progress` | Native endpoint (see scope below) |
-| `artifact_register_version` | Partial: one exact standalone GLB, static binary FBX, or loose OBJ with exact sidecars, or a single-model ZIP from the project inbox into a saved Asset Candidate with verified Current as parent. FBX, OBJ and ZIP retain exact required originals or archive members and the separate GLB in portable backup. Repeat verifies retained originals and model without rerunning Blender. No approval or selection change. |
+| `artifact_register_version` | Partial: one exact standalone GLB, static binary FBX, or loose OBJ/glTF with exact sidecars, or a single-model ZIP from the project inbox into a saved Asset Candidate with verified Current as parent. FBX, OBJ, glTF and ZIP retain exact required originals or archive members and the separate GLB in portable backup. Repeat verifies retained originals and model without rerunning Blender. No approval or selection change. |
 | `artifact_list_versions` / `artifact_get_manifest` | Partial native Asset Review support. List only retained relatives linked by registered manual import receipts, not adjacent slots or same-name assets. Compacted ancestors are marked incomplete, not fabricated. The exact selected GLB manifest verifies bytes; dependencies describe saved relationships only. On an exact native Asset version with a managed FBX, OBJ or ZIP origin, `verifyOriginalSource` explicitly verifies the retained source hashes and sizes; it does not read unrelated links. Explicit character-stage mode reads one indexed Character input slot, pinned to the route and ordered sources; generated package artifacts outside slot history and legacy generic IDs are separate. |
 | `blender_assembly_transform` | Partial: stage an independently parseable Candidate for one native static Asset and its exact named GLB leaf nodes contributing triangles to the active scene, with unchanged binary payload and protected Current. Explicit local glTF translation, XYZ Euler rotation and positive scale only. Matrix nodes, children, rigged/animated assets, arbitrary Blender files and automatic approval are not supported. |
 | `operation_begin` | Partial: exact native Character Texture Workbench only; creates or reuses the real protected source checkpoint and separate editable BLEND. No Blender, acceptance, or advance. |
@@ -3445,7 +3451,8 @@ copies never overwrite an existing folder. No provider is started.
 | `guided_handoff_export_directory` | Partial: reissue exact saved Rig files or current verified early Mesh/Segmentation in a project-managed folder without overwrite. At Stage 9, `mode:"texture-group"` reissues one already verified group as a separate project-managed directory with original FBX, paint references and a receipt. Validated repeats reuse it; stale, damaged or partial copies are refused. Explicit `mode:"texture-groups"` reissues every already-prepared group from one ordered, revision-bound receipt, after verifying all source packages. An interrupted delivery identifies already verified groups and makes no overwrite or stage change. External folder selection stays native and manual. No generic ZIP or legacy registry lookup. |
 | `guided_output_batch_submit` | Narrow native equivalent `guided_view_batch_stage`: local color/depth views only; separate `guided_mesh_pair_stage` returns the initial head/body pair. At Assembly and head fit, `guided_texture_return_batch_stage` files 2–8 distinct exact partition group GLBs, capped at 256 MiB total. All inputs are verified before one Route commit; they stay Pending and do not advance. Supported native staging commands have scoped exact replay; the legacy artifact-ID protocol is not implemented. |
 | `guided_color_view_revise` | One checked revision of a pending Character Color view at Views before that slot has a Depth input. Use exact version/SHA from `guided_workflow_get.colorViewRevision`. Previous image and unrelated pairs stay intact; all Views still need the usual native confirmation. No correction of approved downstream inputs. The real stdio fixture in CI 50478278353 verified reopen/history, neighboring Depth bindings and refusal of stale or paired requests. |
-| `guided_manual_image_prompts_save` | Native color-only manual prompt batches for eight active Views slots with exact lineage and partial results. The native companion `guided_manual_image_prompts_context` reads source/anchor metadata and saved text. |
+| `guided_depth_view_revise` | Stage one distinct version of an existing pending Depth via `guided_workflow_get.depthViewRevision`. Requires the exact current Depth and its unchanged paired Color versions and SHA-256 values, and the active Character revision/source. A stale Color pairing is refused even if the caller supplies updated pins. An optional 1–2,000-character note is retained on the exact new Depth version. The history read exposes the current version and its note separately from older restorable entries; restoring image bytes does not copy its note. The previous Depth and Color remain intact. No approval or progression. |
+| `guided_manual_image_prompts_save` | Native manual prompt batches (1–8 outputs) for current Color or Depth slots, or Front/Back of one exact Texture Reference group. Each output requires the lineage returned by `guided_manual_image_prompts_context`; Depth uses the exact paired Color and bundled style, Texture uses the exact partition/group and accepted Color. Fresh valid outputs can be saved together with per-slot results; existing text is not overwritten. No provider dispatch, generation, review, or stage advance. |
 | `guided_handoff_prepare` | Partial: prepare or reverify one native Stage 9 texture-group folder, or explicitly prepare all groups of the exact active partition after read-only preflight of every approved pair and existing package. A later concurrent failure reports already verified packages; nothing is replaced. For Depth Head/Body, segmentation, one texture group or manual rig ZIP preparation, use the separate scoped `guided_handoff_archive_prepare` and the matching receipt. This does not implement legacy artifact registration, delivery or stage changes. |
 | `guided_source_add` | Native closed equivalent for one checked active Gallery image at the existing card's current Source artwork stage. No legacy artifact IDs, paths, approval, card selection, or stage advance. |
 | `guided_output_submit` | Narrow native staging for one explicit local file: `guided_color_view_stage`, `guided_mesh_slot_stage`, or `guided_texture_return_stage` (one current Stage 10 group, Pending only). Does not use legacy artifact IDs. Separate `guided_rig_return_stage` files the exact binary rig FBX from the local model inbox at Receive rig, pinning the handoff; filing does not replace a different saved return, run Blender, audit or advance. |
@@ -3530,6 +3537,23 @@ The offline App Server fixture verifies the typed image paths, order and
 hashes, and rejects missing or damaged references and a same-byte replacement
 of the paired file during resume. This is not a real provider run or a
 generated Depth image.
+
+## Pending image revisions in native MCP
+
+The native Texture Reference commands accept exact pending-version pins for
+single and atomic batch replacement. A batch refuses all writes when any
+member is mismatched. Accepted Texture References still require a separate
+correction proposal and human approval. The Rust-bundled Stage 9 guide now
+describes the native commands instead of the Electron artifact-ID command.
+
+The native Views batch supports a pinned pending Color replacement before
+there is a Depth paired to it, including adding the first Depth in the same
+transaction. To update an existing pending Depth, specify both its exact
+current version and the unchanged paired Color. A note on that Depth
+correction is retained with its exact revision, not with the Color or
+neighboring image. These operations do not approve images or advance the
+workflow. Generic Electron artifact-ID submission is not implemented by
+these slot-specific native commands.
 
 ## Remaining acceptance and functional parity
 
