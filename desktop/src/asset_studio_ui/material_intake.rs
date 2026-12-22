@@ -60,7 +60,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(self.language.text("Choose one textured GLB", "Выберите один GLB с текстурами").into()),
+            prompt: Some(self.language.text("Choose one textured GLB or FBX", "Выберите один GLB или FBX с текстурами").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -96,9 +96,9 @@ impl Studio {
                         match other {
                             Ok(Ok(None)) => (),
                             Ok(Ok(Some(_))) => {
-                                s.status = Some(s.language.text("Choose exactly one textured GLB.", "Выберите ровно один GLB с текстурами.").into())
+                                s.status = Some(s.language.text("Choose exactly one textured GLB or FBX.", "Выберите ровно один GLB или FBX с текстурами.").into())
                             }
-                            _ => s.status = Some(s.language.text("Cannot open the textured GLB chooser.", "Не удалось открыть окно выбора GLB с текстурами.").into()),
+                            _ => s.status = Some(s.language.text("Cannot open the textured GLB or FBX chooser.", "Не удалось открыть окно выбора GLB или FBX с текстурами.").into()),
                         }
                     }
                 }
@@ -121,7 +121,7 @@ impl Studio {
             return;
         };
         let [path] = paths.paths() else {
-            self.status = Some(self.language.text("Drop exactly one textured GLB.", "Перетащите ровно один GLB с текстурами.").into());
+            self.status = Some(self.language.text("Drop exactly one textured GLB or FBX.", "Перетащите ровно один GLB или FBX с текстурами.").into());
             cx.notify();
             return;
         };
@@ -153,7 +153,7 @@ impl Studio {
         let work = active.clone();
         let (root, pid, expected) = target.clone();
         self.import_busy = true;
-        self.status = Some(self.language.text("Verifying the textured GLB and its accepted references…", "Проверяю GLB с текстурами и его одобренные референсы…").into());
+        self.status = Some(self.language.text("Verifying the model and its accepted references…", "Проверяю модель и его одобренные референсы…").into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result =
@@ -197,7 +197,7 @@ impl Studio {
                         };
                         format!("{message} · {}", &id[..8])
                     },
-                    Ok((LocalMaterialResult::RegisteredOnly{error},_)) => format!("{}: {error}", s.language.text("GLB registered, but no material was queued", "GLB зарегистрирован, но материал не добавлен на проверку")),
+                    Ok((LocalMaterialResult::RegisteredOnly{error},_)) => format!("{}: {error}", s.language.text("Model registered, but no material was queued", "Модель зарегистрирована, но материал не добавлен на проверку")),
                     Err(error) => error,
                     _ => s.language.text("The material return state could not be refreshed. Reopen Geometry.", "Не удалось обновить статус материала. Заново откройте «Геометрию».").into(),
                 });
