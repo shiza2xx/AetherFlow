@@ -60,7 +60,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(self.language.text("Choose one textured GLB, FBX or OBJ", "Выберите один GLB, FBX или OBJ с текстурами").into()),
+            prompt: Some(self.language.text("Choose one textured GLB, FBX, OBJ or ZIP", "Выберите один GLB, FBX, OBJ или ZIP с текстурами").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -96,9 +96,9 @@ impl Studio {
                         match other {
                             Ok(Ok(None)) => (),
                             Ok(Ok(Some(_))) => {
-                                s.status = Some(s.language.text("Choose exactly one textured GLB, FBX or OBJ.", "Выберите ровно один GLB, FBX или OBJ с текстурами.").into())
+                                s.status = Some(s.language.text("Choose exactly one textured GLB, FBX, OBJ or ZIP.", "Выберите ровно один GLB, FBX, OBJ или ZIP с текстурами.").into())
                             }
-                            _ => s.status = Some(s.language.text("Cannot open the textured GLB, FBX or OBJ chooser.", "Не удалось открыть окно выбора GLB, FBX или OBJ с текстурами.").into()),
+                            _ => s.status = Some(s.language.text("Cannot open the textured GLB, FBX, OBJ or ZIP chooser.", "Не удалось открыть окно выбора GLB, FBX, OBJ или ZIP с текстурами.").into()),
                         }
                     }
                 }
@@ -121,7 +121,7 @@ impl Studio {
             return;
         };
         let [path] = paths.paths() else {
-            self.status = Some(self.language.text("Drop exactly one textured GLB, FBX or OBJ.", "Перетащите ровно один GLB, FBX или OBJ с текстурами.").into());
+            self.status = Some(self.language.text("Drop exactly one textured GLB, FBX, OBJ or ZIP.", "Перетащите ровно один GLB, FBX, OBJ или ZIP с текстурами.").into());
             cx.notify();
             return;
         };

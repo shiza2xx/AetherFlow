@@ -121,7 +121,7 @@ pub(crate) fn material_review_rows(
             intake: None,
             ready_for_handoff: group.is_some(),
             next: if group.is_some() {
-                "Choose or drop one textured GLB, FBX or OBJ."
+                "Choose or drop one textured GLB, FBX, OBJ or ZIP."
             } else {
                 "Accept the separated model and original color Front first."
             },
