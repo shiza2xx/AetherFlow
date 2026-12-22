@@ -2237,7 +2237,7 @@ fn scoped_shared_import_over_stdio_refuses_a_wrong_target_or_stale_or_damaged_sh
         (
             "paths",
             json!(["production-model-inbox/model.obj"]),
-            "self-contained GLB",
+            "OBJ needs exact expectedSidecars",
         ),
         #[cfg(unix)]
         (
