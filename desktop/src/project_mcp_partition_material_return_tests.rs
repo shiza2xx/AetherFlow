@@ -112,7 +112,7 @@ fn scoped_material_return_contract_refuses_mixed_and_unaccepted_scope_without_wr
         assert_eq!(metadata["inputSchema"]["additionalProperties"], false);
         assert_eq!(
             metadata["inputSchema"]["oneOf"].as_array().unwrap().len(),
-            2
+            if tool == MAP { 3 } else { 2 }
         );
     }
     assert!(
@@ -769,6 +769,27 @@ fn scoped_shared_prop_material_batch_checks_all_mappings_before_one_pending_comm
     assert!(!returns.exists());
     let mut request=submit(&scope,job,&z,&zinc);
     request["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":a,"itemId":ash}]);
+    let preflight_state=hashes(&scope.root);
+    let preview=call(&scope,MAP,request.clone(),None);
+    assert_eq!(preview["workflowRevision"],request["expectedRevision"]);
+    let rows=preview["rows"].as_array().unwrap();
+    assert_eq!(rows.len(),2);
+    for (row,(item,artifact)) in rows.iter().zip([(&zinc,&z),(&ash,&a)]) {
+        assert_eq!(&row["itemId"],item);
+        assert_eq!(&row["artifactId"],artifact);
+        assert_eq!(row["blocked"],false);
+    }
+    assert_eq!(hashes(&scope.root),preflight_state);
+    let mut wrong_map=request.clone();
+    wrong_map["assignments"][1]["artifactId"]=json!(uuid::Uuid::new_v4());
+    fail(&scope,MAP,wrong_map,"Register a material GLB for this exact job");
+    let mut duplicate_map=request.clone();
+    duplicate_map["assignments"][1]["itemId"]=zinc.clone();
+    fail(&scope,MAP,duplicate_map,"assigned only once");
+    let mut mixed_map=request.clone();
+    mixed_map["itemId"]=zinc.clone();
+    mixed_map["artifactIds"]=json!([z]);
+    fail(&scope,MAP,mixed_map,"without single-row fields");
     let first=returns.join(job).join(zinc.as_str().unwrap());
     let second=returns.join(job).join(ash.as_str().unwrap());
     let state=hashes(&scope.root);
@@ -806,6 +827,9 @@ fn scoped_shared_prop_material_batch_checks_all_mappings_before_one_pending_comm
     assert_eq!(saved["job"]["stage"],"geometry");
     request["expectedRevision"]=result["workflowRevision"].clone();
     let before=hashes(&scope.root);
+    let mapped=call(&scope,MAP,request.clone(),None);
+    assert_eq!(&mapped["rows"][0]["duplicateCandidateId"], &ids[0]);
+    assert_eq!(&mapped["rows"][1]["duplicateCandidateId"], &ids[1]);
     let replay=call(&scope,SUBMIT,request,None);
     assert_eq!(replay["candidateIds"],json!([]));
     assert_eq!(replay["duplicates"].as_array().unwrap().len(),2);
