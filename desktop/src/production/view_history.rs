@@ -420,9 +420,13 @@ pub(crate) fn texture_reference_history_mcp(
     if req.version.is_some() || req.expected_sha256.is_some() || req.expected_lineage_hash.is_some() {
         return Err("History listing does not take restoration arguments.".into());
     }
-    let ((rows,lineage),reads) = crate::projects::capture_delivery_reads(root, || {
+    let ((rows,lineage,pending),reads) = crate::projects::capture_delivery_reads(root, || {
         let route = scope.load()?;
         let (_,lineage) = view.checked_identity(&scope,&route,slot)?;
+        let pending = route.pending_texture(slot).map(|(version,a)| {
+            checked_bytes(&scope.folder,a)?;
+            Ok::<_,String>(json!({"expectedCurrentVersion":version,"expectedCurrentSha256":a.sha256}))
+        }).transpose()?;
         let mut rows = Vec::new();
         for (version,a) in route.view_history(slot) {
             checked_bytes(&scope.folder,a)?;
@@ -432,11 +436,13 @@ pub(crate) fn texture_reference_history_mcp(
         if scope.load()? != route {
             return Err("The texture reference history changed. Read the current revision again.".into());
         }
-        Ok((rows,lineage))
+        Ok((rows,lineage,pending))
     })?;
     reads.recheck(root)?;
-    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
-        "groupId":req.group_id,"slot":slot.key(),"lineageHash":lineage,"versions":rows}))
+    let mut result=json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
+        "groupId":req.group_id,"slot":slot.key(),"lineageHash":lineage,"versions":rows});
+    if let Some(pins)=pending {result["pendingRevision"]=pins;}
+    Ok(result)
 }
 
 #[derive(Deserialize)]

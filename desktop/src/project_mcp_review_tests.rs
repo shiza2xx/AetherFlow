@@ -4603,6 +4603,33 @@ fn texture_reference_image_stage_uses_exact_group_and_current_lineage_over_stdio
     let after = hashes(&scope.root);
     call(&scope, TOOL, duplicate, Some("empty texture reference slot"));
     assert_eq!(hashes(&scope.root), after);
+
+    let listing=call(&scope,"guided_texture_reference_history_list",json!({
+        "projectId":scope.id,"characterId":view.card,"expectedRevision":receipt["revision"],
+        "expectedSourceSha256s":view.source,"groupId":view.texture_group,"slot":slots[1].key()}),None);
+    assert_eq!(listing["pendingRevision"]["expectedCurrentVersion"],0);
+    assert_eq!(listing["pendingRevision"]["expectedCurrentSha256"],hash);
+    let fresh=inbox.join("replacement.png");
+    image::RgbaImage::from_pixel(32,32,image::Rgba([66,88,43,255])).save(&fresh).unwrap();
+    let fresh_sha=format!("{:x}",Sha256::digest(fs::read(&fresh).unwrap()));
+    let mut pins=args;
+    pins["expectedRevision"]=receipt["revision"].clone();
+    pins["expectedLineageHash"]=listing["lineageHash"].clone();
+    pins["expectedCurrentVersion"]=json!(1);
+    pins["expectedCurrentSha256"]=json!(hash);
+    pins["fileName"]=json!("replacement.png");
+    pins["expectedSha256"]=json!(fresh_sha);
+    let before=hashes(&scope.root);
+    call(&scope,TOOL,pins.clone(),Some("pending Texture version"));
+    assert_eq!(hashes(&scope.root),before);
+    pins["expectedCurrentVersion"]=json!(0);
+    let revised=call(&scope,TOOL,pins,None);
+    assert_eq!(revised["imageSha256"],fresh_sha);
+    assert_eq!(revised["reviewApproved"],false);
+    assert_eq!(revised["stageAdvanced"],false);
+    let revised_route=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(revised_route.get(slots[0]),route.get(slots[0]));
+    assert_eq!(revised_route.view_history(slots[1]).next().unwrap().1.sha256,hash);
 }
 
 #[test]
