@@ -1245,9 +1245,15 @@ fn scoped_module_submit_over_stdio_enters_human_review_and_replays_only_at_curre
         .unwrap();
     assert_eq!(spec["annotations"]["readOnlyHint"], false);
     let shape = &spec["inputSchema"]["properties"]["assignments"];
-    assert_eq!(shape["maxItems"], 1);
+    assert_eq!(shape["maxItems"], 4);
+    let geometry = spec["inputSchema"]["oneOf"].as_array().unwrap().iter()
+        .find(|branch| branch["properties"]["stage"]["const"] == "geometry").unwrap();
+    assert_eq!(geometry["properties"]["assignments"]["maxItems"], 1);
     assert_eq!(shape["items"]["additionalProperties"], false);
     let mut req = register_for_submit(&s, &args);
+    let mut two = req.clone();
+    two["assignments"] = json!([req["assignments"][0], req["assignments"][0]]);
+    check_unchanged_submit(&s, &two, Some("assignment"));
     let source = req["assignments"][0]["artifactId"].clone();
     let index = || projects::read_json::<J>(&s.root.join(jobs::INDEX)).unwrap();
     let revision = || jobs::get(&s.root, &s.id, &draft.id).unwrap()["workflow"]["revision"].clone();

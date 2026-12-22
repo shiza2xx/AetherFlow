@@ -464,7 +464,7 @@ fn return_submit_schema() -> J {
             "stage":{"type":"string","enum":["geometry","material"]},
             "expectedRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
             "operationId":{"type":"string","format":"uuid"},
-            "assignments":{"type":"array","minItems":1,"maxItems":1,
+            "assignments":{"type":"array","minItems":1,"maxItems":4,
                 "items":schema(json!({"artifactId":{"type":"string","format":"uuid"},
                     "itemId":{"type":"string","format":"uuid"}}),&["artifactId","itemId"])}}),
         &[
@@ -476,7 +476,7 @@ fn return_submit_schema() -> J {
         ],
     );
     result["oneOf"] = json!([
-        {"properties":{"stage":{"const":"geometry"}},"required":["operationId"]},
+        {"properties":{"stage":{"const":"geometry"},"assignments":{"maxItems":1}},"required":["operationId"]},
         {"properties":{"stage":{"const":"material"}},"not":{"required":["operationId"]}}
     ]);
     result
@@ -1152,7 +1152,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_return_submit",
-            "Submit one registered GLB for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, map one exact shared-prop source/item assignment and omit operationId. Local Blender prepares its separate preview and compatibility warnings for human review in Geometry. Exact replays report duplicates. Neither branch approves or changes stages.",
+            "Submit registered models for review. For stage geometry, use the exact module, current workflow.revision, current photo operationId and one assignment from asset_job_return_map. For stage material, submit one to four distinct exact shared-prop source/item assignments and omit operationId. The material batch checks every binding and Blender result before one saved revision. Replays report duplicates. Neither branch approves or changes stages.",
             false,
             return_submit_schema(),
         ),
@@ -2878,7 +2878,7 @@ impl Scope {
                     );
                 }
                 let req: MaterialSubmitRequest = serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Supply one exact registered artifactId and itemId assignment for material.")?;
+                    .map_err(|_| "Supply one to four exact registered artifactId and itemId assignments for material.")?;
                 return submit_prop_material(&self.root, &self.id, req);
             }
             if !args.contains_key("operationId") {

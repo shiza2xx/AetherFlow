@@ -685,3 +685,6 @@ impl CurrentPartition<'_> {
         }))
     }
 }
+
+#[cfg(test)]
+pub(crate) use material_return::test_material_batch_with_publication_guard;
