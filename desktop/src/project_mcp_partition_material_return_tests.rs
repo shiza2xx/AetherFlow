@@ -472,16 +472,22 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
 fn scoped_shared_prop_packed_fbx_maps_exact_source_and_keeps_base_color() {
-    packed_fbx_material_round_trip(false);
+    packed_fbx_material_round_trip(false, false);
 }
 
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
 fn scoped_shared_prop_packed_fbx_local_chooser_keeps_base_color() {
-    packed_fbx_material_round_trip(true);
+    packed_fbx_material_round_trip(true, false);
 }
 
-fn packed_fbx_material_round_trip(local: bool) {
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a textured OBJ material round trip"]
+fn scoped_shared_prop_local_obj_keeps_sidecars_and_base_color() {
+    packed_fbx_material_round_trip(true, true);
+}
+
+fn packed_fbx_material_round_trip(local: bool, obj: bool) {
     let tmp=tempfile::tempdir().unwrap();
     let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
     let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
@@ -499,7 +505,7 @@ fn packed_fbx_material_round_trip(local: bool) {
     let rgb=[29u8,131,217];
     let png=tmp.path().join("unique-base-color.png");
     image::RgbaImage::from_pixel(4,4,image::Rgba([rgb[0],rgb[1],rgb[2],255])).save(&png).unwrap();
-    let fbx=tmp.path().join("packed.fbx");
+    let fbx=tmp.path().join(if obj {"packed.obj"} else {"packed.fbx"});
     let script=tmp.path().join("make_packed.py");
     fs::write(&script,r#"
 import sys
@@ -522,14 +528,29 @@ for obj in meshes:
     obj.data.materials.append(material)
     for poly in obj.data.polygons:
         poly.material_index = 0
-bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
+if out.endswith(".obj"):
+    bpy.ops.wm.obj_export(filepath=out, export_materials=True, export_triangulated_mesh=True, forward_axis="NEGATIVE_Z", up_axis="Y")
+else:
+    bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
 "#).unwrap();
     let blender=std::env::var_os("AETHERFLOW_BLENDER").unwrap();
     let output=std::process::Command::new(blender).args(["--background","--factory-startup","--disable-autoexec",
         "--python-exit-code","9","--python"]).arg(script).arg("--").arg(glb).arg(&png).arg(&fbx).output().unwrap();
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
     let bytes=fs::read(&fbx).unwrap();
-    fs::remove_file(&png).unwrap(); // Only embedded material bytes can survive intake.
+    let mtl=tmp.path().join("packed.mtl");
+    let texture_dir=tmp.path().join("maps");
+    let texture=texture_dir.join("albedo.png");
+    if obj {
+        let text=std::str::from_utf8(&bytes).unwrap();
+        assert!(text.lines().any(|line|line=="mtllib packed.mtl"));
+        let used=text.lines().find_map(|line|line.strip_prefix("usemtl ")).unwrap();
+        fs::write(&mtl,format!("newmtl {used}\nKd 1 1 1\nmap_Kd maps/albedo.png\n")).unwrap();
+        fs::create_dir(&texture_dir).unwrap();
+        fs::rename(&png,&texture).unwrap();
+    } else {
+        fs::remove_file(&png).unwrap(); // Only embedded material bytes can survive intake.
+    }
     let before=job_get(&scope,job);
     let (id,cid) = if local {
         let draft = live(&scope,job);
@@ -541,12 +562,26 @@ bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
         assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&off).is_err());
         assert_eq!(hashes(&scope.root),unchanged);
         let on=std::sync::atomic::AtomicBool::new(true);
+        if obj {
+            let held=texture.with_extension("tmp");
+            fs::rename(&texture,&held).unwrap();
+            assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&on).is_err());
+            assert_eq!(hashes(&scope.root),unchanged);
+            fs::rename(held,&texture).unwrap();
+        }
         let result=shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&on).unwrap();
         let shared_sheet::LocalMaterialResult::Pending{candidate,..}=result else{panic!("local FBX did not queue a pending material");};
         assert_eq!(fs::read_dir(scope.root.join("production-model-inbox")).unwrap().count(),0);
         let current=job_get(&scope,job);
         let id=current["workflow"]["sharedMaterialReturns"][0]["sourceId"].clone();
-        assert_eq!(fs::read(pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id).join("original.fbx")).unwrap(),bytes);
+        let original=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id);
+        if obj {
+            assert_eq!(fs::read(original.join("original-obj-00.bin")).unwrap(),fs::read(&texture).unwrap());
+            assert_eq!(fs::read(original.join("original-obj-01.bin")).unwrap(),fs::read(&mtl).unwrap());
+            assert_eq!(fs::read(original.join("original-obj-02.bin")).unwrap(),bytes);
+        } else {
+            assert_eq!(fs::read(original.join("original.fbx")).unwrap(),bytes);
+        }
         (id,json!(candidate))
     } else {
     let args=register(&scope,job,&zinc,"packed-material.fbx",&bytes);

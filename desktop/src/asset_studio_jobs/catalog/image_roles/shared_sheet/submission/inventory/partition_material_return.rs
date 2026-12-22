@@ -62,6 +62,7 @@ struct InputGlb {
     stamp: fs::Metadata,
     bytes: Arc<Vec<u8>>,
     fbx: Option<(FbxOrigin,Vec<u8>)>,
+    obj: Option<(ObjOrigin, Vec<Vec<u8>>)>,
 }
 
 struct Registered {
@@ -180,6 +181,48 @@ impl FbxOrigin {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ObjMember {
+    name: String,
+    pin: FilePin,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ObjOrigin {
+    name: String,
+    members: Vec<ObjMember>,
+    bundle_sha256: String,
+}
+
+fn obj_filename(index: usize) -> String {
+    format!("original-obj-{index:02}.bin")
+}
+
+impl ObjOrigin {
+    fn digest(&self) -> Option<String> {
+        serde_json::to_vec(&(&self.name, &self.members))
+            .ok().map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn valid(&self) -> bool {
+        let files: Vec<_> = self.members.iter().map(|m| {
+            let extension = m.name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+            crate::production::Artifact {
+                extension: if extension == "jpeg" { "jpg".into() } else { extension },
+                original: m.name.clone(), bytes: m.pin.bytes, sha256: m.pin.sha256.clone(), triangles: None,
+            }
+        }).collect();
+        self.members.len() <= 32
+            && self.members.windows(2).all(|pair| pair[0].name < pair[1].name)
+            && files.iter().any(|f| f.extension == "obj" && f.original == self.name)
+            && files.iter().map(|f| f.original.to_ascii_lowercase()).collect::<HashSet<_>>().len() == files.len()
+            && crate::production::valid_obj_originals(&files)
+            && self.digest().as_deref() == Some(self.bundle_sha256.as_str())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SourceRecord {
     id: Uuid,
     job_id: String,
@@ -188,6 +231,8 @@ struct SourceRecord {
     original: FilePin,
     #[serde(default,skip_serializing_if="Option::is_none")]
     fbx: Option<FbxOrigin>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    obj: Option<ObjOrigin>,
     lineage_sha256: String,
     binding: Group,
 }
@@ -205,15 +250,23 @@ impl SourceRecord {
             self.item_id,
             &self.lineage_sha256,
             &self.original.sha256,
-            self.fbx.as_ref().map(|f|f.pin.sha256.as_str()),
+            self.fbx.as_ref().map(|f|f.pin.sha256.as_str()).or_else(|| self.obj.as_ref().map(|o| o.bundle_sha256.as_str())),
         )
     }
     fn check_dir(&self,root:&Path,dir:&Path)->R<()> {
-        let members=if self.fbx.is_some(){&[SOURCE,FBX_SOURCE][..]}else{&[SOURCE][..]};
-        exact_files(root,dir,members)?;
+        let obj_names: Vec<_> = self.obj.iter().flat_map(|o| (0..o.members.len()).map(obj_filename)).collect();
+        let mut members = vec![SOURCE];
+        if self.fbx.is_some() { members.push(FBX_SOURCE); }
+        members.extend(obj_names.iter().map(String::as_str));
+        exact_files(root,dir,&members)?;
         self.original.read(root,&dir.join(SOURCE),std::io::sink())?;
         if let Some(fbx)=&self.fbx {
             fbx.pin.read(root,&dir.join(FBX_SOURCE),std::io::sink())?;
+        }
+        if let Some(obj) = &self.obj {
+            for (member, name) in obj.members.iter().zip(obj_names) {
+                member.pin.read(root, &dir.join(name), std::io::sink())?;
+            }
         }
         Ok(())
     }
@@ -243,6 +296,8 @@ impl SharedMaterialSources {
                     && keys.insert(s.key())
                     && s.original.valid(glb::MAX_FILE)
                     && s.fbx.as_ref().is_none_or(FbxOrigin::valid)
+                    && s.obj.as_ref().is_none_or(ObjOrigin::valid)
+                    && !(s.fbx.is_some() && s.obj.is_some())
                     && s.binding.item() == s.item_id
                     && crate::production::inbox_glb_path(&format!(
                         "production-model-inbox/{}",
@@ -287,6 +342,11 @@ impl SharedMaterialSources {
             out.push((source.original(), source.original.sha256.clone()));
             if let Some(fbx)=&source.fbx {
                 out.push((source.folder().join(FBX_SOURCE),fbx.pin.sha256.clone()));
+            }
+            if let Some(obj) = &source.obj {
+                for (i, member) in obj.members.iter().enumerate() {
+                    out.push((source.folder().join(obj_filename(i)), member.pin.sha256.clone()));
+                }
             }
         }
         for draft in book.owned_drafts() {
@@ -631,7 +691,7 @@ pub(crate) fn register_prop_material(
             }
             let pin=FilePin::from_bytes(&scene.bytes);
             register_snapshot(root,project,target,&snapshot,binding,InputGlb{
-                name:"converted-material.glb".into(),sha256:pin.sha256,stamp,bytes:scene.bytes,fbx:Some((origin,original)),
+                name:"converted-material.glb".into(),sha256:pin.sha256,stamp,bytes:scene.bytes,fbx:Some((origin,original)),obj:None,
             },|expected|{
                 capture.check_source()?;
                 let now=projects::open_regular_member(root,member)?.metadata().map_err(|_|UNSAFE)?;
@@ -642,7 +702,7 @@ pub(crate) fn register_prop_material(
         let inbox = glb_inbox.ok_or("Missing exact GLB inbox source.")?;
         let (stamp,bytes)=inbox.read(root)?;
         register_snapshot(root,project,target,&snapshot,binding,InputGlb{
-            name:inbox.name.to_owned(),sha256:req.expected_sha256.clone(),stamp,bytes,fbx:None,
+            name:inbox.name.to_owned(),sha256:req.expected_sha256.clone(),stamp,bytes,fbx:None,obj:None,
         },|stamp|inbox.unchanged(root,stamp),||Ok(()))?
     };
     material_registration_result(project,item,req.expected_revision,req.stage,&row,created)
@@ -684,15 +744,16 @@ fn register_snapshot(
     {
         return Err(CHANGED.into());
     }
-    let key = (target.job, item, lineage.as_str(), input.sha256.as_str(),input.fbx.as_ref().map(|(f,_)|f.pin.sha256.as_str()));
+    let key = (target.job, item, lineage.as_str(), input.sha256.as_str(),input.fbx.as_ref().map(|(f,_)|f.pin.sha256.as_str()).or_else(|| input.obj.as_ref().map(|(o,_)| o.bundle_sha256.as_str())));
     if let Some(old) = book
         .shared_material_sources
         .0
         .iter()
         .find(|s| s.key() == key)
     {
-        if old.fbx.as_ref()!=input.fbx.as_ref().map(|(origin,_)|origin){
-            return Err("Original FBX identity does not match the saved registration.".into());
+        if old.fbx.as_ref()!=input.fbx.as_ref().map(|(origin,_)|origin)
+            || old.obj.as_ref()!=input.obj.as_ref().map(|(origin,_)|origin) {
+            return Err("Original model identity does not match the saved registration.".into());
         }
         old.check(root)?;
         if Book::load(root)? != book {
@@ -717,6 +778,7 @@ fn register_snapshot(
             sha256: input.sha256,
         },
         fbx:input.fbx.as_ref().map(|(origin,_)|origin.clone()),
+        obj:input.obj.as_ref().map(|(origin,_)|origin.clone()),
         lineage_sha256: lineage,
         binding,
     };
@@ -729,6 +791,10 @@ fn register_snapshot(
     book.check_size()?;
     let mut files=vec![(SOURCE,input.bytes.as_slice())];
     if let Some((_,bytes))=&input.fbx {files.push((FBX_SOURCE,bytes.as_slice()));}
+    let obj_names: Vec<_> = input.obj.iter().flat_map(|(_, bytes)| (0..bytes.len()).map(obj_filename)).collect();
+    if let Some((_, originals)) = &input.obj {
+        files.extend(obj_names.iter().zip(originals).map(|(name, bytes)| (name.as_str(), bytes.as_slice())));
+    }
     publish(
         root,
         &rel,
@@ -1444,7 +1510,7 @@ pub(crate) fn submit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditA
         && s.original==candidate_original);
     let source=matching.cloned().unwrap_or_else(||SourceRecord{
         id:Uuid::new_v4(),job_id:draft.id.clone(),item_id:item,original_name:"material-correction.glb".into(),
-        original:candidate_original.clone(),fbx:None,lineage_sha256:pins.source.lineage_sha256.clone(),
+        original:candidate_original.clone(),fbx:None,obj:None,lineage_sha256:pins.source.lineage_sha256.clone(),
         binding:pins.source.binding.clone(),
     });
     let create_source=matching.is_none();
@@ -1791,7 +1857,7 @@ pub(crate) fn intake_local_material(
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
-            .ok_or("Choose one local GLB or binary FBX file.")?;
+            .ok_or("Choose one local GLB, FBX or OBJ file.")?;
         if path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("fbx")) {
             let member = format!("production-model-inbox/{name}");
             crate::production::inbox_model_path(&member, "fbx")
@@ -1818,7 +1884,7 @@ pub(crate) fn intake_local_material(
             let pin = FilePin::from_bytes(&scene.bytes);
             return register_snapshot(root, project, target(), &book, binding, InputGlb {
                 name: "converted-material.glb".into(), sha256: pin.sha256, stamp,
-                bytes: scene.bytes, fbx: Some((origin, original)),
+                bytes: scene.bytes, fbx: Some((origin, original)), obj: None,
             }, |expected| {
                 capture.check_source()?;
                 if projects::directory(parent).ok().as_deref() != Some(home.as_path()) {
@@ -1828,11 +1894,42 @@ pub(crate) fn intake_local_material(
                 Ok(crate::viewer_inspect::same_object(expected, &now))
             }, run);
         }
+        if path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("obj")) {
+            crate::production::inbox_model_path(&format!("production-model-inbox/{name}"), "obj")
+                .map_err(|_| "Choose an OBJ with a valid filename.")?;
+            let parent = path.parent().ok_or("Choose one local OBJ file.")?;
+            let home = projects::directory(parent).map_err(|_| "Cannot verify the local OBJ folder.")?;
+            let open = || projects::open_regular_member(&home, Path::new(name));
+            let stamp = open()?.metadata().map_err(|_| UNSAFE)?;
+            let capture = crate::production::ObjSourceSnapshot::from_path(path, 192 * 1024 * 1024)?;
+            let mut raw: Vec<_> = capture.originals().collect();
+            raw.sort_by(|a, b| a.0.original.cmp(&b.0.original));
+            let mut origin = ObjOrigin { name: capture.name().into(), members: raw.iter().map(|(meta, _)| ObjMember {
+                name: meta.original.clone(), pin: FilePin { bytes: meta.bytes, sha256: meta.sha256.clone() },
+            }).collect(), bundle_sha256: String::new() };
+            origin.bundle_sha256 = origin.digest().ok_or("Cannot pin the OBJ package.")?;
+            if !origin.valid() { return Err("Invalid OBJ package provenance.".into()); }
+            run()?;
+            let scene = capture.scene()?;
+            if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > glb::MAX_FILE {
+                return Err("The converted material GLB is empty or exceeds its limit.".into());
+            }
+            let pin = FilePin::from_bytes(&scene.bytes);
+            let originals = raw.into_iter().map(|(_, bytes)| bytes.to_vec()).collect();
+            return register_snapshot(root, project, target(), &book, binding, InputGlb {
+                name: "converted-material.glb".into(), sha256: pin.sha256, stamp,
+                bytes: scene.bytes, fbx: None, obj: Some((origin, originals)),
+            }, |expected| {
+                capture.check_input_members()?;
+                if projects::directory(parent).ok().as_deref() != Some(home.as_path()) { return Ok(false); }
+                Ok(crate::viewer_inspect::same_object(expected, &open()?.metadata().map_err(|_| UNSAFE)?))
+            }, run);
+        }
         // This validates the managed basename grammar only; do not open or
         // create anything in production-model-inbox for a chooser/drop.
         crate::production::inbox_glb_path(&format!("production-model-inbox/{name}"))
-            .map_err(|_| "Choose one self-contained GLB or binary FBX with a valid filename.")?;
-        let parent = path.parent().ok_or("Choose one local GLB or binary FBX file.")?;
+            .map_err(|_| "Choose one GLB, FBX or OBJ with a valid filename.")?;
+        let parent = path.parent().ok_or("Choose one local GLB, FBX or OBJ file.")?;
         let home =
             projects::directory(parent).map_err(|_| "Cannot verify the local GLB folder.")?;
         let open = || {
@@ -1874,7 +1971,7 @@ pub(crate) fn intake_local_material(
                 sha256,
                 stamp,
                 bytes: scene.bytes,
-                fbx: None,
+                fbx: None, obj: None,
             },
             unchanged,
             run,
