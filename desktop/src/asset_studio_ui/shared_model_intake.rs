@@ -44,7 +44,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(self.language.text("Choose one shared-model GLB", "Выберите один GLB общей модели").into()),
+            prompt: Some(self.language.text("Choose one shared model (GLB or FBX)", "Выберите одну общую модель (GLB или FBX)").into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -73,8 +73,8 @@ impl Studio {
                         s.asset_studio_ui.shared_model_action = None;
                         match other {
                             Ok(Ok(None)) => (),
-                            Ok(Ok(Some(_))) => s.status = Some(s.language.text("Choose exactly one shared-model GLB.", "Выберите ровно один GLB общей модели.").into()),
-                            _ => s.status = Some(s.language.text("Cannot open the shared-model GLB chooser.", "Не удалось открыть окно выбора GLB общей модели.").into()),
+                            Ok(Ok(Some(_))) => s.status = Some(s.language.text("Choose exactly one shared model (GLB or FBX).", "Выберите ровно одну общую модель (GLB или FBX).").into()),
+                            _ => s.status = Some(s.language.text("Cannot open the shared model file chooser.", "Не удалось открыть окно выбора файла общей модели.").into()),
                         }
                     }
                 }
@@ -89,7 +89,7 @@ impl Studio {
         }
         let Some(target) = self.shared_model_target(&key) else { return; };
         let [path] = paths.paths() else {
-            self.status = Some(self.language.text("Drop exactly one shared-model GLB.", "Перетащите ровно один GLB общей модели.").into());
+            self.status = Some(self.language.text("Drop exactly one shared model (GLB or FBX).", "Перетащите ровно одну общую модель (GLB или FBX).").into());
             cx.notify();
             return;
         };
@@ -110,7 +110,7 @@ impl Studio {
         let work = active.clone();
         let (root, pid, expected) = target.clone();
         self.import_busy = true;
-        self.status = Some(self.language.text("Checking the shared GLB against its accepted sheet…", "Сверяю GLB общей модели с одобренным листом…").into());
+        self.status = Some(self.language.text("Checking the shared model against its accepted sheet…", "Сверяю общую модель с одобренным листом…").into());
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = shared_sheet::intake_local_shared_model(&root, &pid, &expected, &key, &path, &work)?;
@@ -172,7 +172,7 @@ impl Studio {
                         }
                     },
                     Ok((LocalSharedResult::RegisteredOnly { error }, _)) => {
-                        format!("{}: {error}", s.language.text("GLB registered, but no shared model was queued", "GLB зарегистрирован, но общая модель не добавлена на проверку"))
+                        format!("{}: {error}", s.language.text("File registered, but no shared model was queued", "Файл зарегистрирован, но общая модель не добавлена на проверку"))
                     },
                     Err(error) if still_active => error,
                     Err(_) => s.language.text("Shared return stopped before a new registration or review was saved.", "Импорт общей модели остановлен до сохранения новой версии.").into(),
@@ -223,9 +223,9 @@ impl Studio {
         }
         let (pick, drop_key) = (key.clone(), key.clone());
         div().child(panel.id("studio-shared-model-drop")
-            .child(small(t("Drop one segmented shared GLB here or choose a file.", "Перетащите сюда один сегментированный GLB общей модели или выберите файл.")))
+            .child(small(t("Drop one segmented shared model here or choose a GLB or FBX file.", "Перетащите сюда одну сегментированную общую модель или выберите GLB или FBX.")))
             .child(div().flex().child(button(
-                "studio-shared-model-choose", t("Choose shared GLB", "Выбрать GLB общей модели"), false, cx,
+                "studio-shared-model-choose", t("Choose shared model", "Выбрать общую модель"), false, cx,
                 move |s, cx| s.pick_shared_model(pick.clone(), cx),
             )))
             .on_drop(cx.listener(move |s, paths: &ExternalPaths, _, cx| {

@@ -509,6 +509,50 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[sys.argv.index("--")+1])
     assert_eq!(staged["source"]["verification"]["meshCount"],2);
     assert_eq!(staged["source"]["status"],"pending");
     eprintln!("whole_sheet_fbx_original_and_working_copy_verified");
+    let (native, native_project, native_draft, native_sheet, wire)=
+        shared_model_fixture(&temp.path().join("native-fbx"));
+    let inbox=native.root.join("production-model-inbox");
+    fs::remove_file(native.root.join(wire["paths"][0].as_str().unwrap())).unwrap();
+    fs::remove_dir(&inbox).unwrap();
+    let intake=|draft:&jobs::Draft,active:bool| {
+        let key=shared_sheet::desktop_shared_model_intake(&native.root,&native.id,draft)
+            .unwrap().unwrap();
+        shared_sheet::intake_local_shared_model(&native.root,&native.id,draft,&key,&output,
+            &std::sync::atomic::AtomicBool::new(active))
+    };
+    let before=hashes(&native.root);
+    assert!(intake(&native_draft,false).is_err());
+    assert_eq!(hashes(&native.root),before);
+    let result=intake(&native_draft,true).unwrap();
+    let shared_sheet::LocalSharedResult::Submitted{draft:current,candidate,status,reused}=result else {
+        panic!("Local whole-sheet FBX did not queue Pending");
+    };
+    assert_eq!(status,shared_sheet::ReturnStatus::Pending);
+    assert!(!reused);
+    assert_eq!(current.stage,Stage::Geometry);
+    let detail=jobs::get(&native.root,&native.id,&current.id).unwrap();
+    let row=&detail["workflow"]["sharedSources"][0];
+    assert_eq!(row["id"],candidate.to_string());
+    assert_eq!(row["verification"]["meshCount"],2);
+    let path=native.root.join(shared_sheet::MODEL_STORE).join(&current.id)
+        .join(native_sheet["artifactId"].as_str().unwrap())
+        .join(format!("{}.fbx",row["artifactId"].as_str().unwrap()));
+    assert_eq!(fs::read(&path).unwrap(),bytes);
+    assert_eq!(fs::read(&output).unwrap(),bytes);
+    assert!(!inbox.exists());
+    let before=hashes(&native.root);
+    let repeat=intake(&current,true).unwrap();
+    assert!(matches!(repeat,shared_sheet::LocalSharedResult::Submitted{candidate:id,reused:true,..} if id==candidate));
+    assert_eq!(hashes(&native.root),before);
+    let backups=temp.path().join("native-backups");
+    fs::create_dir(&backups).unwrap();
+    let backup=native_project.backup(&backups).unwrap();
+    let restored=projects::Library::at(temp.path().join("native-restore")).restore(&backup).unwrap();
+    let relative=path.strip_prefix(&native.root).unwrap();
+    assert_eq!(fs::read(restored.root.join(relative)).unwrap(),bytes);
+    assert_eq!(fs::read(restored.root.join(relative).with_extension("glb")).unwrap(),
+        fs::read(path.with_extension("glb")).unwrap());
+    eprintln!("native_whole_sheet_fbx_exact_pending_without_inbox_verified");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! native human review can decide; neither operation affects module slots.
 use super::{
     super::model_inbox::{LocalGlb, exact_uuid, geometry, lock_geometry},
-    registration::{Model, register_local},
+    registration::{Model, register_local, register_local_fbx},
     *,
 };
 use crate::production::{SharedModelAudit, verify_shared_model};
@@ -196,8 +196,12 @@ pub(crate) fn intake_local_shared_model(
     {
         return Err("The accepted sheet changed. Reopen Geometry.".into());
     }
-    let input = LocalGlb::read(path)?;
-    let original = register_local(root, project, expected, &shown.0, &input, &running).map_err(local_note)?;
+    let original = if path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("fbx")) {
+        register_local_fbx(root, project, expected, &shown.0, path, &running)
+    } else {
+        let input = LocalGlb::read(path)?;
+        register_local(root, project, expected, &shown.0, &input, &running)
+    }.map_err(local_note)?;
     let submitted = submit_exact(root, project, SubmitTarget {
         job: &expected.id,
         revision: revision(expected, project, b"workflow"),
