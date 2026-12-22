@@ -677,7 +677,10 @@ pub(crate) fn register_prop_material(
     let is_fbx=Path::new(&req.paths[0]).extension().and_then(|x|x.to_str())
         .is_some_and(|x|x.eq_ignore_ascii_case("fbx"));
     let fbx_member=if is_fbx{Some(crate::production::inbox_model_path(&req.paths[0],"fbx")?)}else{None};
-    let glb_inbox=if is_fbx{None}else{Some(InboxGlb::new(&req.paths[0],&req.expected_sha256)?)};
+    let is_zip = Path::new(&req.paths[0]).extension().and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+    let zip_member = if is_zip { Some(crate::production::inbox_model_path(&req.paths[0], "zip")?) } else { None };
+    let glb_inbox=if is_fbx || is_zip {None}else{Some(InboxGlb::new(&req.paths[0],&req.expected_sha256)?)};
     let target = Target {
         job: &req.id,
         revision: req.expected_revision,
@@ -729,6 +732,42 @@ pub(crate) fn register_prop_material(
                 Ok(crate::viewer_inspect::same_object(expected,&now))
             },||Ok(()))?
         }
+    } else if let Some(member) = zip_member {
+        if !valid_digest(&req.expected_sha256) { return Err("Supply the exact original ZIP SHA-256.".into()); }
+        let name = member.file_name().and_then(|x| x.to_str()).ok_or("Missing exact ZIP name.")?;
+        let open = || projects::open_regular_member(root, member);
+        let stamp = open()?.metadata().map_err(|_| UNSAFE)?;
+        let lineage = binding.fingerprint()?;
+        // Check the caller's exact archive even when replay can reuse the converted GLB.
+        if let Some(old) = snapshot.shared_material_sources.0.iter().find(|s|
+            s.job_id == req.id && s.item_id == item && s.lineage_sha256 == lineage &&
+            s.zip.as_ref().is_some_and(|z| z.name == name && z.pin.sha256 == req.expected_sha256)) {
+            let pinned = &old.zip.as_ref().ok_or(UNSAFE)?.pin;
+            let (_lease, latest, row) = lock_geometry(root, project, target.job, target.revision)?;
+            if latest != snapshot || material_inputs(root, project, &latest, &row, item)?.0 != binding { return Err(CHANGED.into()); }
+            pinned.read(root, member, std::io::sink())?;
+            old.check(root)?;
+            if !crate::viewer_inspect::same_object(&stamp, &open()?.metadata().map_err(|_| UNSAFE)?) { return Err(CHANGED.into()); }
+            return material_registration_result(project, item, req.expected_revision, req.stage, old, false);
+        }
+        let (capture, scene) = crate::production::AssetZipSnapshot::from_inbox(
+            root, member, glb::MAX_FILE + crate::production::ASSET_ZIP_BYTES, &req.expected_sha256)?;
+        let origin = ZipOrigin { name: name.into(), pin: FilePin::from_bytes(capture.bytes()),
+            entry: capture.entry.clone(), member: FilePin { bytes: capture.member_bytes, sha256: capture.member_sha256.clone() } };
+        if !origin.valid() || origin.pin.sha256 != req.expected_sha256 || origin.pin.bytes != stamp.len() {
+            return Err("The exact original ZIP changed during capture.".into());
+        }
+        if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > glb::MAX_FILE {
+            return Err("The material GLB inside or converted from the ZIP is empty or exceeds its limit.".into());
+        }
+        let pin = FilePin::from_bytes(&scene.bytes);
+        register_snapshot(root,project,target,&snapshot,binding,InputGlb{
+            name:"converted-material.glb".into(), sha256:pin.sha256, stamp, bytes:scene.bytes,
+            fbx:None, obj:None, zip:Some((origin,capture.bytes().to_vec())),
+        }, |expected| {
+            capture.check_inbox_source()?;
+            Ok(crate::viewer_inspect::same_object(expected,&open()?.metadata().map_err(|_| UNSAFE)?))
+        }, ||Ok(()))?
     } else {
         let inbox = glb_inbox.ok_or("Missing exact GLB inbox source.")?;
         let (stamp,bytes)=inbox.read(root)?;
@@ -751,6 +790,14 @@ fn material_registration_result(project:&str,item:Uuid,revision:u64,stage:Materi
         result["source"]["originalName"]=json!(fbx.name);
         result["source"]["originalSha256"]=json!(fbx.pin.sha256);
         result["source"]["originalBytes"]=json!(fbx.pin.bytes);
+    }
+    if let Some(zip) = &row.zip {
+        result["source"]["sourceFormat"] = json!("zip");
+        result["source"]["originalName"] = json!(zip.name);
+        result["source"]["originalSha256"] = json!(zip.pin.sha256);
+        result["source"]["originalBytes"] = json!(zip.pin.bytes);
+        result["source"]["archiveEntry"] = json!(zip.entry);
+        result["source"]["archiveEntrySha256"] = json!(zip.member.sha256);
     }
     Ok(result)
 }
