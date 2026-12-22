@@ -401,6 +401,18 @@ jobs:
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             scoped_module_fbx_registration_preserves_source_mapping_and_backup -- --ignored --test-threads=1
 
+      - name: Verify Shared Prop material FBX original, converted GLB, replay and restore
+        if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AETHERFLOW_BLENDER="$RUNNER_TEMP/native-blender-5.3.1/blender"
+          test -x "$AETHERFLOW_BLENDER"
+          export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
+          xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
+            --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
+            scoped_material_return_real_blender_custody_warnings_replay_and_backup -- --ignored --test-threads=1
+
       - name: Verify module loose OBJ source, exact sidecars and restore
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}
         shell: bash

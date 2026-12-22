@@ -200,6 +200,22 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
         |prop| fs::read(scope.root.join(file(prop, "glb")["path"].as_str().unwrap())).unwrap();
     let baseline = job_get(&scope, job);
     let checked_sheet = check_sheet(&scope, &sheet_args(&scope, job), None);
+    let fbx=fs::read(scope.root.join(file(&zinc,"fbx")["path"].as_str().unwrap())).unwrap();
+    let fbx_args=register(&scope,job,&zinc,"textured-original.fbx",&fbx);
+    let mut bad=fbx_args.clone();bad["expectedSha256"]=json!("0".repeat(64));
+    fail(&scope,REGISTER,bad,"SHA-256");
+    let fbx_reply=call(&scope,REGISTER,fbx_args.clone(),None);
+    assert_eq!(fbx_reply["source"]["originalSha256"],fbx_args["expectedSha256"]);
+    assert_eq!(fbx_reply["pending"],false);
+    let fbx_folder=pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&fbx_reply["source"]["id"]);
+    assert_eq!(fs::read(fbx_folder.join("original.fbx")).unwrap(),fbx);
+    let fbx_glb=fs::read(fbx_folder.join("source.glb")).unwrap();
+    assert_eq!(format!("{:x}",Sha256::digest(&fbx_glb)),fbx_reply["source"]["sha256"]);
+    assert_eq!(job_get(&scope,job),baseline);
+    let before_fbx=hashes(&scope.root);
+    assert_eq!(call(&scope,REGISTER,fbx_args,None)["created"],false);
+    assert_eq!(hashes(&scope.root),before_fbx);
+
     let valid = original(&zinc);
     let args = register(&scope, job, &zinc, "manually-textured.glb", &valid);
     let reg = call(&scope, REGISTER, args.clone(), None);
@@ -425,6 +441,9 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
         id: clone.info.id.clone(),
     };
     assert_ne!(scope.id, copy.id);
+    let fbx_copy=copy.root.join(fbx_folder.strip_prefix(&scope.root).unwrap());
+    assert_eq!(fs::read(fbx_copy.join("original.fbx")).unwrap(),fbx);
+    assert_eq!(fs::read(fbx_copy.join("source.glb")).unwrap(),fbx_glb);
     assert_eq!(
         job_get(&copy, job)["workflow"]["sharedMaterialReturns"],
         detail["workflow"]["sharedMaterialReturns"]

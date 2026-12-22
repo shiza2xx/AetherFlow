@@ -1091,7 +1091,7 @@ fn allowed_payload(path: &Path) -> bool {
                 uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s)
             };
             crate::asset_studio_jobs::valid_id(id) && uuid(item) && uuid(operation)
-                && if *store == MATERIAL_SOURCES_STORE {*file == "source.glb"}
+                && if *store == MATERIAL_SOURCES_STORE {matches!(*file,"source.glb"|"original.fbx")}
                 else {matches!(*file,"receipt.json"|"preview.glb")}
         }
         [
