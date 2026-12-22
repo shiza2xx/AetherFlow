@@ -1208,7 +1208,7 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["assets", id, crate::assets_catalog::SOURCES, file] => {
             named(id, "asset-")
-                && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip"]
+                && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip", ".gltf", ".bin"]
                     .iter()
                     .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }
@@ -1317,6 +1317,16 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
             safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
             for a in &obj.originals {
                 add(plan,root,&crate::assets_catalog::ObjImport::path_for(folder,a),false,Some(&a.sha256))?;
+            }
+        }
+        if let Some(gltf)=&origin.gltf_source {
+            safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
+            for a in &gltf.originals {
+                let path=crate::assets_catalog::GltfImport::path_for(folder,a);
+                add(plan,root,&path,false,Some(&a.sha256))?;
+                if checked(root,path.strip_prefix(root).map_err(err)?)?.is_none_or(|m|m.len()!=a.bytes) {
+                    return Err("Saved glTF Candidate source changed size.".into());
+                }
             }
         }
         if let Some(zip)=&origin.zip_source{
@@ -1535,7 +1545,7 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
         let review = Review::open(&a.path(root))?;
-        if a.fbx_import.is_some() || a.obj_import.is_some() || a.zip_import.is_some() {
+        if a.fbx_import.is_some() || a.obj_import.is_some() || a.gltf_import.is_some() || a.zip_import.is_some() {
             let dir = a.path(root);
             safe_storage_dir(root, &dir.join(crate::assets_catalog::SOURCES))?;
             let mut add_original = |file: PathBuf, hash: &str, bytes: u64| -> Result<()> {
@@ -1571,6 +1581,12 @@ fn plan(root: &Path) -> Result<Plan> {
                     &origin.model_sha256,
                     origin.model_bytes,
                 )?;
+            }
+            if let Some(origin) = &a.gltf_import {
+                for file in &origin.originals {
+                    add_original(assets_catalog::GltfImport::path_for(&dir, file), &file.sha256, file.bytes)?;
+                }
+                add_original(origin.model_path(&dir), &origin.model_sha256, origin.model_bytes)?;
             }
             if let Some(origin) = &a.zip_import {
                 add_original(

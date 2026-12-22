@@ -78,7 +78,7 @@ fn scoped_artifact_read_schema(verify:bool)->J{
     });
     if verify {
         properties["slot"]=json!({"enum":["current","candidate","previous","archived"]});
-        properties["verifyOriginalSource"]=json!({"type":"boolean","description":"For native Asset versions only, also verify the exact managed FBX, OBJ or ZIP source of this revision."});
+        properties["verifyOriginalSource"]=json!({"type":"boolean","description":"For native Asset versions only, also verify the exact managed glTF baseline or supported FBX, OBJ or ZIP version source."});
     } else {
         properties["query"]=json!({"type":"string","maxLength":100});
         properties["limit"]=json!({"type":"integer","minimum":1,"maximum":100});
@@ -1310,7 +1310,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "artifact_get_manifest",
-            "Verify one exact registered GLB or a mode character-stage slot version by SHA-256. With verifyOriginalSource for a native Asset only, also verifies the saved FBX, OBJ or ZIP source members of that exact version. No unrelated link traversal, writes or arbitrary paths.",
+            "Verify one exact registered GLB or a mode character-stage slot version by SHA-256. With verifyOriginalSource for a native Asset only, also verifies the exact saved glTF baseline or supported FBX, OBJ or ZIP version source members. No unrelated link traversal, writes or arbitrary paths.",
             true,scoped_artifact_read_schema(true),
         ),
         tool(
@@ -2211,13 +2211,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_register",
-            "Register one checksum-pinned GLB, binary FBX, OBJ with exact pinned sidecars, or single-model ZIP from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
+            "Register one checksum-pinned GLB, binary FBX, OBJ or glTF with exact pinned sidecars, or single-model ZIP from this project's production-model-inbox as a new Prop or Modular Asset. The baseline is not approved for export. Replay returns the original card; active selection stays unchanged.",
             false,
             schema(json!({"projectId":{"type":"string"},"relativePath":{"type":"string"},
                 "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                 "kind":{"enum":["prop","modular"]},"name":{"type":"string","minLength":1,"maxLength":64},
                 "expectedSidecars":{"type":"array","maxItems":31,
-                    "description":"Required for a loose OBJ, empty if there are none; paths relative to the OBJ folder.",
+                    "description":"Required for loose OBJ and glTF, empty if none; paths relative to the source folder.",
                     "items":{"type":"object","additionalProperties":false,"required":["relativePath","expectedSha256"],
                     "properties":{"relativePath":{"type":"string","minLength":1,"maxLength":160},
                     "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}},
@@ -2259,13 +2259,13 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "artifact_register_version",
-            "Register one exact self-contained production-model-inbox GLB, static binary FBX, loose OBJ with an exact sidecar manifest, or a single-model ZIP as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
+            "Register one exact self-contained production-model-inbox GLB, static binary FBX, loose OBJ or glTF with an exact sidecar manifest, or a single-model ZIP as a Candidate on an existing Asset, with the verified Current as parent. No arbitrary path, duplicate historical version, production audit, approval or stage change.",
             false,
             schema(json!({"projectId":{"type":"string"},"id":{"type":"string"},
                 "parentArtifactId":{"type":"string","pattern":"^[0-9a-f]{64}$"},
                 "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"relativePath":{"type":"string"},
                 "expectedSidecars":{"type":"array","maxItems":31,
-                    "description":"Required only for loose OBJ, empty if there are none; paths relative to the OBJ folder.",
+                    "description":"Required for loose OBJ or glTF, empty if none; paths relative to the source folder.",
                     "items":{"type":"object","additionalProperties":false,"required":["relativePath","expectedSha256"],
                     "properties":{"relativePath":{"type":"string","minLength":1,"maxLength":160},
                     "expectedSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}}),
@@ -3619,7 +3619,7 @@ impl Scope {
         }
         if name == "asset_register" {
             let request=serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_|"Use one exact scoped inbox GLB, binary FBX, OBJ or single-model ZIP to create a new Prop or Modular Asset.")?;
+                .map_err(|_|"Use one exact scoped inbox GLB, binary FBX, OBJ, glTF or single-model ZIP to create a new Prop or Modular Asset.")?;
             return crate::assets_catalog::registration::register(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }
@@ -3643,7 +3643,7 @@ impl Scope {
         }
         if name == "artifact_register_version" {
             let request = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB, binary FBX, OBJ with pinned sidecars, or single-model ZIP.")?;
+                .map_err(|_| "Use the exact Asset Current and one verified inbox GLB, binary FBX, OBJ or glTF with pinned sidecars, or single-model ZIP.")?;
             return crate::workspace::manual_versions::stage(&self.root,&self.id,request)
                 .map_err(|e|e.replace(self.root.to_string_lossy().as_ref(),"<project>"));
         }

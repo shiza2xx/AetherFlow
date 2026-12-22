@@ -20,6 +20,7 @@ enum Card {
         id: String,
         name: String,
         path: PathBuf,
+        gltf_origin: Option<assets_catalog::GltfImport>,
     },
     Character {
         id: String,
@@ -41,6 +42,7 @@ impl Card {
                 id: a.id.clone(),
                 name: a.name.clone(),
                 path: a.path(root),
+                gltf_origin: a.gltf_import.clone(),
             })
         } else if characters::valid_id(id) {
             let catalog = projects::open_regular_member(root, Path::new(characters::INDEX))
@@ -131,6 +133,7 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
                 else if version.static_transform.is_some(){"native-static-node-transform"}
                 else if version.fbx_source.is_some(){"project-inbox-binary-fbx"}
                 else if version.obj_source.is_some(){"project-inbox-loose-obj"}
+                else if version.gltf_source.is_some(){"project-inbox-loose-gltf"}
                 else if version.zip_source.is_some(){"project-inbox-single-model-zip"}else{"project-inbox-glb"},
             "productionAuditRecorded":false});
         if let Some(fbx)=&version.fbx_source {
@@ -256,20 +259,24 @@ pub(crate) fn get_manifest(
 }
 
 fn verified_registered_sources(
-    root:&Path, card:&Path, revision:&Revision,
+    root:&Path, card:&Path, revision:&Revision, gltf:Option<&assets_catalog::GltfImport>,
 )->Result<(Value,Vec<(PathBuf,Metadata)>),String>{
-    let o=revision.manual_version.as_ref()
-        .ok_or("This revision has no exact managed FBX, OBJ or ZIP origin to verify.")?;
     let mut files=Vec::<(PathBuf,&str,u64,&str)>::new();
-    let kind=if let Some(fbx)=&o.fbx_source {
+    let gltf=revision.manual_version.as_ref().and_then(|o|o.gltf_source.as_ref()).or(gltf);
+    let kind=if let Some(gltf)=gltf.filter(|g| g.model_sha256 == revision.id()) {
+        files.extend(gltf.originals.iter().map(|a|(
+            assets_catalog::GltfImport::path_for(card,a),a.sha256.as_str(),a.bytes,a.extension.as_str()
+        )));
+        "loose-gltf"
+    } else if let Some(fbx)=revision.manual_version.as_ref().and_then(|o|o.fbx_source.as_ref()) {
         files.push((fbx.source_path(card),&fbx.source_sha256,fbx.source_bytes,"binary-fbx"));
         "binary-fbx"
-    } else if let Some(obj)=&o.obj_source {
+    } else if let Some(obj)=revision.manual_version.as_ref().and_then(|o|o.obj_source.as_ref()) {
         files.extend(obj.originals.iter().map(|a|(
             assets_catalog::ObjImport::path_for(card,a),a.sha256.as_str(),a.bytes,a.extension.as_str()
         )));
         "loose-obj"
-    } else if let Some(zip)=&o.zip_source {
+    } else if let Some(zip)=revision.manual_version.as_ref().and_then(|o|o.zip_source.as_ref()) {
         files.push((zip.archive_path(card),&zip.archive_sha256,zip.archive_bytes,"zip"));
         if let Some(fbx)=zip.fbx_path(card){
             files.push((fbx,&zip.member_sha256,zip.member_bytes,"binary-fbx"));
@@ -279,7 +286,7 @@ fn verified_registered_sources(
         )));
         "single-model-zip"
     } else {
-        return Err("This revision has no exact managed FBX, OBJ or ZIP origin to verify.".into());
+        return Err("This revision has no exact managed FBX, OBJ, glTF or ZIP origin to verify.".into());
     };
     let mut result=Vec::with_capacity(files.len());
     let mut stamps=Vec::with_capacity(files.len());
@@ -333,7 +340,8 @@ fn get_manifest_snapshot(
     if verified != digest {
         return Err("The saved Review object does not match its SHA-256.".into());
     }
-    let source=if verify_source{Some(verified_registered_sources(root,member,&revision)?)}else{None};
+    let gltf=match &card { Card::Asset { gltf_origin, .. } => gltf_origin.as_ref(), _ => None };
+    let source=if verify_source{Some(verified_registered_sources(root,member,&revision,gltf)?)}else{None};
     if let Some((_,stamps))=&source{
         for (path,stamp) in stamps{
             let f=projects::open_regular_member(root,path)

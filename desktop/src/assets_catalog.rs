@@ -101,6 +101,28 @@ impl ObjImport {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct GltfImport {
+    pub original: String,
+    pub originals: Vec<crate::production::Artifact>,
+    pub model_sha256: String,
+    pub model_bytes: u64,
+}
+impl GltfImport {
+    pub(crate) fn valid(&self) -> bool {
+        (1..=384 * 1024 * 1024).contains(&self.model_bytes)
+            && valid_digest(&self.model_sha256)
+            && crate::production::valid_asset_gltf_originals(&self.originals, &self.original)
+    }
+    pub(crate) fn path_for(card: &Path, file: &crate::production::Artifact) -> PathBuf {
+        card.join(SOURCES).join(format!("{}.{}", file.sha256, file.extension))
+    }
+    pub(crate) fn model_path(&self, card: &Path) -> PathBuf {
+        card.join("objects").join(format!("{}.glb", self.model_sha256))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ZipImport {
     pub entry: String,
     pub archive_sha256: String,
@@ -185,11 +207,13 @@ fn save_source(path: &Path, bytes: &[u8]) -> Result<(), String> {
 enum SourceSnapshot {
     Fbx(crate::production::FbxSourceSnapshot),
     Obj(crate::production::ObjSourceSnapshot),
+    Gltf(crate::production::AssetGltfSnapshot),
     Zip(crate::production::AssetZipSnapshot),
 }
 enum SourceCheck {
     Fbx(crate::production::FbxSourceSnapshot),
     Obj(String, crate::production::ObjSourceCheck),
+    Gltf(String, crate::production::AssetGltfSnapshot),
     Zip(String, crate::production::AssetZipCheck),
 }
 impl SourceCheck {
@@ -197,6 +221,7 @@ impl SourceCheck {
         let (original, result) = match self {
             Self::Fbx(s) => (&s.original.original, s.check_source()),
             Self::Obj(name, s) => (name, s.check()),
+            Self::Gltf(name, s) => (name, s.check_input_members()),
             Self::Zip(name, s) => (name, s.check()),
         };
         result.map_err(|e| format!("{original}: {e} Nothing was imported."))
@@ -214,6 +239,8 @@ pub struct Asset {
     pub(crate) fbx_import: Option<FbxImport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) obj_import: Option<ObjImport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gltf_import: Option<GltfImport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) zip_import: Option<ZipImport>,
     approved: Option<String>,
@@ -256,11 +283,14 @@ impl PendingAsset {
             .is_some_and(|ext| ext.eq_ignore_ascii_case(kind))
     }
     pub fn from_path(path: PathBuf, kind: Kind) -> Result<Self, String> {
+        Self::from_scoped_path(path, kind, false)
+    }
+    fn from_scoped_path(path: PathBuf, kind: Kind, scoped: bool) -> Result<Self, String> {
         if !path.is_absolute()
             || !path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                 ["glb", "fbx", "obj", "zip"]
                     .iter()
-                    .any(|ext| e.eq_ignore_ascii_case(ext))
+                    .any(|ext| e.eq_ignore_ascii_case(ext)) || (scoped && e.eq_ignore_ascii_case("gltf"))
             })
         {
             return Err("Choose absolute paths to GLB, binary FBX, OBJ or ZIP files.".into());
@@ -364,10 +394,12 @@ impl Catalog {
                     || a.import_batch.as_deref().is_some_and(|id| !valid_id(id))
                     || a.fbx_import.as_ref().is_some_and(|origin| !origin.valid())
                     || a.obj_import.as_ref().is_some_and(|origin| !origin.valid())
+                    || a.gltf_import.as_ref().is_some_and(|origin| !origin.valid())
                     || a.zip_import.as_ref().is_some_and(|origin| !origin.valid())
                     || [
                         a.fbx_import.is_some(),
                         a.obj_import.is_some(),
+                        a.gltf_import.is_some(),
                         a.zip_import.is_some(),
                     ]
                     .into_iter()
@@ -526,6 +558,7 @@ impl Catalog {
             import_batch: None,
             fbx_import: None,
             obj_import: None,
+            gltf_import: None,
             zip_import: None,
             approved: None,
             gallery_references: Vec::new(),
@@ -598,7 +631,7 @@ impl Catalog {
                 if !valid_name(name) {
                     return Err("Invalid asset name.".to_string());
                 }
-                PendingAsset::from_path(entry.path.clone(), entry.kind)?;
+                PendingAsset::from_scoped_path(entry.path.clone(), entry.kind, pin.is_some())?;
                 let prepared=pin.as_mut().and_then(registration::Pin::take_prepared);
                 let (model, snapshot) = if let Some((scene, snapshot))=prepared {
                     total += match snapshot.as_ref() {
@@ -607,6 +640,7 @@ impl Catalog {
                             + source.obj.as_ref().map_or(0, |obj| obj.encoded_size()),
                         Some(SourceSnapshot::Fbx(source)) => source.original.bytes,
                         Some(SourceSnapshot::Obj(source)) => source.encoded_size(),
+                        Some(SourceSnapshot::Gltf(source)) => source.originals().map(|(a, _)| a.bytes).sum(),
                         None => 0,
                     };
                     (scene, snapshot)
@@ -683,6 +717,7 @@ impl Catalog {
                 let sources = dir.path().join(SOURCES);
                 let mut fbx_import = None;
                 let mut obj_import = None;
+                let mut gltf_import = None;
                 let mut zip_import = None;
                 if snapshot.is_some() {
                     fs::create_dir(&sources).map_err(|e| e.to_string())?;
@@ -734,6 +769,27 @@ impl Catalog {
                         ));
                         obj_import = Some(origin);
                     }
+                    Some(SourceSnapshot::Gltf(source)) => {
+                        let origin = GltfImport {
+                            original: entry.path.file_name().and_then(|name| name.to_str())
+                                .ok_or("Missing glTF name.")?.to_owned(),
+                            originals: source.originals().map(|(a, _)| a.clone()).collect(),
+                            model_sha256: current.id().into(),
+                            model_bytes: model.bytes.len() as u64,
+                        };
+                        if !origin.valid() {
+                            return Err("Invalid asset glTF provenance.".into());
+                        }
+                        let mut written = HashSet::new();
+                        for (a, bytes) in source.originals() {
+                            let path = GltfImport::path_for(dir.path(), a);
+                            if written.insert(path.clone()) {
+                                save_source(&path, bytes)?;
+                            }
+                        }
+                        sources_checks.push(SourceCheck::Gltf(origin.original.clone(), source));
+                        gltf_import = Some(origin);
+                    }
                     Some(SourceSnapshot::Zip(source)) => {
                         let origin = ZipImport {
                             entry: source.entry.clone(),
@@ -773,7 +829,7 @@ impl Catalog {
                     None => (),
                 }
                 #[cfg(unix)]
-                if fbx_import.is_some() || obj_import.is_some() || zip_import.is_some() {
+                if fbx_import.is_some() || obj_import.is_some() || gltf_import.is_some() || zip_import.is_some() {
                     File::open(&sources)
                         .and_then(|f| f.sync_all())
                         .map_err(|e| e.to_string())?;
@@ -782,10 +838,10 @@ impl Catalog {
                 File::open(dir.path())
                     .and_then(|f| f.sync_all())
                     .map_err(|e| e.to_string())?;
-                Ok((id, dir, review, fbx_import, obj_import, zip_import))
+                Ok((id, dir, review, fbx_import, obj_import, gltf_import, zip_import))
             })()
             .map_err(|e: String| format!("{name}: {e} Nothing was imported."))?;
-            let (id, dir, review, fbx_import, obj_import, zip_import) = file;
+            let (id, dir, review, fbx_import, obj_import, gltf_import, zip_import) = file;
             if entries.len() > 1 && batch.is_none() {
                 batch = Some(id.clone());
             }
@@ -806,6 +862,7 @@ impl Catalog {
                 import_batch: batch.clone(),
                 fbx_import,
                 obj_import,
+                gltf_import,
                 zip_import,
                 approved: None,
                 gallery_references: Vec::new(),
@@ -1257,6 +1314,149 @@ bar"
         assert_eq!(Catalog::open(&project.root).unwrap(),actual);
     }
 
+
+    #[test]
+    fn register_loose_gltf_candidate_preserves_current_and_portable_version_receipt() {
+        use serde_json::json;
+        let t=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(t.path().join("app"));
+        let project=lib.create("glTF Candidate version").unwrap();
+        let (catalog,_)=Catalog::default().add(&project.root,"Current.glb",Kind::Prop,&triangle(5.)).unwrap();
+        let asset=&catalog.entries[0];
+        let id=&asset.id;
+        let card=asset.path(&project.root);
+        let initial=Review::open(&card).unwrap();
+        let current=initial.current.as_ref().unwrap();
+        let base=fs::read(current.path(&card)).unwrap();
+        let inbox=project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let source=crate::production::minimal_gltf_bundle(&inbox);
+        fs::create_dir(inbox.join("Карты")).unwrap();
+        fs::rename(inbox.join("Local maps/red.png"), inbox.join("Карты/Цвет 01.png")).unwrap();
+        let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+        document["images"][0]["uri"]=json!("%D0%9A%D0%B0%D1%80%D1%82%D1%8B/%D0%A6%D0%B2%D0%B5%D1%82%2001.png");
+        fs::write(&source,serde_json::to_vec(&document).unwrap()).unwrap();
+        let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+        let sidecars=["positions.bin","sparse.bin","Карты/Цвет 01.png"];
+        let request=json!({"projectId":project.info.id,"id":id,"parentArtifactId":current.id(),
+            "relativePath":"production-model-inbox/Sample one.gltf","expectedSha256":sha(&source),
+            "expectedSidecars":sidecars.iter().map(|name|
+                json!({"relativePath":name,"expectedSha256":sha(&inbox.join(name))})).collect::<Vec<_>>()});
+        let call=|p:&crate::projects::Project,args|crate::project_mcp::call_over_test_stdio(p,"artifact_register_version",args);
+        let mut wrong=request.clone();wrong["parentArtifactId"]=json!("0".repeat(64));
+        assert!(call(&project,wrong).is_err());
+        let mut wrong=request.clone();wrong["expectedSidecars"][0]["expectedSha256"]=json!("0".repeat(64));
+        assert!(call(&project,wrong).is_err());
+        assert_eq!(Review::open(&card).unwrap(),initial);
+        assert!(!card.join(SOURCES).exists());
+        let created=call(&project,request.clone()).unwrap();
+        assert_eq!(created["sourceFormat"],"gltf");
+        assert_eq!(created["approved"],false);
+        let saved=Review::open(&card).unwrap();
+        assert_eq!(saved.current,initial.current);
+        let candidate=saved.candidate.as_ref().unwrap();
+        let origin=candidate.manual_version.as_ref().unwrap().gltf_source.as_ref().unwrap();
+        assert!(origin.originals.iter().any(|a|a.original=="Карты/Цвет 01.png"));
+        assert_eq!(created["artifactId"],candidate.id());
+        let model=glb::load(&candidate.path(&card)).unwrap();
+        assert_eq!(model.images[0].get_pixel(0,0).0,[181,16,24,255]);
+        let manifest=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":id,"slot":"candidate",
+                "artifactId":candidate.id(),"verifyOriginalSource":true}));
+        assert_eq!(manifest(&project).unwrap()["verifiedOriginalSource"]["kind"],"loose-gltf");
+        for a in &origin.originals {
+            assert_eq!(fs::read(GltfImport::path_for(&card,a)).unwrap(),fs::read(inbox.join(&a.original)).unwrap());
+        }
+        fs::remove_dir_all(&inbox).unwrap();
+        assert_eq!(call(&project,request.clone()).unwrap()["idempotent"],true);
+        let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        let copy=asset.path(&restored.root);
+        assert_eq!(Review::open(&copy).unwrap(),saved);
+        assert_eq!(fs::read(current.path(&copy)).unwrap(),base);
+        assert_ne!(restored.info.id,project.info.id);
+        assert!(call(&restored,request.clone()).is_err());
+        let mut restored_request=request.clone();
+        restored_request["projectId"]=json!(restored.info.id);
+        assert_eq!(call(&restored,restored_request).unwrap()["artifactId"],candidate.id());
+        assert_eq!(manifest(&restored).unwrap()["verifiedOriginalSource"],manifest(&project).unwrap()["verifiedOriginalSource"]);
+        for a in &origin.originals {
+            assert_eq!(fs::read(GltfImport::path_for(&copy,a)).unwrap(),fs::read(GltfImport::path_for(&card,a)).unwrap());
+        }
+        let map=origin.originals.iter().find(|a|a.extension=="png").unwrap();
+        fs::write(GltfImport::path_for(&card,map),vec![0;map.bytes as usize]).unwrap();
+        assert!(call(&project,request).is_err());
+        assert!(manifest(&project).is_err());
+        assert_eq!(Review::open(&card).unwrap(),saved);
+        assert_eq!(fs::read(current.path(&card)).unwrap(),base);
+    }
+
+    #[test]
+    fn register_loose_gltf_keeps_exact_sources_in_portable_asset() {
+        use serde_json::json;
+        let t = tempfile::tempdir().unwrap();
+        let lib = crate::projects::Library::at(t.path().join("app"));
+        let project = lib.create("Pinned glTF registration").unwrap();
+        let (initial, _) = Catalog::default().add(&project.root,"Existing.glb",Kind::Prop,&triangle(5.)).unwrap();
+        let inbox = project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let path = crate::production::minimal_gltf_bundle(&inbox);
+        let sha = |p: &Path| format!("{:x}", Sha256::digest(fs::read(p).unwrap()));
+        let sidecars = ["positions.bin", "sparse.bin", "Local maps/red.png"];
+        let mut expected = std::collections::BTreeMap::new();
+        for name in ["Sample one.gltf"].into_iter().chain(sidecars) {
+            expected.insert(name, fs::read(inbox.join(name)).unwrap());
+        }
+        let request = json!({"projectId":project.info.id,
+            "relativePath":"production-model-inbox/Sample one.gltf","expectedSha256":sha(&path),
+            "kind":"modular","idempotencyKey":"register-exact-gltf-sidecars",
+            "expectedSidecars":sidecars.iter().map(|name|json!({"relativePath":name,
+                "expectedSha256":sha(&inbox.join(name))})).collect::<Vec<_>>()});
+        let call=|p:&crate::projects::Project, args|crate::project_mcp::register_asset_over_test_stdio(p,args);
+        let mut wrong=request.clone();wrong["expectedSidecars"][2]["expectedSha256"]=json!("0".repeat(64));
+        assert!(call(&project,wrong).is_err());
+        let mut missing=request.clone();missing["expectedSidecars"].as_array_mut().unwrap().pop();
+        assert!(call(&project,missing).is_err());
+        let mut extra=request.clone();
+        fs::write(inbox.join("extra.bin"),b"unreferenced").unwrap();
+        extra["expectedSidecars"].as_array_mut().unwrap().push(json!({"relativePath":"extra.bin","expectedSha256":sha(&inbox.join("extra.bin"))}));
+        assert!(call(&project,extra).is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),initial);
+        let created=call(&project,request.clone()).unwrap();
+        assert_eq!(created["created"],true);
+        let catalog=Catalog::open(&project.root).unwrap();
+        assert_eq!(catalog.active,initial.active);
+        let asset=catalog.get(created["assetId"].as_str().unwrap()).unwrap();
+        let folder=asset.path(&project.root);
+        let origin=asset.gltf_import.as_ref().unwrap();
+        assert!(!asset.export_ready(&Review::open(&folder).unwrap()));
+        let scene=glb::load(&origin.model_path(&folder)).unwrap();
+        assert_eq!(scene.triangles,1);
+        assert_eq!(scene.images[0].get_pixel(0,0).0,[181,16,24,255]);
+        let check_manifest=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":asset.id,"slot":"current",
+                "artifactId":origin.model_sha256,"verifyOriginalSource":true}));
+        let manifest=check_manifest(&project).unwrap();
+        assert_eq!(manifest["verifiedOriginalSource"]["kind"],"loose-gltf");
+        assert_eq!(manifest["verifiedOriginalSource"]["files"].as_array().unwrap().len(),4);
+        fs::remove_dir_all(&inbox).unwrap();
+        assert_eq!(call(&project,request.clone()).unwrap()["replayed"],true);
+        let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        assert_eq!(Catalog::open(&restored.root).unwrap(),catalog);
+        assert_eq!(check_manifest(&restored).unwrap()["verifiedOriginalSource"],manifest["verifiedOriginalSource"]);
+        assert_ne!(restored.info.id,project.info.id);
+        assert!(call(&restored,request.clone()).is_err());
+        let mut restored_request=request.clone();
+        restored_request["projectId"]=json!(restored.info.id);
+        assert_eq!(call(&restored,restored_request).unwrap()["assetId"],created["assetId"]);
+        for source in &origin.originals {
+            assert_eq!(fs::read(GltfImport::path_for(&asset.path(&restored.root),source)).unwrap(),expected[source.original.as_str()]);
+        }
+        let map=origin.originals.iter().find(|a|a.extension=="png").unwrap();
+        fs::write(GltfImport::path_for(&folder,map),vec![0;map.bytes as usize]).unwrap();
+        assert!(call(&project,request).is_err());
+        assert!(check_manifest(&project).is_err());
+        assert_eq!(Catalog::open(&project.root).unwrap(),catalog);
+    }
 
     #[test]
     #[ignore = "Requires Blender 5.3 for real FBX export and registration"]

@@ -19,6 +19,8 @@ pub(crate) struct ManualVersion {
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) obj_source: Option<assets_catalog::ObjImport>,
     #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) gltf_source: Option<assets_catalog::GltfImport>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) zip_source: Option<assets_catalog::ZipImport>,
 }
 
@@ -32,6 +34,9 @@ impl ManualVersion {
                 && self.static_join.is_none() && self.static_transform.is_none())
             && self.obj_source.as_ref().is_none_or(|obj|obj.valid()
                 && self.fbx_source.is_none() && self.static_join.is_none() && self.static_transform.is_none())
+            && self.gltf_source.as_ref().is_none_or(|gltf|gltf.valid()
+                && self.fbx_source.is_none() && self.obj_source.is_none() && self.zip_source.is_none()
+                && self.static_join.is_none() && self.static_transform.is_none())
             && self.zip_source.as_ref().is_none_or(|zip|zip.valid() && self.fbx_source.is_none()
                 && self.obj_source.is_none() && self.static_join.is_none() && self.static_transform.is_none())
     }
@@ -58,10 +63,13 @@ struct Sidecar {
 pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, String> {
     let extension = Path::new(&req.relative_path).extension();
     if extension.is_some_and(|e|e.eq_ignore_ascii_case("obj")) {
-        return stage_obj(root,project,req);
+        return stage_loose_model(root,project,req,false);
+    }
+    if extension.is_some_and(|e|e.eq_ignore_ascii_case("gltf")) {
+        return stage_loose_model(root,project,req,true);
     }
     if req.expected_sidecars.is_some() {
-        return Err("expectedSidecars is only supported for a loose OBJ.".into());
+        return Err("expectedSidecars is only supported for loose OBJ or glTF.".into());
     }
     if extension.is_some_and(|e|e.eq_ignore_ascii_case("zip")) {
         return stage_zip(root,project,req);
@@ -89,7 +97,7 @@ pub(crate) fn stage(root: &Path, project: &str, req: Request) -> Result<Value, S
     let saved = viewer_inspect::review(root, &folder)?;
     let current = saved.current.as_ref().filter(|r| r.id() == req.parent_artifact_id)
         .ok_or("Current changed; refresh the exact parent artifact.")?;
-    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None,obj_source:None,zip_source:None};
+    let origin = ManualVersion {asset_id: req.id.clone(), baseline_sha256: current.id().into(),static_transform:None,static_join:None,fbx_source:None,obj_source:None,gltf_source:None,zip_source:None};
     let replay = saved.candidate.as_ref().is_some_and(|c| c.id()==req.expected_sha256
         && c.manual_version.as_ref()==Some(&origin));
     if saved.candidate.is_some() && !replay {
@@ -257,7 +265,7 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
         snapshot.check_source()?;
         let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:Some(origin.clone()),obj_source:None,zip_source:None})};
+                static_transform:None,static_join:None,fbx_source:Some(origin.clone()),obj_source:None,gltf_source:None,zip_source:None})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
         Ok(reply(&origin,false))
     })();
@@ -268,29 +276,44 @@ fn stage_binary_fbx(root:&Path,project:&str,req:Request)->Result<Value,String>{
     result
 }
 
-fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> {
-    use crate::production::ObjSourceSnapshot;
+fn stage_loose_model(root: &Path, project: &str, req: Request, gltf: bool) -> Result<Value, String> {
+    use crate::production::{AssetGltfSnapshot, ObjSourceSnapshot};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::io::Write;
 
+    enum Snapshot { Obj(ObjSourceSnapshot), Gltf(AssetGltfSnapshot) }
+    impl Snapshot {
+        fn originals(&self) -> Vec<(&crate::production::Artifact, &[u8])> {
+            match self { Self::Obj(s) => s.originals().collect(), Self::Gltf(s) => s.originals().collect() }
+        }
+        fn recheck(&self) -> Result<(), String> {
+            match self { Self::Obj(s) => s.check_input_members(), Self::Gltf(s) => s.check_input_members() }
+        }
+    }
+    let format = if gltf { "gltf" } else { "obj" };
+    let label = if gltf { "glTF" } else { "OBJ" };
+    let source_path = |folder:&Path, source:&crate::production::Artifact| {
+        if gltf { assets_catalog::GltfImport::path_for(folder,source) }
+        else { assets_catalog::ObjImport::path_for(folder,source) }
+    };
     if req.project_id != project || !assets_catalog::valid_id(&req.id)
         || !characters::valid_digest(&req.parent_artifact_id)
         || !characters::valid_digest(&req.expected_sha256)
     {
-        return Err("Use an exact Asset, Current and inbox OBJ checksum.".into());
+        return Err(format!("Use an exact Asset, Current and inbox {label} checksum."));
     }
-    let member = crate::production::inbox_model_path(&req.relative_path, "obj")?;
-    let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid inbox OBJ name.")?;
-    let sidecars = req.expected_sidecars.as_ref().ok_or("OBJ requires expectedSidecars, including an empty list if it has none.")?;
-    if sidecars.len() > 31 { return Err("Use at most 31 OBJ sidecars.".into()); }
+    let member = crate::production::inbox_model_path(&req.relative_path, format)?;
+    let name = member.file_name().and_then(|n| n.to_str()).ok_or("Invalid inbox model name.")?;
+    let sidecars = req.expected_sidecars.as_ref().ok_or("Loose model input requires expectedSidecars, including an empty list if none.")?;
+    if sidecars.len() > 31 { return Err("Use at most 31 model sidecars.".into()); }
     let mut manifest = BTreeMap::from([(name.to_owned(), req.expected_sha256.clone())]);
     for file in sidecars {
         if manifest.insert(file.relative_path.clone(), file.expected_sha256.clone()).is_some() {
-            return Err("The OBJ source or a sidecar path was declared twice.".into());
+            return Err("The model source or a sidecar path was declared twice.".into());
         }
     }
-    ObjSourceSnapshot::check_inbox_manifest(member, &manifest)?;
+    if !gltf { ObjSourceSnapshot::check_inbox_manifest(member, &manifest)?; }
     let card = Path::new("assets").join(&req.id);
     let folder = root.join(&card);
     let scope = || viewer_inspect::check_card_path(root, project, &req.id, &folder);
@@ -312,79 +335,104 @@ fn stage_obj(root: &Path, project: &str, req: Request) -> Result<Value, String> 
         }
         verify_model_member(root, &baseline, len, current.id(), "Current GLB")
     };
-    let reply = |origin: &assets_catalog::ObjImport, replayed: bool| json!({
+    let reply = |sha: &str, source_count: usize, replayed: bool| json!({
         "projectId":project,"assetId":req.id,"parentArtifactId":req.parent_artifact_id,
-        "artifactId":origin.model_sha256,"sourceFormat":"obj","sourceSha256":req.expected_sha256,
-        "sidecarCount":origin.originals.len()-1,"slot":"candidate","status":"pending-review",
+        "artifactId":sha,"sourceFormat":format,"sourceSha256":req.expected_sha256,
+        "sidecarCount":source_count-1,"slot":"candidate","status":"pending-review",
         "idempotent":replayed,"approved":false,"productionAuditRecorded":false
     });
     if let Some(candidate) = &saved.candidate {
-        let origin = candidate.manual_version.as_ref()
+        let receipt = candidate.manual_version.as_ref()
             .filter(|o| o.asset_id == req.id && o.baseline_sha256 == req.parent_artifact_id)
-            .and_then(|o|o.obj_source.as_ref())
-            .filter(|o|o.original == name && o.model_sha256 == candidate.id()
-                && o.originals.len() == manifest.len()
-                && o.originals.iter().all(|a|manifest.get(&a.original)==Some(&a.sha256)))
             .ok_or("Resolve the existing Candidate before registering a different version.")?;
-        for a in &origin.originals {
-            verify_model_member(root, &assets_catalog::ObjImport::path_for(&card,a), a.bytes, &a.sha256, "saved OBJ or sidecar")?;
+        let source = if gltf {
+            receipt.gltf_source.as_ref().map(|o| (&o.original,&o.model_sha256,o.model_bytes,&o.originals))
+        } else {
+            receipt.obj_source.as_ref().map(|o| (&o.original,&o.model_sha256,o.model_bytes,&o.originals))
+        };
+        let (_, sha, bytes, originals) = source.filter(|(original, sha, _, originals)|
+            original.as_str() == name && sha.as_str() == candidate.id()
+                && originals.len() == manifest.len()
+                && originals.iter().all(|a|manifest.get(&a.original)==Some(&a.sha256)))
+            .ok_or("Resolve the existing Candidate before registering a different version.")?;
+        for a in originals {
+            verify_model_member(root, &source_path(&card,a), a.bytes, &a.sha256, "saved model source or sidecar")?;
         }
-        verify_model_member(root, &candidate.path(&card), origin.model_bytes, candidate.id(), "saved Candidate GLB")?;
+        verify_model_member(root, &candidate.path(&card), bytes, candidate.id(), "saved Candidate GLB")?;
         recheck()?;
-        return Ok(reply(origin, true));
+        return Ok(reply(sha, originals.len(), true));
     }
-    let snapshot = ObjSourceSnapshot::from_inbox(root, member, 1024*1024*1024, manifest)?;
-    let scene = snapshot.scene()?;
+    let (snapshot,scene) = if gltf {
+        let mut snapshot = AssetGltfSnapshot::from_inbox(root, member, 1024*1024*1024, manifest, &req.expected_sha256)?;
+        let scene = snapshot.take_scene()?;
+        (Snapshot::Gltf(snapshot),scene)
+    } else {
+        let snapshot = ObjSourceSnapshot::from_inbox(root, member, 1024*1024*1024, manifest)?;
+        let scene = snapshot.scene()?;
+        (Snapshot::Obj(snapshot),scene)
+    };
     let model_sha = format!("{:x}", Sha256::digest(&*scene.bytes));
     if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() > 384*1024*1024 {
-        return Err("The derived OBJ preview is empty or exceeds the supported model budget.".into());
+        return Err(format!("The derived {label} preview is empty or exceeds the supported model budget."));
     }
     if model_sha == current.id() || saved.previous.as_ref().is_some_and(|r|r.id()==model_sha)
         || saved.archived().iter().any(|r|r.id()==model_sha)
     {
-        return Err("That derived OBJ version already exists in Review.".into());
+        return Err(format!("That derived {label} version already exists in Review."));
     }
-    let origin = assets_catalog::ObjImport{
-        original: name.into(), originals: snapshot.originals().map(|(a,_)|a.clone()).collect(),
-        model_sha256: model_sha.clone(), model_bytes: scene.bytes.len() as u64,
+    let originals: Vec<_> = snapshot.originals().into_iter().map(|(a,_)|a.clone()).collect();
+    let source_count = originals.len();
+    let (obj_source,gltf_source) = if gltf {
+        let origin = assets_catalog::GltfImport {
+            original: name.into(), originals, model_sha256: model_sha.clone(),
+            model_bytes: scene.bytes.len() as u64,
+        };
+        if !origin.valid() { return Err("The exact glTF Candidate receipt is invalid.".into()); }
+        (None,Some(origin))
+    } else {
+        let origin = assets_catalog::ObjImport {
+            original: name.into(), originals, model_sha256: model_sha.clone(),
+            model_bytes: scene.bytes.len() as u64,
+        };
+        if !origin.valid() { return Err("The exact OBJ Candidate receipt is invalid.".into()); }
+        (Some(origin),None)
     };
-    if !origin.valid() {return Err("The exact OBJ Candidate receipt is invalid.".into());}
     let _catalog = projects::lease(root, ".assets.lock")?;
     let _review = saved.lock(&folder)?;
     recheck()?;
-    snapshot.check_input_members()?;
+    snapshot.recheck()?;
     let sources = card.join(assets_catalog::SOURCES);
     let known = projects::checked(root, &sources)?;
     if known.as_ref().is_some_and(|m|!m.is_dir()){return Err("The managed source folder is not a regular directory.".into());}
     if known.is_none(){fs::create_dir(root.join(&sources)).map_err(|e|e.to_string())?;}
     if !projects::checked(root, &sources)?.is_some_and(|m|m.is_dir()){return Err("The managed source folder changed.".into());}
-    let temp = tempfile::Builder::new().prefix(".af-obj-candidate-").tempdir_in(root.join(&sources)).map_err(|e|e.to_string())?;
+    let temp = tempfile::Builder::new().prefix(".af-loose-model-candidate-").tempdir_in(root.join(&sources)).map_err(|e|e.to_string())?;
     let mut installed = Vec::new();
     let result = (||{
         for (a,bytes) in snapshot.originals(){
-            let target = assets_catalog::ObjImport::path_for(&card,a);
+            let target = source_path(&card,a);
             if projects::checked(root,&target)?.is_none(){
                 let mut staged=tempfile::NamedTempFile::new_in(temp.path()).map_err(|e|e.to_string())?;
                 staged.write_all(bytes).and_then(|_|staged.as_file().sync_all()).map_err(|e|e.to_string())?;
                 // Install a regular copy before running the project member verifier:
                 // the temporary name must no longer share its inode.
                 drop(staged.persist_noclobber(root.join(&target))
-                    .map_err(|e|format!("Cannot retain an original OBJ member safely: {e}"))?);
+                    .map_err(|e|format!("Cannot retain an original {label} member safely: {e}"))?);
                 installed.push((target.clone(),a.bytes,a.sha256.clone()));
             }
-            verify_model_member(root,&target,a.bytes,&a.sha256,"retained OBJ or sidecar")?;
+            verify_model_member(root,&target,a.bytes,&a.sha256,"retained model source or sidecar")?;
         }
         recheck()?;
-        snapshot.check_input_members()?;
-        let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
+        snapshot.recheck()?;
+        let revision=Revision{id:model_sha.clone(),name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:None,obj_source:Some(origin.clone()),zip_source:None})};
+                static_transform:None,static_join:None,fbx_source:None,obj_source,gltf_source,zip_source:None})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
-        Ok(reply(&origin,false))
+        Ok(reply(&model_sha,source_count,false))
     })();
     if result.is_err() {
         for (path,len,sha) in installed {
-            if verify_model_member(root,&path,len,&sha,"new OBJ member").is_ok(){
+            if verify_model_member(root,&path,len,&sha,"new model source member").is_ok(){
                 let _=fs::remove_file(root.join(&path));
             }
         }
@@ -500,7 +548,7 @@ fn stage_zip(root:&Path,project:&str,req:Request)->Result<Value,String>{
         snapshot.check_inbox_source()?;
         let revision=Revision{id:model_sha,name:name.into(),prop_return:None,texture_edit:None,geometry_edit:None,
             manual_version:Some(ManualVersion{asset_id:req.id.clone(),baseline_sha256:req.parent_artifact_id.clone(),
-                static_transform:None,static_join:None,fbx_source:None,obj_source:None,zip_source:Some(origin.clone())})};
+                static_transform:None,static_join:None,fbx_source:None,obj_source:None,gltf_source:None,zip_source:Some(origin.clone())})};
         saved.stage_audited_candidate_locked(&folder,&scene.bytes,revision)?;
         Ok(reply(&origin,false))
     })();
