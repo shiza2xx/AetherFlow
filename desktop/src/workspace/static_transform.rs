@@ -227,7 +227,7 @@ pub(crate) fn stage(
     let packet=serde_json::to_vec(&req.transforms).map_err(|e|e.to_string())?;
     let receipt=Receipt{request_sha256:format!("{:x}",Sha256::digest(packet)),exact_nodes};
     let manual=ManualVersion{asset_id:req.id.clone(),baseline_sha256:current.id().into(),
-        static_transform:Some(receipt.clone()),static_join:None,fbx_source:None,obj_source:None,zip_source:None};
+        static_transform:Some(receipt.clone()),static_join:None,fbx_source:None,obj_source:None,gltf_source:None,zip_source:None};
     let replay=saved.candidate.as_ref().is_some_and(|r|r.id()==sha && r.manual_version.as_ref()==Some(&manual));
     if saved.candidate.is_some()&&!replay{return Err("Resolve the existing Candidate before staging a transform.".into());}
     if saved.previous.as_ref().is_some_and(|r|r.id()==sha)||saved.archived().iter().any(|r|r.id()==sha){

@@ -108,7 +108,7 @@ pub(crate) struct GltfImport {
     pub model_bytes: u64,
 }
 impl GltfImport {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (1..=384 * 1024 * 1024).contains(&self.model_bytes)
             && valid_digest(&self.model_sha256)
             && crate::production::valid_asset_gltf_originals(&self.originals, &self.original)
@@ -1314,6 +1314,70 @@ bar"
         assert_eq!(Catalog::open(&project.root).unwrap(),actual);
     }
 
+
+    #[test]
+    fn register_loose_gltf_candidate_preserves_current_and_portable_version_receipt() {
+        use serde_json::json;
+        let t=tempfile::tempdir().unwrap();
+        let lib=crate::projects::Library::at(t.path().join("app"));
+        let project=lib.create("glTF Candidate version").unwrap();
+        let (catalog,_)=Catalog::default().add(&project.root,"Current.glb",Kind::Prop,&triangle(5.)).unwrap();
+        let asset=&catalog.entries[0];
+        let id=&asset.id;
+        let card=asset.path(&project.root);
+        let initial=Review::open(&card).unwrap();
+        let current=initial.current.as_ref().unwrap();
+        let base=fs::read(current.path(&card)).unwrap();
+        let inbox=project.root.join("production-model-inbox");
+        fs::create_dir(&inbox).unwrap();
+        let source=crate::production::minimal_gltf_bundle(&inbox);
+        let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+        let request=json!({"projectId":project.info.id,"id":id,"parentArtifactId":current.id(),
+            "relativePath":"production-model-inbox/Sample one.gltf","expectedSha256":sha(&source),
+            "expectedSidecars":["positions.bin","sparse.bin","Local maps/red.png"].iter().map(|name|
+                json!({"relativePath":name,"expectedSha256":sha(&inbox.join(name))})).collect::<Vec<_>>()});
+        let call=|p:&crate::projects::Project,args|crate::project_mcp::call_over_test_stdio(p,"artifact_register_version",args);
+        let mut wrong=request.clone();wrong["parentArtifactId"]=json!("0".repeat(64));
+        assert!(call(&project,wrong).is_err());
+        let mut wrong=request.clone();wrong["expectedSidecars"][0]["expectedSha256"]=json!("0".repeat(64));
+        assert!(call(&project,wrong).is_err());
+        assert_eq!(Review::open(&card).unwrap(),initial);
+        assert!(!card.join(SOURCES).exists());
+        let created=call(&project,request.clone()).unwrap();
+        assert_eq!(created["sourceFormat"],"gltf");
+        assert_eq!(created["approved"],false);
+        let saved=Review::open(&card).unwrap();
+        assert_eq!(saved.current,initial.current);
+        let candidate=saved.candidate.as_ref().unwrap();
+        let origin=candidate.manual_version.as_ref().unwrap().gltf_source.as_ref().unwrap();
+        assert_eq!(created["artifactId"],candidate.id());
+        let model=glb::load(&candidate.path(&card)).unwrap();
+        assert_eq!(model.images[0].get_pixel(0,0).0,[181,16,24,255]);
+        let manifest=|p:&crate::projects::Project|crate::project_mcp::call_over_test_stdio(
+            p,"artifact_get_manifest",json!({"projectId":p.info.id,"id":id,"slot":"candidate",
+                "artifactId":candidate.id(),"verifyOriginalSource":true}));
+        assert_eq!(manifest(&project).unwrap()["verifiedOriginalSource"]["kind"],"loose-gltf");
+        for a in &origin.originals {
+            assert_eq!(fs::read(GltfImport::path_for(&card,a)).unwrap(),fs::read(inbox.join(&a.original)).unwrap());
+        }
+        fs::remove_dir_all(&inbox).unwrap();
+        assert_eq!(call(&project,request.clone()).unwrap()["idempotent"],true);
+        let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
+        let copy=asset.path(&restored.root);
+        assert_eq!(Review::open(&copy).unwrap(),saved);
+        assert_eq!(fs::read(current.path(&copy)).unwrap(),base);
+        assert_eq!(call(&restored,request.clone()).unwrap()["artifactId"],candidate.id());
+        assert_eq!(manifest(&restored).unwrap()["verifiedOriginalSource"],manifest(&project).unwrap()["verifiedOriginalSource"]);
+        for a in &origin.originals {
+            assert_eq!(fs::read(GltfImport::path_for(&copy,a)).unwrap(),fs::read(GltfImport::path_for(&card,a)).unwrap());
+        }
+        let map=origin.originals.iter().find(|a|a.extension=="png").unwrap();
+        fs::write(GltfImport::path_for(&card,map),vec![0;map.bytes as usize]).unwrap();
+        assert!(call(&project,request).is_err());
+        assert!(manifest(&project).is_err());
+        assert_eq!(Review::open(&card).unwrap(),saved);
+        assert_eq!(fs::read(current.path(&card)).unwrap(),base);
+    }
 
     #[test]
     fn register_loose_gltf_keeps_exact_sources_in_portable_asset() {

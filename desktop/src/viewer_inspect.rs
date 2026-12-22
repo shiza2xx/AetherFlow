@@ -133,6 +133,7 @@ fn revision_metadata(slot: &str, rev: &Revision) -> Value {
                 else if version.static_transform.is_some(){"native-static-node-transform"}
                 else if version.fbx_source.is_some(){"project-inbox-binary-fbx"}
                 else if version.obj_source.is_some(){"project-inbox-loose-obj"}
+                else if version.gltf_source.is_some(){"project-inbox-loose-gltf"}
                 else if version.zip_source.is_some(){"project-inbox-single-model-zip"}else{"project-inbox-glb"},
             "productionAuditRecorded":false});
         if let Some(fbx)=&version.fbx_source {
@@ -261,6 +262,7 @@ fn verified_registered_sources(
     root:&Path, card:&Path, revision:&Revision, gltf:Option<&assets_catalog::GltfImport>,
 )->Result<(Value,Vec<(PathBuf,Metadata)>),String>{
     let mut files=Vec::<(PathBuf,&str,u64,&str)>::new();
+    let gltf=revision.manual_version.as_ref().and_then(|o|o.gltf_source.as_ref()).or(gltf);
     let kind=if let Some(gltf)=gltf.filter(|g| g.model_sha256 == revision.id()) {
         files.extend(gltf.originals.iter().map(|a|(
             assets_catalog::GltfImport::path_for(card,a),a.sha256.as_str(),a.bytes,a.extension.as_str()
@@ -284,7 +286,7 @@ fn verified_registered_sources(
         )));
         "single-model-zip"
     } else {
-        return Err("This revision has no exact managed FBX, OBJ or ZIP origin to verify.".into());
+        return Err("This revision has no exact managed FBX, OBJ, glTF or ZIP origin to verify.".into());
     };
     let mut result=Vec::with_capacity(files.len());
     let mut stamps=Vec::with_capacity(files.len());

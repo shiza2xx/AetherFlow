@@ -320,6 +320,7 @@ impl Review {
                     !p.valid() || p.baseline_sha256==r.id
                     || p.fbx_source.as_ref().is_some_and(|f|f.model_sha256!=r.id)
                     || p.obj_source.as_ref().is_some_and(|o|o.model_sha256!=r.id)
+                    || p.gltf_source.as_ref().is_some_and(|o|o.model_sha256!=r.id)
                     || p.zip_source.as_ref().is_some_and(|z|z.model_sha256!=r.id)
                     || r.prop_return.is_some() || r.texture_edit.is_some() || r.geometry_edit.is_some())
             {

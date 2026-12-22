@@ -1319,6 +1319,16 @@ fn review_plan(plan: &mut Plan, root: &Path, folder: &Path, with_previews: bool)
                 add(plan,root,&crate::assets_catalog::ObjImport::path_for(folder,a),false,Some(&a.sha256))?;
             }
         }
+        if let Some(gltf)=&origin.gltf_source {
+            safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
+            for a in &gltf.originals {
+                let path=crate::assets_catalog::GltfImport::path_for(folder,a);
+                add(plan,root,&path,false,Some(&a.sha256))?;
+                if checked(root,path.strip_prefix(root).map_err(err)?)?.is_none_or(|m|m.len()!=a.bytes) {
+                    return Err("Saved glTF Candidate source changed size.".into());
+                }
+            }
+        }
         if let Some(zip)=&origin.zip_source{
             safe_storage_dir(root,&folder.join(crate::assets_catalog::SOURCES))?;
             add(plan,root,&zip.archive_path(folder),false,Some(&zip.archive_sha256))?;
