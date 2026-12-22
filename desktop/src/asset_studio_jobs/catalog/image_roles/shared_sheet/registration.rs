@@ -292,7 +292,7 @@ fn register_fbx(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<V
     if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
         return Err("The converted shared GLB is empty or exceeds its limit.".into());
     }
-    let working_sha = format!("{:x}", Sha256::digest(&scene.bytes));
+    let working_sha = format!("{:x}", Sha256::digest(scene.bytes.as_slice()));
     let mut original_file = tempfile::tempfile().map_err(|_| "Cannot stage the original shared FBX.")?;
     capture.write_original(&mut original_file)?;
     original_file.rewind().map_err(|_| "Cannot rewind the original shared FBX.")?;
@@ -313,7 +313,7 @@ fn register_fbx(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<V
     }
     unchanged()?;
     let (model, created) = commit_checked(root, project, latest, &fresh, &current,
-        CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:&scene.bytes,
+        CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:scene.bytes.as_slice(),
             fbx:Some((&origin, &raw))}, unchanged,
         "Could not register the shared FBX and its verified GLB together.")?;
     Ok(registration_result(project, req, &current, &model, created))
