@@ -445,6 +445,31 @@ pub(crate) struct AppearanceViewHistoryRequest {
     expected_color_sha256: Option<String>,
 }
 
+pub(super) fn valid_depth_revision_note(text:&str)->bool{
+    !text.is_empty() && text==text.trim() && text.chars().count()<=2000
+        && !text.chars().any(|c|c.is_control() && !matches!(c,'\n'|'\t'))
+}
+impl Route {
+    pub(super) fn validate_depth_revision_notes(&self)->R<()> {
+        if self.depth_revision_notes.len()>8 {return Err("Invalid Depth correction history.".into());}
+        for (key,versions) in &self.depth_revision_notes {
+            let Some(slot)=super::slot_for(key).filter(|s|matches!(s,Slot::View(_,_,true))) else {
+                return Err("Depth correction note belongs to a non-Depth slot.".into());
+            };
+            if versions.is_empty() || versions.len()>8 || versions.iter().any(|(&version,note)|
+                version==0 || !valid_depth_revision_note(note)
+                || self.items.get(key).and_then(|v|v.get(version)).is_none()
+                || self.depth_parent(slot,version).is_none()) {
+                return Err("Depth correction note needs its exact saved candidate and Color lineage.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn depth_revision_note(&self,slot:Slot,version:usize)->Option<&str>{
+        self.depth_revision_notes.get(&slot.key())?.get(&version).map(String::as_str)
+    }
+}
+
 pub(crate) fn appearance_view_history_mcp(
     root: &Path, project: &str, req: AppearanceViewHistoryRequest, restore: bool,
 ) -> R<serde_json::Value> {
@@ -486,7 +511,7 @@ pub(crate) fn appearance_view_history_mcp(
     if req.version.is_some() || req.expected_sha256.is_some()
         || req.expected_color_version.is_some() || req.expected_color_sha256.is_some()
     { return Err("History listing does not take restoration arguments.".into()); }
-    let ((paired,rows),reads) = crate::projects::capture_delivery_reads(root, || {
+    let ((paired,rows,current_depth_revision),reads) = crate::projects::capture_delivery_reads(root, || {
         let route = scope.load()?;
         route.check_stage(slot)?;
         view.verify_source_art(&scope)?;
@@ -500,14 +525,28 @@ pub(crate) fn appearance_view_history_mcp(
         for (version,a) in route.view_history(slot) {
             checked_bytes(&scope.folder,a)?;
             let pairing = color.map(|_| route.depth_pair_state(slot,Some(version)));
-            rows.push(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+            let mut row=json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
                 "restorable":pairing.is_none_or(|p|p == DepthPairState::Matched),
-                "depthPairStatus":pairing.map(DepthPairState::code)}));
+                "depthPairStatus":pairing.map(DepthPairState::code)});
+            if let Some(note)=route.depth_revision_note(slot,version){row["correctionNote"]=json!(note);}
+            rows.push(row);
         }
+        let current_depth_revision = if color.is_some() {
+            route.current_view(slot).and_then(|(version,a)|
+                route.depth_revision_note(slot,version).map(|note|(version,a,note)))
+                .map(|(version,a,note)| -> R<serde_json::Value> {
+                    checked_bytes(&scope.folder,a)?;
+                    Ok(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+                        "depthPairStatus":route.depth_pair_state(slot,Some(version)).code(),
+                        "correctionNote":note}))
+                }).transpose()?
+        } else { None };
         if scope.load()? != route { return Err("The active view history changed. Refresh the revision.".into()); }
-        Ok((paired,rows))
+        Ok((paired,rows,current_depth_revision))
     })?;
     reads.recheck(root)?;
-    Ok(json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
-        "slot":slot.key(),"currentPairedColor":paired,"versions":rows}))
+    let mut result=json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
+        "slot":slot.key(),"currentPairedColor":paired,"versions":rows});
+    if let Some(current)=current_depth_revision { result["currentDepthRevision"]=current; }
+    Ok(result)
 }

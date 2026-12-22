@@ -5792,8 +5792,11 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     let pins=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":route.revision,
         "expectedSourceSha256s":view.source,"slot":d.key(),"expectedCurrentVersion":0,
         "expectedCurrentSha256":sha(&depth),"expectedColorVersion":0,"expectedColorSha256":sha(&color),
-        "fileName":"New-depth.png","expectedSha256":sha(&fresh)});
+        "fileName":"New-depth.png","expectedSha256":sha(&fresh),"note":"  Исправить границу волос.  "});
     let before=hashes(&scope.root);
+    let mut invalid=pins.clone();invalid["note"]=json!("\u{0001}");
+    call(&scope,"guided_depth_view_revise",invalid,Some("printable"));
+    assert_eq!(hashes(&scope.root),before);
     let mut wrong=pins.clone();wrong["expectedColorVersion"]=json!(1);
     call(&scope,"guided_depth_view_revise",wrong,Some("Color version"));
     assert_eq!(hashes(&scope.root),before);
@@ -5802,9 +5805,22 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     assert_eq!(hashes(&scope.root),before);
     let out=call(&scope,"guided_depth_view_revise",pins.clone(),None);
     assert_eq!(out["version"],1);
+    assert_eq!(out["noteRetained"],true);
     assert_eq!(out["stageAdvanced"],false);
     let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
     assert_eq!(next.completed,route.completed);
+    assert_eq!(next.depth_revision_note(d,0),None);
+    assert_eq!(next.depth_revision_note(d,1),Some("Исправить границу волос."));
+    let history=call(&scope,"guided_view_history_list",json!({"projectId":scope.id,"characterId":view.card,
+        "expectedRevision":next.revision,"expectedSourceSha256s":view.source,"slot":d.key()}),None);
+    let current=&history["currentDepthRevision"];
+    assert_eq!(current["version"],1);
+    assert_eq!(current["imageSha256"],sha(&fresh));
+    assert_eq!(current["correctionNote"],"Исправить границу волос.");
+    let rows=history["versions"].as_array().unwrap();
+    assert_eq!(rows.len(),1,"{history}");
+    assert_eq!(rows[0]["version"],0);
+    assert!(rows[0]["correctionNote"].is_null());
     assert_eq!(next.get(c),route.get(c));
     assert_eq!(next.depth_pair_state(d,None),DepthPairState::Matched);
     assert_eq!(next.get(d).unwrap().sha256,sha(&fresh));
