@@ -5937,6 +5937,33 @@ fn guided_color_reconstruction_notes_are_exact_pending_version_data() {
     assert_eq!(updated.color_reconstruction_note(body,0),Some("Trim inferred from the opposite side."));
     assert_eq!(updated.color_reconstruction_note(body,1),Some("Исправлена реконструкция манжеты."));
     assert_eq!(updated.color_reconstruction_note(c,2),reread.color_reconstruction_note(c,2));
+
+    let new_color=inbox.join("Body-final.png");
+    image::RgbaImage::from_pixel(32,32,image::Rgba([200,57,129,255])).save(&new_color).unwrap();
+    fs::copy(&depth,inbox.join("Body-first-depth.png")).unwrap();
+    let bd=Slot::View(Part::Body,Face::Front,true);
+    let batch=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":updated.revision,
+        "expectedSourceSha256s":view.source,"idempotencyKey":"replace-color-with-first-depth","views":[
+            {"slot":bd.key(),"fileName":"Body-first-depth.png","expectedSha256":sha(&depth)},
+            {"slot":body.key(),"fileName":"Body-final.png","expectedSha256":sha(&new_color),
+                "expectedCurrentVersion":1,"expectedCurrentSha256":sha(&color),"reconstructionNote":"Final cuff."}
+        ]});
+    let before=hashes(&scope.root);
+    let mut wrong=batch.clone();wrong["views"][1]["expectedCurrentVersion"]=json!(0);
+    call(&scope,"guided_view_batch_stage",wrong,Some("Color version"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_view_batch_stage",batch.clone(),None);
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let saved=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(saved.color_reconstruction_note(body,1),Some("Исправлена реконструкция манжеты."));
+    assert_eq!(saved.color_reconstruction_note(body,2),Some("Final cuff."));
+    assert_eq!(saved.depth_pair_state(bd,None),crate::production::DepthPairState::Matched);
+    assert_eq!(saved.get(d),updated.get(d));
+    fs::remove_dir_all(&inbox).unwrap();
+    let after=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_view_batch_stage",batch,None),result);
+    assert_eq!(hashes(&scope.root),after);
 }
 
 #[test]
