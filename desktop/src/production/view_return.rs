@@ -57,15 +57,40 @@ struct ViewInput {
     expected_current_version: Option<usize>,
     #[serde(skip_serializing_if="Option::is_none")]
     expected_current_sha256: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    expected_color_version: Option<usize>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    expected_color_sha256: Option<String>,
 }
 
 impl ViewInput {
     fn revision_pin(&self, slot: Slot) -> R<Option<(usize,&str)>> {
+        let pair=self.expected_color_version.is_some() || self.expected_color_sha256.is_some();
         match (self.expected_current_version,self.expected_current_sha256.as_deref()){
-            (None,None)=>Ok(None),
-            (Some(v),Some(sha)) if matches!(slot,Slot::View(_,_,false)) && v<8 && valid_digest(sha)=>Ok(Some((v,sha))),
-            _=>Err("Use both exact revision pins on an occupied pending Color slot only.".into()),
+            (None,None) if !pair=>Ok(None),
+            (Some(v),Some(sha)) if v<8 && valid_digest(sha)=>{
+                if color_for_depth(slot).is_some() { self.depth_color_pin()?; }
+                else if pair {return Err("Paired Color pins apply to a pending Depth replacement only.".into());}
+                Ok(Some((v,sha)))
+            }
+            _=>Err("Use both exact current revision pins; Depth replacement also needs paired Color pins.".into()),
         }
+    }
+
+    fn depth_color_pin(&self)->R<(usize,&str)> {
+        match (self.expected_color_version,self.expected_color_sha256.as_deref()){
+            (Some(v),Some(sha)) if v<8 && valid_digest(sha)=>Ok((v,sha)),
+            _=>Err("Supply the exact paired Color version and SHA-256 for pending Depth.".into()),
+        }
+    }
+
+    fn current_for_revision<'a>(&self,route:&'a Route,slot:Slot)->R<(usize,&'a Artifact)> {
+        if color_for_depth(slot).is_some() {
+            let (current,artifact,cv,color)=revise_depth_pins(route,slot)?;
+            let (v,sha)=self.depth_color_pin()?;
+            if v!=cv || sha!=color.sha256 {return Err("The paired Color version or SHA-256 changed.".into());}
+            Ok((current,artifact))
+        } else { revise_color_pins(route,slot) }
     }
 }
 
@@ -112,6 +137,8 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
             reconstruction_note: req.reconstruction_note,
             expected_current_version: None,
             expected_current_sha256: None,
+            expected_color_version: None,
+            expected_color_sha256: None,
         }],
         true,
         None,
@@ -341,14 +368,20 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
                 stamps.push(verify_view(&scope.folder, artifact)?);
                 if let Some((previous,sha))=view.revision_pin(slot)? {
                     if previous.checked_add(1)!=Some(version) {
-                        return Err("Saved Color does not follow the exact prior version.".into());
+                        return Err("Saved view does not follow the exact prior version.".into());
                     }
                     let old=current.view_history(slot).find(|(v,a)| *v==previous && a.sha256==sha)
-                        .ok_or("Saved Color revision does not match its pinned history.")?.1;
+                        .ok_or("Saved view revision does not match its pinned history.")?.1;
                     stamps.push(verify_view(&scope.folder,old)?);
                     requires_verified_sources=true;
                 }
-                if color_for_depth(slot).is_some() {
+                if let Some(color_slot)=color_for_depth(slot) {
+                    if view.expected_current_version.is_some() {
+                        let (expected,sha)=view.depth_color_pin()?;
+                        if !current.current_view(color_slot).is_some_and(|(v,a)|v==expected && a.sha256==sha) {
+                            return Err("Saved Depth no longer has the exact paired Color.".into());
+                        }
+                    }
                     let (_, parent) = current.restorable_depth_parent(&scope.folder, slot, version)?;
                     stamps.push(parent);
                     requires_verified_sources = true;
@@ -433,12 +466,13 @@ fn stage(
         for (input, slot, ..) in &specs {
             route.check_stage(*slot)?;
             if let Some((version,sha))=input.revision_pin(*slot)? {
-                let (current,artifact)=revise_color_pins(route,*slot)?;
+                let (current,artifact)=input.current_for_revision(route,*slot)?;
+                let label=if color_for_depth(*slot).is_some() {"Depth"} else {"Color"};
                 if version!=current || artifact.sha256!=sha {
-                    return Err("The current Color version or SHA-256 changed.".into());
+                    return Err(format!("The current {label} version or SHA-256 changed."));
                 }
                 if route.items.get(&slot.key()).is_some_and(|h|h.iter().any(|a|a.sha256==input.expected_sha256)) {
-                    return Err("That Color image is already in this slot's history.".into());
+                    return Err(format!("That {label} image is already in this slot's history."));
                 }
             } else if route.get(*slot).is_some() {
                 return Err(if color_only {
@@ -516,7 +550,7 @@ fn stage(
     let mut prior=Vec::new();
     for (input,slot,..) in &specs {
         if input.revision_pin(*slot)?.is_some(){
-            let (_,artifact)=revise_color_pins(&route,*slot)?;
+            let (_,artifact)=input.current_for_revision(&route,*slot)?;
             prior.push(verify_view(&scope.folder,artifact)?);
         }
     }
