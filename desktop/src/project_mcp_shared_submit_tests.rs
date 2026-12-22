@@ -368,6 +368,49 @@ fn verify_whole_sheet_obj_complete_bundle_and_restore() {
     assert_eq!(replay["created"],false);
     assert_eq!(replay["source"],registered["source"]);
     assert_eq!(hashes(&scope.root),before);
+    let script=temp.path().join("write-shared-zip.py");
+    let archive=inbox.join("whole.zip");
+    let incomplete=inbox.join("incomplete.zip");
+    fs::write(&script,r#"
+import sys, zipfile
+src, mtl, png, complete, incomplete = sys.argv[sys.argv.index("--")+1:]
+for destination in (complete, incomplete):
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(src, "nested/whole.obj")
+        archive.write(mtl, "nested/whole.mtl")
+        if destination == complete:
+            archive.write(png, "nested/maps/albedo.png")
+"#).unwrap();
+    let output=std::process::Command::new(std::env::var_os("AETHERFLOW_BLENDER").unwrap())
+        .args(["--background","--factory-startup","--disable-autoexec","--python-exit-code","9","--python"])
+        .arg(script).arg("--").arg(inbox.join("whole.obj")).arg(inbox.join("whole.mtl"))
+        .arg(inbox.join("maps/albedo.png")).arg(&archive).arg(&incomplete).output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+    let archive_bytes=fs::read(&archive).unwrap();
+    let zip_request=|name:&str,sha:String| {
+        let mut req=sheet_args(&scope,&draft.id);
+        req["sheetArtifactId"]=sheet["artifactId"].clone();
+        req["paths"]=json!([format!("production-model-inbox/{name}")]);
+        req["expectedSha256"]=json!(sha);
+        req
+    };
+    let before=hashes(&scope.root);
+    let bad=zip_request("incomplete.zip",hash(&fs::read(&incomplete).unwrap()));
+    let failed=rpc(&scope,"tools/call",json!({"name":SHARED_IMPORT,"arguments":bad}));
+    assert_eq!(failed["isError"],true,"{failed}");
+    assert_eq!(hashes(&scope.root),before);
+    let zip_req=zip_request("whole.zip",hash(&archive_bytes));
+    let from_zip=call(&scope,SHARED_IMPORT,zip_req.clone(),None);
+    assert_eq!(from_zip["source"]["sourceFormat"],"zip");
+    assert_eq!(from_zip["source"]["memberFormat"],"OBJ");
+    assert_eq!(from_zip["source"]["memberSha256"],hash(obj));
+    assert_eq!(from_zip["pending"],false);
+    let before=hashes(&scope.root);
+    let repeat_zip=call(&scope,SHARED_IMPORT,zip_req,None);
+    assert_eq!(repeat_zip["created"],false);
+    assert_eq!(repeat_zip["source"],from_zip["source"]);
+    assert_eq!(hashes(&scope.root),before);
+    let zip_working=managed_source(&scope,&from_zip);
     let backups=temp.path().join("obj-backups");
     fs::create_dir(&backups).unwrap();
     let backup=project.backup(&backups).unwrap();
@@ -385,6 +428,18 @@ fn verify_whole_sheet_obj_complete_bundle_and_restore() {
     assert_eq!(staged["source"]["verification"]["meshCount"],2);
     assert_eq!(staged["source"]["status"],"pending");
     eprintln!("whole_sheet_obj_complete_bundle_and_restore_verified");
+    let restored_zip=managed_source(&copy,&from_zip);
+    assert_eq!(fs::read(restored_zip.with_extension("zip")).unwrap(),archive_bytes);
+    assert_eq!(fs::read(&restored_zip).unwrap(),fs::read(&zip_working).unwrap());
+    for (ext,raw) in [("obj",&obj[..]),("mtl",&mtl[..]),("png",png.as_slice())] {
+        let file=format!("{}.{}",hash(raw),ext);
+        assert_eq!(fs::read(restored_zip.with_extension("").join(&file)).unwrap(),raw);
+    }
+    let zip_staged=call(&copy,SUBMIT,input(&copy,&draft,&from_zip),None);
+    assert_eq!(zip_staged["source"]["artifactId"],from_zip["source"]["id"]);
+    assert_eq!(zip_staged["source"]["verification"]["meshCount"],2);
+    assert_eq!(zip_staged["source"]["status"],"pending");
+    eprintln!("whole_sheet_zip_archive_and_nested_obj_restore_verified");
 }
 
 fn verify_whole_sheet_fbx_original_and_working_copy() {

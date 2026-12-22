@@ -258,7 +258,7 @@ impl PendingReturns {
                 && p.id != sheet.artifact_id
                 && ids.insert(p.id)
                 && (p.status == ReturnStatus::Rejected
-                    || intents.insert((sheet.artifact_id, &p.sha256)))
+                    || intents.insert((sheet.artifact_id, p.artifact_id, &p.sha256)))
                 && match p.status {
                     ReturnStatus::Pending => p.review.is_none(),
                     ReturnStatus::Accepted | ReturnStatus::Rejected => p
