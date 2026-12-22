@@ -952,7 +952,8 @@ fn allowed_payload(path: &Path) -> bool {
                         && file.strip_suffix(".zip").is_some_and(uuid)))
         }
         [
-            crate::asset_studio_jobs::catalog::image_roles::module_return::STORE,
+            (crate::asset_studio_jobs::catalog::image_roles::module_return::STORE
+            | crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MODEL_STORE),
             id,
             item,
             source,
