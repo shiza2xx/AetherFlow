@@ -609,6 +609,74 @@ fn registration_result(project: &str, req: &Import, sheet: &Record, model: &Mode
     reply
 }
 
+pub(super) fn register_local_fbx(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    binding: &SheetBinding,
+    path: &Path,
+    running: &impl Fn() -> R<()>,
+) -> R<Model> {
+    use std::io::{Read, Seek};
+    let expected_revision = revision(expected, project, b"workflow");
+    let still_current = || -> R<()> {
+        running()?;
+        if SheetBinding::read(root, project, expected, binding.artifact_id)? != *binding {
+            return Err("The accepted sheet changed. Reopen Geometry.".into());
+        }
+        Ok(())
+    };
+    still_current()?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let draft = geometry(&snapshot, project, &expected.id, expected_revision)?;
+    if draft != expected { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet = current_sheet(root, project, draft, binding.artifact_id)?;
+    let capture = crate::production::FbxSourceSnapshot::from_path(path, crate::production::STATIC_FBX_BYTES)
+        .map_err(|_| "Cannot read the selected static binary FBX.")?;
+    let unchanged = || -> R<()> {
+        still_current()?;
+        capture.check_source().map_err(|_| "The selected FBX changed while registering it.")?;
+        running()
+    };
+    if let Some(old) = prior_fbx(&snapshot,draft,sheet,&capture.original.sha256) {
+        old.verify(root)?;
+        unchanged()?;
+        check_project(root, project)?;
+        if Book::load(root)? != snapshot {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        return Ok(old.clone());
+    }
+    let scene = capture.scene().map_err(|_| "Blender could not convert the selected static binary FBX.")?;
+    if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
+        return Err("The converted shared GLB is empty or exceeds its limit.".into());
+    }
+    unchanged()?;
+    let mut source = tempfile::tempfile().map_err(|_| "Cannot stage the selected FBX privately.")?;
+    capture.write_original(&mut source).map_err(|_| "Cannot retain the selected FBX.")?;
+    source.rewind().map_err(|_| "Cannot rewind the selected FBX.")?;
+    let mut raw=Vec::new();
+    source.read_to_end(&mut raw).map_err(|_| "Cannot copy the selected FBX.")?;
+    let origin=OriginalFbx{
+        name:capture.original.original.clone(),
+        sha256:format!("{:x}",Sha256::digest(raw.as_slice())),
+        bytes:raw.len() as u64,
+    };
+    if !origin.valid() || origin.sha256!=capture.original.sha256 || origin.bytes!=capture.original.bytes {
+        return Err("The selected FBX changed during intake.".into());
+    }
+    let working_sha=format!("{:x}",Sha256::digest(scene.bytes.as_slice()));
+    let (_lease, latest, fresh)=lock_geometry(root,project,&expected.id,expected_revision)?;
+    if fresh!=*expected || latest!=snapshot { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet=current_sheet(root,project,&fresh,binding.artifact_id)?.clone();
+    unchanged()?;
+    commit_checked(root,project,latest,&fresh,&sheet,CheckedInput{
+        name:"converted-shared.glb",sha256:&working_sha,bytes:scene.bytes.as_slice(),
+        fbx:Some((&origin,&raw)),obj:None,zip:None,
+    },unchanged,"Could not register the selected FBX and its working GLB together.").map(|(model,_)|model)
+}
+
 pub(super) fn register_local(
     root: &Path,
     project: &str,
