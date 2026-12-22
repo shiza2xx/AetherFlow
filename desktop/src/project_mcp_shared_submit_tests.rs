@@ -323,6 +323,68 @@ fn scoped_shared_submit_verifies_real_two_meshes_and_restores_the_pending_histor
     assert_eq!(restored_repeat["source"], candidate);
     assert_eq!(hashes(&copy.root), before);
     verify_whole_sheet_fbx_original_and_working_copy();
+    verify_whole_sheet_obj_complete_bundle_and_restore();
+}
+
+fn verify_whole_sheet_obj_complete_bundle_and_restore() {
+    let temp = tempfile::tempdir().unwrap();
+    let (scope, project, draft, sheet, mut request) = shared_model_fixture(temp.path());
+    let inbox = scope.root.join("production-model-inbox");
+    fs::create_dir_all(inbox.join("maps")).unwrap();
+    let obj = b"mtllib whole.mtl\no Lantern\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Painted\nf 1/1 2/2 3/3\no Barrel\nv 3 0 0\nv 4 0 0\nv 3 1 0\nusemtl Painted\nf 4/1 5/2 6/3\n";
+    let mtl = b"newmtl Painted\nKd 1 1 1\nmap_Kd maps/albedo.png\n";
+    let png = inbox.join("maps/albedo.png");
+    image::RgbaImage::from_pixel(4,4,image::Rgba([29,131,217,255])).save(&png).unwrap();
+    let png = fs::read(png).unwrap();
+    fs::write(inbox.join("whole.obj"),obj).unwrap();
+    fs::write(inbox.join("whole.mtl"),mtl).unwrap();
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    request["paths"] = json!(["production-model-inbox/whole.obj"]);
+    request["expectedSha256"] = json!(hash(obj));
+    request["expectedSidecars"] = json!([
+        {"relativePath":"whole.mtl","expectedSha256":hash(mtl)},
+        {"relativePath":"maps/albedo.png","expectedSha256":hash(&png)}
+    ]);
+    let mut missing=request.clone();
+    missing.as_object_mut().unwrap().remove("expectedSidecars");
+    let before=hashes(&scope.root);
+    call(&scope, SHARED_IMPORT, missing, Some("OBJ needs exact expectedSidecars"));
+    assert_eq!(hashes(&scope.root),before);
+    let mut wrong=request.clone();
+    wrong["expectedSidecars"][1]["expectedSha256"]=json!("1".repeat(64));
+    let failed = rpc(&scope, "tools/call", json!({"name":SHARED_IMPORT,"arguments":wrong}));
+    assert_eq!(failed.get("isError").and_then(J::as_bool),Some(true),"{failed}");
+    assert_eq!(hashes(&scope.root),before);
+    let registered=call(&scope, SHARED_IMPORT, request.clone(), None);
+    assert_eq!(registered["sheetArtifactId"],sheet["artifactId"]);
+    assert_eq!(registered["source"]["sourceFormat"],"obj");
+    assert_eq!(registered["source"]["originalFiles"],3);
+    assert_eq!(registered["pending"],false);
+    let working=managed_source(&scope,&registered);
+    let working_bytes=fs::read(&working).unwrap();
+    assert_eq!(registered["source"]["sha256"],hash(&working_bytes));
+    let before=hashes(&scope.root);
+    let replay=call(&scope,SHARED_IMPORT,request,None);
+    assert_eq!(replay["created"],false);
+    assert_eq!(replay["source"],registered["source"]);
+    assert_eq!(hashes(&scope.root),before);
+    let backups=temp.path().join("obj-backups");
+    fs::create_dir(&backups).unwrap();
+    let backup=project.backup(&backups).unwrap();
+    let restored=projects::Library::at(temp.path().join("obj-restore")).restore(&backup).unwrap();
+    let copy=Scope{root:restored.root.clone(),id:restored.info.id.clone()};
+    let restored_working=managed_source(&copy,&registered);
+    assert_eq!(fs::read(&restored_working).unwrap(),working_bytes);
+    for (ext,raw) in [("obj",&obj[..]),("mtl",&mtl[..]),("png",png.as_slice())] {
+        let file=format!("{}.{}",hash(raw),ext);
+        assert_eq!(fs::read(working.with_extension("").join(&file)).unwrap(),raw);
+        assert_eq!(fs::read(restored_working.with_extension("").join(&file)).unwrap(),raw);
+    }
+    let staged=call(&copy,SUBMIT,input(&copy,&draft,&registered),None);
+    assert_eq!(staged["source"]["sha256"],registered["source"]["sha256"]);
+    assert_eq!(staged["source"]["verification"]["meshCount"],2);
+    assert_eq!(staged["source"]["status"],"pending");
+    eprintln!("whole_sheet_obj_complete_bundle_and_restore_verified");
 }
 
 fn verify_whole_sheet_fbx_original_and_working_copy() {

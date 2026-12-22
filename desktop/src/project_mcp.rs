@@ -1174,7 +1174,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_shared_import",
-            "Register one self-contained GLB or static binary FBX from production-model-inbox to a Geometry job's whole accepted shared-prop sheet. For FBX, pin the original file hash; the working GLB has a separate hash. Use workflow.revision from asset_job_get, sheetArtifactId from asset_job_shared_sheets and the file SHA-256. The source belongs to the job, not a member. No pending review, approval, split or stage change.",
+            "Register one self-contained GLB, static binary FBX or loose OBJ from production-model-inbox to a Geometry job's whole accepted shared-prop sheet. For FBX and OBJ, pin the original file hash. OBJ requires an exact expectedSidecars list. The working GLB has a separate hash. Use workflow.revision from asset_job_get, sheetArtifactId from asset_job_shared_sheets and the file SHA-256. The source belongs to the job, not a member. No pending review, approval, split or stage change.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"id":{"type":"string"},
@@ -1182,7 +1182,10 @@ fn catalog() -> Vec<Tool> {
                     "sheetArtifactId":{"type":"string","format":"uuid"},
                     "paths":{"type":"array","minItems":1,"maxItems":1,
                         "items":{"type":"string","maxLength":183}},
-                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                    "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                    "expectedSidecars":{"type":"array","maxItems":31,"items":schema(
+                        json!({"relativePath":{"type":"string"},"expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                        &["relativePath","expectedSha256"])}}),
                 &[
                     "projectId",
                     "id",
@@ -2919,7 +2922,7 @@ impl Scope {
         }
         if name == "asset_job_shared_import" {
             let req = serde_json::from_value(J::Object(args.clone()))
-                .map_err(|_| "Supply one inbox GLB or static binary FBX and an exact shared sheet scope.")?;
+                .map_err(|_| "Supply one inbox GLB, static binary FBX or loose OBJ and an exact shared sheet scope.")?;
             return crate::asset_studio_jobs::catalog::image_roles::shared_sheet::register_model(
                 &self.root, &self.id, req,
             );

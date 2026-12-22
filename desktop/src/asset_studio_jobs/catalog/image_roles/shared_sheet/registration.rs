@@ -3,6 +3,8 @@
 use super::super::model_inbox::{InboxGlb, LocalGlb, exact_uuid, geometry, lock_geometry};
 use super::submission::SheetBinding;
 use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 pub(crate) const MODEL_STORE: &str = "asset-studio-shared-model-sources";
 
@@ -23,6 +25,8 @@ pub(super) struct Model {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fbx: Option<OriginalFbx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    obj: Option<OriginalObj>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +43,34 @@ impl OriginalFbx {
             && crate::production::inbox_model_path(
                 &format!("production-model-inbox/{}", self.name), "fbx",
             ).is_ok()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OriginalObj {
+    name: String,
+    manifest_sha256: String,
+    members: Vec<crate::production::Artifact>,
+}
+
+fn manifest_sha(manifest: &BTreeMap<String, String>) -> R<String> {
+    Ok(format!("{:x}", Sha256::digest(
+        serde_json::to_vec(manifest).map_err(|_| "Cannot pin the shared OBJ manifest.")?,
+    )))
+}
+
+impl OriginalObj {
+    fn valid(&self) -> bool {
+        let manifest: BTreeMap<_, _> = self.members.iter()
+            .map(|a| (a.original.clone(), a.sha256.clone())).collect();
+        !self.members.is_empty() && self.members.len() <= 32
+            && self.members.windows(2).all(|p| p[0].original < p[1].original)
+            && self.members.iter().any(|a| a.original == self.name && a.extension == "obj")
+            && crate::production::valid_obj_originals(&self.members)
+            && crate::production::inbox_model_path(&format!("production-model-inbox/{}", self.name), "obj")
+                .is_ok_and(|member| crate::production::ObjSourceSnapshot::check_inbox_manifest(member, &manifest).is_ok())
+            && manifest_sha(&manifest).is_ok_and(|sha| sha == self.manifest_sha256)
     }
 }
 
@@ -67,6 +99,10 @@ impl Model {
         self.path().with_extension("fbx")
     }
 
+    fn obj_path(&self, member: &crate::production::Artifact) -> PathBuf {
+        self.path().with_extension("").join(format!("{}.{}", member.sha256, member.extension))
+    }
+
     pub(super) fn verify(&self, root: &Path) -> R<()> {
         let file = self.open(root)?;
         if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
@@ -77,6 +113,15 @@ impl Model {
                 .map_err(|_| "Cannot open this job's original shared FBX.")?;
             if projects::stream(file, std::io::sink(), fbx.bytes)?.1 != fbx.sha256 {
                 return Err("Original shared FBX failed its SHA-256 check.".into());
+            }
+        }
+        if let Some(obj) = &self.obj {
+            for member in &obj.members {
+                let file = projects::open_regular_member(root, &self.obj_path(member))
+                    .map_err(|_| "Cannot open an original shared OBJ member.")?;
+                if projects::stream(file, std::io::sink(), member.bytes)?.1 != member.sha256 {
+                    return Err("An original shared OBJ member failed its SHA-256 check.".into());
+                }
             }
         }
         Ok(())
@@ -106,7 +151,11 @@ impl Models {
             !m.id.is_nil()
                 && m.id != m.sheet_artifact_id
                 && ids.insert(m.id)
-                && keys.insert((&m.job_id, m.sheet_artifact_id, m.fbx.as_ref().map(|f|f.sha256.as_str()), m.fbx.as_ref().map_or(m.sha256.as_str(), |_| "")))
+                && keys.insert((&m.job_id, m.sheet_artifact_id, m.fbx.as_ref().map(|f|f.sha256.as_str()),
+                    m.obj.as_ref().map(|o|o.manifest_sha256.as_str()),
+                    if m.fbx.is_none() && m.obj.is_none() { m.sha256.as_str() } else { "" }))
+                && !(m.fbx.is_some() && m.obj.is_some())
+                && m.obj.as_ref().is_none_or(OriginalObj::valid)
                 && m.fbx.as_ref().is_none_or(OriginalFbx::valid)
                 && valid_digest(&m.sha256)
                 && (1..=crate::glb::MAX_FILE).contains(&m.bytes)
@@ -126,6 +175,11 @@ impl Models {
             if let Some(fbx) = &m.fbx {
                 files.push((m.original_path(), fbx.sha256.clone()));
             }
+            if let Some(obj) = &m.obj {
+                let originals: BTreeMap<_, _> = obj.members.iter()
+                    .map(|member| (m.obj_path(member), member.sha256.clone())).collect();
+                files.extend(originals);
+            }
         }
         Ok(files)
     }
@@ -139,6 +193,14 @@ pub(crate) struct Import {
     expected_revision: u64,
     sheet_artifact_id: String,
     paths: [String; 1],
+    expected_sha256: String,
+    expected_sidecars: Option<Vec<ObjSidecar>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ObjSidecar {
+    relative_path: String,
     expected_sha256: String,
 }
 
@@ -154,7 +216,7 @@ fn current_sheet<'a>(root: &Path, project: &str, draft: &'a Draft, sheet_id: Uui
 
 fn prior<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha256: &str) -> Option<&'a Model> {
     book.shared_model_sources.0.iter()
-        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.fbx.is_none() && m.sha256 == sha256)
+        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.fbx.is_none() && m.obj.is_none() && m.sha256 == sha256)
 }
 
 struct CheckedInput<'a> {
@@ -162,6 +224,18 @@ struct CheckedInput<'a> {
     sha256: &'a str,
     bytes: &'a [u8],
     fbx: Option<(&'a OriginalFbx, &'a [u8])>,
+    obj: Option<(&'a OriginalObj, Vec<(&'a crate::production::Artifact, &'a [u8])>)>,
+}
+
+fn with_members<T, F: FnOnce() -> R<T>>(
+    root: &Path, files: &[(PathBuf, &[u8])], commit: F,
+) -> R<T> {
+    match files.split_first() {
+        Some(((path, bytes), rest)) => candidate::with_candidate_file(root, path, bytes, || {
+            with_members(root, rest, commit)
+        }),
+        None => commit(),
+    }
 }
 
 fn commit_checked(
@@ -176,6 +250,8 @@ fn commit_checked(
 ) -> R<(Model, bool)> {
     let existing = if let Some((fbx, _)) = input.fbx {
         prior_fbx(&book, draft, sheet, &fbx.sha256)
+    } else if let Some((obj, _)) = &input.obj {
+        prior_obj(&book, draft, sheet, &obj.manifest_sha256)
     } else {
         prior(&book, draft, sheet, input.sha256)
     };
@@ -190,6 +266,7 @@ fn commit_checked(
         bytes: input.bytes.len() as u64,
         name: input.name.into(),
         fbx: input.fbx.map(|(fbx, _)| fbx.clone()),
+        obj: input.obj.as_ref().map(|(obj, _)| (*obj).clone()),
     });
     let mut commit = || {
         model.verify(root)
@@ -212,6 +289,11 @@ fn commit_checked(
         if let Some((_, bytes)) = input.fbx {
             candidate::with_candidate_file(root, &model.original_path(), bytes, publish)
                 .map_err(|_| stage_error.to_owned())?;
+        } else if let Some((_, members)) = &input.obj {
+            let unique: BTreeMap<_, _> = members.iter()
+                .map(|(member, bytes)| (model.obj_path(member), *bytes)).collect();
+            let files: Vec<_> = unique.into_iter().collect();
+            with_members(root, &files, publish).map_err(|_| stage_error.to_owned())?;
         } else {
             publish().map_err(|_| stage_error.to_owned())?;
         }
@@ -226,6 +308,14 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
         return Err("The requested project does not match this session.".into());
     }
     let sheet_id = exact_uuid(&req.sheet_artifact_id)?;
+    if Path::new(&req.paths[0]).extension().and_then(|ext|ext.to_str())
+        .is_some_and(|ext|ext.eq_ignore_ascii_case("obj"))
+    {
+        return register_obj(root, project, &req, sheet_id);
+    }
+    if req.expected_sidecars.is_some() {
+        return Err("Expected sidecars are only valid for loose OBJ registration.".into());
+    }
     if Path::new(&req.paths[0]).extension().and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("fbx"))
     {
@@ -237,7 +327,7 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
     let (stamp, bytes) = inbox.read(root)?;
     let (model, created) = commit_checked(
         root, project, book, &draft, sheet,
-        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes, fbx: None},
+        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes, fbx: None, obj: None},
         || if inbox.unchanged(root, &stamp)? { Ok(()) } else {
             Err("The model or its accepted sheet changed. Reopen the job.".into())
         },
@@ -314,8 +404,64 @@ fn register_fbx(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<V
     unchanged()?;
     let (model, created) = commit_checked(root, project, latest, &fresh, &current,
         CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:scene.bytes.as_slice(),
-            fbx:Some((&origin, &raw))}, unchanged,
+            fbx:Some((&origin, &raw)),obj:None}, unchanged,
         "Could not register the shared FBX and its verified GLB together.")?;
+    Ok(registration_result(project, req, &current, &model, created))
+}
+
+fn prior_obj<'a>(book: &'a Book, draft: &Draft, sheet: &Record, manifest: &str) -> Option<&'a Model> {
+    book.shared_model_sources.0.iter().find(|m| m.job_id == draft.id && m.matches(sheet)
+        && m.obj.as_ref().is_some_and(|o| o.manifest_sha256 == manifest))
+}
+
+fn register_obj(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<Value> {
+    let member = crate::production::inbox_model_path(&req.paths[0], "obj")?;
+    let name = member.file_name().and_then(|s|s.to_str()).ok_or("Missing exact OBJ name.")?;
+    let sidecars = req.expected_sidecars.as_ref()
+        .ok_or("OBJ needs exact expectedSidecars, including an empty list when none.")?;
+    if sidecars.len()>31 { return Err("Use at most 31 exact OBJ sidecar members.".into()); }
+    let mut manifest = BTreeMap::from([(name.to_owned(), req.expected_sha256.clone())]);
+    for sidecar in sidecars {
+        if manifest.insert(sidecar.relative_path.clone(), sidecar.expected_sha256.clone()).is_some() {
+            return Err("An OBJ source or sidecar was declared twice.".into());
+        }
+    }
+    let manifest_sha256 = manifest_sha(&manifest)?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let before = geometry(&snapshot, project, &req.id, req.expected_revision)?;
+    let sheet = current_sheet(root, project, before, sheet_id)?;
+    let capture = crate::production::ObjSourceSnapshot::from_inbox(root, member, 192 * 1024 * 1024, manifest)?;
+    if let Some(old) = prior_obj(&snapshot, before, sheet, &manifest_sha256) {
+        let (_lease, latest, fresh) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+        let current = current_sheet(root, project, &fresh, sheet_id)?;
+        if latest != snapshot || !old.matches(current) {
+            return Err("The exact shared sheet changed before OBJ replay.".into());
+        }
+        old.verify(root)?;
+        capture.check_input_members()?;
+        return Ok(registration_result(project, req, current, old, false));
+    }
+
+    let mut files: Vec<_> = capture.originals().collect();
+    files.sort_by(|a,b|a.0.original.cmp(&b.0.original));
+    let origin = OriginalObj {
+        name: name.to_owned(), manifest_sha256, members: files.iter().map(|(a,_)|(*a).clone()).collect(),
+    };
+    if !origin.valid() { return Err("Invalid exact shared OBJ provenance.".into()); }
+    let scene = capture.scene()?;
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
+        return Err("The converted shared OBJ GLB is empty or exceeds its limit.".into());
+    }
+    let working_sha = format!("{:x}", Sha256::digest(scene.bytes.as_slice()));
+    let (_lease, latest, fresh) = lock_geometry(root, project, &req.id, req.expected_revision)?;
+    let current = current_sheet(root, project, &fresh, sheet_id)?.clone();
+    if latest != snapshot { return Err("The exact shared sheet changed while preparing the OBJ.".into()); }
+    capture.check_input_members()?;
+    let (model, created) = commit_checked(root, project, latest, &fresh, &current,
+        CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:scene.bytes.as_slice(),
+            fbx:None, obj:Some((&origin, files))}, || capture.check_input_members(),
+        "Could not register the shared OBJ bundle and its verified GLB together.")?;
     Ok(registration_result(project, req, &current, &model, created))
 }
 
@@ -332,6 +478,12 @@ fn registration_result(project: &str, req: &Import, sheet: &Record, model: &Mode
         reply["source"]["originalName"] = json!(fbx.name);
         reply["source"]["originalSha256"] = json!(fbx.sha256);
         reply["source"]["originalBytes"] = json!(fbx.bytes);
+    }
+    if let Some(obj) = &model.obj {
+        reply["source"]["sourceFormat"] = json!("obj");
+        reply["source"]["originalName"] = json!(obj.name);
+        reply["source"]["originalManifestSha256"] = json!(obj.manifest_sha256);
+        reply["source"]["originalFiles"] = json!(obj.members.len());
     }
     reply
 }
@@ -382,7 +534,7 @@ pub(super) fn register_local(
     let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?;
     commit_checked(
         root, project, latest, &fresh, sheet,
-        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes, fbx: None},
+        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes, fbx: None, obj: None},
         still_current,
         "Could not register the local shared GLB. Recheck the file and reopen Geometry.",
     ).map(|(model, _)| model)
