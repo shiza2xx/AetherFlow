@@ -12,17 +12,21 @@ which stays usable until its replacement has passed the acceptance scenarios.
   A task can link to one explicitly selected existing character in the same
   project and open that card’s saved Production route. Closed, archived, or
   blocked tasks and unfinished prerequisites prevent the handoff. No new card,
-  stage change, or agent session is started. Plan-level and asset-job
-  orchestration remain separate open items. For one existing milestone, call
-  `plan_update` with the scoped plan `id`, current board `expectedRevision`,
-  and `data.milestones: [{id, progress}]`. Get both IDs and the revision from
-  `plan_list` or `plan_get_context`. Progress is an integer from 0 to 100;
-  completion uses the existing milestone prerequisite guard. Milestone
-  dependency IDs also refer to the milestones in that plan. With a current
-  revision, unchanged progress returns the same revision without resaving
-  the board; stale requests still fail. Send this separately from plan name
-  or description edits. It does not replace the milestone list, create or
-  reorder milestones, update tasks, or start production.
+  stage change, or agent session is started. To edit one existing milestone,
+  call `plan_update` with the exact plan `id`, board `expectedRevision`
+  and `data.milestones: [{id, ...changed fields}]`. Get the IDs and board
+  revision from `plan_list` or `plan_get_context`. Patch name, due date,
+  priority, integer progress (0–100) or the explicit dependency list;
+  omitted fields stay unchanged. Only same-plan milestone dependencies
+  are accepted, cycles are rejected, and incomplete requirements block
+  completion. Send `data.appendMilestone: {name}` separately to add an
+  unstarted milestone without replacing the list. Stale requests fail.
+  Keep task membership on the task: set `data.milestoneId` with the exact
+  task ID and current revision in `task_update`. The task must already
+  belong to that milestone’s plan (or be assigned to it in the same
+  edit). Native milestones do not store a duplicate Electron-style
+  `taskIds` array. Reopen `plan_get_context` to verify task membership.
+  None of these changes launches an agent or starts production.
 - **Unity Activity:** project-local drafts and verification reports,
   before/after evidence, image/video checks, evidence revision history,
   native previews and portable HTML. Test against local fixtures; this does

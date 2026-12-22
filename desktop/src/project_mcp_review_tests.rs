@@ -386,6 +386,40 @@ fn scoped_plan_milestone_progress_over_stdio_persists_and_reopens_without_touchi
 }
 
 #[test]
+fn scoped_milestone_metadata_over_stdio_preserves_task_membership_and_siblings() {
+    let temp = tempfile::tempdir().unwrap();
+    let s = planner_fixture(temp.path(), "Production");
+    let initial = read_launch(&s);
+    let sibling = initial["data"]["milestones"][1].clone();
+    let gate = &initial["data"]["milestones"][0]["id"];
+    let open = || call(&s,"plan_get_context",json!({"id":initial["id"]}),None);
+    let original = open();
+    let task = &original["tasks"][0];
+    let linked = call(&s, "task_update", json!({"id":task["id"],
+        "expectedRevision":task["revision"],"data":{"milestoneId":gate}}), None);
+    assert_eq!(linked["data"]["milestoneId"], *gate);
+    let before = open();
+    let result = call(&s,"plan_update",json!({"id":initial["id"],
+        "expectedRevision":before["target"]["revision"],"data":{"milestones":[{
+            "id":gate,"name":"Prototype review","priority":"High","dueDate":"2028-02-29"
+        }]}}),None);
+    let after = open();
+    assert_eq!(after["target"],result);
+    assert_eq!(result["data"]["milestones"][0]["name"],"Prototype review");
+    assert_eq!(result["data"]["milestones"][0]["priority"],"High");
+    assert_eq!(result["data"]["milestones"][0]["dueDate"],"2028-02-29");
+    assert_eq!(result["data"]["milestones"][1],sibling);
+    let stable_task = |row: &J| {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().remove("revision");
+        row
+    };
+    assert_eq!(after["tasks"].as_array().unwrap().iter().map(stable_task).collect::<Vec<_>>(),
+        before["tasks"].as_array().unwrap().iter().map(stable_task).collect::<Vec<_>>());
+    assert_eq!(after["tasks"][0]["data"]["milestoneId"], *gate);
+}
+
+#[test]
 fn scoped_plan_milestone_progress_over_stdio_rejects_other_scopes_and_mixed_patches() {
     let temp = tempfile::tempdir().unwrap();
     let s = planner_fixture(temp.path(), "Production");
