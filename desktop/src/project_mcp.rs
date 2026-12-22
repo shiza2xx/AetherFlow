@@ -2442,7 +2442,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_update",
-            "Update native plan name/description, set the integer progress (0–100) of one existing milestone via data.milestones, or append one new milestone at zero progress via data.appendMilestone {name}. Use the current board revision. Send milestone operations separately from plan metadata. Completion dependencies still apply. Does not remove or reorder milestones.",
+            "Update native plan name/description, patch the name, due date, priority, dependencies and/or integer progress (0–100) of one existing milestone via data.milestones, or append one new milestone at zero progress via data.appendMilestone {name}. Use the current board revision. Send milestone operations separately from plan metadata. Completion dependencies still apply. Does not remove or reorder milestones.",
             false,
             schema(
                 json!({"id":{"type":"string"},"name":{"type":"string","maxLength":240},
@@ -2453,8 +2453,12 @@ fn catalog() -> Vec<Tool> {
                         "milestones":{"type":"array","minItems":1,"maxItems":1,
                             "items":schema(json!({
                                 "id":{"type":"string","format":"uuid"},
+                                "name":{"type":"string","minLength":1,"maxLength":240},
+                                "dueDate":{"type":"string","maxLength":10},
+                                "priority":{"type":"string"},
+                                "dependencies":{"type":"array","maxItems":100,"uniqueItems":true,"items":{"type":"string","format":"uuid"}},
                                 "progress":{"type":"integer","minimum":0,"maximum":100}
-                            }),&["id","progress"])}
+                            }),&["id"])}
                     }),&[]),
                 }),
                 &["id", "expectedRevision"],
@@ -5236,7 +5240,7 @@ impl Scope {
         if let Some(updates) = data.get("milestones") {
             if args.contains_key("name") || data.contains_key("description") {
                 return Err(
-                    "Update milestone progress separately from the plan name or description."
+                    "Update milestone fields separately from the plan name or description."
                         .into(),
                 );
             }
@@ -5300,22 +5304,34 @@ impl Scope {
         };
         let row = row
             .as_object()
-            .filter(|r| r.len() == 2 && r.contains_key("id") && r.contains_key("progress"))
-            .ok_or("A milestone patch must contain only id and progress.")?;
-        let milestone = required(row, "id")?;
-        let progress = int_arg(row, "progress")?
-            .filter(|p| *p <= 100)
-            .ok_or("Milestone progress must be an integer from 0 to 100.")?
-            as u8;
-        let milestone = b
-            .plan(id)
-            .and_then(|plan| {
-                plan.milestones
-                    .iter()
-                    .find(|m| self.id("milestone", m.id) == milestone)
-            })
-            .ok_or("Milestone not found under this plan.")?
-            .id;
+            .filter(|r| r.len() >= 2 && r.contains_key("id") && r.keys().all(|key|
+                matches!(key.as_str(), "id" | "name" | "dueDate" | "priority" | "dependencies" | "progress")))
+            .ok_or("Supply the milestone ID and at least one supported milestone field.")?;
+        let plan = b.plan(id).ok_or("Plan not found.")?;
+        let resolve = |wire: &str| plan.milestones.iter()
+            .find(|m| self.id("milestone", m.id) == wire)
+            .map(|m| m.id).ok_or("Milestone not found under this plan.");
+        let milestone = resolve(required(row, "id")?)?;
+        let name = str_arg(row, "name")?.map(str::trim);
+        let due = str_arg(row, "dueDate")?;
+        if let Some(due) = due { plan::date(due)?; }
+        let priority = str_arg(row, "priority")?.map(parse_priority).transpose()?;
+        let progress = int_arg(row, "progress").map_err(|_| "Milestone progress must be an integer from 0 to 100.")?;
+        if progress.is_some_and(|v| v > 100) {
+            return Err("Milestone progress must be an integer from 0 to 100.".into());
+        }
+        let deps = row.get("dependencies").map(|value| -> R<Vec<plan::Id>> {
+            let entries = value.as_array().filter(|items| items.len() <= 100)
+                .ok_or("Supply at most 100 same-plan milestone dependency IDs.")?;
+            let mut seen = std::collections::HashSet::new();
+            entries.iter().map(|value| {
+                let dep = resolve(value.as_str().ok_or("Expected an exact milestone dependency ID.")?)?;
+                if dep == milestone || !seen.insert(dep) {
+                    return Err("A milestone cannot depend on itself or repeat a dependency.".into());
+                }
+                Ok(dep)
+            }).collect()
+        }).transpose()?;
         // Same completion gates and atomic save as the Planner inspector.
         let (next, ()) = b.update(&self.root, |dst| {
             let (real, info) = projects::inspect_project(&self.root)
@@ -5323,7 +5339,12 @@ impl Scope {
             if real != self.root || info.id != self.id {
                 return Err("The MCP project has changed. Reconnect.".into());
             }
-            dst.milestone_mut(id, milestone)?.progress = progress;
+            let item = dst.milestone_mut(id, milestone)?;
+            if let Some(name) = name { item.name = name.into(); }
+            if let Some(due) = due { item.due = due.into(); }
+            if let Some(priority) = priority { item.priority = priority; }
+            if let Some(progress) = progress { item.progress = progress as u8; }
+            if let Some(deps) = deps { item.dependencies = deps; }
             Ok(())
         })?;
         Ok(self.plan(
@@ -6348,6 +6369,48 @@ mod tests {
         assert_eq!(two["data"]["milestones"][1]["name"],"Playtest");
         assert_ne!(two["data"]["milestones"][1]["id"],milestone["id"]);
         assert_eq!(call(&scope(&project),"plan_list",json!({})).unwrap()[0],two);
+    }
+
+    #[test]
+    fn planner_mcp_edits_one_scoped_milestone_without_bypassing_blockers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project=projects::Library::at(tmp.path().join("projects")).create("Main").unwrap();
+        let a=scope(&project);
+        let p=call(&a,"plan_create",json!({"name":"Prototype"})).unwrap();
+        let create=|plan:&J,name|call(&a,"plan_update",json!({"id":plan["id"],"expectedRevision":plan["revision"],
+            "data":{"appendMilestone":{"name":name}}})).unwrap();
+        let p=create(&p,"Combat");
+        let p=create(&p,"Playtest");
+        let other=call(&a,"plan_create",json!({"name":"Side project"})).unwrap();
+        let other=create(&other,"Other");
+        let m=&p["data"]["milestones"];
+        let (combat,playtest)=(&m[0]["id"],&m[1]["id"]);
+        let read=|| call(&a,"plan_list",json!({})).unwrap();
+        let patch=|rev:&J,row:J|call(&a,"plan_update",json!({"id":p["id"],"expectedRevision":rev,"data":{"milestones":[row]}}));
+        let rev=&other["revision"];
+        let original=read();
+        assert!(patch(rev,json!({"id":playtest,"dependencies":[other["data"]["milestones"][0]["id"]]})).is_err());
+        assert!(patch(rev,json!({"id":playtest,"dependencies":[combat,combat]})).is_err());
+        assert!(patch(rev,json!({"id":playtest,"dueDate":"2027-02-29"})).is_err());
+        assert_eq!(read(),original);
+        let accepted=patch(rev,json!({"id":playtest,"name":"First playtest","dueDate":"2028-02-29",
+            "priority":"High","dependencies":[combat],"progress":25})).unwrap();
+        let rows=&accepted["data"]["milestones"];
+        assert_eq!(rows[0],m[0]);
+        assert_eq!(rows[1]["name"],"First playtest");
+        assert_eq!(rows[1]["dueDate"],"2028-02-29");
+        assert_eq!(rows[1]["priority"],"High");
+        assert_eq!(rows[1]["progress"],25);
+        assert_eq!(rows[1]["dependencies"],json!([combat]));
+        let fresh=&accepted["revision"];
+        assert!(patch(rev,json!({"id":playtest,"progress":99})).is_err());
+        assert!(patch(fresh,json!({"id":combat,"dependencies":[playtest]})).is_err());
+        assert!(patch(fresh,json!({"id":playtest,"progress":100})).is_err());
+        let reopened=call(&scope(&project),"plan_list",json!({})).unwrap();
+        assert_eq!(reopened.as_array().unwrap().iter().find(|row|row["id"]==p["id"]),Some(&accepted));
+        let completed=patch(fresh,json!({"id":combat,"progress":100})).unwrap();
+        let final_plan=patch(&completed["revision"],json!({"id":playtest,"progress":100})).unwrap();
+        assert_eq!(final_plan["data"]["milestones"][1]["progress"],100);
     }
 
     #[test]
