@@ -935,7 +935,7 @@ fn allowed_payload(path: &Path) -> bool {
             .iter()
             .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest)),
         [
-            store @ (crate::asset_studio_jobs::catalog::image_roles::module_return::STORE
+            (crate::asset_studio_jobs::catalog::image_roles::module_return::STORE
             | crate::asset_studio_jobs::catalog::image_roles::shared_sheet::MODEL_STORE),
             id,
             item_or_sheet,
@@ -948,8 +948,7 @@ fn allowed_payload(path: &Path) -> bool {
                 && uuid(item_or_sheet)
                 && (file.strip_suffix(".glb").is_some_and(uuid)
                     || file.strip_suffix(".fbx").is_some_and(uuid)
-                    || (*store==crate::asset_studio_jobs::catalog::image_roles::module_return::STORE
-                        && file.strip_suffix(".zip").is_some_and(uuid)))
+                    || file.strip_suffix(".zip").is_some_and(uuid))
         }
         [
             (crate::asset_studio_jobs::catalog::image_roles::module_return::STORE

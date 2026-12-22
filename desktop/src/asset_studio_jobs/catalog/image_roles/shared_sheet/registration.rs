@@ -27,6 +27,8 @@ pub(super) struct Model {
     fbx: Option<OriginalFbx>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     obj: Option<OriginalObj>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zip: Option<OriginalZip>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -74,6 +76,21 @@ impl OriginalObj {
     }
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OriginalZip {
+    name: String,
+    origin: crate::assets_catalog::ZipImport,
+}
+impl OriginalZip {
+    fn valid_for(&self, model: &Model) -> bool {
+        self.origin.valid()
+            && self.origin.model_sha256 == model.sha256
+            && self.origin.model_bytes == model.bytes
+            && crate::production::inbox_model_path(&format!("production-model-inbox/{}", self.name), "zip").is_ok()
+    }
+}
+
 impl Model {
     pub(super) fn id(&self) -> Uuid {
         self.id
@@ -103,6 +120,21 @@ impl Model {
         self.path().with_extension("").join(format!("{}.{}", member.sha256, member.extension))
     }
 
+    fn zip_path(&self) -> PathBuf {
+        self.path().with_extension("zip")
+    }
+
+    fn zip_files<'a>(&self, zip: &'a OriginalZip) -> Vec<(PathBuf, u64, &'a str)> {
+        let mut files = vec![(self.zip_path(), zip.origin.archive_bytes, zip.origin.archive_sha256.as_str())];
+        if crate::production::asset_zip_model_format(&zip.origin.entry) == Some("FBX") {
+            files.push((self.original_path(), zip.origin.member_bytes, zip.origin.member_sha256.as_str()));
+        }
+        let originals: BTreeMap<_, _> = zip.origin.obj_originals.iter()
+            .map(|a| (self.obj_path(a), (a.bytes, a.sha256.as_str()))).collect();
+        files.extend(originals.into_iter().map(|(path,(bytes,sha))| (path,bytes,sha)));
+        files
+    }
+
     pub(super) fn verify(&self, root: &Path) -> R<()> {
         let file = self.open(root)?;
         if projects::stream(file, std::io::sink(), self.bytes)?.1 != self.sha256 {
@@ -121,6 +153,15 @@ impl Model {
                     .map_err(|_| "Cannot open an original shared OBJ member.")?;
                 if projects::stream(file, std::io::sink(), member.bytes)?.1 != member.sha256 {
                     return Err("An original shared OBJ member failed its SHA-256 check.".into());
+                }
+            }
+        }
+        if let Some(zip) = &self.zip {
+            for (path, size, sha) in self.zip_files(zip) {
+                let file = projects::open_regular_member(root, &path)
+                    .map_err(|_| "Cannot open a retained shared ZIP file.")?;
+                if projects::stream(file, std::io::sink(), size)?.1 != sha {
+                    return Err("A retained shared ZIP file failed its SHA-256 check.".into());
                 }
             }
         }
@@ -153,8 +194,10 @@ impl Models {
                 && ids.insert(m.id)
                 && keys.insert((&m.job_id, m.sheet_artifact_id, m.fbx.as_ref().map(|f|f.sha256.as_str()),
                     m.obj.as_ref().map(|o|o.manifest_sha256.as_str()),
-                    if m.fbx.is_none() && m.obj.is_none() { m.sha256.as_str() } else { "" }))
-                && !(m.fbx.is_some() && m.obj.is_some())
+                    m.zip.as_ref().map(|z|z.origin.archive_sha256.as_str()),
+                    if m.fbx.is_none() && m.obj.is_none() && m.zip.is_none() { m.sha256.as_str() } else { "" }))
+                && [m.fbx.is_some(),m.obj.is_some(),m.zip.is_some()].into_iter().filter(|v|*v).count() <= 1
+                && m.zip.as_ref().is_none_or(|z|z.valid_for(m))
                 && m.obj.as_ref().is_none_or(OriginalObj::valid)
                 && m.fbx.as_ref().is_none_or(OriginalFbx::valid)
                 && valid_digest(&m.sha256)
@@ -179,6 +222,9 @@ impl Models {
                 let originals: BTreeMap<_, _> = obj.members.iter()
                     .map(|member| (m.obj_path(member), member.sha256.clone())).collect();
                 files.extend(originals);
+            }
+            if let Some(zip) = &m.zip {
+                files.extend(m.zip_files(zip).into_iter().map(|(p,_,sha)|(p,sha.to_owned())));
             }
         }
         Ok(files)
@@ -216,7 +262,7 @@ fn current_sheet<'a>(root: &Path, project: &str, draft: &'a Draft, sheet_id: Uui
 
 fn prior<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha256: &str) -> Option<&'a Model> {
     book.shared_model_sources.0.iter()
-        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.fbx.is_none() && m.obj.is_none() && m.sha256 == sha256)
+        .find(|m| m.job_id == draft.id && m.matches(sheet) && m.fbx.is_none() && m.obj.is_none() && m.zip.is_none() && m.sha256 == sha256)
 }
 
 struct CheckedInput<'a> {
@@ -225,6 +271,7 @@ struct CheckedInput<'a> {
     bytes: &'a [u8],
     fbx: Option<(&'a OriginalFbx, &'a [u8])>,
     obj: Option<(&'a OriginalObj, Vec<(&'a crate::production::Artifact, &'a [u8])>)>,
+    zip: Option<(&'a OriginalZip, &'a crate::production::AssetZipSnapshot)>,
 }
 
 fn with_members<T, F: FnOnce() -> R<T>>(
@@ -252,6 +299,8 @@ fn commit_checked(
         prior_fbx(&book, draft, sheet, &fbx.sha256)
     } else if let Some((obj, _)) = &input.obj {
         prior_obj(&book, draft, sheet, &obj.manifest_sha256)
+    } else if let Some((zip, _)) = input.zip {
+        prior_zip(&book, draft, sheet, &zip.origin.archive_sha256)
     } else {
         prior(&book, draft, sheet, input.sha256)
     };
@@ -267,6 +316,7 @@ fn commit_checked(
         name: input.name.into(),
         fbx: input.fbx.map(|(fbx, _)| fbx.clone()),
         obj: input.obj.as_ref().map(|(obj, _)| (*obj).clone()),
+        zip: input.zip.map(|(zip, _)| zip.clone()),
     });
     let mut commit = || {
         model.verify(root)
@@ -294,6 +344,14 @@ fn commit_checked(
                 .map(|(member, bytes)| (model.obj_path(member), *bytes)).collect();
             let files: Vec<_> = unique.into_iter().collect();
             with_members(root, &files, publish).map_err(|_| stage_error.to_owned())?;
+        } else if let Some((_, zip)) = input.zip {
+            let mut files=BTreeMap::from([(model.zip_path(),zip.bytes())]);
+            if let Some(fbx)=&zip.fbx { files.insert(model.original_path(),fbx.as_slice()); }
+            if let Some(obj)=&zip.obj {
+                files.extend(obj.originals().map(|(a,bytes)|(model.obj_path(a),bytes)));
+            }
+            let files: Vec<_>=files.into_iter().collect();
+            with_members(root,&files,publish).map_err(|_|stage_error.to_owned())?;
         } else {
             publish().map_err(|_| stage_error.to_owned())?;
         }
@@ -317,6 +375,10 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
         return Err("Expected sidecars are only valid for loose OBJ registration.".into());
     }
     if Path::new(&req.paths[0]).extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        return register_zip(root,project,&req,sheet_id);
+    }
+    if Path::new(&req.paths[0]).extension().and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("fbx"))
     {
         return register_fbx(root, project, &req, sheet_id);
@@ -327,7 +389,7 @@ pub(crate) fn register_model(root: &Path, project: &str, req: Import) -> R<Value
     let (stamp, bytes) = inbox.read(root)?;
     let (model, created) = commit_checked(
         root, project, book, &draft, sheet,
-        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes, fbx: None, obj: None},
+        CheckedInput {name: inbox.name, sha256: &req.expected_sha256, bytes: &bytes, fbx: None, obj: None, zip:None},
         || if inbox.unchanged(root, &stamp)? { Ok(()) } else {
             Err("The model or its accepted sheet changed. Reopen the job.".into())
         },
@@ -404,7 +466,7 @@ fn register_fbx(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<V
     unchanged()?;
     let (model, created) = commit_checked(root, project, latest, &fresh, &current,
         CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:scene.bytes.as_slice(),
-            fbx:Some((&origin, &raw)),obj:None}, unchanged,
+            fbx:Some((&origin, &raw)),obj:None,zip:None}, unchanged,
         "Could not register the shared FBX and its verified GLB together.")?;
     Ok(registration_result(project, req, &current, &model, created))
 }
@@ -460,9 +522,61 @@ fn register_obj(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<V
     capture.check_input_members()?;
     let (model, created) = commit_checked(root, project, latest, &fresh, &current,
         CheckedInput {name:"converted-shared.glb", sha256:&working_sha, bytes:scene.bytes.as_slice(),
-            fbx:None, obj:Some((&origin, files))}, || capture.check_input_members(),
+            fbx:None, obj:Some((&origin, files)),zip:None}, || capture.check_input_members(),
         "Could not register the shared OBJ bundle and its verified GLB together.")?;
     Ok(registration_result(project, req, &current, &model, created))
+}
+
+fn prior_zip<'a>(book: &'a Book, draft: &Draft, sheet: &Record, sha: &str) -> Option<&'a Model> {
+    book.shared_model_sources.0.iter().find(|m|m.job_id==draft.id && m.matches(sheet)
+        && m.zip.as_ref().is_some_and(|zip|zip.origin.archive_sha256==sha))
+}
+
+fn register_zip(root: &Path, project: &str, req: &Import, sheet_id: Uuid) -> R<Value> {
+    use crate::production::AssetZipSnapshot;
+    if !valid_digest(&req.expected_sha256) { return Err("Supply the exact original shared ZIP SHA-256.".into()); }
+    let member=crate::production::inbox_model_path(&req.paths[0],"zip")?;
+    let name=member.file_name().and_then(|v|v.to_str()).ok_or("Missing safe shared ZIP name.")?;
+    check_project(root,project)?;
+    let before=Book::load(root)?;
+    let draft=geometry(&before,project,&req.id,req.expected_revision)?;
+    let sheet=current_sheet(root,project,draft,sheet_id)?;
+    if let Some(old)=prior_zip(&before,draft,sheet,&req.expected_sha256) {
+        let origin=old.zip.as_ref().ok_or("Missing shared ZIP receipt.")?;
+        if origin.name!=name { return Err("Registered ZIP belongs to another exact archive name.".into()); }
+        let (_lease, latest, fresh)=lock_geometry(root,project,&req.id,req.expected_revision)?;
+        let current=current_sheet(root,project,&fresh,sheet_id)?;
+        if latest!=before || !old.matches(current) { return Err("The exact shared sheet changed before ZIP replay.".into()); }
+        old.verify(root)?;
+        let input=projects::open_regular_member(root,member)?;
+        if projects::stream(input,std::io::sink(),origin.origin.archive_bytes)?.1!=origin.origin.archive_sha256 {
+            return Err("Shared ZIP replay requires the exact original archive.".into());
+        }
+        return Ok(registration_result(project,req,current,old,false));
+    }
+    let (capture,scene)=AssetZipSnapshot::from_inbox(root,member,192*1024*1024,&req.expected_sha256)?;
+    if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len() as u64>crate::glb::MAX_FILE {
+        return Err("The derived shared ZIP GLB is empty or exceeds its limit.".into());
+    }
+    let working_sha=format!("{:x}",Sha256::digest(scene.bytes.as_slice()));
+    let origin=OriginalZip{name:name.to_owned(),origin:crate::assets_catalog::ZipImport {
+        entry:capture.entry.clone(),archive_sha256:capture.archive_sha256.clone(),archive_bytes:capture.bytes().len() as u64,
+        member_sha256:capture.member_sha256.clone(),member_bytes:capture.member_bytes,
+        model_sha256:working_sha.clone(),model_bytes:scene.bytes.len() as u64,
+        obj_originals:capture.obj.as_ref().map_or_else(Vec::new,|obj|obj.originals().map(|(a,_)|a.clone()).collect()),
+    }};
+    if !origin.origin.valid() || origin.origin.archive_sha256!=req.expected_sha256 {
+        return Err("Invalid exact shared ZIP archive, member, or GLB receipt.".into());
+    }
+    let (_lease,latest,fresh)=lock_geometry(root,project,&req.id,req.expected_revision)?;
+    let current=current_sheet(root,project,&fresh,sheet_id)?.clone();
+    if latest!=before { return Err("The exact shared sheet changed while preparing the ZIP.".into()); }
+    capture.check_inbox_source()?;
+    let (model,created)=commit_checked(root,project,latest,&fresh,&current,
+        CheckedInput{name:"converted-shared.glb",sha256:&working_sha,bytes:scene.bytes.as_slice(),
+            fbx:None,obj:None,zip:Some((&origin,&capture))},||capture.check_inbox_source(),
+        "Could not register the shared ZIP archive and its verified GLB together.")?;
+    Ok(registration_result(project,req,&current,&model,created))
 }
 
 fn registration_result(project: &str, req: &Import, sheet: &Record, model: &Model, created: bool) -> Value {
@@ -484,6 +598,13 @@ fn registration_result(project: &str, req: &Import, sheet: &Record, model: &Mode
         reply["source"]["originalName"] = json!(obj.name);
         reply["source"]["originalManifestSha256"] = json!(obj.manifest_sha256);
         reply["source"]["originalFiles"] = json!(obj.members.len());
+    }
+    if let Some(zip)=&model.zip {
+        reply["source"]["sourceFormat"]=json!("zip");
+        reply["source"]["originalSha256"]=json!(zip.origin.archive_sha256);
+        reply["source"]["originalName"]=json!(zip.name);
+        reply["source"]["memberSha256"]=json!(zip.origin.member_sha256);
+        reply["source"]["memberFormat"]=json!(crate::production::asset_zip_model_format(&zip.origin.entry));
     }
     reply
 }
@@ -534,7 +655,7 @@ pub(super) fn register_local(
     let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?;
     commit_checked(
         root, project, latest, &fresh, sheet,
-        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes, fbx: None, obj: None},
+        CheckedInput {name: &input.name, sha256: &input.sha256, bytes: &input.bytes, fbx: None, obj: None, zip:None},
         still_current,
         "Could not register the local shared GLB. Recheck the file and reopen Geometry.",
     ).map(|(model, _)| model)
