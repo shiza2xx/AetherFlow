@@ -9,7 +9,7 @@ pub(super) const SOURCE_SKILLS: &[(&str, &[(&str, &[u8])])] = &[
         ("PACKAGE.json", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/PACKAGE.json")),
         ("SKILL.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/SKILL.md")),
         ("references/agent-defined-groups.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/references/agent-defined-groups.md")),
-        ("references/guided-workflow.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/references/guided-workflow.md")),
+        ("references/guided-workflow.md", include_bytes!("guided-workflow-rust.md")),
         ("references/model-craft/README.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/references/model-craft/README.md")),
         ("references/model-craft/accessory-materials.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/references/model-craft/accessory-materials.md")),
         ("references/model-craft/adjustment-methods.md", include_bytes!("../../../../app/docs/skills/aetherflow-character-pipeline/references/model-craft/adjustment-methods.md")),
@@ -74,3 +74,24 @@ pub(super) const COLOR_SKILL: (&str, &[(&str, &[u8])]) = ("aetherflow-character-
     ("scripts/validate_reference_manifest.mjs", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/scripts/validate_reference_manifest.mjs")),
     ("scripts/validate_reference_manifest.py", include_bytes!("../../../../app/docs/skills/aetherflow-character-parts/scripts/validate_reference_manifest.py")),
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::SOURCE_SKILLS;
+
+    #[test]
+    fn native_pipeline_skill_describes_exact_texture_reference_intake() {
+        let (_, files) = SOURCE_SKILLS.iter()
+            .find(|(id, _)| *id == "aetherflow-character-pipeline").unwrap();
+        let (_, bytes) = files.iter()
+            .find(|(name, _)| *name == "references/guided-workflow.md").unwrap();
+        let guide = std::str::from_utf8(bytes).unwrap();
+        assert!(guide.contains("guided_texture_reference_image_stage"));
+        assert!(guide.contains("guided_texture_reference_batch_stage"));
+        assert!(guide.contains("status: pending-review"));
+        assert!(guide.contains("fill empty active slots only"));
+        assert!(guide.contains("request to save prompt text alone never authorizes"));
+        assert!(!guide.contains("guided_output_submit"));
+        assert!(!guide.contains("submission.selected"));
+    }
+}
