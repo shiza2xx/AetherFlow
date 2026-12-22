@@ -435,7 +435,7 @@ fn model_import_schema() -> J {
     );
     result["oneOf"] = json!([
         {"required":["operationId"],"not":{"required":["stage"]}},
-        {"required":["stage"],"not":{"anyOf":[{"required":["operationId"]},{"required":["expectedSidecars"]}]}}
+        {"required":["stage"],"not":{"required":["operationId"]}}
     ]);
     result
 }
@@ -1164,7 +1164,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_model_import",
-            "Register one self-contained GLB or, for a Geometry module, a static binary FBX, loose OBJ or single-model ZIP from production-model-inbox. Supply workflow.revision and the original SHA-256; OBJ requires an exact expectedSidecars list. Converted formats retain exact source bytes alongside the verified GLB. For a module use current photo operationId and omit stage. For shared-prop material, use a self-contained GLB, static binary FBX or single-model ZIP with the exact archive SHA-256. Specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
+            "Register one self-contained GLB or, for a Geometry module, a static binary FBX, loose OBJ or single-model ZIP from production-model-inbox. Supply workflow.revision and the original SHA-256; OBJ requires an exact expectedSidecars list. Converted formats retain exact source bytes alongside the verified GLB. For a module use current photo operationId and omit stage. For shared-prop material, use a self-contained GLB, static binary FBX, loose OBJ with exact expectedSidecars, or single-model ZIP with the exact archive SHA-256. Specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
             false,
             model_import_schema(),
         ),
@@ -3026,7 +3026,7 @@ impl Scope {
                     MaterialRegisterRequest, register_prop_material,
                 };
                 let req: MaterialRegisterRequest = serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Supply one inbox GLB, binary FBX or single-model ZIP for the exact shared prop material, without operationId.")?;
+                    .map_err(|_| "Supply one inbox GLB, binary FBX, loose OBJ or single-model ZIP for the exact shared prop material, without operationId.")?;
                 return register_prop_material(&self.root, &self.id, req);
             }
             if !args.contains_key("stage") && !args.contains_key("operationId") {

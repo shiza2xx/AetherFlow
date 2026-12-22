@@ -94,6 +94,15 @@ pub(crate) struct MaterialRegisterRequest {
     item_id: String,
     paths: [String; 1],
     expected_sha256: String,
+    #[serde(default)]
+    expected_sidecars: Option<Vec<MaterialObjSidecar>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MaterialObjSidecar {
+    relative_path: String,
+    expected_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +210,17 @@ fn obj_filename(index: usize) -> String {
 }
 
 impl ObjOrigin {
+    fn capture<'a>(snapshot: &'a crate::production::ObjSourceSnapshot) -> R<(Self, Vec<&'a [u8]>)> {
+        let mut raw: Vec<_> = snapshot.originals().collect();
+        raw.sort_by(|a,b| a.0.original.cmp(&b.0.original));
+        let mut result = Self { name: snapshot.name().into(), members: raw.iter().map(|(meta, _)| ObjMember {
+            name: meta.original.clone(), pin: FilePin { bytes: meta.bytes, sha256: meta.sha256.clone() },
+        }).collect(), bundle_sha256: String::new() };
+        result.bundle_sha256 = result.digest().ok_or("Cannot pin the OBJ package.")?;
+        if !result.valid() { return Err("Invalid OBJ package provenance.".into()); }
+        Ok((result, raw.into_iter().map(|(_, bytes)| bytes).collect()))
+    }
+
     fn digest(&self) -> Option<String> {
         serde_json::to_vec(&(&self.name, &self.members))
             .ok().map(|bytes| format!("{:x}", Sha256::digest(bytes)))
@@ -680,7 +700,11 @@ pub(crate) fn register_prop_material(
     let is_zip = Path::new(&req.paths[0]).extension().and_then(|x| x.to_str())
         .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
     let zip_member = if is_zip { Some(crate::production::inbox_model_path(&req.paths[0], "zip")?) } else { None };
-    let glb_inbox=if is_fbx || is_zip {None}else{Some(InboxGlb::new(&req.paths[0],&req.expected_sha256)?)};
+    let is_obj = Path::new(&req.paths[0]).extension().and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case("obj"));
+    let obj_member = if is_obj { Some(crate::production::inbox_model_path(&req.paths[0], "obj")?) } else { None };
+    if !is_obj && req.expected_sidecars.is_some() { return Err("Expected sidecars are only valid for loose OBJ registration.".into()); }
+    let glb_inbox=if is_fbx || is_zip || is_obj {None}else{Some(InboxGlb::new(&req.paths[0],&req.expected_sha256)?)};
     let target = Target {
         job: &req.id,
         revision: req.expected_revision,
@@ -732,6 +756,42 @@ pub(crate) fn register_prop_material(
                 Ok(crate::viewer_inspect::same_object(expected,&now))
             },||Ok(()))?
         }
+    } else if let Some(member) = obj_member {
+        let name = member.file_name().and_then(|x| x.to_str()).ok_or("Missing exact OBJ name.")?;
+        let sidecars = req.expected_sidecars.as_ref().ok_or("OBJ needs exact expectedSidecars, including an empty list when none.")?;
+        if sidecars.len() > 31 { return Err("Use at most 31 exact OBJ sidecar members.".into()); }
+        let mut manifest = std::collections::BTreeMap::from([(name.to_owned(), req.expected_sha256.clone())]);
+        for sidecar in sidecars {
+            if manifest.insert(sidecar.relative_path.clone(), sidecar.expected_sha256.clone()).is_some() {
+                return Err("An OBJ source or sidecar was declared twice.".into());
+            }
+        }
+        let open = || projects::open_regular_member(root, member);
+        let stamp = open()?.metadata().map_err(|_| UNSAFE)?;
+        let capture = crate::production::ObjSourceSnapshot::from_inbox(root, member, 192 * 1024 * 1024, manifest)?;
+        let (origin, files) = ObjOrigin::capture(&capture)?;
+        let lineage = binding.fingerprint()?;
+        if let Some(old) = snapshot.shared_material_sources.0.iter().find(|s|
+            s.job_id == req.id && s.item_id == item && s.lineage_sha256 == lineage && s.obj.as_ref() == Some(&origin)) {
+            let (_lease, latest, row) = lock_geometry(root, project, target.job, target.revision)?;
+            if latest != snapshot || material_inputs(root, project, &latest, &row, item)?.0 != binding { return Err(CHANGED.into()); }
+            old.check(root)?;
+            capture.check_input_members()?;
+            if !crate::viewer_inspect::same_object(&stamp, &open()?.metadata().map_err(|_| UNSAFE)?) { return Err(CHANGED.into()); }
+            return material_registration_result(project, item, req.expected_revision, req.stage, old, false);
+        }
+        let scene = capture.scene()?;
+        if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > glb::MAX_FILE {
+            return Err("The derived OBJ GLB is empty or exceeds its limit.".into());
+        }
+        let pin = FilePin::from_bytes(&scene.bytes);
+        register_snapshot(root,project,target,&snapshot,binding,InputGlb{
+            name:"converted-material.glb".into(), sha256:pin.sha256, stamp, bytes:scene.bytes,
+            fbx:None, obj:Some((origin,files.into_iter().map(|bytes| bytes.to_vec()).collect())), zip:None,
+        }, |expected| {
+            capture.check_input_members()?;
+            Ok(crate::viewer_inspect::same_object(expected,&open()?.metadata().map_err(|_| UNSAFE)?))
+        }, ||Ok(()))?
     } else if let Some(member) = zip_member {
         if !valid_digest(&req.expected_sha256) { return Err("Supply the exact original ZIP SHA-256.".into()); }
         let name = member.file_name().and_then(|x| x.to_str()).ok_or("Missing exact ZIP name.")?;
@@ -790,6 +850,14 @@ fn material_registration_result(project:&str,item:Uuid,revision:u64,stage:Materi
         result["source"]["originalName"]=json!(fbx.name);
         result["source"]["originalSha256"]=json!(fbx.pin.sha256);
         result["source"]["originalBytes"]=json!(fbx.pin.bytes);
+    }
+    if let Some(obj) = &row.obj {
+        let source = obj.members.iter().find(|m| m.name == obj.name).ok_or("Missing original OBJ pin.")?;
+        result["source"]["sourceFormat"] = json!("obj");
+        result["source"]["originalName"] = json!(obj.name);
+        result["source"]["originalSha256"] = json!(source.pin.sha256);
+        result["source"]["originalFiles"] = json!(obj.members.len());
+        result["source"]["originalManifestSha256"] = json!(obj.bundle_sha256);
     }
     if let Some(zip) = &row.zip {
         result["source"]["sourceFormat"] = json!("zip");
@@ -2011,20 +2079,14 @@ pub(crate) fn intake_local_material(
             let open = || projects::open_regular_member(&home, Path::new(name));
             let stamp = open()?.metadata().map_err(|_| UNSAFE)?;
             let capture = crate::production::ObjSourceSnapshot::from_path(path, 192 * 1024 * 1024)?;
-            let mut raw: Vec<_> = capture.originals().collect();
-            raw.sort_by(|a, b| a.0.original.cmp(&b.0.original));
-            let mut origin = ObjOrigin { name: capture.name().into(), members: raw.iter().map(|(meta, _)| ObjMember {
-                name: meta.original.clone(), pin: FilePin { bytes: meta.bytes, sha256: meta.sha256.clone() },
-            }).collect(), bundle_sha256: String::new() };
-            origin.bundle_sha256 = origin.digest().ok_or("Cannot pin the OBJ package.")?;
-            if !origin.valid() { return Err("Invalid OBJ package provenance.".into()); }
+            let (origin, raw) = ObjOrigin::capture(&capture)?;
             run()?;
             let scene = capture.scene()?;
             if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > glb::MAX_FILE {
                 return Err("The converted material GLB is empty or exceeds its limit.".into());
             }
             let pin = FilePin::from_bytes(&scene.bytes);
-            let originals = raw.into_iter().map(|(_, bytes)| bytes.to_vec()).collect();
+            let originals = raw.into_iter().map(|bytes| bytes.to_vec()).collect();
             return register_snapshot(root, project, target(), &book, binding, InputGlb {
                 name: "converted-material.glb".into(), sha256: pin.sha256, stamp,
                 bytes: scene.bytes, fbx: None, obj: Some((origin, originals)), zip: None,
