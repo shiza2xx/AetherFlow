@@ -2124,7 +2124,7 @@ impl Studio {
         Some(versions)
     }
 
-    fn color_reconstruction_panel(&self, slot: Slot, version: usize) -> Option<Div> {
+    fn color_reconstruction_panel(&self, slot: Slot, version: usize) -> Option<gpui::Stateful<Div>> {
         if !matches!(slot, Slot::View(_, _, false)) {
             return None;
         }
