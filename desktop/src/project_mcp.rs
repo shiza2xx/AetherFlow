@@ -2442,13 +2442,14 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "plan_update",
-            "Update native plan name/description, or set one existing milestone's integer progress (0–100) in data.milestones. Copy the exact milestone ID from this plan. Use the current board revision; send milestone progress separately from name/description. Completion dependencies still apply. Cannot add, remove or reorder milestones.",
+            "Update native plan name/description, set the integer progress (0–100) of one existing milestone via data.milestones, or append one new milestone at zero progress via data.appendMilestone {name}. Use the current board revision. Send milestone operations separately from plan metadata. Completion dependencies still apply. Does not remove or reorder milestones.",
             false,
             schema(
                 json!({"id":{"type":"string"},"name":{"type":"string","maxLength":240},
                     "expectedRevision":{"type":"integer","minimum":0},
                     "data":schema(json!({
                         "description":{"type":"string","maxLength":4000},
+                        "appendMilestone":schema(json!({"name":{"type":"string","minLength":1,"maxLength":240}}),&["name"]),
                         "milestones":{"type":"array","minItems":1,"maxItems":1,
                             "items":schema(json!({
                                 "id":{"type":"string","format":"uuid"},
@@ -5209,6 +5210,29 @@ impl Scope {
                 &["description", "milestones"]
             },
         )?;
+        if let Some(append) = data.get("appendMilestone") {
+            if args.contains_key("name") || data.len() != 1 {
+                return Err("Append a milestone separately from other plan updates.".into());
+            }
+            Self::revision(b, args)?;
+            let id = self.plan_id(b, required(args, "id")?)?;
+            let row = append.as_object().filter(|row| row.len() == 1)
+                .ok_or("An appended milestone must contain only its name.")?;
+            let title = required(row, "name")?.trim();
+            let (next, ()) = b.update(&self.root, |dst| {
+                let (root, info) = projects::inspect_project(&self.root)
+                    .map_err(|_| "Cannot read the MCP project. Reconnect.")?;
+                if root != self.root || info.id != self.id {
+                    return Err("The MCP project has changed. Reconnect.".into());
+                }
+                let milestone = dst.new_id()?;
+                dst.plan_mut(id)?.milestones.push(plan::Milestone {
+                    id: milestone, name: title.into(), ..Default::default()
+                });
+                Ok(())
+            })?;
+            return Ok(self.plan(&next, next.plan(id).ok_or("Plan could not be read after save.")?));
+        }
         if let Some(updates) = data.get("milestones") {
             if args.contains_key("name") || data.contains_key("description") {
                 return Err(
@@ -6298,6 +6322,34 @@ mod tests {
             57
         );
     }
+    #[test]
+    fn planner_mcp_appends_milestone_without_replacing_existing_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = projects::Library::at(tmp.path().join("projects"));
+        let project = lib.create("Main").unwrap();
+        let a = scope(&project);
+        let p = call(&a, "plan_create", json!({"name":"Prototype"})).unwrap();
+        let first = json!({"id":p["id"], "expectedRevision":p["revision"],
+            "data":{"appendMilestone":{"name":"Combat prototype"}}});
+        let one = call(&a, "plan_update", first.clone()).unwrap();
+        let milestone = &one["data"]["milestones"][0];
+        assert_eq!(milestone["name"],"Combat prototype");
+        assert_eq!(milestone["progress"],0);
+        assert!(call(&a, "plan_update", first).is_err());
+        let mut second = json!({"id":p["id"], "expectedRevision":one["revision"],
+            "data":{"appendMilestone":{"name":"Playtest"}}});
+        let other = scope(&lib.create("Foreign").unwrap());
+        assert!(call(&other, "plan_update", second.clone()).is_err());
+        second["data"]["description"]=json!("do not replace");
+        assert!(call(&a, "plan_update", second.clone()).is_err());
+        second["data"].as_object_mut().unwrap().remove("description");
+        let two = call(&a, "plan_update", second).unwrap();
+        assert_eq!(two["data"]["milestones"][0],*milestone);
+        assert_eq!(two["data"]["milestones"][1]["name"],"Playtest");
+        assert_ne!(two["data"]["milestones"][1]["id"],milestone["id"]);
+        assert_eq!(call(&scope(&project),"plan_list",json!({})).unwrap()[0],two);
+    }
+
     #[test]
     fn managed_blender_open_wire_refuses_headless_foreign_and_arbitrary_paths() {
         let root=tempfile::tempdir().unwrap();
