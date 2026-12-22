@@ -1535,7 +1535,7 @@ fn plan(root: &Path) -> Result<Plan> {
     for a in assets_catalog::Catalog::open(root)?.entries {
         review_plan(&mut out, root, &a.path(root), true)?;
         let review = Review::open(&a.path(root))?;
-        if a.fbx_import.is_some() || a.obj_import.is_some() || a.zip_import.is_some() {
+        if a.fbx_import.is_some() || a.obj_import.is_some() || a.gltf_import.is_some() || a.zip_import.is_some() {
             let dir = a.path(root);
             safe_storage_dir(root, &dir.join(crate::assets_catalog::SOURCES))?;
             let mut add_original = |file: PathBuf, hash: &str, bytes: u64| -> Result<()> {
@@ -1571,6 +1571,12 @@ fn plan(root: &Path) -> Result<Plan> {
                     &origin.model_sha256,
                     origin.model_bytes,
                 )?;
+            }
+            if let Some(origin) = &a.gltf_import {
+                for file in &origin.originals {
+                    add_original(assets_catalog::GltfImport::path_for(&dir, file), &file.sha256, file.bytes)?;
+                }
+                add_original(origin.model_path(&dir), &origin.model_sha256, origin.model_bytes)?;
             }
             if let Some(origin) = &a.zip_import {
                 add_original(

@@ -293,9 +293,28 @@ fn pack_pinned_glb(
     Ok((bundle, scratch, filename.to_owned()))
 }
 
+pub(crate) fn valid_asset_gltf_originals(originals: &[Artifact], source: &str) -> bool {
+    relative(source).as_deref() == Ok(source)
+        && !source.contains('/')
+        && (1..=FILES_LIMIT).contains(&originals.len())
+        && originals.iter().filter(|a| a.extension == "gltf").count() == 1
+        && originals.iter().any(|a| a.extension == "gltf" && a.original == source)
+        && originals.iter().map(|a| a.original.to_lowercase()).collect::<BTreeSet<_>>().len() == originals.len()
+        && originals.iter().map(|a| a.bytes).try_fold(0u64, u64::checked_add).is_some_and(|n| n <= TOTAL)
+        && originals.iter().all(|a| {
+            let (format, cap) = match extension(&a.original).as_str() {
+                "gltf" => ("gltf", JSON_LIMIT), "bin" => ("bin", TOTAL),
+                "png" => ("png", MAX_IMAGE), "jpg" | "jpeg" => ("jpg", MAX_IMAGE),
+                _ => return false,
+            };
+            relative(&a.original).as_deref() == Ok(a.original.as_str())
+                && artifact_shape(a, format) && a.bytes <= cap
+        })
+}
+
 pub(crate) struct AssetGltfSnapshot {
     bundle: Bundle,
-    scene: glb::Scene,
+    scene: Option<glb::Scene>,
 }
 
 impl AssetGltfSnapshot {
@@ -310,10 +329,10 @@ impl AssetGltfSnapshot {
             return Err("The prepared glTF model exceeds the GLB storage budget.".into());
         }
         let scene = glb::parse_staged_bytes(root.join(member), fs::read(&output).map_err(err)?)?;
-        Ok(Self { bundle, scene })
+        Ok(Self { bundle, scene: Some(scene) })
     }
 
-    pub(crate) fn scene(&self) -> &glb::Scene { &self.scene }
+    pub(crate) fn take_scene(&mut self) -> R<glb::Scene> { self.scene.take().ok_or_else(|| "Missing prepared glTF model.".into()) }
     pub(crate) fn originals(&self) -> impl Iterator<Item = (&Artifact, &[u8])> {
         self.bundle.contents().map(|entry| (&entry.raw, entry.bytes.as_slice()))
     }
@@ -600,8 +619,8 @@ mod tests {
         let expected = pins["Sample one.gltf"].clone();
         let member = source.strip_prefix(root.path()).unwrap();
         let run = |pins| AssetGltfSnapshot::from_inbox(root.path(), member, TOTAL, pins, &expected);
-        let snapshot = run(pins.clone()).unwrap();
-        assert_eq!(snapshot.scene().triangles, 1);
+        let mut snapshot = run(pins.clone()).unwrap();
+        assert_eq!(snapshot.take_scene().unwrap().triangles, 1);
         assert_eq!(snapshot.originals().count(), names.len());
         for (artifact, bytes) in snapshot.originals() {
             assert_eq!(pins[&artifact.original], digest(bytes));

@@ -227,6 +227,7 @@ pub(crate) use rig::{
 mod mesh_fbx;
 pub(crate) use mesh_fbx::{FbxSourceSnapshot, STATIC_FBX_BYTES};
 mod mesh_gltf;
+pub(crate) use mesh_gltf::{AssetGltfSnapshot, valid_asset_gltf_originals};
 #[cfg(test)]
 pub(crate) use mesh_gltf::minimal_gltf_bundle;
 mod mesh_history;
