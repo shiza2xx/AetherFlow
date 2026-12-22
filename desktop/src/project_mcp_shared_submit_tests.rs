@@ -372,6 +372,14 @@ bpy.ops.export_scene.fbx(filepath=sys.argv[sys.argv.index("--")+1])
     assert_eq!(hashes(&scope.root), before);
     let backups = temp.path().join("fbx-backups");
     fs::create_dir(&backups).unwrap();
+    let mut altered = bytes.clone();
+    altered[64] ^= 1;
+    fs::write(&original,&altered).unwrap();
+    assert!(project.backup(&backups).is_err());
+    let partial = hashes(&scope.root);
+    call(&scope, SHARED_IMPORT, replay, Some("Original shared FBX failed its SHA-256 check"));
+    assert_eq!(hashes(&scope.root),partial);
+    fs::write(&original,&bytes).unwrap();
     let backup = project.backup(&backups).unwrap();
     let restored = projects::Library::at(temp.path().join("fbx-restore")).restore(&backup).unwrap();
     let restored = Scope{root:restored.root.clone(),id:restored.info.id.clone()};

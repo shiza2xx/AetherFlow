@@ -947,8 +947,9 @@ fn allowed_payload(path: &Path) -> bool {
             crate::asset_studio_jobs::valid_id(id)
                 && uuid(item_or_sheet)
                 && (file.strip_suffix(".glb").is_some_and(uuid)
+                    || file.strip_suffix(".fbx").is_some_and(uuid)
                     || (*store==crate::asset_studio_jobs::catalog::image_roles::module_return::STORE
-                        && [".fbx", ".zip"].iter().any(|suffix| file.strip_suffix(*suffix).is_some_and(uuid))))
+                        && file.strip_suffix(".zip").is_some_and(uuid)))
         }
         [
             crate::asset_studio_jobs::catalog::image_roles::module_return::STORE,
