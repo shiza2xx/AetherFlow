@@ -564,11 +564,24 @@ struct TextureReferenceBatchInput {
     expected_lineage_hash: String,
     file_name: String,
     expected_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_current_version: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_current_sha256: Option<String>,
+}
+
+impl TextureReferenceBatchInput {
+    fn revision_pin(&self) -> R<Option<(usize, &str)>> {
+        match (self.expected_current_version, self.expected_current_sha256.as_deref()) {
+            (None, None) => Ok(None),
+            (Some(version), Some(sha)) if version < 8 && valid_digest(sha) => Ok(Some((version, sha))),
+            _ => Err("Supply both exact pending version and image SHA-256, or neither.".into()),
+        }
+    }
 }
 
 fn stage_texture_reference_set(
     root: &Path, project: &str, request: &TextureReferenceBatchRequest,
-    revision_pin: Option<(usize, &str)>,
 ) -> R<(Route, Vec<Value>)> {
     use super::{Face, manual_view_prompts::{ViewPromptScope, TextureTurnContext}};
     let scope = Scope::new(root, project, &request.project_id, &request.character_id,
@@ -584,10 +597,19 @@ fn stage_texture_reference_set(
             let _locks = scope.lock_snapshot(&route)?;
             let mut rows = Vec::new();
             let mut stages = Vec::new();
+            let mut previous = Vec::new();
             for item in &request.images {
                 let slot = slot_for(&item.slot).filter(|slot| matches!(slot, Slot::Texture(_, Face::Front | Face::Back)))
                     .ok_or("Invalid saved texture reference slot.")?;
-                let saved = route.get(slot).ok_or("A saved texture reference is missing.")?;
+                let (current_version,saved) = route.pending_texture(slot).ok_or("A saved texture reference is missing.")?;
+                if let Some((version,sha)) = item.revision_pin()? {
+                    if version.checked_add(1) != Some(current_version) {
+                        return Err("Saved texture reference no longer follows its exact pinned version.".into());
+                    }
+                    let old=route.view_history(slot).find(|(v,a)| *v==version && a.sha256==sha)
+                        .ok_or("The previous texture reference does not match its pinned history.")?.1;
+                    previous.push(verify_view(&scope.folder,old)?);
+                }
                 if saved.sha256 != item.expected_sha256 || saved.original != item.file_name || route.texture_accepted(slot) {
                     return Err("Saved texture reference does not match the pending request.".into());
                 }
@@ -608,6 +630,7 @@ fn stage_texture_reference_set(
                 context.recheck()?;
                 image.recheck(&scope.folder)?;
             }
+            for prior in previous { prior.recheck(&scope.folder)?; }
             return Ok((route, rows));
         }
     }
@@ -629,7 +652,7 @@ fn stage_texture_reference_set(
             revision: request.expected_revision, source: request.expected_source_sha256s.clone(),
             texture_group: Some(item.group_id.clone()),
         };
-        let context = if let Some((expected_version, expected_sha256)) = revision_pin {
+        let context = if let Some((expected_version, expected_sha256)) = item.revision_pin()? {
             let (version, current) = route.pending_texture(slot)
                 .ok_or("Only an exact pending Texture reference may be revised here.")?;
             let versions = route.items.get(&slot.key()).ok_or("Missing Texture history.")?;
@@ -665,8 +688,8 @@ fn stage_texture_reference_set(
     let mut final_contexts = Vec::with_capacity(prepared.len());
     // The first lease can create lock files. The final identity checks must
     // start after both leases and verify all rows before publishing anything.
-    for (owner, context, view) in &prepared {
-        let current = if revision_pin.is_some() {
+    for (item, (owner, context, view)) in request.images.iter().zip(&prepared) {
+        let current = if item.revision_pin()?.is_some() {
             let (_, prior) = route.pending_texture(view.slot)
                 .ok_or("The pending Texture image changed before saving.")?;
             verify_view(&scope.folder, prior)?.recheck(&scope.folder)?;
@@ -703,19 +726,15 @@ fn stage_texture_reference_set(
 pub(crate) fn stage_texture_reference_image(
     root: &Path, project: &str, req: TextureReferenceImageRequest,
 ) -> R<Value> {
-    let revision_pin = match (req.expected_current_version, req.expected_current_sha256.as_deref()) {
-        (None, None) => None,
-        (Some(version), Some(sha)) if version < 8 && valid_digest(sha) => Some((version, sha)),
-        _ => return Err("Supply both exact pending version and image SHA-256, or neither.".into()),
-    };
     let batch = TextureReferenceBatchRequest {
         project_id: req.project_id, character_id: req.character_id, expected_revision: req.expected_revision,
         expected_source_sha256s: req.expected_source_sha256s,
         idempotency_key: None,
         images: vec![TextureReferenceBatchInput {group_id:req.group_id,slot:req.slot,
-            expected_lineage_hash:req.expected_lineage_hash,file_name:req.file_name,expected_sha256:req.expected_sha256}],
+            expected_lineage_hash:req.expected_lineage_hash,file_name:req.file_name,expected_sha256:req.expected_sha256,
+            expected_current_version:req.expected_current_version,expected_current_sha256:req.expected_current_sha256}],
     };
-    let (saved, mut rows) = stage_texture_reference_set(root, project, &batch, revision_pin)?;
+    let (saved, mut rows) = stage_texture_reference_set(root, project, &batch)?;
     let mut result = rows.pop().ok_or("The saved texture reference receipt is missing.")?;
     result["projectId"] = json!(project);
     result["characterId"] = json!(batch.character_id);
@@ -733,7 +752,7 @@ pub(crate) fn stage_texture_reference_batch(
     if !(2..=VIEW_BATCH_ITEMS).contains(&req.images.len()) {
         return Err("Stage two to eight exact texture reference images per batch.".into());
     }
-    let (saved, rows) = stage_texture_reference_set(root, project, &req, None)?;
+    let (saved, rows) = stage_texture_reference_set(root, project, &req)?;
     Ok(json!({"projectId":project,"characterId":req.character_id,"revision":saved.revision,
         "stage":STEPS[8].0,"images":rows,"status":"pending-review","reviewApproved":false,"stageAdvanced":false}))
 }

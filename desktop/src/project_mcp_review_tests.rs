@@ -4755,10 +4755,50 @@ fn texture_reference_batch_is_atomic_across_exact_groups_over_stdio() {
     }
     let damaged = newer.get(Slot::Texture(1,Face::Back)).unwrap()
         .path(&scope.root.join("characters").join(&view.card));
-    fs::write(damaged,b"changed").unwrap();
+    let original_bytes=fs::read(&damaged).unwrap();
+    fs::write(&damaged,b"changed").unwrap();
     let after_damage=hashes(&scope.root);
-    call(&scope,TOOL,args,Some("saved view file"));
+    call(&scope,TOOL,args.clone(),Some("saved view file"));
     assert_eq!(hashes(&scope.root),after_damage);
+    fs::write(&damaged,original_bytes).unwrap();
+
+    fs::create_dir(&inbox).unwrap();
+    let mut revise=args;
+    revise["expectedRevision"]=r["revision"].clone();
+    revise["idempotencyKey"]=json!("texture-view-revision-batch");
+    for (index, item) in revise["images"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let name=format!("revised-{index}.png");
+        let path=inbox.join(&name);
+        image::RgbaImage::from_pixel(16,16,image::Rgba([92+index as u8,17,210,255])).save(&path).unwrap();
+        item["expectedCurrentVersion"]=json!(0);
+        item["expectedCurrentSha256"]=item["expectedSha256"].clone();
+        item["fileName"]=json!(name);
+        item["expectedSha256"]=json!(format!("{:x}",Sha256::digest(fs::read(path).unwrap())));
+    }
+    let stable=hashes(&scope.root);
+    let mut bad=revise.clone();
+    bad["images"][1]["expectedCurrentVersion"]=json!(1);
+    call(&scope,TOOL,bad,Some("pending Texture version"));
+    assert_eq!(hashes(&scope.root),stable);
+    let batch=call(&scope,TOOL,revise.clone(),None);
+    assert_eq!(batch["revision"],newer.revision+1);
+    assert_eq!(batch["reviewApproved"],false);
+    assert_eq!(batch["stageAdvanced"],false);
+    let current=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    for index in 0..2 {
+        let slot=Slot::Texture(index,Face::Back);
+        assert_eq!(current.view_history(slot).next().unwrap().1,newer.get(slot).unwrap());
+        assert_ne!(current.get(slot),newer.get(slot));
+        assert_eq!(current.get(Slot::Texture(index,Face::Front)),original.get(Slot::Texture(index,Face::Front)));
+    }
+    fs::remove_dir_all(&inbox).unwrap();
+    let saved=hashes(&scope.root);
+    assert_eq!(call(&scope,TOOL,revise.clone(),None),batch);
+    assert_eq!(hashes(&scope.root),saved);
+    fs::write(&damaged,b"changed prior version").unwrap();
+    let after=hashes(&scope.root);
+    call(&scope,TOOL,revise,Some("saved view file"));
+    assert_eq!(hashes(&scope.root),after);
 }
 
 #[test]

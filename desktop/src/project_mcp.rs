@@ -2047,7 +2047,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_texture_reference_batch_stage",
-            "Stage two to eight pending Texture Reference images together for exact active groups and blank Front/Back slots. Every image requires the current prompt lineage and exact inbox SHA-256. Nothing is replaced, generated, approved, or advanced.",
+            "Stage two to eight pending Texture Reference images together for exact active Front/Back slots. Each image needs the exact lineage and inbox SHA-256. For an occupied pending slot supply both version pins from Texture reference history. Accepted images are excluded; no generation, approval, or progression.",
             false,
             schema(json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
                 "expectedRevision":{"type":"integer","minimum":0},"expectedSourceSha256s":{"type":"array","minItems":1,"maxItems":40,
@@ -2057,6 +2057,8 @@ fn catalog() -> Vec<Tool> {
                     "items":schema(json!({"groupId":{"type":"string","minLength":1,"maxLength":128},
                         "slot":{"type":"string","pattern":"^texture-reference-[0-9]{1,2}-(front|back)$"},
                         "expectedLineageHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"fileName":{"type":"string","maxLength":160},
+                        "expectedCurrentVersion":{"type":"integer","minimum":0,"maximum":7},
+                        "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                         "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
                         &["groupId","slot","expectedLineageHash","fileName","expectedSha256"])}}),
                 &["projectId","characterId","expectedRevision","expectedSourceSha256s","images"]),
