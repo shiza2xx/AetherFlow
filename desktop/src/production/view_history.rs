@@ -445,6 +445,26 @@ pub(crate) struct AppearanceViewHistoryRequest {
     expected_color_sha256: Option<String>,
 }
 
+pub(super) fn valid_color_reconstruction_note(text:&str)->bool{
+    !text.is_empty() && text==text.trim() && text.encode_utf16().count()<=400
+        && !text.chars().any(|c|c.is_control() && !matches!(c,'\n'|'\t'))
+}
+impl Route {
+    pub(super) fn validate_color_reconstruction_notes(&self)->R<()>{
+        if self.color_reconstruction_notes.len()>8 {return Err("Invalid Color reconstruction history.".into());}
+        for (key,versions) in &self.color_reconstruction_notes {
+            if !matches!(super::slot_for(key),Some(Slot::View(_,_,false))) || versions.is_empty()
+                || versions.len()>8 || versions.iter().any(|(&version,note)|
+                    !valid_color_reconstruction_note(note) || self.items.get(key).and_then(|v|v.get(version)).is_none()) {
+                return Err("A reconstruction note needs its exact saved Color candidate.".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn color_reconstruction_note(&self,slot:Slot,version:usize)->Option<&str>{
+        self.color_reconstruction_notes.get(&slot.key())?.get(&version).map(String::as_str)
+    }
+}
 pub(super) fn valid_depth_revision_note(text:&str)->bool{
     !text.is_empty() && text==text.trim() && text.chars().count()<=2000
         && !text.chars().any(|c|c.is_control() && !matches!(c,'\n'|'\t'))
@@ -511,7 +531,7 @@ pub(crate) fn appearance_view_history_mcp(
     if req.version.is_some() || req.expected_sha256.is_some()
         || req.expected_color_version.is_some() || req.expected_color_sha256.is_some()
     { return Err("History listing does not take restoration arguments.".into()); }
-    let ((paired,rows,current_depth_revision),reads) = crate::projects::capture_delivery_reads(root, || {
+    let ((paired,rows,current_depth_revision,current_color_revision),reads) = crate::projects::capture_delivery_reads(root, || {
         let route = scope.load()?;
         route.check_stage(slot)?;
         view.verify_source_art(&scope)?;
@@ -529,6 +549,7 @@ pub(crate) fn appearance_view_history_mcp(
                 "restorable":pairing.is_none_or(|p|p == DepthPairState::Matched),
                 "depthPairStatus":pairing.map(DepthPairState::code)});
             if let Some(note)=route.depth_revision_note(slot,version){row["correctionNote"]=json!(note);}
+            if let Some(note)=route.color_reconstruction_note(slot,version){row["reconstructionNote"]=json!(note);}
             rows.push(row);
         }
         let current_depth_revision = if color.is_some() {
@@ -541,12 +562,20 @@ pub(crate) fn appearance_view_history_mcp(
                         "correctionNote":note}))
                 }).transpose()?
         } else { None };
+        let current_color_revision = route.current_view(slot).and_then(|(version,a)|
+            route.color_reconstruction_note(slot,version).map(|note|(version,a,note)))
+            .map(|(version,a,note)| -> R<serde_json::Value> {
+                checked_bytes(&scope.folder,a)?;
+                Ok(json!({"version":version,"imageSha256":a.sha256,"bytes":a.bytes,
+                    "reconstructionNote":note}))
+            }).transpose()?;
         if scope.load()? != route { return Err("The active view history changed. Refresh the revision.".into()); }
-        Ok((paired,rows,current_depth_revision))
+        Ok((paired,rows,current_depth_revision,current_color_revision))
     })?;
     reads.recheck(root)?;
     let mut result=json!({"projectId":project,"characterId":req.character_id,"revision":req.expected_revision,
         "slot":slot.key(),"currentPairedColor":paired,"versions":rows});
     if let Some(current)=current_depth_revision { result["currentDepthRevision"]=current; }
+    if let Some(current)=current_color_revision { result["currentColorRevision"]=current; }
     Ok(result)
 }

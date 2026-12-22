@@ -5767,6 +5767,72 @@ fn manual_character_zip_import_uses_exact_nested_member_without_touching_other_s
 }
 
 #[test]
+fn guided_color_reconstruction_notes_are_exact_pending_version_data() {
+    use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot};
+    let (_tmp, view, initial, color, depth) = empty_view_replay_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let c=Slot::View(Part::Head,Face::Front,false);
+    let d=Slot::View(Part::Head,Face::Front,true);
+    let body=Slot::View(Part::Body,Face::Front,false);
+    let inbox=scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::copy(&color,inbox.join("Color.png")).unwrap();
+    fs::copy(&depth,inbox.join("Depth.png")).unwrap();
+    let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+    let common=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":initial.revision,
+        "expectedSourceSha256s":view.source});
+    let mut request=common.clone();
+    request["views"]=json!([
+        {"slot":d.key(),"fileName":"Depth.png","expectedSha256":sha(&depth)},
+        {"slot":c.key(),"fileName":"Color.png","expectedSha256":sha(&color),
+         "reconstructionNote":"  Контур воротника восстановлен по силуэту.  "}
+    ]);
+    request["idempotencyKey"]=json!("color-reconstruction-unique");
+    let before=hashes(&scope.root);
+    let mut bad=request.clone();bad["views"][0]["reconstructionNote"]=json!("Not a Color view.");
+    call(&scope,"guided_view_batch_stage",bad,Some("reconstruction note requires Color"));
+    assert_eq!(hashes(&scope.root),before);
+    let mut bad=request.clone();bad["views"][1]["reconstructionNote"]=json!("а".repeat(401));
+    call(&scope,"guided_view_batch_stage",bad,Some("400"));
+    assert_eq!(hashes(&scope.root),before);
+    let batch=call(&scope,"guided_view_batch_stage",request.clone(),None);
+    assert_eq!(batch["revision"],initial.revision+1);
+    let loaded=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(loaded.completed,initial.completed);
+    assert_eq!(loaded.color_reconstruction_note(c,0),Some("Контур воротника восстановлен по силуэту."));
+    assert_eq!(loaded.color_reconstruction_note(d,0),None);
+    fs::remove_file(inbox.join("Color.png")).unwrap();
+    fs::remove_file(inbox.join("Depth.png")).unwrap();
+    let frozen=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_view_batch_stage",request.clone(),None),batch);
+    let mut changed=request;changed["views"][1]["reconstructionNote"]=json!("Changed assumption.");
+    call(&scope,"guided_view_batch_stage",changed,Some("does not match the saved request"));
+    assert_eq!(hashes(&scope.root),frozen);
+    let mut listing=common.clone();listing["expectedRevision"]=batch["revision"].clone();listing["slot"]=json!(c.key());
+    let prior=call(&scope,"guided_view_history_list",listing.clone(),None);
+    assert_eq!(prior["currentColorRevision"]["imageSha256"],sha(&color));
+    assert_eq!(prior["currentColorRevision"]["reconstructionNote"],"Контур воротника восстановлен по силуэту.");
+    assert_eq!(prior["versions"].as_array().unwrap().len(),0);
+    let replaced=inbox.join("Second.png");
+    image::RgbaImage::from_pixel(32,32,image::Rgba([113,91,35,255])).save(&replaced).unwrap();
+    let mut single=common;single["expectedRevision"]=batch["revision"].clone();single["slot"]=json!(body.key());
+    single["fileName"]=json!("Second.png");single["expectedSha256"]=json!(sha(&replaced));
+    single["reconstructionNote"]=json!("Trim inferred from the opposite side.");
+    let result=call(&scope,"guided_color_view_stage",single,None);
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(next.color_reconstruction_note(body,0),Some("Trim inferred from the opposite side."));
+    let folder=scope.root.join("characters").join(&view.card);
+    let altered=next.ingest(&folder,c,&replaced).unwrap();
+    listing["expectedRevision"]=json!(altered.revision);
+    let history=call(&scope,"guided_view_history_list",listing,None);
+    assert!(history.get("currentColorRevision").is_none());
+    assert_eq!(history["versions"][0]["version"],0);
+    assert_eq!(history["versions"][0]["reconstructionNote"],"Контур воротника восстановлен по силуэту.");
+}
+
+#[test]
 fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot, DepthPairState};
     let (_tmp, view, initial, color, depth) = empty_view_replay_fixture();
