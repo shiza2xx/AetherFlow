@@ -309,6 +309,14 @@ impl ViewPromptScope {
             .get_mut(&key)
             .ok_or("Missing view slot.")?
             .push(artifact.clone());
+        if matches!(slot, Slot::View(_, _, false)) {
+            if let Some(note) = route.color_reconstruction_note(slot, index) {
+                next.color_reconstruction_notes
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(version, note.to_owned());
+            }
+        }
         next.texture_approvals.remove(&key);
         let _guards = scope.lock_for_commit(&route)?;
         let source_files = self.verify_history_inputs(&scope, &route, slot, lineage)?;

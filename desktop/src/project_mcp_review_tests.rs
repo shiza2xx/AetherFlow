@@ -5826,10 +5826,30 @@ fn guided_color_reconstruction_notes_are_exact_pending_version_data() {
     let folder=scope.root.join("characters").join(&view.card);
     let altered=next.ingest(&folder,c,&replaced).unwrap();
     listing["expectedRevision"]=json!(altered.revision);
-    let history=call(&scope,"guided_view_history_list",listing,None);
+    let history=call(&scope,"guided_view_history_list",listing.clone(),None);
     assert!(history.get("currentColorRevision").is_none());
     assert_eq!(history["versions"][0]["version"],0);
     assert_eq!(history["versions"][0]["reconstructionNote"],"Контур воротника восстановлен по силуэту.");
+    listing["version"]=json!(0);
+    listing["expectedSha256"]=json!(sha(&color));
+    let restore_before=hashes(&scope.root);
+    let mut wrong=listing.clone();wrong["expectedSha256"]=json!("0".repeat(64));
+    call(&scope,"guided_view_history_restore",wrong,Some("active history"));
+    assert_eq!(hashes(&scope.root),restore_before);
+    let restored=call(&scope,"guided_view_history_restore",listing.clone(),None);
+    assert_eq!(restored["version"],2);
+    assert_eq!(restored["reviewApproved"],false);
+    assert_eq!(restored["stageAdvanced"],false);
+    listing["expectedRevision"]=restored["revision"].clone();
+    listing.as_object_mut().unwrap().remove("version");
+    listing.as_object_mut().unwrap().remove("expectedSha256");
+    let history=call(&scope,"guided_view_history_list",listing,None);
+    assert_eq!(history["currentColorRevision"]["version"],2);
+    assert_eq!(history["currentColorRevision"]["imageSha256"],sha(&color));
+    assert_eq!(history["currentColorRevision"]["reconstructionNote"],"Контур воротника восстановлен по силуэту.");
+    let reread=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(reread.color_reconstruction_note(c,0),reread.color_reconstruction_note(c,2));
+    assert_eq!(reread.color_reconstruction_note(c,1),None);
 }
 
 #[test]
