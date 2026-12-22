@@ -3538,6 +3538,23 @@ hashes, and rejects missing or damaged references and a same-byte replacement
 of the paired file during resume. This is not a real provider run or a
 generated Depth image.
 
+## Pending image revisions in native MCP
+
+The native Texture Reference commands accept exact pending-version pins for
+single and atomic batch replacement. A batch refuses all writes when any
+member is mismatched. Accepted Texture References still require a separate
+correction proposal and human approval. The Rust-bundled Stage 9 guide now
+describes the native commands instead of the Electron artifact-ID command.
+
+The native Views batch supports a pinned pending Color replacement before
+there is a Depth paired to it, including adding the first Depth in the same
+transaction. To update an existing pending Depth, specify both its exact
+current version and the unchanged paired Color. A note on that Depth
+correction is retained with its exact revision, not with the Color or
+neighboring image. These operations do not approve images or advance the
+workflow. Generic Electron artifact-ID submission is not implemented by
+these slot-specific native commands.
+
 ## Remaining acceptance and functional parity
 
 These checks still gate a claim of complete Electron replacement, not the

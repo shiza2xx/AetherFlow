@@ -5992,22 +5992,35 @@ fn guided_view_batch_revises_pinned_depth_without_changing_its_color() {
             {"slot":body.key(),"fileName":"Color.png","expectedSha256":sha(&color)},
             {"slot":d.key(),"expectedCurrentVersion":0,"expectedCurrentSha256":sha(&depth),
               "expectedColorVersion":0,"expectedColorSha256":sha(&color),"fileName":"Refined.png",
-              "expectedSha256":sha(&new_depth)}
+              "expectedSha256":sha(&new_depth),"correctionNote":"  Уточнить линию плеч.  "}
         ]});
     let before=hashes(&scope.root);
     let mut wrong=req.clone();wrong["views"][1]["expectedColorVersion"]=json!(1);
     call(&scope,"guided_view_batch_stage",wrong,Some("paired Color"));
+    assert_eq!(hashes(&scope.root),before);
+    let mut wrong=req.clone();wrong["views"][0]["correctionNote"]=json!("Not a Depth revision");
+    call(&scope,"guided_view_batch_stage",wrong,Some("pending Depth revision"));
+    assert_eq!(hashes(&scope.root),before);
+    let mut wrong=req.clone();wrong["views"][1]["correctionNote"]=json!(" ");
+    call(&scope,"guided_view_batch_stage",wrong,Some("2000"));
     assert_eq!(hashes(&scope.root),before);
     let result=call(&scope,"guided_view_batch_stage",req.clone(),None);
     assert_eq!(result["reviewApproved"],false);
     assert_eq!(result["stageAdvanced"],false);
     let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
     assert_eq!(next.depth_pair_state(d,None),DepthPairState::Matched);
+    assert_eq!(next.depth_revision_note(d,0),None);
+    assert_eq!(next.depth_revision_note(d,1),Some("Уточнить линию плеч."));
+    let history=call(&scope,"guided_view_history_list",json!({"projectId":scope.id,"characterId":view.card,
+        "expectedRevision":result["revision"],"expectedSourceSha256s":view.source,"slot":d.key()}),None);
+    assert_eq!(history["currentDepthRevision"]["correctionNote"],"Уточнить линию плеч.");
     assert_eq!(next.get(c),prior.get(c));
     assert_eq!(next.view_history(d).next().unwrap().1,prior.get(d).unwrap());
     fs::remove_dir_all(&inbox).unwrap();
     let after=hashes(&scope.root);
-    assert_eq!(call(&scope,"guided_view_batch_stage",req,None),result);
+    assert_eq!(call(&scope,"guided_view_batch_stage",req.clone(),None),result);
+    let mut different=req;different["views"][1]["correctionNote"]=json!("Other note.");
+    call(&scope,"guided_view_batch_stage",different,Some("saved request"));
     assert_eq!(hashes(&scope.root),after);
 }
 
