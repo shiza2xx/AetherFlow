@@ -448,12 +448,16 @@ fn return_map_schema() -> J {
             "operationId":{"type":"string","format":"uuid"},
             "itemId":{"type":"string","format":"uuid"},
             "artifactIds":{"type":"array","minItems":1,"maxItems":1,
-                "items":{"type":"string","format":"uuid"}}}),
-        &["projectId","id","expectedRevision","stage","itemId","artifactIds"],
+                "items":{"type":"string","format":"uuid"}},
+            "assignments":{"type":"array","minItems":1,"maxItems":4,
+                "items":schema(json!({"artifactId":{"type":"string","format":"uuid"},
+                    "itemId":{"type":"string","format":"uuid"}}),&["artifactId","itemId"])}}),
+        &["projectId","id","expectedRevision","stage"],
     );
     result["oneOf"] = json!([
-        {"properties":{"stage":{"const":"geometry"}},"required":["operationId"]},
-        {"properties":{"stage":{"const":"material"}},"not":{"required":["operationId"]}}
+        {"properties":{"stage":{"const":"geometry"}},"required":["operationId","itemId","artifactIds"],"not":{"required":["assignments"]}},
+        {"properties":{"stage":{"const":"material"}},"required":["itemId","artifactIds"],"not":{"anyOf":[{"required":["operationId"]},{"required":["assignments"]}]}},
+        {"properties":{"stage":{"const":"material"}},"required":["assignments"],"not":{"anyOf":[{"required":["operationId"]},{"required":["itemId"]},{"required":["artifactIds"]}]}}
     ]);
     result
 }
@@ -1158,7 +1162,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_return_map",
-            "Read the exact owner and blockers of one registered GLB. Use source.id as the sole artifactIds entry and the current workflow.revision; geometry requires the module photo operationId, material uses the exact shared prop without operationId. Neither mode writes, runs Blender or approves a model.",
+            "Read exact owners and blockers at the current workflow.revision. Geometry requires one itemId, one source.id in artifactIds and the photo operationId. Material accepts one itemId with one artifactId, or one to four distinct {itemId, artifactId} assignments; omit operationId. Neither mode writes, runs Blender or approves a model.",
             true,
             return_map_schema(),
         ),
@@ -2904,7 +2908,7 @@ impl Scope {
                     return Err("Only Geometry module mapping uses the photo operationId.".into());
                 }
                 let req: MaterialMapRequest = serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Supply one registered artifact and the exact shared prop scope.")?;
+                    .map_err(|_| "Supply one registered artifact and exact shared prop, or one to four exact material assignments without single-row fields.")?;
                 return map_prop_material(&self.root, &self.id, req);
             }
             let req = serde_json::from_value(J::Object(args.clone()))

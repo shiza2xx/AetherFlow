@@ -107,13 +107,20 @@ struct MaterialObjSidecar {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MaterialMapRequest {
+pub(crate) struct SingleMaterialMapRequest {
     project_id: String,
     id: String,
     expected_revision: u64,
     stage: MaterialRole,
     item_id: String,
     artifact_ids: [String; 1],
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum MaterialMapRequest {
+    Single(SingleMaterialMapRequest),
+    Batch(MaterialSubmitRequest),
 }
 
 #[derive(Deserialize)]
@@ -1745,41 +1752,67 @@ fn active_material_return<'a>(
 /// Inspect exact registered ownership without acquiring a lease or running Blender.
 /// Submission must still pass its full audit at the same revision.
 pub(crate) fn map_prop_material(root: &Path, project: &str, req: MaterialMapRequest) -> R<Value> {
-    if req.project_id != project {
+    let (project_id, id, expected_revision, stage, pairs) = match req {
+        MaterialMapRequest::Single(r) => {
+            let [artifact] = r.artifact_ids;
+            (r.project_id, r.id, r.expected_revision, r.stage,
+                vec![Assignment { artifact_id: artifact, item_id: r.item_id }])
+        }
+        MaterialMapRequest::Batch(r) => (r.project_id, r.id, r.expected_revision, r.stage, r.assignments),
+    };
+    if project_id != project {
         return Err("The requested project does not match this session.".into());
     }
-    let item = exact_uuid(&req.item_id)?;
-    let artifact = exact_uuid(&req.artifact_ids[0])?;
+    if !(1..=4).contains(&pairs.len()) {
+        return Err("Choose one to four exact material assignments.".into());
+    }
     check_project(root, project)?;
     let book = Book::load(root)?;
-    let draft = geometry(&book, project, &req.id, req.expected_revision)?;
-    let (source, _) = scoped(root, project, &book, draft, item, artifact)?;
-    let mut duplicate = None;
-    let blocker = if let Some(current) = active_material_return(draft, item, source) {
-        if current.source_sha256 == source.original.sha256 {
-            current.read(root, &current.folder(&draft.id), draft, source)?;
-            duplicate = Some(current.id);
-            None
-        } else if current.status == ReturnStatus::Pending {
-            Some("pending")
-        } else {
-            Some("accepted")
+    let draft = geometry(&book, project, &id, expected_revision)?;
+    let mut items = std::collections::BTreeSet::new();
+    let mut artifacts = std::collections::BTreeSet::new();
+    let mut rows = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let item = exact_uuid(&pair.item_id)?;
+        let artifact = exact_uuid(&pair.artifact_id)?;
+        if !items.insert(item) || !artifacts.insert(artifact) {
+            return Err("Each material source and shared prop may be assigned only once.".into());
         }
-    } else if draft.shared_material_returns.0.len() >= MAX_ROWS {
-        Some("history-full")
-    } else {
-        None
-    };
+        let (source, _) = scoped(root, project, &book, draft, item, artifact)?;
+        let mut duplicate = None;
+        let blocker = if let Some(current) = active_material_return(draft, item, source) {
+            if current.source_sha256 == source.original.sha256 {
+                current.read(root, &current.folder(&draft.id), draft, source)?;
+                duplicate = Some(current.id);
+                None
+            } else if current.status == ReturnStatus::Pending {
+                Some("pending")
+            } else {
+                Some("accepted")
+            }
+        } else {
+            None
+        };
+        rows.push((item, artifact, duplicate, blocker));
+    }
+    let history_full = draft.shared_material_returns.0.len()
+        + rows.iter().filter(|(_, _, duplicate, blocker)| duplicate.is_none() && blocker.is_none()).count()
+        > MAX_ROWS;
     check_project(root, project)?;
     if Book::load(root)? != book {
         return Err(CHANGED.into());
     }
-    let candidates = if blocker.is_some() { json!([]) } else { json!([{"itemId":item}]) };
+    let rows: Vec<_> = rows.into_iter().map(|(item, artifact, duplicate, mut blocker)| {
+        if history_full && blocker.is_none() && duplicate.is_none() {
+            blocker = Some("history-full");
+        }
+        let candidates = if blocker.is_some() { json!([]) } else { json!([{"itemId":item}]) };
+        json!({"artifactId":artifact,"itemId":item,"blocked":blocker.is_some(),
+            "blocker":blocker,"duplicateCandidateId":duplicate,"candidates":candidates})
+    }).collect();
     Ok(json!({
-        "projectId":project,"jobId":draft.id,"workflowRevision":req.expected_revision,
-        "stage":req.stage,"requiresMapping":false,
-        "rows":[{"artifactId":artifact,"itemId":item,"blocked":blocker.is_some(),
-            "blocker":blocker,"duplicateCandidateId":duplicate,"candidates":candidates}]
+        "projectId":project,"jobId":draft.id,"workflowRevision":expected_revision,
+        "stage":stage,"requiresMapping":false,"rows":rows,
     }))
 }
 
