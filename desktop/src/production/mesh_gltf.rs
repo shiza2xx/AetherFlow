@@ -266,33 +266,69 @@ pub(super) struct PinnedGltf {
     bytes: std::sync::Arc<Vec<u8>>,
 }
 
+fn pack_pinned_glb(
+    root: &Path, member: &Path, budget: u64, manifest: BTreeMap<String, String>,
+    expected: &str,
+) -> R<(Bundle, tempfile::TempDir, String)> {
+    let filename = member.file_name().and_then(|name| name.to_str()).ok_or("Invalid inbox glTF name.")?;
+    if manifest.is_empty() || manifest.len() > FILES_LIMIT || !valid_digest(expected)
+        || manifest.get(filename).map(String::as_str) != Some(expected)
+        || manifest.keys().map(|path| path.to_lowercase()).collect::<BTreeSet<_>>().len() != manifest.len()
+        || manifest.iter().any(|(path, sha)| {
+            relative(path).as_deref() != Ok(path.as_str()) || !valid_digest(sha)
+                || if path == filename { extension(path) != "gltf" }
+                    else { !matches!(extension(path).as_str(), "bin" | "png" | "jpg" | "jpeg") }
+        }) {
+        return Err("Supply the exact safe glTF and sidecar paths with their SHA-256 values.".into());
+    }
+    let parent = member.parent().ok_or("Missing glTF inbox directory.")?;
+    let mut bundle = Bundle::new(root, "glTF").with_pixel_limit(MAX_EXTERNAL_TEXELS)
+        .pin_local_members(parent, budget, manifest);
+    let scratch = tempfile::Builder::new().prefix("aetherflow-pinned-gltf-").tempdir().map_err(err)?;
+    let output = scratch.path().join("model.glb");
+    pack(&mut bundle, filename, &output)?;
+    if !bundle.uses_every_pin() {
+        return Err("The glTF manifest contains files not used by this exact import.".into());
+    }
+    Ok((bundle, scratch, filename.to_owned()))
+}
+
+pub(crate) struct AssetGltfSnapshot {
+    bundle: Bundle,
+    scene: glb::Scene,
+}
+
+impl AssetGltfSnapshot {
+    pub(crate) fn from_inbox(
+        root: &Path, member: &Path, budget: u64, manifest: BTreeMap<String, String>,
+        expected: &str,
+    ) -> R<Self> {
+        let (bundle, scratch, _) = pack_pinned_glb(root, member, budget, manifest, expected)?;
+        let output = scratch.path().join("model.glb");
+        let len = fs::metadata(&output).map_err(err)?.len();
+        if len == 0 || len > MAX_MODEL {
+            return Err("The prepared glTF model exceeds the GLB storage budget.".into());
+        }
+        let scene = glb::parse_staged_bytes(root.join(member), fs::read(&output).map_err(err)?)?;
+        Ok(Self { bundle, scene })
+    }
+
+    pub(crate) fn scene(&self) -> &glb::Scene { &self.scene }
+    pub(crate) fn originals(&self) -> impl Iterator<Item = (&Artifact, &[u8])> {
+        self.bundle.contents().map(|entry| (&entry.raw, entry.bytes.as_slice()))
+    }
+    pub(crate) fn check_input_members(&self) -> R<()> { self.bundle.check() }
+}
+
 impl PinnedGltf {
     pub(super) fn from_inbox(
         root: &Path, member: &Path, budget: u64, manifest: BTreeMap<String, String>,
         expected: &str, slot: Slot,
     ) -> R<Self> {
-        let filename = member.file_name().and_then(|name| name.to_str()).ok_or("Invalid inbox glTF name.")?;
-        if manifest.is_empty() || manifest.len() > FILES_LIMIT || !valid_digest(expected)
-            || manifest.get(filename).map(String::as_str) != Some(expected)
-            || manifest.keys().map(|path| path.to_lowercase()).collect::<BTreeSet<_>>().len() != manifest.len()
-            || manifest.iter().any(|(path, sha)| {
-                relative(path).as_deref() != Ok(path.as_str()) || !valid_digest(sha)
-                    || if path == filename { extension(path) != "gltf" }
-                        else { !matches!(extension(path).as_str(), "bin" | "png" | "jpg" | "jpeg") }
-            }) {
-            return Err("Supply the exact safe glTF and sidecar paths with their SHA-256 values.".into());
-        }
-        let parent = member.parent().ok_or("Missing glTF inbox directory.")?;
-        let mut bundle = Bundle::new(root, "glTF").with_pixel_limit(MAX_EXTERNAL_TEXELS)
-            .pin_local_members(parent, budget, manifest);
-        let scratch = tempfile::Builder::new().prefix("aetherflow-pinned-gltf-").tempdir().map_err(err)?;
+        let (bundle, scratch, filename) = pack_pinned_glb(root, member, budget, manifest, expected)?;
         let output = scratch.path().join("model.glb");
-        pack(&mut bundle, filename, &output)?;
-        if !bundle.uses_every_pin() {
-            return Err("The glTF manifest contains files not used by this exact import.".into());
-        }
         let (mut model, bytes) = Route::prepare_ingest(slot, &output, marked(&output)?, None, None)?;
-        model.original = filename.into();
+        model.original = filename;
         Ok(Self { bundle, model, bytes })
     }
 
@@ -551,6 +587,31 @@ mod tests {
         fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
         file
     }
+    #[test]
+    fn scoped_asset_gltf_packs_exact_sources_before_asset_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("inbox");
+        fs::create_dir(&folder).unwrap();
+        let source = tiny(&folder);
+        let names = ["Sample one.gltf", "positions.bin", "sparse.bin", "Local maps/red.png"];
+        let pins: BTreeMap<String, String> = names.iter().map(|name| {
+            (name.to_string(), digest(&fs::read(folder.join(name)).unwrap()))
+        }).collect();
+        let expected = pins["Sample one.gltf"].clone();
+        let member = source.strip_prefix(root.path()).unwrap();
+        let run = |pins| AssetGltfSnapshot::from_inbox(root.path(), member, TOTAL, pins, &expected);
+        let snapshot = run(pins.clone()).unwrap();
+        assert_eq!(snapshot.scene().triangles, 1);
+        assert_eq!(snapshot.originals().count(), names.len());
+        for (artifact, bytes) in snapshot.originals() {
+            assert_eq!(pins[&artifact.original], digest(bytes));
+        }
+        snapshot.check_input_members().unwrap();
+        fs::write(folder.join("positions.bin"), vec![0; 36]).unwrap();
+        assert!(snapshot.check_input_members().is_err());
+        assert!(run(pins).is_err());
+    }
+
     fn route(root: &Path, phase: usize) -> Route {
         let mut r = Route {
             completed: phase,
