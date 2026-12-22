@@ -5207,7 +5207,7 @@ impl Scope {
             if add {
                 &["description"]
             } else {
-                &["description", "milestones"]
+                &["description", "milestones", "appendMilestone"]
             },
         )?;
         if let Some(append) = data.get("appendMilestone") {
