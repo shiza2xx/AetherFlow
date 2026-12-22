@@ -89,7 +89,7 @@ mod tests {
         assert!(guide.contains("guided_texture_reference_image_stage"));
         assert!(guide.contains("guided_texture_reference_batch_stage"));
         assert!(guide.contains("status: pending-review"));
-        assert!(guide.contains("fill empty active slots only"));
+        assert!(guide.contains("A mismatched member rejects the entire batch"));
         assert!(guide.contains("guided_texture_reference_history_list"));
         assert!(guide.contains("guided_correction_submit"));
         assert!(guide.contains("request to save prompt text alone never authorizes"));
