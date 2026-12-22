@@ -17,6 +17,7 @@ use std::sync::{
 pub(crate) const MATERIAL_SOURCES_STORE: &str = "asset-studio-shared-material-sources";
 pub(crate) const MATERIAL_RETURNS_STORE: &str = "asset-studio-shared-material-returns";
 const SOURCE: &str = "source.glb";
+const FBX_SOURCE: &str = "original.fbx";
 const PREVIEW: &str = "preview.glb";
 const RECEIPT: &str = "receipt.json";
 const MAX_ROWS: usize = 1000;
@@ -60,6 +61,7 @@ struct InputGlb {
     sha256: String,
     stamp: fs::Metadata,
     bytes: Arc<Vec<u8>>,
+    fbx: Option<(FbxOrigin,Vec<u8>)>,
 }
 
 struct Registered {
@@ -164,12 +166,28 @@ fn folder(store: &str, job: &str, item: Uuid, artifact: Uuid) -> PathBuf {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FbxOrigin {
+    name: String,
+    pin: FilePin,
+}
+
+impl FbxOrigin {
+    fn valid(&self)->bool {
+        self.pin.valid(crate::production::STATIC_FBX_BYTES)
+            && crate::production::inbox_model_path(&format!("production-model-inbox/{}",self.name),"fbx").is_ok()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SourceRecord {
     id: Uuid,
     job_id: String,
     item_id: Uuid,
     original_name: String,
     original: FilePin,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    fbx: Option<FbxOrigin>,
     lineage_sha256: String,
     binding: Group,
 }
@@ -181,17 +199,26 @@ impl SourceRecord {
     fn original(&self) -> PathBuf {
         self.folder().join(SOURCE)
     }
-    fn key(&self) -> (&str, Uuid, &str, &str) {
+    fn key(&self) -> (&str, Uuid, &str, &str, Option<&str>) {
         (
             &self.job_id,
             self.item_id,
             &self.lineage_sha256,
             &self.original.sha256,
+            self.fbx.as_ref().map(|f|f.pin.sha256.as_str()),
         )
     }
+    fn check_dir(&self,root:&Path,dir:&Path)->R<()> {
+        let members=if self.fbx.is_some(){&[SOURCE,FBX_SOURCE][..]}else{&[SOURCE][..]};
+        exact_files(root,dir,members)?;
+        self.original.read(root,&dir.join(SOURCE),std::io::sink())?;
+        if let Some(fbx)=&self.fbx {
+            fbx.pin.read(root,&dir.join(FBX_SOURCE),std::io::sink())?;
+        }
+        Ok(())
+    }
     fn check(&self, root: &Path) -> R<()> {
-        exact_files(root, &self.folder(), &[SOURCE])?;
-        self.original.read(root, &self.original(), std::io::sink())
+        self.check_dir(root,&self.folder())
     }
 }
 
@@ -215,6 +242,7 @@ impl SharedMaterialSources {
                     && ids.insert(s.id)
                     && keys.insert(s.key())
                     && s.original.valid(glb::MAX_FILE)
+                    && s.fbx.as_ref().is_none_or(FbxOrigin::valid)
                     && s.binding.item() == s.item_id
                     && crate::production::inbox_glb_path(&format!(
                         "production-model-inbox/{}",
@@ -257,6 +285,9 @@ impl SharedMaterialSources {
         for source in &self.0 {
             source.check(root)?;
             out.push((source.original(), source.original.sha256.clone()));
+            if let Some(fbx)=&source.fbx {
+                out.push((source.folder().join(FBX_SOURCE),fbx.pin.sha256.clone()));
+            }
         }
         for draft in book.owned_drafts() {
             for row in &draft.shared_material_returns.0 {
@@ -552,7 +583,10 @@ pub(crate) fn register_prop_material(
         return Err("The requested project does not match this session.".into());
     }
     let item = exact_uuid(&req.item_id)?;
-    let inbox = InboxGlb::new(&req.paths[0], &req.expected_sha256)?;
+    let is_fbx=Path::new(&req.paths[0]).extension().and_then(|x|x.to_str())
+        .is_some_and(|x|x.eq_ignore_ascii_case("fbx"));
+    let fbx_member=if is_fbx{Some(crate::production::inbox_model_path(&req.paths[0],"fbx")?)}else{None};
+    let glb_inbox=if is_fbx{None}else{Some(InboxGlb::new(&req.paths[0],&req.expected_sha256)?)};
     let target = Target {
         job: &req.id,
         revision: req.expected_revision,
@@ -562,30 +596,72 @@ pub(crate) fn register_prop_material(
     let snapshot = Book::load(root)?;
     let draft = geometry(&snapshot, project, target.job, target.revision)?;
     let (binding, _) = material_inputs(root, project, &snapshot, draft, item)?;
-    let (stamp, bytes) = inbox.read(root)?;
-    let Registered { row, created } = register_snapshot(
-        root,
-        project,
-        target,
-        &snapshot,
-        binding,
-        InputGlb {
-            name: inbox.name.to_owned(),
-            sha256: req.expected_sha256.clone(),
-            stamp,
-            bytes,
-        },
-        |stamp| inbox.unchanged(root, stamp),
-        || Ok(()),
-    )?;
-    let (baseline_id, _, baseline_sha) = row.binding.baseline();
-    Ok(
-        json!({"projectId":project,"jobId":row.job_id,"itemId":item,"stage":req.stage,
-        "workflowRevision":req.expected_revision,"status":"registered","created":created,"pending":false,
+
+    let Registered {row,created}=if let Some(member)=fbx_member {
+        if !valid_digest(&req.expected_sha256){return Err("Supply the exact original FBX SHA-256.".into());}
+        let stamp=projects::open_regular_member(root,member)?.metadata().map_err(|_|UNSAFE)?;
+        let capture=crate::production::FbxSourceSnapshot::from_inbox(
+            root,member,crate::production::STATIC_FBX_BYTES,&req.expected_sha256)?;
+        let mut temporary=tempfile::tempfile().map_err(|_|"Cannot stage the exact original FBX.")?;
+        capture.write_original(&mut temporary)?;
+        std::io::Seek::rewind(&mut temporary).map_err(|_|UNSAFE)?;
+        let mut original=Vec::new();
+        std::io::Read::read_to_end(&mut temporary,&mut original).map_err(|_|UNSAFE)?;
+        let origin=FbxOrigin{name:capture.original.original.clone(),pin:FilePin::from_bytes(&original)};
+        if !origin.valid() || origin.pin.sha256!=req.expected_sha256 || origin.pin.bytes!=stamp.len(){
+            return Err("The exact original FBX changed during capture.".into());
+        }
+        // An exact source replay must not run Blender or create a new candidate.
+        let lineage=binding.fingerprint()?;
+        if let Some(old)=snapshot.shared_material_sources.0.iter().find(|s|
+            s.job_id==req.id && s.item_id==item && s.lineage_sha256==lineage && s.fbx.as_ref()==Some(&origin)){
+            let (_lease,latest,row)=lock_geometry(root,project,target.job,target.revision)?;
+            if latest!=snapshot || material_inputs(root,project,&latest,&row,item)?.0!=binding {
+                return Err(CHANGED.into());
+            }
+            old.check(root)?;
+            capture.check_source()?;
+            let now=projects::open_regular_member(root,member)?.metadata().map_err(|_|UNSAFE)?;
+            if !crate::viewer_inspect::same_object(&stamp,&now){return Err(CHANGED.into());}
+            return material_registration_result(project,item,req.expected_revision,req.stage,old,false);
+        } else {
+            let scene=capture.scene()?;
+            if scene.triangles==0 || scene.bytes.is_empty() || scene.bytes.len() as u64>glb::MAX_FILE{
+                return Err("The converted material GLB is empty or exceeds its limit.".into());
+            }
+            let pin=FilePin::from_bytes(&scene.bytes);
+            register_snapshot(root,project,target,&snapshot,binding,InputGlb{
+                name:"converted-material.glb".into(),sha256:pin.sha256,stamp,bytes:scene.bytes,fbx:Some((origin,original)),
+            },|expected|{
+                capture.check_source()?;
+                let now=projects::open_regular_member(root,member)?.metadata().map_err(|_|UNSAFE)?;
+                Ok(crate::viewer_inspect::same_object(expected,&now))
+            },||Ok(()))?
+        }
+    } else {
+        let inbox = glb_inbox.ok_or("Missing exact GLB inbox source.")?;
+        let (stamp,bytes)=inbox.read(root)?;
+        register_snapshot(root,project,target,&snapshot,binding,InputGlb{
+            name:inbox.name.to_owned(),sha256:req.expected_sha256.clone(),stamp,bytes,fbx:None,
+        },|stamp|inbox.unchanged(root,stamp),||Ok(()))?
+    };
+    material_registration_result(project,item,req.expected_revision,req.stage,&row,created)
+}
+
+fn material_registration_result(project:&str,item:Uuid,revision:u64,stage:MaterialRole,row:&SourceRecord,created:bool)->R<Value>{
+    let (baseline_id,_,baseline_sha)=row.binding.baseline();
+    let mut result=json!({"projectId":project,"jobId":row.job_id,"itemId":item,"stage":stage,
+        "workflowRevision":revision,"status":"registered","created":created,"pending":false,
         "source":{"id":row.id,"parentId":item,"sha256":row.original.sha256,
-            "bytes":row.original.bytes,"lineageSha256":row.lineage_sha256,
-            "baselineCandidateId":baseline_id,"baselineSha256":baseline_sha}}),
-    )
+        "bytes":row.original.bytes,"lineageSha256":row.lineage_sha256,
+        "baselineCandidateId":baseline_id,"baselineSha256":baseline_sha}});
+    if let Some(fbx)=&row.fbx {
+        result["source"]["sourceFormat"]=json!("fbx");
+        result["source"]["originalName"]=json!(fbx.name);
+        result["source"]["originalSha256"]=json!(fbx.pin.sha256);
+        result["source"]["originalBytes"]=json!(fbx.pin.bytes);
+    }
+    Ok(result)
 }
 
 fn register_snapshot(
@@ -608,13 +684,16 @@ fn register_snapshot(
     {
         return Err(CHANGED.into());
     }
-    let key = (target.job, item, lineage.as_str(), input.sha256.as_str());
+    let key = (target.job, item, lineage.as_str(), input.sha256.as_str(),input.fbx.as_ref().map(|(f,_)|f.pin.sha256.as_str()));
     if let Some(old) = book
         .shared_material_sources
         .0
         .iter()
         .find(|s| s.key() == key)
     {
+        if old.fbx.as_ref()!=input.fbx.as_ref().map(|(origin,_)|origin){
+            return Err("Original FBX identity does not match the saved registration.".into());
+        }
         old.check(root)?;
         if Book::load(root)? != book {
             return Err(CHANGED.into());
@@ -634,9 +713,10 @@ fn register_snapshot(
         item_id: item,
         original_name: input.name,
         original: FilePin {
-            bytes: input.stamp.len(),
+            bytes: input.bytes.len() as u64,
             sha256: input.sha256,
         },
+        fbx:input.fbx.as_ref().map(|(origin,_)|origin.clone()),
         lineage_sha256: lineage,
         binding,
     };
@@ -647,15 +727,14 @@ fn register_snapshot(
         return Err("The shared material source does not match the saved lineage.".into());
     }
     book.check_size()?;
+    let mut files=vec![(SOURCE,input.bytes.as_slice())];
+    if let Some((_,bytes))=&input.fbx {files.push((FBX_SOURCE,bytes.as_slice()));}
     publish(
         root,
         &rel,
-        &[(SOURCE, input.bytes.as_slice())],
+        &files,
         |stage| {
-            exact_files(root, stage, &[SOURCE])?;
-            source
-                .original
-                .read(root, &stage.join(SOURCE), std::io::sink())?;
+            source.check_dir(root,stage)?;
             let latest = Book::load(root)?;
             if serde_json::to_vec(&latest).map_err(|_| CHANGED)? != pre
                 || material_inputs(root, project, &latest, &draft, item)?.0 != source.binding
@@ -1365,7 +1444,7 @@ pub(crate) fn submit_material_edit_mcp(root:&Path,project:&str,req:MaterialEditA
         && s.original==candidate_original);
     let source=matching.cloned().unwrap_or_else(||SourceRecord{
         id:Uuid::new_v4(),job_id:draft.id.clone(),item_id:item,original_name:"material-correction.glb".into(),
-        original:candidate_original.clone(),lineage_sha256:pins.source.lineage_sha256.clone(),
+        original:candidate_original.clone(),fbx:None,lineage_sha256:pins.source.lineage_sha256.clone(),
         binding:pins.source.binding.clone(),
     });
     let create_source=matching.is_none();
@@ -1759,6 +1838,7 @@ pub(crate) fn intake_local_material(
                 sha256,
                 stamp,
                 bytes: scene.bytes,
+                fbx: None,
             },
             unchanged,
             run,

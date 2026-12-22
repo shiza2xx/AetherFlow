@@ -1164,7 +1164,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "asset_job_model_import",
-            "Register one self-contained GLB or, for a Geometry module, a static binary FBX, loose OBJ or single-model ZIP from production-model-inbox. Supply workflow.revision and the original SHA-256; OBJ requires an exact expectedSidecars list. Converted formats retain exact source bytes alongside the verified GLB. For a module use current photo operationId and omit stage. For a shared prop material specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
+            "Register one self-contained GLB or, for a Geometry module, a static binary FBX, loose OBJ or single-model ZIP from production-model-inbox. Supply workflow.revision and the original SHA-256; OBJ requires an exact expectedSidecars list. Converted formats retain exact source bytes alongside the verified GLB. For a module use current photo operationId and omit stage. For shared-prop material, a self-contained GLB or binary FBX is supported. Specify stage material instead of operationId, with current accepted separated geometry and original color Front. Registration returns a source.id, never a pending candidate or approval.",
             false,
             model_import_schema(),
         ),
