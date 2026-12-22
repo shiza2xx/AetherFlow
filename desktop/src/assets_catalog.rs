@@ -1373,7 +1373,11 @@ bar"
         let copy=asset.path(&restored.root);
         assert_eq!(Review::open(&copy).unwrap(),saved);
         assert_eq!(fs::read(current.path(&copy)).unwrap(),base);
-        assert_eq!(call(&restored,request.clone()).unwrap()["artifactId"],candidate.id());
+        assert_ne!(restored.info.id,project.info.id);
+        assert!(call(&restored,request.clone()).is_err());
+        let mut restored_request=request.clone();
+        restored_request["projectId"]=json!(restored.info.id);
+        assert_eq!(call(&restored,restored_request).unwrap()["artifactId"],candidate.id());
         assert_eq!(manifest(&restored).unwrap()["verifiedOriginalSource"],manifest(&project).unwrap()["verifiedOriginalSource"]);
         for a in &origin.originals {
             assert_eq!(fs::read(GltfImport::path_for(&copy,a)).unwrap(),fs::read(GltfImport::path_for(&card,a)).unwrap());
@@ -1439,7 +1443,11 @@ bar"
         let restored=lib.restore(&lib.backup(&project,None).unwrap()).unwrap();
         assert_eq!(Catalog::open(&restored.root).unwrap(),catalog);
         assert_eq!(check_manifest(&restored).unwrap()["verifiedOriginalSource"],manifest["verifiedOriginalSource"]);
-        assert_eq!(call(&restored,request.clone()).unwrap()["assetId"],created["assetId"]);
+        assert_ne!(restored.info.id,project.info.id);
+        assert!(call(&restored,request.clone()).is_err());
+        let mut restored_request=request.clone();
+        restored_request["projectId"]=json!(restored.info.id);
+        assert_eq!(call(&restored,restored_request).unwrap()["assetId"],created["assetId"]);
         for source in &origin.originals {
             assert_eq!(fs::read(GltfImport::path_for(&asset.path(&restored.root),source)).unwrap(),expected[source.original.as_str()]);
         }
