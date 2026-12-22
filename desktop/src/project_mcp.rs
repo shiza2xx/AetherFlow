@@ -2878,7 +2878,7 @@ impl Scope {
                     );
                 }
                 let req: MaterialSubmitRequest = serde_json::from_value(J::Object(args.clone()))
-                    .map_err(|_| "Supply one exact registered artifactId and itemId assignment for material.")?;
+                    .map_err(|_| "Supply one to four exact registered artifactId and itemId assignments for material.")?;
                 return submit_prop_material(&self.root, &self.id, req);
             }
             if !args.contains_key("operationId") {

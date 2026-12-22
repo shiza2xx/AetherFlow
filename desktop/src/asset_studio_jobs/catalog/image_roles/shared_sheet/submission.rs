@@ -600,3 +600,6 @@ fn submit_exact(
     current.save(root)?;
     Ok(Submitted { draft: saved, row: candidate, duplicate: false })
 }
+
+#[cfg(test)]
+pub(crate) use inventory::test_material_batch_with_publication_guard;

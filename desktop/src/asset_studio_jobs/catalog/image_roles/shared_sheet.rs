@@ -1104,3 +1104,6 @@ pub(crate) fn build(root: &Path, project: &str, expected: &Draft) -> R<(Draft, V
     }
     result
 }
+
+#[cfg(test)]
+pub(crate) use submission::test_material_batch_with_publication_guard;

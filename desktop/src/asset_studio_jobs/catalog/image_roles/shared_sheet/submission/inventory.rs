@@ -413,3 +413,6 @@ pub(crate) fn components_list(root: &Path, project: &str, request: ComponentPage
     }
     Ok(json!({"operationId":operation_id,"total":total,"offset":offset,"components":rows}))
 }
+
+#[cfg(test)]
+pub(crate) use partition::test_material_batch_with_publication_guard;

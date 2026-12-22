@@ -1805,6 +1805,16 @@ pub(crate) fn submit_prop_material(
         "workflowRevision":revision(&draft,project,b"workflow"),"candidateIds":ids,"duplicates":duplicates}))
 }
 
+#[cfg(test)]
+pub(crate) fn test_material_batch_with_publication_guard(
+    root: &Path, project: &str, request: Value, guard: impl Fn() -> R<()>,
+) -> R<()> {
+    let req: MaterialSubmitRequest = serde_json::from_value(request).map_err(|e| e.to_string())?;
+    let assignments = req.assignments.iter().map(|row|
+        Ok((exact_uuid(&row.item_id)?, exact_uuid(&row.artifact_id)?))).collect::<R<Vec<_>>>()?;
+    submit_material_set(root, project, &req.id, req.expected_revision, &assignments, guard).map(|_| ())
+}
+
 struct PreparedMaterial {
     record: MaterialReturn,
     raw: Vec<u8>,

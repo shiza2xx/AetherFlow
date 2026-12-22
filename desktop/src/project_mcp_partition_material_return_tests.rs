@@ -88,12 +88,11 @@ fn scoped_material_return_contract_refuses_mixed_and_unaccepted_scope_without_wr
         mixed,
         "geometry stage uses the photo operationId",
     );
-    let mut multiple = s;
-    multiple["assignments"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"artifactId":uuid::Uuid::new_v4(),"itemId":item}));
-    fail(&scope, SUBMIT, multiple, "one exact registered artifactId");
+    let mut overflow = s;
+    overflow["assignments"] = json!((0..5).map(|_|json!({
+        "artifactId":uuid::Uuid::new_v4(),"itemId":uuid::Uuid::new_v4()
+    })).collect::<Vec<_>>());
+    fail(&scope, SUBMIT, overflow, "one to four");
     let tools = rpc(&scope, "tools/list", json!({}));
     let absent = map(&scope, &draft.id, &json!(uuid::Uuid::new_v4()), item);
     fail(&scope, MAP, absent.clone(), "Register a material GLB for this exact job");
@@ -760,11 +759,38 @@ fn scoped_shared_prop_material_batch_checks_all_mappings_before_one_pending_comm
     let mut bad=submit(&scope,job,&z,&zinc);
     bad["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":a,"itemId":zinc}]);
     fail(&scope,SUBMIT,bad,"assigned only once");
-    let mut wrong=submit(&scope,job,&a,&zinc);
-    wrong["assignments"]=json!([{"artifactId":a,"itemId":zinc},{"artifactId":z,"itemId":ash}]);
-    fail(&scope,SUBMIT,wrong,"");
+    let mut wrong=submit(&scope,job,&z,&zinc);
+    wrong["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":uuid::Uuid::new_v4(),"itemId":ash}]);
+    let before=job_get(&scope,job);
+    let returns=scope.root.join(shared_sheet::MATERIAL_RETURNS_STORE);
+    assert!(!returns.exists());
+    fail(&scope,SUBMIT,wrong,"Register a material GLB for this exact job and shared prop first.");
+    assert_eq!(job_get(&scope,job),before);
+    assert!(!returns.exists());
     let mut request=submit(&scope,job,&z,&zinc);
     request["assignments"]=json!([{"artifactId":z,"itemId":zinc},{"artifactId":a,"itemId":ash}]);
+    let first=returns.join(job).join(zinc.as_str().unwrap());
+    let second=returns.join(job).join(ash.as_str().unwrap());
+    let state=hashes(&scope.root);
+    let observed=std::cell::Cell::new(false);
+    let error=shared_sheet::test_material_batch_with_publication_guard(
+        &scope.root,&scope.id,request.clone(),|| {
+            let first_published=fs::read_dir(&first).ok().into_iter().flatten().filter_map(Result::ok)
+                .any(|node|uuid::Uuid::parse_str(&node.file_name().to_string_lossy()).is_ok()
+                    && node.path().join("receipt.json").is_file() && node.path().join("preview.glb").is_file());
+            if first_published {
+                assert!(!fs::read_dir(&second).ok().into_iter().flatten().filter_map(Result::ok)
+                    .any(|node|uuid::Uuid::parse_str(&node.file_name().to_string_lossy()).is_ok()));
+                observed.set(true);
+                return Err("controlled failure after first candidate publication".into());
+            }
+            Ok(())
+        }).unwrap_err();
+    assert!(observed.get(),"{error}");
+    assert_eq!(error,"controlled failure after first candidate publication");
+    assert_eq!(hashes(&scope.root),state);
+    assert_eq!(job_get(&scope,job),before);
+    assert!(!returns.exists());
     let result=call(&scope,SUBMIT,request.clone(),None);
     let ids=result["candidateIds"].as_array().unwrap();
     assert_eq!(ids.len(),2);
