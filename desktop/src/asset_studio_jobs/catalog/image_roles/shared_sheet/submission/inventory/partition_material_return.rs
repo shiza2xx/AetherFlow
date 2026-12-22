@@ -1791,12 +1791,48 @@ pub(crate) fn intake_local_material(
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
-            .ok_or("Choose one local GLB file.")?;
+            .ok_or("Choose one local GLB or binary FBX file.")?;
+        if path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("fbx")) {
+            let member = format!("production-model-inbox/{name}");
+            crate::production::inbox_model_path(&member, "fbx")
+                .map_err(|_| "Choose one binary FBX with a valid filename.")?;
+            let parent = path.parent().ok_or("Choose one local FBX file.")?;
+            let home = projects::directory(parent).map_err(|_| "Cannot verify the local FBX folder.")?;
+            let open = || projects::open_regular_member(&home, Path::new(name));
+            let stamp = open()?.metadata().map_err(|_| UNSAFE)?;
+            let capture = crate::production::FbxSourceSnapshot::from_path(path, crate::production::STATIC_FBX_BYTES)?;
+            let mut temporary = tempfile::tempfile().map_err(|_| "Cannot stage the exact original FBX.")?;
+            capture.write_original(&mut temporary)?;
+            std::io::Seek::rewind(&mut temporary).map_err(|_| UNSAFE)?;
+            let mut original = Vec::new();
+            std::io::Read::read_to_end(&mut temporary, &mut original).map_err(|_| UNSAFE)?;
+            let origin = FbxOrigin { name: name.to_owned(), pin: FilePin::from_bytes(&original) };
+            if !origin.valid() || origin.pin.sha256 != capture.original.sha256 || origin.pin.bytes != stamp.len() {
+                return Err("The selected FBX changed during capture.".into());
+            }
+            run()?;
+            let scene = capture.scene()?;
+            if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > glb::MAX_FILE {
+                return Err("The converted material GLB is empty or exceeds its limit.".into());
+            }
+            let pin = FilePin::from_bytes(&scene.bytes);
+            return register_snapshot(root, project, target(), &book, binding, InputGlb {
+                name: "converted-material.glb".into(), sha256: pin.sha256, stamp,
+                bytes: scene.bytes, fbx: Some((origin, original)),
+            }, |expected| {
+                capture.check_source()?;
+                if projects::directory(parent).ok().as_deref() != Some(home.as_path()) {
+                    return Ok(false);
+                }
+                let now = open()?.metadata().map_err(|_| UNSAFE)?;
+                Ok(crate::viewer_inspect::same_object(expected, &now))
+            }, run);
+        }
         // This validates the managed basename grammar only; do not open or
         // create anything in production-model-inbox for a chooser/drop.
         crate::production::inbox_glb_path(&format!("production-model-inbox/{name}"))
-            .map_err(|_| "Choose one self-contained GLB with a valid filename.")?;
-        let parent = path.parent().ok_or("Choose one local GLB file.")?;
+            .map_err(|_| "Choose one self-contained GLB or binary FBX with a valid filename.")?;
+        let parent = path.parent().ok_or("Choose one local GLB or binary FBX file.")?;
         let home =
             projects::directory(parent).map_err(|_| "Cannot verify the local GLB folder.")?;
         let open = || {

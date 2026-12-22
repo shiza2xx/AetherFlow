@@ -472,6 +472,16 @@ fn scoped_material_return_real_blender_custody_warnings_replay_and_backup() {
 #[test]
 #[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
 fn scoped_shared_prop_packed_fbx_maps_exact_source_and_keeps_base_color() {
+    packed_fbx_material_round_trip(false);
+}
+
+#[test]
+#[ignore = "requires genuine Blender 5.3 for a packed FBX material round trip"]
+fn scoped_shared_prop_packed_fbx_local_chooser_keeps_base_color() {
+    packed_fbx_material_round_trip(true);
+}
+
+fn packed_fbx_material_round_trip(local: bool) {
     let tmp=tempfile::tempdir().unwrap();
     let (project,d,_,color,_)=readiness::three_prop_texture_fixture(tmp.path());
     let scope=Scope{root:project.root.clone(),id:project.info.id.clone()};
@@ -521,6 +531,24 @@ bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
     let bytes=fs::read(&fbx).unwrap();
     fs::remove_file(&png).unwrap(); // Only embedded material bytes can survive intake.
     let before=job_get(&scope,job);
+    let (id,cid) = if local {
+        let draft = live(&scope,job);
+        let key = shared_sheet::material_review_rows(&scope.root,&scope.id,&draft).unwrap()
+            .into_iter().filter_map(|row| row.intake)
+            .find(|key| json!(key.item) == zinc).unwrap();
+        let off=std::sync::atomic::AtomicBool::new(false);
+        let unchanged=hashes(&scope.root);
+        assert!(shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&off).is_err());
+        assert_eq!(hashes(&scope.root),unchanged);
+        let on=std::sync::atomic::AtomicBool::new(true);
+        let result=shared_sheet::intake_local_material(&scope.root,&scope.id,&draft,&key,&fbx,&on).unwrap();
+        let shared_sheet::LocalMaterialResult::Pending{candidate,..}=result else{panic!("local FBX did not queue a pending material");};
+        assert_eq!(fs::read_dir(scope.root.join("production-model-inbox")).unwrap().count(),0);
+        let current=job_get(&scope,job);
+        let id=current["workflow"]["sharedMaterialReturns"][0]["sourceId"].clone();
+        assert_eq!(fs::read(pkg(&scope,shared_sheet::MATERIAL_SOURCES_STORE,job,&zinc,&id).join("original.fbx")).unwrap(),bytes);
+        (id,json!(candidate))
+    } else {
     let args=register(&scope,job,&zinc,"packed-material.fbx",&bytes);
     let source=call(&scope,REGISTER,args,None);
     let id=&source["source"]["id"];
@@ -533,16 +561,17 @@ bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
     assert_eq!(hashes(&scope.root),unchanged);
     fail(&scope,MAP,map(&scope,job,id,&ash),"exact job and shared prop");
     let staged=call(&scope,SUBMIT,submit(&scope,job,id,&zinc),None);
-    let cid=&staged["candidateIds"][0];
+    (id.clone(),staged["candidateIds"][0].clone())
+    };
     let after=job_get(&scope,job);
     let rows=after["workflow"]["sharedMaterialReturns"].as_array().unwrap();
     assert_eq!(rows.len(),1);
-    assert_eq!(rows[0]["id"],*cid);
-    assert_eq!(rows[0]["sourceId"],*id);
+    assert_eq!(rows[0]["id"],cid);
+    assert_eq!(rows[0]["sourceId"],id);
     assert_eq!(rows[0]["status"],"pending");
     assert_eq!(after["job"]["stage"],"geometry");
     assert_eq!(after["workflow"]["sharedGeometryReturns"],before["workflow"]["sharedGeometryReturns"]);
-    let data=fs::read(pkg(&scope,shared_sheet::MATERIAL_RETURNS_STORE,job,&zinc,cid).join("preview.glb")).unwrap();
+    let data=fs::read(pkg(&scope,shared_sheet::MATERIAL_RETURNS_STORE,job,&zinc,&cid).join("preview.glb")).unwrap();
     let proxy=gltf::binary::Glb::from_slice(&data).unwrap();
     let doc: J=serde_json::from_slice(&proxy.json).unwrap();
     let bin=proxy.bin.as_ref().unwrap();
