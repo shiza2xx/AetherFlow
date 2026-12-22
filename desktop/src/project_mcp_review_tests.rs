@@ -5967,6 +5967,51 @@ fn guided_color_reconstruction_notes_are_exact_pending_version_data() {
 }
 
 #[test]
+fn guided_view_batch_revises_pinned_depth_without_changing_its_color() {
+    use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot, DepthPairState};
+    let (_tmp,view,route,color,depth)=empty_view_replay_fixture();
+    let scope=Scope{root:view.root.clone(),id:view.project.clone()};
+    let c=Slot::View(Part::Head,Face::Front,false);
+    let d=Slot::View(Part::Head,Face::Front,true);
+    let body=Slot::View(Part::Body,Face::Front,false);
+    let inbox=scope.root.join("production-image-inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::copy(&color,inbox.join("Color.png")).unwrap();
+    fs::copy(&depth,inbox.join("Depth.png")).unwrap();
+    let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+    let base=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":route.revision,
+        "expectedSourceSha256s":view.source,"views":[
+            {"slot":c.key(),"fileName":"Color.png","expectedSha256":sha(&color)},
+            {"slot":d.key(),"fileName":"Depth.png","expectedSha256":sha(&depth)}]});
+    let first=call(&scope,"guided_view_batch_stage",base,None);
+    let prior=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    let new_depth=inbox.join("Refined.png");
+    image::RgbaImage::from_fn(32,32,|x,y|{let v=(38+3*x+2*y) as u8;image::Rgba([v,v,v,255])}).save(&new_depth).unwrap();
+    let req=json!({"projectId":scope.id,"characterId":view.card,"expectedRevision":first["revision"],
+        "expectedSourceSha256s":view.source,"idempotencyKey":"paired-depth-batch-revision","views":[
+            {"slot":body.key(),"fileName":"Color.png","expectedSha256":sha(&color)},
+            {"slot":d.key(),"expectedCurrentVersion":0,"expectedCurrentSha256":sha(&depth),
+              "expectedColorVersion":0,"expectedColorSha256":sha(&color),"fileName":"Refined.png",
+              "expectedSha256":sha(&new_depth)}
+        ]});
+    let before=hashes(&scope.root);
+    let mut wrong=req.clone();wrong["views"][1]["expectedColorVersion"]=json!(1);
+    call(&scope,"guided_view_batch_stage",wrong,Some("paired Color"));
+    assert_eq!(hashes(&scope.root),before);
+    let result=call(&scope,"guided_view_batch_stage",req.clone(),None);
+    assert_eq!(result["reviewApproved"],false);
+    assert_eq!(result["stageAdvanced"],false);
+    let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+    assert_eq!(next.depth_pair_state(d,None),DepthPairState::Matched);
+    assert_eq!(next.get(c),prior.get(c));
+    assert_eq!(next.view_history(d).next().unwrap().1,prior.get(d).unwrap());
+    fs::remove_dir_all(&inbox).unwrap();
+    let after=hashes(&scope.root);
+    assert_eq!(call(&scope,"guided_view_batch_stage",req,None),result);
+    assert_eq!(hashes(&scope.root),after);
+}
+
+#[test]
 fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     use crate::production::{empty_view_replay_fixture, Face, Part, Route, Slot, DepthPairState};
     let (_tmp, view, initial, color, depth) = empty_view_replay_fixture();

@@ -2001,7 +2001,7 @@ fn catalog() -> Vec<Tool> {
         ),
         tool(
             "guided_view_batch_stage",
-            "Store 1–8 verified color/depth images from production-image-inbox in exact active views slots. Use both revision pins from guided_workflow_get.colorViewRevision to replace pending Color only before Depth exists for the slot; a first matching Depth may be provided in the same batch. No approval or advance.",
+            "Store 1–8 verified color/depth images from production-image-inbox in exact active views slots. Use both revision pins from guided_workflow_get.colorViewRevision to replace pending Color only before Depth exists for the slot; a first matching Depth may be provided in the same batch. A pending Depth revision requires its exact current and paired Color pins; it does not change its Color. No approval or advance.",
             false,
             schema(
                 json!({"projectId":{"type":"string"},"characterId":{"type":"string"},
@@ -2014,6 +2014,8 @@ fn catalog() -> Vec<Tool> {
                         "expectedSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                         "expectedCurrentVersion":{"type":"integer","minimum":0,"maximum":7},
                         "expectedCurrentSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "expectedColorVersion":{"type":"integer","minimum":0,"maximum":7},
+                        "expectedColorSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
                         "reconstructionNote":{"type":"string","maxLength":400,"description":"Optional assumed detail on a Color candidate only; does not approve it."}}),
                         &["slot","fileName","expectedSha256"])}}),
                 &[
