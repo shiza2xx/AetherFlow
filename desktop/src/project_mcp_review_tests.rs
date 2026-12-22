@@ -5830,6 +5830,44 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     call(&scope,"guided_depth_view_revise",pins.clone(),Some("revision"));
     assert_eq!(hashes(&scope.root),frozen);
 
+    // A second correction preserves the first note as history. Restoring
+    // those bytes creates a separate pending version, not a duplicate note.
+    let second = inbox.join("Second-depth.png");
+    image::RgbaImage::from_fn(32,32,|x,y|{let v=(43+x+4*y) as u8; image::Rgba([v,v,v,255])})
+        .save(&second).unwrap();
+    let mut second_pins=pins.clone();
+    second_pins["expectedRevision"]=json!(next.revision);
+    second_pins["expectedCurrentVersion"]=json!(1);
+    second_pins["expectedCurrentSha256"]=json!(sha(&fresh));
+    second_pins["fileName"]=json!("Second-depth.png");
+    second_pins["expectedSha256"]=json!(sha(&second));
+    second_pins["note"]=json!("Уточнить силуэт.");
+    let second_out=call(&scope,"guided_depth_view_revise",second_pins,None);
+    assert_eq!(second_out["version"],2);
+    let list=|revision|call(&scope,"guided_view_history_list",json!({"projectId":scope.id,
+        "characterId":view.card,"expectedRevision":revision,"expectedSourceSha256s":view.source,
+        "slot":d.key()}),None);
+    let old_and_new=list(second_out["revision"].as_u64().unwrap());
+    assert_eq!(old_and_new["currentDepthRevision"]["imageSha256"],sha(&second));
+    assert_eq!(old_and_new["currentDepthRevision"]["correctionNote"],"Уточнить силуэт.");
+    assert_eq!(old_and_new["versions"][0]["version"],1);
+    assert_eq!(old_and_new["versions"][0]["correctionNote"],"Исправить границу волос.");
+    assert_eq!(old_and_new["versions"][0]["restorable"],true);
+    let restored=call(&scope,"guided_view_history_restore",json!({"projectId":scope.id,
+        "characterId":view.card,"expectedRevision":second_out["revision"],
+        "expectedSourceSha256s":view.source,"slot":d.key(),"version":1,
+        "expectedSha256":sha(&fresh),"expectedColorVersion":0,"expectedColorSha256":sha(&color)}),None);
+    assert_eq!(restored["version"],3);
+    assert_eq!(restored["imageSha256"],sha(&fresh));
+    assert_eq!(restored["reviewApproved"],false);
+    assert_eq!(restored["stageAdvanced"],false);
+    let after_restore=list(restored["revision"].as_u64().unwrap());
+    assert!(after_restore.get("currentDepthRevision").is_none());
+    assert_eq!(after_restore["versions"][0]["correctionNote"],"Уточнить силуэт.");
+    assert_eq!(after_restore["versions"][1]["correctionNote"],"Исправить границу волос.");
+    assert_eq!(after_restore["currentPairedColor"],history["currentPairedColor"]);
+    let next=Route::read_owned_review_route(&scope.root,&view.card).unwrap();
+
     // A native Color replacement leaves this Depth's original lineage stale.
     // Updated request pins cannot retroactively reassign it to a different Color.
     let replaced_color=inbox.join("Color-new.png");
@@ -5838,7 +5876,7 @@ fn guided_pending_depth_revision_pins_original_and_color_over_stdio() {
     assert_ne!(changed.depth_pair_state(d,None),DepthPairState::Matched);
     let mut stale=pins;
     stale["expectedRevision"]=json!(changed.revision);
-    stale["expectedCurrentVersion"]=json!(1);
+    stale["expectedCurrentVersion"]=json!(3);
     stale["expectedCurrentSha256"]=json!(sha(&fresh));
     stale["expectedColorVersion"]=json!(1);
     stale["expectedColorSha256"]=json!(sha(&replaced_color));
