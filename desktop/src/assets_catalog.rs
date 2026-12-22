@@ -1331,10 +1331,16 @@ bar"
         let inbox=project.root.join("production-model-inbox");
         fs::create_dir(&inbox).unwrap();
         let source=crate::production::minimal_gltf_bundle(&inbox);
+        fs::create_dir(inbox.join("Карты")).unwrap();
+        fs::rename(inbox.join("Local maps/red.png"), inbox.join("Карты/Цвет 01.png")).unwrap();
+        let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+        document["images"][0]["uri"]=json!("%D0%9A%D0%B0%D1%80%D1%82%D1%8B/%D0%A6%D0%B2%D0%B5%D1%82%2001.png");
+        fs::write(&source,serde_json::to_vec(&document).unwrap()).unwrap();
         let sha=|p:&Path|format!("{:x}",Sha256::digest(fs::read(p).unwrap()));
+        let sidecars=["positions.bin","sparse.bin","Карты/Цвет 01.png"];
         let request=json!({"projectId":project.info.id,"id":id,"parentArtifactId":current.id(),
             "relativePath":"production-model-inbox/Sample one.gltf","expectedSha256":sha(&source),
-            "expectedSidecars":["positions.bin","sparse.bin","Local maps/red.png"].iter().map(|name|
+            "expectedSidecars":sidecars.iter().map(|name|
                 json!({"relativePath":name,"expectedSha256":sha(&inbox.join(name))})).collect::<Vec<_>>()});
         let call=|p:&crate::projects::Project,args|crate::project_mcp::call_over_test_stdio(p,"artifact_register_version",args);
         let mut wrong=request.clone();wrong["parentArtifactId"]=json!("0".repeat(64));
@@ -1350,6 +1356,7 @@ bar"
         assert_eq!(saved.current,initial.current);
         let candidate=saved.candidate.as_ref().unwrap();
         let origin=candidate.manual_version.as_ref().unwrap().gltf_source.as_ref().unwrap();
+        assert!(origin.originals.iter().any(|a|a.original=="Карты/Цвет 01.png"));
         assert_eq!(created["artifactId"],candidate.id());
         let model=glb::load(&candidate.path(&card)).unwrap();
         assert_eq!(model.images[0].get_pixel(0,0).0,[181,16,24,255]);

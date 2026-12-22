@@ -1208,7 +1208,7 @@ fn allowed_payload(path: &Path) -> bool {
         }
         ["assets", id, crate::assets_catalog::SOURCES, file] => {
             named(id, "asset-")
-                && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip"]
+                && [".fbx", ".obj", ".mtl", ".png", ".jpg", ".zip", ".gltf", ".bin"]
                     .iter()
                     .any(|ext| file.strip_suffix(ext).is_some_and(characters::valid_digest))
         }

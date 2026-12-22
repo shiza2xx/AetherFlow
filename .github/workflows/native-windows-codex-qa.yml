@@ -63,6 +63,11 @@ jobs:
         run: |
           cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' browser_tab_tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native loose glTF registration, manifest and portable replay on Windows
+        shell: pwsh
+        run: |
+          $env:RUST_MIN_STACK = '33554432'
+          cargo +1.100.1 test --manifest-path desktop/Cargo.toml --locked --features windows-codex-preview --config 'profile.dev.package.aetherflow-desktop.opt-level=0' register_loose_gltf_ -- --nocapture
       - name: Verify persisted UI language does not alter project settings
         shell: pwsh
         run: |
