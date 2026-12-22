@@ -53,6 +53,20 @@ struct ViewInput {
     expected_sha256: String,
     #[serde(default,skip_serializing_if="Option::is_none")]
     reconstruction_note: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    expected_current_version: Option<usize>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    expected_current_sha256: Option<String>,
+}
+
+impl ViewInput {
+    fn revision_pin(&self, slot: Slot) -> R<Option<(usize,&str)>> {
+        match (self.expected_current_version,self.expected_current_sha256.as_deref()){
+            (None,None)=>Ok(None),
+            (Some(v),Some(sha)) if matches!(slot,Slot::View(_,_,false)) && v<8 && valid_digest(sha)=>Ok(Some((v,sha))),
+            _=>Err("Use both exact revision pins on an occupied pending Color slot only.".into()),
+        }
+    }
 }
 
 struct PreparedView {
@@ -96,6 +110,8 @@ pub(crate) fn stage_color_view(root: &Path, session_id: &str, req: ColorViewRequ
             file_name: req.file_name,
             expected_sha256: req.expected_sha256,
             reconstruction_note: req.reconstruction_note,
+            expected_current_version: None,
+            expected_current_sha256: None,
         }],
         true,
         None,
@@ -311,7 +327,7 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
             let _locks = scope.lock_snapshot(&current)?;
             let mut rows = Vec::new();
             let mut stamps = Vec::new();
-            let mut has_depth = false;
+            let mut requires_verified_sources = false;
             for view in &req.views {
                 let slot = slot_for(&view.slot).filter(|s| matches!(s, Slot::View(..)))
                     .ok_or("The saved view batch has an invalid slot.")?;
@@ -323,14 +339,23 @@ pub(crate) fn stage_views(root: &Path, session_id: &str, req: ViewBatchRequest) 
                     return Err("Saved batch view does not match the request.".into());
                 }
                 stamps.push(verify_view(&scope.folder, artifact)?);
+                if let Some((previous,sha))=view.revision_pin(slot)? {
+                    if previous.checked_add(1)!=Some(version) {
+                        return Err("Saved Color does not follow the exact prior version.".into());
+                    }
+                    let old=current.view_history(slot).find(|(v,a)| *v==previous && a.sha256==sha)
+                        .ok_or("Saved Color revision does not match its pinned history.")?.1;
+                    stamps.push(verify_view(&scope.folder,old)?);
+                    requires_verified_sources=true;
+                }
                 if color_for_depth(slot).is_some() {
                     let (_, parent) = current.restorable_depth_parent(&scope.folder, slot, version)?;
                     stamps.push(parent);
-                    has_depth = true;
+                    requires_verified_sources = true;
                 }
                 rows.push(json!({"slot":slot.key(),"artifact":artifact}));
             }
-            let sources = (has_depth || req.views.iter().any(|v|v.reconstruction_note.is_some())).then(|| verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)).transpose()?;
+            let sources = (requires_verified_sources || req.views.iter().any(|v|v.reconstruction_note.is_some())).then(|| verified_view_sources(&scope, &req.character_id, &req.expected_source_sha256s)).transpose()?;
             for stamp in stamps { stamp.recheck(&scope.folder)?; }
             if let Some(sources) = &sources { recheck_view_sources(&scope, sources)?; }
             return Ok(view_batch_result(session_id, &req.character_id, current.revision, rows));
@@ -404,10 +429,18 @@ fn stage(
         specs.push((input, slot, basename, expected_format));
     }
 
-    let ensure_empty = |route: &Route| -> R<()> {
+    let check_targets = |route: &Route| -> R<()> {
         for (input, slot, ..) in &specs {
             route.check_stage(*slot)?;
-            if route.get(*slot).is_some() {
+            if let Some((version,sha))=input.revision_pin(*slot)? {
+                let (current,artifact)=revise_color_pins(route,*slot)?;
+                if version!=current || artifact.sha256!=sha {
+                    return Err("The current Color version or SHA-256 changed.".into());
+                }
+                if route.items.get(&slot.key()).is_some_and(|h|h.iter().any(|a|a.sha256==input.expected_sha256)) {
+                    return Err("That Color image is already in this slot's history.".into());
+                }
+            } else if route.get(*slot).is_some() {
                 return Err(if color_only {
                     "The color view slot is occupied. No replacement was made.".into()
                 } else {
@@ -431,7 +464,7 @@ fn stage(
         Ok(())
     };
     let route = scope.load()?;
-    ensure_empty(&route)?;
+    check_targets(&route)?;
 
     // Check the aggregate using the opened files before any decode. Decode
     // serially with an exact stream length so a growing file cannot exceed
@@ -479,8 +512,15 @@ fn stage(
     }
 
     let _locks = scope.lock_for_commit(&route)?;
-    ensure_empty(&route)?;
-    let sources = (!notes.is_empty() || prepared.iter().any(|view| color_for_depth(view.slot).is_some()))
+    check_targets(&route)?;
+    let mut prior=Vec::new();
+    for (input,slot,..) in &specs {
+        if input.revision_pin(*slot)?.is_some(){
+            let (_,artifact)=revise_color_pins(&route,*slot)?;
+            prior.push(verify_view(&scope.folder,artifact)?);
+        }
+    }
+    let sources = (!prior.is_empty() || !notes.is_empty() || prepared.iter().any(|view| color_for_depth(view.slot).is_some()))
         .then(|| verified_view_sources(&scope, character_id, expected_source))
         .transpose()?;
     let recheck_inbox = || -> R<()> {
@@ -503,6 +543,7 @@ fn stage(
     let result = if let Some(sources) = &sources {
         route.record_view_ingest_with_notes(&scope.folder, &records, receipt, &notes, || {
             recheck_inbox()?;
+            for old in &prior {old.recheck(&scope.folder)?;}
             recheck_view_sources(&scope, sources)
         })
     } else {
