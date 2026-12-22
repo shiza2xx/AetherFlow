@@ -2118,9 +2118,25 @@ impl Studio {
                                 .object_fit(ObjectFit::Contain),
                         ),
                 );
+                versions = versions.children(self.color_reconstruction_panel(slot, index));
             }
         }
         Some(versions)
+    }
+
+    fn color_reconstruction_panel(&self, slot: Slot, version: usize) -> Option<Div> {
+        if !matches!(slot, Slot::View(_, _, false)) {
+            return None;
+        }
+        let note = self.production_ui.route.color_reconstruction_note(slot, version)?;
+        Some(div()
+            .id(SharedString::from(format!("reconstructed-detail-{}-{version}", slot.key())))
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .flex_shrink_0()
+            .child(small(self.language.text("Reconstructed detail", "Реконструированная деталь")))
+            .child(small(note.to_owned())))
     }
 
     fn production_mesh_history(&mut self, slot: Slot, cx: &mut Context<Self>) {
@@ -2666,7 +2682,9 @@ impl Studio {
                         false,
                     )))
                 };
-                stage_view = stage_view.child(pane.flex_shrink_0());
+                let current_note = ui.route.current_view(current)
+                    .and_then(|(version, _)| self.color_reconstruction_panel(current, version));
+                stage_view = stage_view.child(pane.flex_col().flex_shrink_0().children(current_note));
             }
         }
         let texture_packages = (active && phase == 8 && ui.route.group_run().is_some())

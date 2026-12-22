@@ -153,7 +153,7 @@ impl Route {
         Ok(())
     }
 
-    pub(super) fn current_view(&self, slot: Slot) -> Option<(usize, &Artifact)> {
+    pub(crate) fn current_view(&self, slot: Slot) -> Option<(usize, &Artifact)> {
         Some((
             self.items.get(&slot.key())?.len().checked_sub(1)?,
             self.get(slot)?,
