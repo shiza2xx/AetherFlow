@@ -268,8 +268,8 @@ enum Output {
 }
 
 impl Studio {
-    /// Only the selected, visible head/body mesh or segment preview is a
-    /// reference-overlay target. Never reuse it for a 2D image or another stage.
+    /// Only a selected saved model in its exact visible stage is an overlay
+    /// target. Never reuse it for a 2D image, live draft or texture editing.
     pub(super) fn production_reference_owner(&self, root: &Path) -> Option<(String, String, String)> {
         let ui = &self.production_ui;
         if self.page != Page::Production || self.import_busy || self.chat.busy()
@@ -280,11 +280,27 @@ impl Studio {
         }
         let card = self.catalog.selected()?;
         if ui.root.as_ref() != Some(&card.path(root)) { return None; }
-        let slot=ui.review?;
-        if !matches!(slot, Slot::Mesh(..)) || slot.phase()!=ui.chosen { return None; }
-        let file=ui.route.get(slot)?;
-        if file.extension!="glb" || file.triangles.is_none_or(|count|count==0) { return None; }
-        Some((card.id.clone(),slot.key(),file.sha256.clone()))
+        // The route clears the model surface on revision or stage changes.
+        // Only the visible pane may contribute a saved, exact model identity.
+        let (key, file) = match ui.chosen {
+            4 | 6 => {
+                let slot=ui.review?;
+                if !matches!(slot, Slot::Mesh(..)) || slot.phase()!=ui.chosen { return None; }
+                let file=ui.route.get(slot)?;
+                if file.triangles.is_none_or(|count|count==0) { return None; }
+                (slot.key(), file)
+            }
+            9 if ui.fit_draft.is_none() => match ui.assembly_view? {
+                false => ("textured-assembly".into(), &ui.route.assembly()?.preview),
+                true => ("fitted-assembly".into(), &ui.route.fitted()?.preview),
+            },
+            12 if ui.rig_view => ("returned-rig".into(), &ui.route.returned_rig()?.preview),
+            14 if ui.weights_view => ("weight-candidate".into(), &ui.route.weight_candidate()?.preview),
+            15 if ui.final_view => ("final-glb".into(), &ui.route.final_candidate()?.glb),
+            _ => return None,
+        };
+        if file.extension!="glb" || !crate::characters::valid_digest(&file.sha256) { return None; }
+        Some((card.id.clone(),format!("{}:{key}",ui.route.revision),file.sha256.clone()))
     }
 
     fn production_scope(&self) -> Option<(PathBuf, String, Vec<String>)> {
@@ -3833,7 +3849,9 @@ impl Studio {
                         else if ui.fit_draft.as_ref().is_some_and(|(_,live)| *live) {"Live draft · only head and hair move; body and framing stay fixed."}
                         else {"Unfitted assembly · review the transferred materials before placing the head."}))
                     .child(cameras)
-                    .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone()));
+                    .children(self.review_reference_controls(cx))
+                    .child(div().relative().overflow_hidden().h(px(370.)).bg(rgb(0x171717))
+                        .child(surface.clone()).children(self.review_reference_layer()));
                 view = view.child(actions).child(pane);
             } else {
                 view = view.child(actions);
@@ -4239,7 +4257,9 @@ impl Studio {
                     .p_2()
                     .gap_2()
                     .child(cameras)
-                    .child(div().h(px(370.)).bg(rgb(0x171717)).child(surface.clone())),
+                    .children(self.review_reference_controls(cx))
+                    .child(div().relative().overflow_hidden().h(px(370.)).bg(rgb(0x171717))
+                        .child(surface.clone()).children(self.review_reference_layer())),
             );
         }
         view
@@ -4469,7 +4489,9 @@ impl Studio {
                     .p_2()
                     .gap_2()
                     .child(cameras)
-                    .child(div().h(px(350.)).bg(rgb(0x171717)).child(surface.clone())),
+                    .children(self.review_reference_controls(cx))
+                    .child(div().relative().overflow_hidden().h(px(350.)).bg(rgb(0x171717))
+                        .child(surface.clone()).children(self.review_reference_layer())),
             );
         }
         view
@@ -4588,7 +4610,9 @@ impl Studio {
                     .p_2()
                     .gap_2()
                     .child(cameras)
-                    .child(div().h(px(350.)).bg(rgb(0x171717)).child(surface.clone())),
+                    .children(self.review_reference_controls(cx))
+                    .child(div().relative().overflow_hidden().h(px(350.)).bg(rgb(0x171717))
+                        .child(surface.clone()).children(self.review_reference_layer())),
             );
         }
         view

@@ -277,6 +277,12 @@ mod tests {
         assert_ne!(mesh,a);
         assert_ne!(mesh,other_mesh);
         assert_ne!(mesh,replaced_mesh);
+        let assembly = Choice { view: View::Production {slot: "9:textured-assembly".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let fitted = Choice { view: View::Production {slot: "9:fitted-assembly".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let revised = Choice { view: View::Production {slot: "10:textured-assembly".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        assert_ne!(assembly,fitted);
+        assert_ne!(assembly,revised);
+        assert_eq!(assembly.preference_key().unwrap(),revised.preference_key().unwrap());
         assert_eq!(mesh.preference_key().unwrap(),a.preference_key().unwrap());
         let mut ui = Ui::default();
         ui.set_choice(Some(a.clone()));
