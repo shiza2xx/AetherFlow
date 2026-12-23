@@ -223,7 +223,9 @@ mod tests {
         assert_eq!((ui.alignment.x,ui.alignment.scale),(50,200));
         let outer=Bounds {origin:point(px(0.),px(0.)),size:size(px(120.),px(80.))};
         let bnd=ui.alignment.bounds(outer,60,60);
-        assert_eq!(bnd.origin,point(px(40.),px(-40.)));
+        // Layout is evaluated in f32; require agreement to a tiny fraction of one pixel.
+        assert!((f32::from(bnd.origin.x) - 40.).abs() < 0.0001);
+        assert!((f32::from(bnd.origin.y) + 40.).abs() < 0.0001);
         ui.set_choice(Some(b));
         assert_eq!(ui.alignment,Alignment::default());
         ui.set_choice(Some(a));
