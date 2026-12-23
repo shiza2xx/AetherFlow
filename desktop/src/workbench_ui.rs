@@ -112,6 +112,28 @@ impl WorkbenchUi {
 }
 
 impl Studio {
+    // Only an explicitly opened, managed inspection owns linked artwork.
+    // Standalone local model and 2D map views have no such scope.
+    pub(super) fn workbench_reference_owner(&self, root: &std::path::Path) -> Option<(bool,String)> {
+        let ui = &self.workbench_ui;
+        if self.page != Page::Workbench || self.import_busy || ui.preview.is_none()
+            || ui.inspection.is_none() || ui.map_view.is_some() || ui.motion.is_some()
+            || ui.glb_catalog.is_some() || self.project.as_ref()?.root != root {
+            return None;
+        }
+        if let Some(origin) = &ui.asset_origin {
+            if origin.request.root == root && self.assets.selected().is_some_and(|a| a.id == origin.request.asset) {
+                return Some((true,origin.request.asset.clone()));
+            }
+        } else if let Some(origin) = &ui.character_origin {
+            if origin.root == root && self.project.as_ref()?.info.id == origin.project
+                && self.catalog.selected().is_some_and(|c| c.id == origin.card) {
+                return Some((false,origin.card.clone()));
+            }
+        }
+        None
+    }
+
     pub(crate) fn suspend_workbench_map_for_tab(&mut self) {
         // Retain the painted inspection and brush view, not any write authorization.
         // Any managed copy/audit must be requested again after returning.
@@ -2043,7 +2065,8 @@ impl Studio {
             .child(views)
             .children(proof.sampled.is_some().then_some(pose_tools))
             .children((proof.sampled.is_some() && proof.preflight.driver_lists_disabled > 0).then(|| small("Drivers are disabled. Driver-based pose correctives are not included.")))
-            .child(div().flex_1().min_h_0().child(surface.clone())
+            .child(div().relative().overflow_hidden().flex_1().min_h_0().child(surface.clone())
+                .children(self.review_reference_layer())
                 .on_mouse_down(MouseButton::Left, cx.listener(|s,e,_w,cx| s.pick_workbench_mark(e,cx))))
             .child(small(if proof.source_format=="obj" {
                 t("OBJ coordinates are unchanged: viewer +Y up, +Z front. Units are unspecified. External materials are not loaded.", "Координаты OBJ не меняются: +Y вверх, +Z вперёд. Единицы не заданы. Внешние материалы не загружаются.")
@@ -2474,6 +2497,7 @@ impl Studio {
             .min_h_0()
             .flex_shrink_0()
             .child(title(t("Source inspector", "Инспектор модели")))
+            .children(self.review_reference_controls(cx))
             .child(small(if ui.asset_origin.is_some() {
                 format!("Managed GLB · SHA-256 {}", &proof.source_sha256[..12])
             } else if proof.source_format == "obj" {
