@@ -278,7 +278,7 @@ pub(crate) use weight_transfer_worker::contract::Request as WeightTransferMcp;
 pub(crate) use weights::{WeightPrepareMcp, WeightReauditMcp, prepare_weight_candidate, prepare_weight_transfer, reaudit_weight_candidate};
 pub use assembly::FitTransform;
 mod groups;
-pub(crate) use groups::{CharacterSurfaceRun, run_character_surface};
+pub(crate) use groups::{CharacterSurfaceRun, run_character_surface, GroupPreview, preview_group_model};
 pub(crate) use groups::{
     ComponentList, HandoffInspection, HandoffPreparation, TextureReturnBatch, TextureReturnStaging, inspect_handoff,
     TextureArchivePreparation, TextureDeliveryBatch, export_texture_group, export_texture_group_batch, prepare_texture_archive,
