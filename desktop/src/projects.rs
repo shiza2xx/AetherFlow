@@ -634,6 +634,40 @@ impl Library {
         self.motion_enabled()?;
         write_json(&data, MOTION, &enabled, false)
     }
+    fn reference_alignments(&self) -> Result<Vec<(String, crate::review_reference_overlay::Alignment)>> {
+        let path = self.data.join("review-reference-alignment.json");
+        let store: Vec<(String, crate::review_reference_overlay::Alignment)> = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(err(e)),
+            Ok(_) => read_json(&path)?,
+        };
+        let mut keys = std::collections::HashSet::new();
+        if store.len() > 128 || !store.iter().all(|(k,v)|
+            crate::characters::valid_digest(k) && keys.insert(k) && v.valid()) {
+            return Err("Invalid local reference alignment preferences.".into());
+        }
+        Ok(store)
+    }
+
+    pub(crate) fn reference_alignment(&self, key: &str) -> Result<Option<crate::review_reference_overlay::Alignment>> {
+        if !crate::characters::valid_digest(key) { return Err("Invalid reference key.".into()); }
+        Ok(self.reference_alignments()?.into_iter().find(|(k, _)| k == key).map(|(_,v)| v))
+    }
+
+    pub(crate) fn set_reference_alignment(&self, key: &str, value: crate::review_reference_overlay::Alignment) -> Result<()> {
+        if !crate::characters::valid_digest(key) || !value.valid() {
+            return Err("Invalid reference alignment.".into());
+        }
+        fs::create_dir_all(&self.data).map_err(err)?;
+        let data = directory(&self.data)?;
+        let _lock = lease(&data, ".review-reference-alignment.lock")?;
+        let mut store = self.reference_alignments()?;
+        store.retain(|(k,_)| k != key);
+        store.insert(0,(key.to_owned(), value));
+        store.truncate(128);
+        write_json(&data, "review-reference-alignment.json", &store, false)
+    }
+
     pub fn active(&self) -> Result<Option<PathBuf>> {
         Ok(self.settings()?.active)
     }
