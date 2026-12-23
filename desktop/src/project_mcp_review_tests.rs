@@ -4369,6 +4369,38 @@ fn scoped_module_fbx_registration_preserves_source_mapping_and_backup(){
     let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
     assert!(row.review.is_some());
     assert!(row.accepted_name.is_none());
+
+    let dir = temp.path().join("native-fbx");
+    fs::create_dir(&dir).unwrap();
+    let (native, native_project, native_draft, _, native_args) = module_registration_fixture(&dir);
+    fs::remove_dir_all(native.root.join("production-model-inbox")).unwrap();
+    let path = temp.path().join("selected-module.fbx");
+    let binding = m::rows(&native.root, &native.id, &native_draft).unwrap().remove(0).binding.unwrap();
+    fs::write(&path, b"not FBX").unwrap();
+    let before = hashes(&native.root);
+    assert!(m::import(&native.root, &native.id, &native_draft, &binding, &path).is_err());
+    assert_eq!(hashes(&native.root), before);
+    fs::write(&path, &original).unwrap();
+    let (saved, created) = m::import(&native.root, &native.id, &native_draft, &binding, &path).unwrap();
+    assert!(created);
+    assert_eq!(saved.stage, native_draft.stage);
+    let rows = m::rows(&native.root, &native.id, &saved).unwrap();
+    assert!(rows[0].review.is_some() && rows[0].accepted_name.is_none());
+    let after = hashes(&native.root);
+    assert!(!m::import(&native.root, &native.id, &saved, &binding, &path).unwrap().1);
+    assert_eq!(hashes(&native.root), after);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!native.root.join("production-model-inbox").exists());
+    let folder = Path::new(m::STORE).join(&saved.id).join(native_args["itemId"].as_str().unwrap());
+    let registered = fs::read_dir(native.root.join(&folder)).unwrap().map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "fbx")).unwrap();
+    let restored = projects::Library::at(temp.path().join("restored-native-fbx"))
+        .restore(&native_project.backup(&backups).unwrap()).unwrap();
+    let relative = registered.strip_prefix(&native.root).unwrap();
+    assert_eq!(fs::read(restored.root.join(relative)).unwrap(), original);
+    assert_eq!(fs::read(restored.root.join(relative.with_extension("glb"))).unwrap(),
+        fs::read(registered.with_extension("glb")).unwrap());
+    eprintln!("native_module_fbx_atomic_pending_and_restore_verified");
 }
 
 #[test]

@@ -714,3 +714,91 @@ fn register_zip(root: &Path, project: &str, req: Request, item: Uuid, operation:
         Ok(reply(&source, &origin, false))
     }))
 }
+
+pub(super) fn import_local_fbx(
+    root: &Path, project: &str, expected: &Draft, shown: &Binding, path: &Path,
+) -> R<(Draft, bool)> {
+    use crate::production::FbxSourceSnapshot;
+    use sha2::Digest;
+
+    request::check_expected_read(root, project, expected)?;
+    shown.check(root, project, expected)?;
+    let capture = FbxSourceSnapshot::from_path(path, crate::production::STATIC_FBX_BYTES)
+        .map_err(|_| "Cannot read the selected static binary FBX.")?;
+    let original = &capture.original;
+    if crate::production::inbox_model_path(&format!("production-model-inbox/{}", original.original), "fbx").is_err() {
+        return Err("Choose a static FBX with a valid filename.".into());
+    }
+    let recheck = || capture.check_source()
+        .map_err(|_| "The selected FBX changed during import.".to_owned());
+
+    // Look up originals by their own digest, never by converted GLB bytes.
+    let snapshot = Book::load(root)?;
+    let key = (expected.id.as_str(), shown.item, shown.export, shown.lineage.as_str(),
+        "fbx", original.sha256.as_str());
+    let prior = snapshot.module_sources.0.iter().find(|s| s.identity() == key).cloned();
+    let scene = if let Some(saved) = &prior {
+        if saved.name != original.original || saved.fbx.as_ref().is_none_or(|f| f.source_bytes != original.bytes) {
+            return Err("The same FBX bytes are retained under another exact filename.".into());
+        }
+        saved.load(root)?
+    } else {
+        capture.scene().map_err(|_| "Blender could not convert the selected static binary FBX.")?
+    };
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > MAX_BYTES {
+        return Err("The converted Module GLB is empty or exceeds its limit.".into());
+    }
+    recheck()?;
+    let sha = format!("{:x}", sha2::Sha256::digest(scene.bytes.as_slice()));
+    let mut scope = request::lock_expected(root, project, expected)?;
+    scope.verify_unchanged_book(root, project)?;
+    if Book::load(root)? != snapshot {
+        return Err("Asset Studio changed while checking the FBX. Reopen Geometry.".into());
+    }
+    shown.check(root, project, scope.draft_mut())?;
+
+    let origin = crate::assets_catalog::FbxImport {
+        original: original.original.clone(), source_sha256: original.sha256.clone(),
+        source_bytes: original.bytes, model_sha256: sha.clone(), model_bytes: scene.bytes.len() as u64,
+    };
+    if !origin.valid() { return Err("The selected FBX receipt is invalid.".into()); }
+    let source = prior.clone().unwrap_or_else(|| Source {
+        id: Uuid::new_v4(), job_id: expected.id.clone(), item_id: shown.item,
+        operation_id: shown.export, lineage_sha256: shown.lineage.clone(),
+        sha256: sha.clone(), bytes: scene.bytes.len() as u64, name: original.original.clone(),
+        fbx: Some(origin), obj: None, zip: None,
+    });
+    if let Some(current) = source.current(expected).find(|r| r.sha256 == sha) {
+        if prior.is_none() {
+            return Err("An equivalent working model is already awaiting review or accepted from another source.".into());
+        }
+        current.verify(root, &expected.id)?;
+        source.verify_original(root)?;
+        recheck()?;
+        return Ok((expected.clone(), false));
+    }
+    if source.current(expected).next().is_some() {
+        return Err("This module has a different current pending or accepted return.".into());
+    }
+    let check = |disk: &Book| -> R<()> {
+        if disk != &snapshot { return Err("Asset Studio changed during the FBX import.".into()); }
+        source.verify_original(root)?;
+        verify_file(root, &source.path(), source.bytes, &source.sha256)?;
+        recheck()
+    };
+    let model = (source.name.clone(), sha, scene);
+    let admit = |model, added| {
+        save_pending_and_source(root, project, scope, expected, PendingAdmission::Photo(shown), model, check,
+            |book| { if added { book.module_sources.0.push(source.clone()); } })
+            .map(|(draft, _)| (draft, true))
+    };
+    if prior.is_some() {
+        return admit(model, false);
+    }
+    // Save the original, canonical GLB and Pending review together. The outer
+    // file guards unwind if the one Book commit does not succeed.
+    candidate::with_candidate_writer(root, &source.original_fbx_path(), |f| capture.write_original(f), || {
+        let glb = model.2.bytes.clone();
+        candidate::with_candidate_file(root, &source.path(), &glb, || admit(model, true))
+    })
+}
