@@ -2,7 +2,7 @@
 //! native human review can decide; neither operation affects module slots.
 use super::{
     super::model_inbox::{LocalGlb, exact_uuid, geometry, lock_geometry},
-    registration::{Model, register_local, register_local_fbx, register_local_obj},
+    registration::{Model, register_local, register_local_fbx, register_local_obj, register_local_zip},
     *,
 };
 use crate::production::{SharedModelAudit, verify_shared_model};
@@ -202,6 +202,8 @@ pub(crate) fn intake_local_shared_model(
         register_local_fbx(root, project, expected, &shown.0, path, &running)
     } else if has_extension("obj") {
         register_local_obj(root, project, expected, &shown.0, path, &running)
+    } else if has_extension("zip") {
+        register_local_zip(root, project, expected, &shown.0, path, &running)
     } else {
         let input = LocalGlb::read(path)?;
         register_local(root, project, expected, &shown.0, &input, &running)
