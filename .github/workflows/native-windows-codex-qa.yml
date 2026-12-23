@@ -256,7 +256,9 @@ jobs:
           mkdir -p "$AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1
+            blender_round_trip_repairs_textures_and_caps_only_over_limit_weights -- --ignored --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/group-preview-witness.log"
+          grep -F native_group_fbx_preview_exact_source_and_no_route_write_verified "$RUNNER_TEMP/group-preview-witness.log"
+          grep -F native_group_fbx_preview_texture_stage_and_stale_revision_verified "$RUNNER_TEMP/group-preview-witness.log"
           export AETHERFLOW_QA_FINAL_REAUDIT_BACKUP="$(cat "$AETHERFLOW_QA_FINAL_REAUDIT_FIXTURE_DIR/final-fixture.path")"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
