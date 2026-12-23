@@ -97,6 +97,7 @@ with tempfile.TemporaryDirectory(prefix="af-reference-overlay-") as tmp:
                                 x=(int(r[6])+int(r[8])//2)//2
                                 y=(int(r[7])+int(r[9])//2)//2
                                 if x<980: continue
+                                print(f"Native control: {phrase} at {x},{y}",flush=True)
                                 subprocess.run(["xdotool","mousemove","--window",window,str(x),str(y),"click","1"],check=True)
                                 return
                     time.sleep(.6)
@@ -123,8 +124,22 @@ with tempfile.TemporaryDirectory(prefix="af-reference-overlay-") as tmp:
             changed=until(overlay_visible,"Reference layer did not change the actual painted viewport")
             second=next(p for p in capture(2) if p!=first)
             assert second.read_bytes()==base_bytes, "Reference overlay contaminated the clean model PNG"
-            tap("Clear")
-            until(lambda:rgb(snap(output/"overlay-cleared.png"))==base,"Clear did not restore exact model viewport")
+            print("Native overlay changed pixels and its saved PNG matched the bare PNG",flush=True)
+            # The file may already be present while the asynchronous Save
+            # status finishes repainting and moves the dock buttons. Wait for
+            # the stable post-save layout before locating Clear.
+            time.sleep(2.5)
+            for _ in range(3):
+                tap("Clear")
+                try:
+                    until(lambda:rgb(snap(output/"overlay-cleared.png"))==base,
+                          "Clear did not restore exact model viewport on this click",5)
+                    break
+                except AssertionError:
+                    now=rgb(snap(output/"overlay-cleared.png"))
+                    print("Clear retry: changed channel count",sum(a!=b for a,b in zip(base,now)),flush=True)
+            else:
+                raise AssertionError("Clear did not restore exact model viewport")
             print(f"native_reference_overlay_visible_clear_clean_capture_verified changed_channels={changed}",flush=True)
         finally:
             app.terminate()
