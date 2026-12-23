@@ -440,6 +440,57 @@ for destination in (complete, incomplete):
     assert_eq!(zip_staged["source"]["verification"]["meshCount"],2);
     assert_eq!(zip_staged["source"]["status"],"pending");
     eprintln!("whole_sheet_zip_archive_and_nested_obj_restore_verified");
+
+    let (native, native_project, native_draft, native_sheet, wire) =
+        shared_model_fixture(&temp.path().join("native-obj"));
+    let native_inbox = native.root.join("production-model-inbox");
+    fs::remove_file(native.root.join(wire["paths"][0].as_str().unwrap())).unwrap();
+    fs::remove_dir(&native_inbox).unwrap();
+    let local = temp.path().join("selected-obj");
+    fs::create_dir_all(local.join("maps")).unwrap();
+    let selected = local.join("whole.obj");
+    fs::write(&selected,obj).unwrap();
+    fs::write(local.join("whole.mtl"),mtl).unwrap();
+    let intake = |d: &jobs::Draft, active: bool| {
+        let key = shared_sheet::desktop_shared_model_intake(&native.root, &native.id, d).unwrap().unwrap();
+        shared_sheet::intake_local_shared_model(
+            &native.root, &native.id, d, &key, &selected, &std::sync::atomic::AtomicBool::new(active))
+    };
+    let before = hashes(&native.root);
+    assert!(intake(&native_draft,true).is_err(), "Missing texture should refuse native OBJ");
+    assert_eq!(hashes(&native.root),before);
+    fs::write(local.join("maps/albedo.png"),&png).unwrap();
+    assert!(intake(&native_draft,false).is_err());
+    assert_eq!(hashes(&native.root),before);
+    let shared_sheet::LocalSharedResult::Submitted{draft:current,candidate,status,reused} =
+        intake(&native_draft,true).unwrap() else { panic!("Native OBJ did not queue Pending"); };
+    assert_eq!(status,shared_sheet::ReturnStatus::Pending);
+    assert!(!reused);
+    assert_eq!(current.stage,Stage::Geometry);
+    let detail = jobs::get(&native.root,&native.id,&current.id).unwrap();
+    let row = &detail["workflow"]["sharedSources"][0];
+    assert_eq!(row["id"],candidate.to_string());
+    assert_eq!(row["verification"]["meshCount"],2);
+    let local_glb = native.root.join(shared_sheet::MODEL_STORE).join(&current.id)
+        .join(native_sheet["artifactId"].as_str().unwrap())
+        .join(format!("{}.glb",row["artifactId"].as_str().unwrap()));
+    let before = hashes(&native.root);
+    assert!(matches!(intake(&current,true).unwrap(),
+        shared_sheet::LocalSharedResult::Submitted{candidate:id,reused:true,..} if id==candidate));
+    assert_eq!(hashes(&native.root),before);
+    assert!(!native_inbox.exists());
+    assert_eq!(fs::read(&selected).unwrap(),obj);
+    assert_eq!(fs::read(local.join("whole.mtl")).unwrap(),mtl);
+    assert_eq!(fs::read(local.join("maps/albedo.png")).unwrap(),png);
+    let backup = native_project.backup(&backups).unwrap();
+    let restored = projects::Library::at(temp.path().join("native-obj-restored")).restore(&backup).unwrap();
+    let relative = local_glb.strip_prefix(&native.root).unwrap();
+    assert_eq!(fs::read(restored.root.join(relative)).unwrap(),fs::read(&local_glb).unwrap());
+    for (ext,raw) in [("obj",&obj[..]),("mtl",&mtl[..]),("png",png.as_slice())] {
+        let member = relative.with_extension("").join(format!("{}.{}",hash(raw),ext));
+        assert_eq!(fs::read(restored.root.join(member)).unwrap(),raw);
+    }
+    eprintln!("native_whole_sheet_obj_dependencies_pending_and_restore_verified");
 }
 
 fn verify_whole_sheet_fbx_original_and_working_copy() {
