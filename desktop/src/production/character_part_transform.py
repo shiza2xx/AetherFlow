@@ -56,7 +56,8 @@ def opened(path):
     if not triangles: raise ValueError("No model faces.")
     materials={m.name:validator.material_graph_snapshot(m,False) for m in sorted(bpy.data.materials,key=lambda m:m.name)}
     animation=validator.animation_fingerprint()["fingerprint"]
-    return {"protected":stable({"mesh":raw,"materials":materials,"objects":shape,"animation":animation}),
+    protected={"mesh":raw,"materials":materials,"objects":shape,"animation":animation}
+    return {"protected":stable(protected),"protectedFields":protected,
         "animation":animation,"transforms":transforms,"basis":basis,
         "triangles":triangles,"bones":bones,"maximumInfluences":maximum}
 
@@ -93,8 +94,19 @@ def run(cfg):
         or not all(report.get(k) is True for k in ("meshGeometryPreserved","materialGraphsPreserved","animationFingerprintPreserved"))):
         raise ValueError("Legacy operation proof differs from the exact source and candidate.")
     after=opened(dst)
-    if before["protected"]!=after["protected"]:
-        raise ValueError("Reopened candidate changed protected mesh, material, skin or animation data.")
+    # JSON spellings of signed zero may differ after Blender saves; compare the
+    # complete typed protected values rather than their text serialization.
+    if before["protectedFields"]!=after["protectedFields"]:
+        def changed(a,b,path="",out=None):
+            if out is None:out=[]
+            if len(out)>=20:return out
+            if isinstance(a,dict) and isinstance(b,dict):
+                for key in sorted(set(a)|set(b)):
+                    if key not in a or key not in b:out.append(path+"/"+str(key))
+                    elif a[key]!=b[key]:changed(a[key],b[key],path+"/"+str(key),out)
+            elif a!=b:out.append(path)
+            return out
+        raise ValueError("Reopened candidate changed protected data fields: "+",".join(changed(before["protectedFields"],after["protectedFields"])))
     for object_name,old in before["transforms"].items():
         expected=old|change if object_name==name else old
         if any(not same(after["transforms"][object_name][k],v) for k,v in expected.items()):
