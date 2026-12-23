@@ -137,6 +137,11 @@ impl Runner {
         if let Ok(value) = &proof
             && let Some(message) = value["error"].as_str()
         {
+            #[cfg(test)]
+            if std::env::var_os("AETHERFLOW_QA_PART_TRANSFORM").is_some()
+                && matches!(step,Step::GeneratePartTransform|Step::VerifyPartTransform) {
+                eprintln!("QA synthetic part transform step {mode}: {}",message.chars().take(500).collect::<String>());
+            }
             // Only our structured diagnostics can reach the UI; a raw Blender
             // error can contain an external pathname or untrusted object data.
             return Err(
