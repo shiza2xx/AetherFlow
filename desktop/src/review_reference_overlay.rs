@@ -1,0 +1,232 @@
+//! A display-only artwork layer, separate from the model renderer and captures.
+use super::{Page, Studio, Tab, button, small};
+use gpui::{Bounds, Context, Div, Pixels, RenderImage, canvas, div, point, prelude::*, px, size};
+use std::{collections::VecDeque, io::Cursor, path::{Path, PathBuf}, sync::Arc};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    root: PathBuf,
+    owner: String,
+    path: PathBuf,
+    digest: String,
+    name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Alignment { x: i16, y: i16, scale: u16, opacity: u16 }
+
+impl Default for Alignment {
+    fn default() -> Self { Self { x: 0, y: 0, scale: 100, opacity: 50 } }
+}
+
+impl Alignment {
+    fn adjust(&mut self, axis: u8, step: i16) {
+        match axis {
+            0 => self.x = (self.x + step).clamp(-50, 50),
+            1 => self.y = (self.y + step).clamp(-50, 50),
+            2 => self.scale = (self.scale as i16 + step).clamp(50, 200) as u16,
+            _ => self.opacity = (self.opacity as i16 + step).clamp(0, 100) as u16,
+        }
+    }
+
+    fn bounds(self, outer: Bounds<Pixels>, w: u32, h: u32) -> Bounds<Pixels> {
+        let (ow, oh) = (f32::from(outer.size.width), f32::from(outer.size.height));
+        let factor = (ow / w as f32).min(oh / h as f32) * f32::from(self.scale) / 100.;
+        let (width, height) = (w as f32 * factor, h as f32 * factor);
+        Bounds {
+            origin: point(outer.origin.x + px((ow-width)/2. + ow*f32::from(self.x)/100.),
+                          outer.origin.y + px((oh-height)/2. + oh*f32::from(self.y)/100.)),
+            size: size(px(width), px(height)),
+        }
+    }
+}
+
+struct Picture { image: Arc<RenderImage>, width: u32, height: u32 }
+
+#[derive(Default)]
+pub(super) struct Ui {
+    choice: Option<Choice>,
+    alignment: Alignment,
+    picture: Option<Picture>,
+    generation: u64,
+    loading: bool,
+    history: VecDeque<(Choice, Alignment)>,
+}
+
+impl Ui {
+    fn set_choice(&mut self, choice: Option<Choice>) -> u64 {
+        if let Some(old) = self.choice.take() {
+            self.history.retain(|(key, _)| key != &old);
+            self.history.push_front((old, self.alignment));
+            self.history.truncate(48);
+        }
+        self.alignment = self.history.iter().find(|(key,_)| Some(key)==choice.as_ref())
+            .map_or_else(Alignment::default, |(_,value)| *value);
+        self.choice = choice;
+        self.generation = self.generation.wrapping_add(1);
+        self.picture = None;
+        self.loading = self.choice.is_some();
+        self.generation
+    }
+}
+
+fn read_rgba(root: &Path, path: &Path, digest: &str) -> Result<image::RgbaImage, String> {
+    let rel = path.strip_prefix(root).map_err(|_| "Artwork is outside this project.")?;
+    let file = crate::projects::open_regular_member(root, rel)?;
+    let length = file.metadata().map_err(|_| "Cannot inspect reference artwork.")?.len();
+    if !(1..=32*1024*1024).contains(&length) { return Err("Reference artwork exceeds its size limit.".into()); }
+    let mut bytes = Vec::new();
+    if crate::projects::stream(file, &mut bytes, length)?.1 != digest {
+        return Err("Reference artwork changed or failed its checksum.".into());
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()
+        .map_err(|_| "Cannot read reference artwork.")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(192*1024*1024);
+    reader.limits(limits);
+    let mut rgba = reader.decode().map_err(|_| "Cannot decode reference artwork.")?.thumbnail(1600,1600).into_rgba8();
+    for pixel in rgba.pixels_mut() { pixel.0.swap(0,2); }
+    Ok(rgba)
+}
+
+impl Studio {
+    fn review_reference_choices(&self) -> Vec<Choice> {
+        if self.page != Page::Review || self.tab != Tab::Review || self.glb.is_none() || self.asset_comparison.active() {
+            return Vec::new();
+        }
+        let Some(root) = &self.catalog_root else { return Vec::new(); };
+        if self.in_asset_scope() {
+            let Some(asset) = self.assets.selected() else { return Vec::new(); };
+            asset.gallery_references.iter().map(|r| Choice {
+                root: root.clone(), owner: format!("asset:{}",asset.id), path:r.image.path(root),
+                digest:r.image.sha256.clone(), name:r.image.name.clone(),
+            }).collect()
+        } else if self.in_character_scope() {
+            let Some(character) = self.catalog.selected() else { return Vec::new(); };
+            let dir = character.path(root);
+            character.references.iter().map(|r| Choice {
+                root: root.clone(), owner: format!("character:{}",character.id), path:r.source(&dir),
+                digest:r.digest().to_owned(), name:r.name.clone(),
+            }).collect()
+        } else { Vec::new() }
+    }
+
+    fn open_review_reference(&mut self, target: Choice, cx: &mut Context<Self>) {
+        if !self.review_reference_choices().contains(&target) { return; }
+        let generation = self.review_reference_overlay.set_choice(Some(target.clone()));
+        let input = target.clone();
+        let work = cx.background_executor().spawn(async move {
+            let rgba = read_rgba(&input.root, &input.path, &input.digest)?;
+            let (width,height) = rgba.dimensions();
+            Ok::<_,String>(Picture { width, height, image: Arc::new(RenderImage::new([image::Frame::new(rgba)])) })
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = work.await;
+            let _ = entity.update(cx, |s,cx| {
+                if s.review_reference_overlay.generation != generation { return; }
+                s.review_reference_overlay.loading = false;
+                if !s.review_reference_choices().contains(&target) {
+                    s.review_reference_overlay.set_choice(None);
+                    return;
+                }
+                match result {
+                    Ok(picture) => s.review_reference_overlay.picture = Some(picture),
+                    Err(_) => {
+                        s.review_reference_overlay.set_choice(None);
+                        s.status = Some(s.language.text("Cannot load the verified reference artwork.", "Не удалось открыть проверенный референс.").into());
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn review_reference_layer(&self) -> Option<Div> {
+        let current = self.review_reference_overlay.choice.as_ref()?;
+        if !self.review_reference_choices().contains(current) { return None; }
+        let picture = self.review_reference_overlay.picture.as_ref()?;
+        let (w,h,image) = (picture.width,picture.height,picture.image.clone());
+        let a = self.review_reference_overlay.alignment;
+        if a.opacity == 0 { return None; }
+        Some(div().absolute().left_0().top_0().size_full()
+            .opacity(f32::from(a.opacity)/100.)
+            .child(canvas(|_,_,_| (), move |bounds,_,window,_| {
+                let _ = window.paint_image(a.bounds(bounds,w,h), Default::default(), image.clone(),0,false);
+            }).size_full()))
+    }
+
+    pub(super) fn review_reference_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let choices = self.review_reference_choices();
+        let first = choices.first()?.clone();
+        let lang = self.language;
+        let t = |en,ru| lang.text(en,ru);
+        let state = &self.review_reference_overlay;
+        let current = state.choice.as_ref().and_then(|p| choices.iter().position(|x| x==p));
+        let mut area = div().flex().flex_col().gap_1();
+        let Some(index) = current else {
+            return Some(area.child(button("review-art-enable",t("Reference overlay","Наложить референс"),false,cx,
+                move |s,cx| s.open_review_reference(first.clone(),cx))));
+        };
+        area = area.child(small(format!("{} · {}/{}",choices[index].name,index+1,choices.len())));
+        if state.loading { area = area.child(small(t("Loading reference…","Загружаю референс…"))); }
+        let next = choices[(index+1)%choices.len()].clone();
+        let mut actions = div().flex().flex_wrap().gap_1().child(button("review-art-clear",t("Clear","Убрать"),false,cx,|s,cx|{
+            s.review_reference_overlay.set_choice(None); cx.notify();
+        }));
+        if choices.len()>1 {
+            actions = actions.child(button("review-art-next",t("Next reference","Следующий референс"),false,cx,
+                move |s,cx| s.open_review_reference(next.clone(),cx)));
+        }
+        area = area.child(actions);
+        let values = [state.alignment.x, state.alignment.y, state.alignment.scale as i16, state.alignment.opacity as i16];
+        for (i,label) in [t("Horizontal","По горизонтали"),t("Vertical","По вертикали"),t("Scale","Масштаб"),t("Opacity","Непрозрачность")].into_iter().enumerate() {
+            area = area.child(div().flex().items_center().justify_between()
+                .child(small(format!("{label}: {}%",values[i])))
+                .child(div().flex().gap_1().child(button(("review-art-minus",i),"−",false,cx,move |s,cx|{
+                    s.review_reference_overlay.alignment.adjust(i as u8,-5); cx.notify();
+                })).child(button(("review-art-plus",i),"+",false,cx,move |s,cx|{
+                    s.review_reference_overlay.alignment.adjust(i as u8,5); cx.notify();
+                }))));
+        }
+        Some(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest,Sha256};
+
+    #[test]
+    fn review_reference_read_checks_original_and_only_changes_display_channels() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("art.png");
+        image::RgbaImage::from_pixel(2,1,image::Rgba([211,89,23,177])).save(&path).unwrap();
+        let source = std::fs::read(&path).unwrap();
+        let digest = format!("{:x}",Sha256::digest(&source));
+        assert_eq!(read_rgba(t.path(),&path,&digest).unwrap().get_pixel(0,0).0,[23,89,211,177]);
+        assert!(read_rgba(t.path(),&path,&"0".repeat(64)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),source);
+    }
+
+    #[test]
+    fn review_reference_alignment_is_bounded_and_bound_to_exact_owner() {
+        let a = Choice { root:"/test".into(),owner:"asset:a".into(),path:"/test/a.png".into(),digest:"abc".into(),name:"a".into() };
+        let b = Choice { owner:"asset:b".into(), ..a.clone() };
+        let mut ui = Ui::default();
+        ui.set_choice(Some(a.clone()));
+        ui.alignment.adjust(0,80);
+        ui.alignment.adjust(2,120);
+        assert_eq!((ui.alignment.x,ui.alignment.scale),(50,200));
+        let outer=Bounds {origin:point(px(0.),px(0.)),size:size(px(120.),px(80.))};
+        let bnd=ui.alignment.bounds(outer,60,60);
+        assert_eq!(bnd.origin,point(px(40.),px(-40.)));
+        ui.set_choice(Some(b));
+        assert_eq!(ui.alignment,Alignment::default());
+        ui.set_choice(Some(a));
+        assert_eq!((ui.alignment.x,ui.alignment.scale),(50,200));
+    }
+}

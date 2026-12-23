@@ -45,6 +45,7 @@ mod prop_batches;
 mod prop_return_map;
 mod raster;
 mod review_archive_ui;
+mod review_reference_overlay;
 mod review_mcp;
 mod unity_report;
 mod unity_ui;
@@ -283,6 +284,7 @@ struct Studio {
     workspace: Option<PathBuf>,
     review_state: Review,
     archive_ui: review_archive_ui::Ui,
+    review_reference_overlay: review_reference_overlay::Ui,
     viewport_capture: viewer_capture_ui::Ui,
     capture_page_settled: Rc<Cell<bool>>,
     asset_comparison: asset_version_compare::Ui,
@@ -427,6 +429,7 @@ impl Studio {
             drag: None,
             import_busy: false,
             archive_ui: Default::default(),
+            review_reference_overlay: Default::default(),
             viewport_capture: Default::default(),
             capture_page_settled: Default::default(),
             asset_comparison: Default::default(),
@@ -2385,6 +2388,7 @@ impl Studio {
             .child(
                 div()
                     .id("live-viewport")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .bg(rgb(0x171717))
@@ -2464,7 +2468,8 @@ impl Studio {
                             )
                             .into_any_element(),
                         },
-                    ),
+                    )
+                    .children(self.review_reference_layer()),
             );
         let mut tabs = div().flex().gap_1();
         for (tab, label) in [
@@ -2499,6 +2504,7 @@ impl Studio {
                 .child(title(t("Read-only review", "Просмотр без редактирования")))
                 .children(self.comparison_entry(cx))
                 .children(self.viewport_capture_controls(cx))
+                .children(self.review_reference_controls(cx))
                 .children(
                     (self.in_asset_scope()
                         && matches!(self.slot, Some(Slot::Current | Slot::Candidate))
