@@ -68,6 +68,48 @@ pub struct GroupRun {
     pub groups: Vec<Group>,
     pub overview: [Artifact; 4],
 }
+/// Exact immutable group selection. The preview is disposable and never
+/// becomes a new Production artifact or increments the route revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GroupPreview {
+    pub phase: usize,
+    pub index: usize,
+    pub group_id: String,
+    pub model_sha256: String,
+    revision: u64,
+    partition: String,
+}
+impl Route {
+    pub(crate) fn group_preview_pin(&self, phase: usize, index: usize) -> Option<GroupPreview> {
+        if !matches!(phase,7|8) || self.completed<phase { return None; }
+        let run=self.group_run()?;
+        let group=run.groups.get(index)?;
+        if group.model.extension!="fbx" || !valid_digest(&group.model.sha256) {return None;}
+        Some(GroupPreview {phase,index,group_id:group.id.clone(),model_sha256:group.model.sha256.clone(),
+            revision:self.revision,partition:run.manifest.sha256.clone()})
+    }
+}
+
+pub(crate) fn preview_group_model(root:&Path,project:&str,card:&str,source:&[String],pin:&GroupPreview)
+    ->R<glb::Scene>{
+    let scope=staged_return::Scope::new(root,project,project,card,pin.revision,source)?;
+    let route=scope.load()?;
+    if route.group_preview_pin(pin.phase,pin.index).as_ref()!=Some(pin) {
+        return Err("The selected group changed. Reopen the partition.".into());
+    }
+    route.verify_partition(&scope.folder)?;
+    let group=&route.group_run().ok_or("Missing partition.")?.groups[pin.index];
+    let path=group.model.path(&scope.folder);
+    let relative=path.strip_prefix(root).map_err(err)?;
+    let snapshot=mesh_fbx::FbxSourceSnapshot::from_inbox(root,relative,mesh_fbx::STATIC_FBX_BYTES,&pin.model_sha256)?;
+    if snapshot.original.bytes!=group.model.bytes {return Err("Saved group model size changed.".into());}
+    let mut scene=snapshot.scene()?;
+    route.verify_partition(&scope.folder)?;
+    if scope.load()?!=route {return Err("The production revision changed during group inspection.".into());}
+    scene.name=group.name.clone();
+    Ok(scene)
+}
+
 impl GroupRun {
     fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
         [&self.baseline, &self.manifest]
@@ -1359,12 +1401,35 @@ mod tests {
         route = route.compute_groups(&dir, Some(&assignment)).unwrap();
         let groups = route.group_run().unwrap();
         assert_eq!(groups.groups.len(), 4);
+        let card=cat.selected().unwrap();
+        let saved_index=fs::read(dir.join(INDEX)).unwrap();
+        let pin=route.group_preview_pin(7,0).unwrap();
+        let model=groups.groups[0].model.path(&dir);
+        let bytes=fs::read(&model).unwrap();
+        let loaded=preview_group_model(&project.root,&project.info.id,&card.id,&src,&pin).unwrap();
+        assert!(loaded.triangles>0);
+        assert_eq!(loaded.name,groups.groups[0].name);
+        assert_eq!(fs::read(&model).unwrap(),bytes);
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(),saved_index);
+        let mut wrong_pin=pin.clone(); wrong_pin.index=1;
+        assert!(preview_group_model(&project.root,&project.info.id,&card.id,&src,&wrong_pin).is_err());
+        let mut damaged=bytes.clone(); let last=damaged.len()-1; damaged[last]^=1;
+        fs::write(&model,&damaged).unwrap();
+        assert!(preview_group_model(&project.root,&project.info.id,&card.id,&src,&pin).is_err());
+        assert_eq!(fs::read(dir.join(INDEX)).unwrap(),saved_index);
+        fs::write(&model,&bytes).unwrap();
+        eprintln!("native_group_fbx_preview_exact_source_and_no_route_write_verified");
         for a in &groups.overview {
             let im = image::open(a.path(&dir)).unwrap().into_rgba8();
             assert_eq!(im.dimensions(), (512, 512));
             assert!(im.pixels().any(|p| p.0[3] != 0));
         }
         route = route.advance(&dir, &src).unwrap();
+        assert!(preview_group_model(&project.root,&project.info.id,&card.id,&src,&pin).is_err());
+        let texture_pin=route.group_preview_pin(8,0).unwrap();
+        let texture_preview=preview_group_model(&project.root,&project.info.id,&card.id,&src,&texture_pin).unwrap();
+        assert_eq!(texture_preview.triangles,loaded.triangles);
+        eprintln!("native_group_fbx_preview_texture_stage_and_stale_revision_verified");
         assert!(route.handoff(&dir, &base).is_err());
         for slot in route.stage_slots(8) {
             route = route.ingest(&dir, slot, &reference).unwrap();

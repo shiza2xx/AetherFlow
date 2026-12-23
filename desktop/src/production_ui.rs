@@ -29,6 +29,7 @@ pub struct ProductionUi {
     session_header: session_header::State,
     chosen: usize,
     review: Option<Slot>,
+    group_preview: Option<production::GroupPreview>,
     preview: Option<Entity<ModelSurface>>,
     assembly_view: Option<bool>,
     assembly_review: Option<AssemblyReview>,
@@ -216,6 +217,7 @@ enum Job {
     Reopen(usize),
     RepairHeadFit,
     Preview(Slot),
+    PreviewGroup(production::GroupPreview),
     Assemble,
     PreviewReturn(ReturnReview),
     PreviewReturnHistory(ReturnHistory),
@@ -252,6 +254,7 @@ enum Output {
     State(Route, String),
     ChooseZip(Arc<UserMeshZip>),
     Preview(Slot, Box<glb::Scene>),
+    GroupPreview(production::GroupPreview, Box<glb::Scene>),
     ReturnPreview(ReturnReview, Box<glb::Scene>),
     ReturnHistoryPreview(ReturnHistory, Box<glb::Scene>),
     AssemblyPreview(bool, Option<AssemblyReview>, Box<glb::Scene>),
@@ -280,6 +283,11 @@ impl Studio {
         }
         let card = self.catalog.selected()?;
         if ui.root.as_ref() != Some(&card.path(root)) { return None; }
+        if matches!(ui.chosen,7|8) {
+            let pin=self.current_group_preview()?;
+            return Some((card.id.clone(),format!("{}:group:{}:{}",ui.route.revision,pin.phase,pin.group_id),
+                pin.model_sha256.clone()));
+        }
         // The route clears the model surface on revision or stage changes.
         // Only the visible pane may contribute a saved, exact model identity.
         let (key, file) = match ui.chosen {
@@ -1372,6 +1380,11 @@ impl Studio {
                             .into(),
                     )
                 }),
+                Job::PreviewGroup(pin) => {
+                    let (project,pid,cid)=managed.as_ref().ok_or("Open a character first.")?;
+                    let scene=production::preview_group_model(project,pid,cid,&source,&pin)?;
+                    Ok(Output::GroupPreview(pin,Box::new(scene)))
+                }
                 Job::Preview(slot) => {
                     let a = initial.get(slot).ok_or("That slot is empty.")?;
                     let scene = glb::load_reusing(&a.path(&root), None)?;
@@ -1418,6 +1431,7 @@ impl Studio {
                         }
                         if r.revision != s.production_ui.route.revision {
                             s.production_ui.review = None;
+                            s.production_ui.group_preview = None;
                             s.production_ui.return_preview = None;
                             s.production_ui.return_history = None;
                             s.production_ui.return_history_preview = None;
@@ -1441,6 +1455,18 @@ impl Studio {
                     Ok(Output::ChooseZip(zip)) => {
                         s.production_ui.note = None;
                         s.production_ui.zip = Some(zip);
+                    }
+                    Ok(Output::GroupPreview(pin, scene)) => {
+                        let ui=&mut s.production_ui;
+                        if s.page!=Page::Production || ui.chosen!=pin.phase
+                            || (pin.phase==8 && ui.group!=pin.index)
+                            || ui.route.group_preview_pin(pin.phase,pin.index).as_ref()!=Some(&pin) {return;}
+                        if let Some(surface)=ui.preview.take(){s.retired=Some(surface);}
+                        ui.review=None;
+                        ui.group_preview=Some(pin);
+                        let scene:Arc<glb::Scene>=Arc::from(scene);
+                        ui.preview=Some(cx.new(|_|ModelSurface::new(scene,guide_view(0.))));
+                        ui.note=Some("Verified group model preview. No model was replaced.".into());
                     }
                     Ok(Output::Preview(slot, scene)) => {
                         if let Some(surface) = s.production_ui.preview.take() {
@@ -1883,6 +1909,7 @@ impl Studio {
             self.retired = Some(surface);
         }
         self.production_ui.review = None;
+        self.production_ui.group_preview = None;
         self.production_ui.return_preview = None;
         self.production_ui.return_history = None;
         self.production_ui.return_history_preview = None;
@@ -3063,6 +3090,44 @@ impl Studio {
                     }),
             )
     }
+    fn current_group_preview(&self)->Option<&production::GroupPreview>{
+        let ui=&self.production_ui;
+        let pin=ui.group_preview.as_ref()?;
+        if ui.chosen!=pin.phase || ui.preview.is_none()
+            || (pin.phase==8 && ui.group!=pin.index)
+            || ui.route.group_preview_pin(pin.phase,pin.index).as_ref()!=Some(pin) {return None;}
+        Some(pin)
+    }
+
+    fn group_preview_button(&self, phase:usize,index:usize,cx:&mut Context<Self>)->Option<Div>{
+        let pin=self.production_ui.route.group_preview_pin(phase,index)?;
+        let selected=self.current_group_preview()==Some(&pin);
+        Some(div().flex().child(button(("group-model-preview",index),self.language.text("Preview group in 3D","Посмотреть группу в 3D"),selected,cx,
+            move |s,cx|s.production_job(Job::PreviewGroup(pin.clone()),cx))))
+    }
+
+    fn group_preview_pane(&self,cx:&mut Context<Self>)->Option<Div>{
+        let pin=self.current_group_preview()?;
+        let surface=self.production_ui.preview.as_ref()?;
+        let group=self.production_ui.route.group_run()?.groups.get(pin.index)?;
+        let mut bar=div().flex().flex_wrap().gap_2();
+        for (id,name,yaw) in [("group-model-front","Front",0.),
+            ("group-model-side","Side",std::f32::consts::FRAC_PI_2),
+            ("group-model-back","Back",std::f32::consts::PI)]{
+            bar=bar.child(button(id,name,false,cx,move |s,cx|{
+                if s.current_group_preview().is_some(){
+                    if let Some(surface)=&s.production_ui.preview{
+                        surface.update(cx,|p,cx|p.set_view(guide_view(yaw),false,cx));
+                    }
+                }
+            }));
+        }
+        Some(panel().p_2().gap_2().child(small(group.name.clone())).child(bar)
+            .children(self.review_reference_controls(cx))
+            .child(div().relative().overflow_hidden().h(px(300.)).bg(rgb(0x171717))
+                .child(surface.clone()).children(self.review_reference_layer())))
+    }
+
     fn partition_stage(&self, root: &std::path::Path, active: bool, cx: &mut Context<Self>) -> Div {
         let ui = &self.production_ui;
         let mut view=div().flex().flex_col().gap_2().flex_shrink_0()
@@ -3107,7 +3172,7 @@ impl Studio {
                 "Partition preview unavailable",
                 false,
             ))));
-            for g in &run.groups {
+            for (index,g) in run.groups.iter().enumerate() {
                 view = view.child(
                     div()
                         .flex()
@@ -3122,9 +3187,11 @@ impl Studio {
                         .child(small(format!(
                             "{} · {:?} · {} components",
                             g.name, g.source, g.components
-                        ))),
+                        )))
+                        .children(self.group_preview_button(7,index,cx)),
                 );
             }
+            view=view.children(self.group_preview_pane(cx));
         }
         view
     }
@@ -3442,6 +3509,9 @@ impl Studio {
                         return;
                     }
                     s.production_ui.group = i;
+                    if s.production_ui.group_preview.take().is_some(){
+                        if let Some(surface)=s.production_ui.preview.take(){s.retired=Some(surface);}
+                    }
                     s.entry = None;
                     s.load_view_prompts(cx);
                     cx.notify();
@@ -3452,6 +3522,8 @@ impl Studio {
         let Some(g) = run.groups.get(group_index) else {
             return view;
         };
+        view=view.children(self.group_preview_button(8,group_index,cx))
+            .children(self.group_preview_pane(cx));
         let active_scope = active.then(|| self.active_view_prompt_scope()).flatten();
         let prompts = ui
             .view_prompts
