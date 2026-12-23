@@ -156,7 +156,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose one module GLB".into()),
+            prompt: Some("Choose one module model (GLB or FBX)".into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -180,8 +180,8 @@ impl Studio {
                         s.import_module_glb(root, pid, expected, shown, items.remove(0), cx);
                     }
                     Ok(Ok(None)) => (),
-                    Ok(Ok(Some(_))) => s.status = Some("Choose exactly one module GLB.".into()),
-                    _ => s.status = Some("Cannot open the local module GLB chooser.".into()),
+                    Ok(Ok(Some(_))) => s.status = Some("Choose exactly one module model (GLB or FBX).".into()),
+                    _ => s.status = Some("Cannot open the local module model chooser.".into()),
                 }
                 cx.notify();
             });
@@ -212,7 +212,7 @@ impl Studio {
             return;
         }
         let [path] = paths.paths() else {
-            self.status = Some("Drop exactly one GLB into this module.".into());
+            self.status = Some("Drop exactly one GLB or FBX into this module.".into());
             cx.notify();
             return;
         };
@@ -275,9 +275,9 @@ impl Studio {
                             }
                             s.status = Some(
                                 if added {
-                                    "Module GLB saved as pending. Nothing approved."
+                                    "Module model saved as pending. Nothing approved."
                                 } else {
-                                    "This exact module GLB is already registered for these references."
+                                    "This exact module model is already registered for these references."
                                 }
                                 .into(),
                             );
@@ -949,7 +949,7 @@ impl Studio {
                     .child(small("Drop one GLB here or choose a file."))
                     .child(div().flex().child(button(
                         ("studio-return-module", index),
-                        "Choose module GLB",
+                        "Choose module GLB or FBX",
                         false,
                         cx,
                         move |s, cx| s.pick_module_glb(shown.clone(), cx),

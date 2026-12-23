@@ -399,7 +399,7 @@ jobs:
           export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            scoped_module_fbx_registration_preserves_source_mapping_and_backup -- --ignored --test-threads=1
+            scoped_module_fbx_registration_preserves_source_mapping_and_backup -- --ignored --test-threads=1 --nocapture
 
       - name: Verify Shared Prop material FBX original, converted GLB, replay and restore
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}

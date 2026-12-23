@@ -693,6 +693,9 @@ pub(crate) fn import(
     shown: &Binding,
     file: &Path,
 ) -> R<(Draft, bool)> {
+    if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fbx")) {
+        return registration::import_local_fbx(root, project, expected, shown, file);
+    }
     let mut scope = request::lock_expected(root, project, expected)?;
     shown.check(root, project, scope.draft_mut())?;
     let (name, sha256, scene) = snapshot(file)?;
@@ -760,11 +763,24 @@ impl PendingAdmission<'_> {
 fn save_pending(
     root: &Path,
     project: &str,
+    scope: request::Scope,
+    expected: &Draft,
+    admission: PendingAdmission<'_>,
+    model: (String, String, crate::glb::Scene),
+    recheck_source: impl FnOnce(&Book) -> R<()>,
+) -> R<(Draft, Uuid)> {
+    save_pending_and_source(root, project, scope, expected, admission, model, recheck_source, |_| {})
+}
+
+fn save_pending_and_source(
+    root: &Path,
+    project: &str,
     mut scope: request::Scope,
     expected: &Draft,
     admission: PendingAdmission<'_>,
     (name, sha256, scene): (String, String, crate::glb::Scene),
     recheck_source: impl FnOnce(&Book) -> R<()>,
+    register_source: impl FnOnce(&mut Book),
 ) -> R<(Draft, Uuid)> {
     let id = Uuid::new_v4();
     let (item_id, lineage) = admission.target();
@@ -822,6 +838,7 @@ fn save_pending(
                 .recheck(root)
                 .map_err(|_| "The Module or its exact approved inputs changed. Reopen Geometry.")?;
         }
+        register_source(scope.book_mut());
         scope.save(root, project)?;
         Ok((saved, id))
     })
