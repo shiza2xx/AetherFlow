@@ -290,10 +290,36 @@ impl Studio {
                 if file.triangles.is_none_or(|count|count==0) { return None; }
                 (slot.key(), file)
             }
-            9 if ui.fit_draft.is_none() => match ui.assembly_view? {
-                false => ("textured-assembly".into(), &ui.route.assembly()?.preview),
-                true => ("fitted-assembly".into(), &ui.route.fitted()?.preview),
-            },
+            9 if ui.fit_draft.is_none() => {
+                if let Some(fitted)=ui.assembly_view {
+                    match fitted {
+                        false => ("textured-assembly".into(), &ui.route.assembly()?.preview),
+                        true => ("fitted-assembly".into(), &ui.route.fitted()?.preview),
+                    }
+                } else if let Some(pin)=&ui.return_history_preview {
+                    if ui.return_history!=Some(pin.slot) || ui.route.completed!=9
+                        || ui.route.return_history_pin(pin.slot,pin.version,root,&self.project.as_ref()?.info.id,&card.id).as_ref()!=Some(pin) {
+                        return None;
+                    }
+                    let (_,file)=ui.route.return_history(pin.slot).find(|(index,_)|*index==pin.version)?;
+                    (format!("return-history:{}:{}",pin.slot.key(),pin.version),file)
+                } else {
+                    let pin=ui.return_preview.as_ref()?;
+                    if ui.return_history.is_some() || ui.route.completed!=9
+                        || ui.route.return_review(pin.slot).as_ref()!=Some(pin) {return None;}
+                    (format!("return-current:{}",pin.slot.key()),ui.route.get(pin.slot)?)
+                }
+            }
+            13 if !self.showing_character_correction() => {
+                let after=ui.texture_view?;
+                let file=match ui.route.texture_candidate() {
+                    Some(c) if after=>&c.preview,
+                    Some(c)=>&c.before_preview,
+                    None if !after=>ui.route.texture_preview()?,
+                    None=>return None,
+                };
+                ((if after {"texture-after"} else {"texture-before"}).into(),file)
+            }
             12 if ui.rig_view => ("returned-rig".into(), &ui.route.returned_rig()?.preview),
             14 if ui.weights_view => ("weight-candidate".into(), &ui.route.weight_candidate()?.preview),
             15 if ui.final_view => ("final-glb".into(), &ui.route.final_candidate()?.glb),
@@ -4086,7 +4112,9 @@ impl Studio {
                         .p_2()
                         .gap_2()
                         .child(cameras)
-                        .child(div().h(px(300.)).bg(rgb(0x171717)).child(surface.clone())),
+                        .children(self.review_reference_controls(cx))
+                        .child(div().relative().overflow_hidden().h(px(300.)).bg(rgb(0x171717))
+                            .child(surface.clone()).children(self.review_reference_layer())),
                 );
             }
         }
@@ -4348,14 +4376,17 @@ impl Studio {
                 }));
             }
             let viewport = div().h(px(350.)).bg(rgb(0x171717));
-            view = view.child(panel().p_2().gap_2().child(cameras).child(if correction {
+            view = view.child(panel().p_2().gap_2().child(cameras)
+                .children((!correction).then(||self.review_reference_controls(cx)).flatten())
+                .child(if correction {
                 // Fix only the Workbench's scroll-clipped nested viewport.
                 // Its inner canvas must fill the actual visible review area.
                 viewport.id("character-workbench-surface").relative().w_full().overflow_hidden()
                     .child(div().absolute().top_0().right_0().bottom_0().left_0().flex().child(surface.clone()))
                     .into_any_element()
             } else {
-                viewport.child(surface.clone()).into_any_element()
+                viewport.relative().overflow_hidden().child(surface.clone())
+                    .children(self.review_reference_layer()).into_any_element()
             }));
         }
         if let Some(targets) = ui.route.texture_targets() {
