@@ -893,3 +893,95 @@ pub(super) fn import_local_obj(
         with_obj_members(root, &files, || admit(model, true))
     })
 }
+
+pub(super) fn import_local_zip(
+    root: &Path, project: &str, expected: &Draft, shown: &Binding, path: &Path,
+) -> R<(Draft, bool)> {
+    use crate::production::AssetZipSnapshot;
+    use sha2::Digest;
+
+    request::check_expected_read(root, project, expected)?;
+    shown.check(root, project, expected)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Choose one local ZIP with a valid filename.")?;
+    crate::production::inbox_model_path(&format!("production-model-inbox/{name}"), "zip")
+        .map_err(|_| "Choose one local ZIP with a valid filename.")?;
+    let (capture, scene) = AssetZipSnapshot::from_path(path, 192 * 1024 * 1024)
+        .map_err(|_| "Cannot read the selected ZIP as a complete single-model archive.")?;
+    let recheck = || capture.check_inbox_source()
+        .map_err(|_| "The selected ZIP changed during import.".to_owned());
+    let snapshot = Book::load(root)?;
+    let key = (expected.id.as_str(), shown.item, shown.export, shown.lineage.as_str(),
+        "zip", capture.archive_sha256.as_str());
+    let prior = snapshot.module_sources.0.iter().find(|s| s.identity() == key).cloned();
+    let scene = if let Some(saved) = &prior {
+        if saved.name != name {
+            return Err("The same ZIP is retained under another exact filename.".into());
+        }
+        saved.load(root)?
+    } else { scene };
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > MAX_BYTES {
+        return Err("The Module GLB converted from the ZIP is empty or exceeds its limit.".into());
+    }
+    recheck()?;
+    let sha = format!("{:x}", sha2::Sha256::digest(scene.bytes.as_slice()));
+    let mut scope = request::lock_expected(root, project, expected)?;
+    scope.verify_unchanged_book(root, project)?;
+    if Book::load(root)? != snapshot {
+        return Err("Asset Studio changed while checking the ZIP. Reopen Geometry.".into());
+    }
+    shown.check(root, project, scope.draft_mut())?;
+
+    let origin = crate::assets_catalog::ZipImport {
+        entry: capture.entry.clone(), archive_sha256: capture.archive_sha256.clone(),
+        archive_bytes: capture.bytes().len() as u64, member_sha256: capture.member_sha256.clone(),
+        member_bytes: capture.member_bytes, model_sha256: sha.clone(), model_bytes: scene.bytes.len() as u64,
+        obj_originals: capture.obj.as_ref().map_or_else(Vec::new, |obj| obj.originals().map(|(a,_)| a.clone()).collect()),
+    };
+    if !origin.valid() { return Err("Invalid retained Module ZIP archive, member or GLB receipt.".into()); }
+    let source = prior.clone().unwrap_or_else(|| Source {
+        id: Uuid::new_v4(), job_id: expected.id.clone(), item_id: shown.item,
+        operation_id: shown.export, lineage_sha256: shown.lineage.clone(),
+        sha256: sha.clone(), bytes: scene.bytes.len() as u64, name: name.to_owned(),
+        fbx: None, obj: None, zip: Some(origin),
+    });
+    if let Some(current) = source.current(expected).find(|r| r.sha256 == sha) {
+        if prior.is_none() {
+            return Err("An equivalent working model is already awaiting review or accepted from another source.".into());
+        }
+        current.verify(root, &expected.id)?;
+        source.verify_original(root)?;
+        recheck()?;
+        return Ok((expected.clone(), false));
+    }
+    if source.current(expected).next().is_some() {
+        return Err("This module has a different current pending or accepted return.".into());
+    }
+    let check = |disk: &Book| -> R<()> {
+        if disk != &snapshot { return Err("Asset Studio changed during the ZIP import.".into()); }
+        source.verify_original(root)?;
+        verify_file(root, &source.path(), source.bytes, &source.sha256)?;
+        recheck()
+    };
+    let model = (source.name.clone(), sha, scene);
+    let admit = |model, added| {
+        save_pending_and_source(root, project, scope, expected, PendingAdmission::Photo(shown), model, check,
+            |book| { if added { book.module_sources.0.push(source.clone()); } })
+            .map(|(draft, _)| (draft, true))
+    };
+    if prior.is_some() {
+        return admit(model, false);
+    }
+    let mut files = vec![(source.original_zip_path(), capture.bytes())];
+    if let Some(fbx) = &capture.fbx {
+        files.push((source.original_fbx_path(), fbx.as_slice()));
+    }
+    if let Some(obj) = &capture.obj {
+        let mut seen = BTreeSet::new();
+        files.extend(obj.originals().map(|(a, bytes)| (source.original_obj_path(a), bytes))
+            .filter(|(path, _)| seen.insert(path.clone())));
+    }
+    let glb = model.2.bytes.clone();
+    candidate::with_candidate_file(root, &source.path(), &glb, || {
+        with_obj_members(root, &files, || admit(model, true))
+    })
+}

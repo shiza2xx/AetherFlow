@@ -4635,6 +4635,55 @@ fn scoped_module_zip_pins_the_archive_and_exact_single_model() {
         assert_eq!(hashes(&scope.root), damaged);
         fs::write(path, packed).unwrap();
     }
+    for (kind, packed) in [
+        ("GLB", archive(&[("model/a.glb", &glb)])),
+        ("FBX", archive(&[("model/a.fbx", &fbx)])),
+        ("OBJ", archive(&[("model/a.obj", obj), ("model/paint.mtl", mtl), ("model/maps/paint.png", &png)])),
+    ] {
+        let dir = temp.path().join(format!("native-module-zip-{kind}"));
+        fs::create_dir(&dir).unwrap();
+        let (native, native_project, draft, _, native_args) = module_registration_fixture(&dir);
+        fs::remove_dir_all(native.root.join("production-model-inbox")).unwrap();
+        let selected = dir.join("selected-model.zip");
+        let binding = m::rows(&native.root, &native.id, &draft).unwrap().remove(0).binding.unwrap();
+        fs::write(&selected, &bad).unwrap();
+        let before = hashes(&native.root);
+        assert!(m::import(&native.root, &native.id, &draft, &binding, &selected).is_err());
+        assert_eq!(hashes(&native.root), before);
+        fs::write(&selected, &packed).unwrap();
+        let (saved, created) = m::import(&native.root, &native.id, &draft, &binding, &selected).unwrap();
+        assert!(created);
+        assert_eq!(saved.stage, draft.stage);
+        let rows = m::rows(&native.root, &native.id, &saved).unwrap();
+        assert!(rows[0].review.is_some() && rows[0].accepted_name.is_none());
+        let after = hashes(&native.root);
+        assert!(!m::import(&native.root, &native.id, &saved, &binding, &selected).unwrap().1);
+        assert_eq!(hashes(&native.root), after);
+        assert_eq!(fs::read(&selected).unwrap(), packed);
+        assert!(!native.root.join("production-model-inbox").exists());
+        let folder = Path::new(m::STORE).join(&saved.id).join(native_args["itemId"].as_str().unwrap());
+        let archive_path = fs::read_dir(native.root.join(folder)).unwrap().map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "zip")).unwrap();
+        let backup_dir = dir.join("backups");
+        fs::create_dir(&backup_dir).unwrap();
+        let restored = projects::Library::at(dir.join("restore"))
+            .restore(&native_project.backup(&backup_dir).unwrap()).unwrap();
+        let rel = archive_path.strip_prefix(&native.root).unwrap();
+        assert_eq!(fs::read(restored.root.join(rel)).unwrap(), packed);
+        let canonical = rel.with_extension("glb");
+        let restored_glb = fs::read(restored.root.join(&canonical)).unwrap();
+        assert_eq!(restored_glb, fs::read(native.root.join(&canonical)).unwrap());
+        match kind {
+            "GLB" => assert_eq!(restored_glb, glb),
+            "FBX" => assert_eq!(fs::read(restored.root.join(rel.with_extension("fbx"))).unwrap(), fbx),
+            "OBJ" => for (ext,data) in [("obj",obj.as_slice()), ("mtl",mtl.as_slice()), ("png",png.as_slice())] {
+                let member = rel.with_extension("").join(format!("{}.{}", hash(data), ext));
+                assert_eq!(fs::read(restored.root.join(member)).unwrap(), data);
+            },
+            _ => unreachable!(),
+        }
+        eprintln!("native_module_zip_atomic_pending_and_restore_verified_{kind}");
+    }
 }
 
 #[test]

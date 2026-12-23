@@ -467,7 +467,7 @@ jobs:
           export AETHERFLOW_QA_REVIEW_BINARY="$(realpath desktop/target/debug/aetherflow-desktop)"
           xvfb-run --auto-servernum cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
-            scoped_module_zip_pins_the_archive_and_exact_single_model -- --ignored --test-threads=1
+            scoped_module_zip_pins_the_archive_and_exact_single_model -- --ignored --test-threads=1 --nocapture
 
       - name: Verify binary FBX in an exact Character mesh slot
         if: ${{ !cancelled() && steps.native_home.outcome == 'success' }}

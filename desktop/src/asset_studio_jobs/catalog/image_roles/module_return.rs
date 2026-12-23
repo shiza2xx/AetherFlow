@@ -699,6 +699,9 @@ pub(crate) fn import(
     if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("obj")) {
         return registration::import_local_obj(root, project, expected, shown, file);
     }
+    if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        return registration::import_local_zip(root, project, expected, shown, file);
+    }
     let mut scope = request::lock_expected(root, project, expected)?;
     shown.check(root, project, scope.draft_mut())?;
     let (name, sha256, scene) = snapshot(file)?;
