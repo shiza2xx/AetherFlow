@@ -198,6 +198,7 @@ pub(crate) use module_workbench::{
 mod polish;
 pub(crate) use polish::{AuditTextureKeepMcp, ReauditSavedTextureMcp, audit_texture_keep_mcp, reaudit_saved_texture_mcp};
 mod static_copy_kernel;
+pub(crate) mod character_part_transform;
 pub(crate) mod static_join;
 pub(crate) mod rigged_join;
 mod character_workbench_brief;

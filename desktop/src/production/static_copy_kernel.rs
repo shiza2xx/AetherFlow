@@ -28,6 +28,8 @@ pub(super) enum Step {
     VerifyStaticJoin,
     GenerateRiggedJoin,
     VerifyRiggedJoin,
+    GeneratePartTransform,
+    VerifyPartTransform,
 }
 
 impl Step {
@@ -41,6 +43,8 @@ impl Step {
             Self::VerifyStaticJoin => ("asset_static_join.py", "verify-static-join"),
             Self::GenerateRiggedJoin => ("asset_rig_join.py", "generate-rigged-join"),
             Self::VerifyRiggedJoin => ("asset_rig_join.py", "verify-rigged-join"),
+            Self::GeneratePartTransform => ("character_part_transform.py", "generate-part-transform"),
+            Self::VerifyPartTransform => ("character_part_transform.py", "verify-part-transform"),
         }
     }
 }
@@ -136,7 +140,9 @@ impl Runner {
             // Only our structured diagnostics can reach the UI; a raw Blender
             // error can contain an external pathname or untrusted object data.
             return Err(
-                if matches!(step, Step::GenerateRiggedJoin | Step::VerifyRiggedJoin) {
+                if matches!(step, Step::GeneratePartTransform | Step::VerifyPartTransform) {
+                    "Blender could not verify the requested mesh transform or preserved editable data."
+                } else if matches!(step, Step::GenerateRiggedJoin | Step::VerifyRiggedJoin) {
                     "Blender could not verify the exact rigged join, its weighted corners or preserved rig/action data."
                 } else if matches!(step, Step::GenerateStaticJoin | Step::VerifyStaticJoin) {
                     "Blender could not verify a static join with the selected objects and preserved material, UV, normal and geometry data."

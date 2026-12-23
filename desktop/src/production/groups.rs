@@ -1717,6 +1717,23 @@ mod tests {
         assert_eq!(q["deformationQualityVerified"], false);
         let rig_approved = candidate.advance(&dir, &src).unwrap();
         assert_eq!(rig_approved.completed, 13);
+        if std::env::var_os("AETHERFLOW_QA_PART_TRANSFORM").is_some() {
+            use super::super::character_part_transform::{PartTransform,verified_part_transform};
+            let model=&rig_approved.returned_rig().unwrap().model;
+            let original=fs::read(model.path(&dir)).unwrap();
+            let before=fs::read(dir.join(INDEX)).unwrap();
+            let transform=PartTransform{location:Some([0.25,0.0,0.125]),rotation_degrees:None,scale:None};
+            assert!(verified_part_transform(&original,&"0".repeat(64),"Atelier_head",&transform).is_err());
+            let out=verified_part_transform(&original,&model.sha256,"Atelier_head",&transform).unwrap();
+            assert!(out.proof["boneCount"].as_u64().unwrap()>0);
+            assert_eq!(out.proof["object"],"Atelier_head");
+            assert_eq!(out.proof["sourceHash"],model.sha256);
+            assert_eq!(digest(&out.blend),out.proof["blendSha256"]);
+            assert_eq!(digest(&out.glb),out.proof["glbSha256"]);
+            assert_eq!(fs::read(model.path(&dir)).unwrap(),original);
+            assert_eq!(fs::read(dir.join(INDEX)).unwrap(),before);
+            eprintln!("native_character_part_transform_reopened_no_route_write_verified");
+        }
         assert!(rig_approved.advance(&dir, &src).is_err());
         let masked=std::env::var_os("AETHERFLOW_QA_MASKED_WORKBENCH_FIXTURE_DIR");
         if let Some(out)=masked.clone().or_else(||std::env::var_os("AETHERFLOW_QA_NATIVE_WORKBENCH_SCOPED_FIXTURE_DIR")) {
