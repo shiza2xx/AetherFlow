@@ -636,6 +636,8 @@ jobs:
           unset AETHERFLOW_QA_CHAR_INSPECT_FIXTURE_DIR
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24" python3 desktop/tools/smoke_reference_overlay.py \
             "$AETHERFLOW_QA_REVIEW_BINARY" "$RUNNER_TEMP/aetherflow-native-screen/reference-overlay"
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24" python3 desktop/tools/smoke_reference_overlay.py \
+            "$AETHERFLOW_QA_REVIEW_BINARY" "$RUNNER_TEMP/aetherflow-native-screen/workbench-reference-overlay" --workbench
           cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml \
             --config 'profile.dev.package.aetherflow-desktop.opt-level=0' \
             register_exact_binary_fbx_keeps_original_and_derived_model -- --ignored --test-threads=1

@@ -5,8 +5,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, io::Cursor, path::{Path, PathBuf}, sync::Arc};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View { Review, Workbench }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Choice {
+    view: View,
     root: PathBuf,
     owner: String,
     path: PathBuf,
@@ -110,21 +114,28 @@ fn read_rgba(root: &Path, path: &Path, digest: &str) -> Result<image::RgbaImage,
 
 impl Studio {
     fn review_reference_choices(&self) -> Vec<Choice> {
-        if self.page != Page::Review || self.tab != Tab::Review || self.glb.is_none() || self.asset_comparison.active() {
-            return Vec::new();
-        }
         let Some(root) = &self.catalog_root else { return Vec::new(); };
-        if self.in_asset_scope() {
-            let Some(asset) = self.assets.selected() else { return Vec::new(); };
+        let (view, asset, character) = if self.page == Page::Review
+            && self.tab == Tab::Review && self.glb.is_some() && !self.asset_comparison.active()
+        {
+            (View::Review,
+             self.in_asset_scope().then(|| self.assets.selected()).flatten().map(|a|a.id.clone()),
+             self.in_character_scope().then(|| self.catalog.selected()).flatten().map(|c|c.id.clone()))
+        } else if self.page == Page::Workbench {
+            let Some((is_asset, id)) = self.workbench_reference_owner(root) else { return Vec::new(); };
+            (View::Workbench, is_asset.then(||id.clone()), (!is_asset).then_some(id))
+        } else { return Vec::new(); };
+        if let Some(id) = asset {
+            let Some(asset) = self.assets.get(&id) else { return Vec::new(); };
             asset.gallery_references.iter().map(|r| Choice {
-                root: root.clone(), owner: format!("asset:{}",asset.id), path:r.image.path(root),
+                view, root: root.clone(), owner: format!("asset:{}",asset.id), path:r.image.path(root),
                 digest:r.image.sha256.clone(), name:r.image.name.clone(),
             }).collect()
-        } else if self.in_character_scope() {
-            let Some(character) = self.catalog.selected() else { return Vec::new(); };
+        } else if let Some(id) = character {
+            let Some(character) = self.catalog.get(&id) else { return Vec::new(); };
             let dir = character.path(root);
             character.references.iter().map(|r| Choice {
-                root: root.clone(), owner: format!("character:{}",character.id), path:r.source(&dir),
+                view, root: root.clone(), owner: format!("character:{}",character.id), path:r.source(&dir),
                 digest:r.digest().to_owned(), name:r.name.clone(),
             }).collect()
         } else { Vec::new() }
@@ -252,8 +263,11 @@ mod tests {
 
     #[test]
     fn review_reference_alignment_is_bounded_and_bound_to_exact_owner() {
-        let a = Choice { root:"/test".into(),owner:"asset:a".into(),path:"/test/a.png".into(),digest:"abc".into(),name:"a".into() };
+        let a = Choice { view: View::Review, root:"/test".into(),owner:"asset:a".into(),path:"/test/a.png".into(),digest:"abc".into(),name:"a".into() };
         let b = Choice { owner:"asset:b".into(), ..a.clone() };
+        let workbench = Choice { view: View::Workbench, ..a.clone() };
+        assert_ne!(workbench,a);
+        assert_eq!(workbench.preference_key().unwrap(),a.preference_key().unwrap());
         let mut ui = Ui::default();
         ui.set_choice(Some(a.clone()));
         ui.alignment.adjust(0,80);
@@ -274,7 +288,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let config = t.path().join("prefs");
         let library = crate::projects::Library::at(config.clone());
-        let a = Choice { root:t.path().join("project-a"),owner:"asset:a".into(),
+        let a = Choice { view: View::Review, root:t.path().join("project-a"),owner:"asset:a".into(),
             path:t.path().join("project-a/a.png"),digest:"a".repeat(64),name:"a".into() };
         let other_owner = Choice { owner:"asset:b".into(), ..a.clone() };
         let other_art = Choice { digest:"b".repeat(64), ..a.clone() };

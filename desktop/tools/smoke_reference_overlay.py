@@ -12,6 +12,7 @@ import zlib
 exe = str(Path(sys.argv[1]).resolve(strict=True))
 output = Path(sys.argv[2])
 output.mkdir(parents=True, exist_ok=True)
+workbench = len(sys.argv)>3 and sys.argv[3]=='--workbench'
 
 def png(width,height,rgba):
     def chunk(kind,data):
@@ -56,6 +57,8 @@ with tempfile.TemporaryDirectory(prefix="af-reference-overlay-") as tmp:
     env=dict(os.environ,HOME=str(home),LIBGL_ALWAYS_SOFTWARE="1",WINIT_UNIX_BACKEND="x11",
              AETHERFLOW_QA_REFERENCE_FIXTURE=str(fixture))
     env.pop("WAYLAND_DISPLAY",None)
+    if workbench:
+        env["AETHERFLOW_QA_REFERENCE_WORKBENCH"]="1"
     for k in ("DATA","CACHE","CONFIG","RUNTIME"):
         d=root/k; d.mkdir(mode=0o700)
         env[f"XDG_{k}_HOME" if k!="RUNTIME" else "XDG_RUNTIME_DIR"]=str(d)
@@ -111,6 +114,22 @@ with tempfile.TemporaryDirectory(prefix="af-reference-overlay-") as tmp:
                     try: return until(lambda:frames() if len(frames())>=count else None,"capture not ready",7)
                     except AssertionError: pass
                 raise AssertionError("Native capture did not save a PNG")
+            if workbench:
+                tap("Inspect in 3D Workbench")
+                time.sleep(4)
+                base=rgb(snap(output/"workbench-overlay-off.png"))
+                tap("Reference overlay")
+                def on():
+                    now=rgb(snap(output/"workbench-overlay-on.png"))
+                    changed=sum(abs(a-b)>12 for a,b in zip(base,now))
+                    return changed if changed>30000 else None
+                changed=until(on,"Linked managed Workbench reference did not visibly overlay its model")
+                time.sleep(1)
+                tap("Clear")
+                until(lambda:rgb(snap(output/"workbench-overlay-cleared.png"))==base,
+                      "Cleared managed Workbench reference did not restore its model viewport")
+                print(f"native_workbench_reference_overlay_visible_and_clear_verified changed_channels={changed}",flush=True)
+                sys.exit(0)
             # Wait for the true capture path to prove the GLB is painted.
             first=capture(1)[0]
             base_bytes=first.read_bytes()

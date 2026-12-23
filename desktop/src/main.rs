@@ -3137,22 +3137,36 @@ fn main() {
     }
     let qa_reference_fixture = std::env::var_os("AETHERFLOW_QA_REFERENCE_FIXTURE").map(PathBuf::from);
     let mut qa_reference_card = None;
+    let mut qa_reference_asset = None;
     if let Some(fixture) = &qa_reference_fixture {
         let lib = library.as_ref().expect("QA reference requires isolated Library");
         let open = lib.create("Reference QA").expect("create disposable QA project");
-        let mut roster = characters::Catalog::open(&open.root).expect("read QA roster");
-        let mesh = std::fs::read(fixture.join("fixture.glb")).expect("fixture GLB");
-        roster = roster.create(&open.root,"Reference Witness").expect("create QA card");
-        let id = roster.active.clone().expect("select QA card");
-        roster = roster.import_reference(&open.root,&id,&fixture.join("fixture.png")).expect("pin QA image");
-        let card = roster.get(&id).expect("QA card");
-        let card_root = card.path(&open.root);
-        let review = workspace::Review::open(&card_root).expect("read review");
-        review.stage(&card_root,"qa-triangle.glb",&mesh).expect("stage QA model");
+        if std::env::var_os("AETHERFLOW_QA_REFERENCE_WORKBENCH").is_some() {
+            let model = assets_catalog::PendingAsset::from_path(fixture.join("fixture.glb"), assets_catalog::Kind::Prop).expect("QA asset path");
+            let (assets,_) = assets_catalog::Catalog::open(&open.root).expect("read QA asset catalog")
+                .import_batch(&open.root,&[model]).expect("import QA asset");
+            let id=assets.active.clone().unwrap_or_else(|| assets.entries[0].id.clone());
+            let (book,cid)=gallery::Gallery::open(&open.root).expect("QA gallery")
+                .import(&open.root,None,&[fixture.join("fixture.png")],Some("QA artwork"),None).expect("QA art");
+            let concept=book.get(&cid).expect("QA art concept");
+            let reference=book.verify_concept_image(&open.root,&cid,concept.revision,&concept.images[0].sha256).expect("verify art");
+            assets.attach_gallery_reference(&open.root,&id,reference).expect("link art to asset");
+            qa_reference_asset=Some(id);
+        } else {
+            let mut roster = characters::Catalog::open(&open.root).expect("read QA roster");
+            let mesh = std::fs::read(fixture.join("fixture.glb")).expect("fixture GLB");
+            roster = roster.create(&open.root,"Reference Witness").expect("create QA card");
+            let id = roster.active.clone().expect("select QA card");
+            roster = roster.import_reference(&open.root,&id,&fixture.join("fixture.png")).expect("pin QA image");
+            let card = roster.get(&id).expect("QA card");
+            let card_root = card.path(&open.root);
+            let review = workspace::Review::open(&card_root).expect("read review");
+            review.stage(&card_root,"qa-triangle.glb",&mesh).expect("stage QA model");
+            qa_reference_card=Some(id);
+        }
         std::fs::write(fixture.join("root.txt"),open.root.to_string_lossy().as_bytes()).expect("QA path");
         workspace=Some(open.root.clone());
         project=Some(open);
-        qa_reference_card=Some(id);
     }
     if let Some(seed)=qa_workbench_seed {
         let lib=library.as_ref().expect("QA Workbench needs isolated Library");
@@ -3186,6 +3200,12 @@ fn main() {
                         .unwrap_or(true);
                     let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
+                    if let Some(id) = qa_reference_asset {
+                        studio.activate_asset(&id,cx);
+                        studio.page=Page::Review;
+                        studio.tab=Tab::Review;
+                        studio.select(Slot::Current,cx);
+                    }
                     if let Some(id) = qa_reference_card {
                         studio.activate_character(&id,cx);
                         studio.open_card_review(cx);
