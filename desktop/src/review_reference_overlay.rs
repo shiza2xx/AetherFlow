@@ -282,6 +282,15 @@ mod tests {
         let revised = Choice { view: View::Production {slot: "10:textured-assembly".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
         assert_ne!(assembly,fitted);
         assert_ne!(assembly,revised);
+        let current_return = Choice { view: View::Production {slot: "9:return-current:return-0".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let old_return = Choice { view: View::Production {slot: "9:return-history:return-0:0".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let next_group = Choice { view: View::Production {slot: "9:return-current:return-1".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let before = Choice { view: View::Production {slot: "11:texture-before".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let after = Choice { view: View::Production {slot: "11:texture-after".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        assert_ne!(current_return,old_return);
+        assert_ne!(current_return,next_group);
+        assert_ne!(before,after);
+        assert_eq!(before.preference_key().unwrap(),after.preference_key().unwrap());
         assert_eq!(assembly.preference_key().unwrap(),revised.preference_key().unwrap());
         assert_eq!(mesh.preference_key().unwrap(),a.preference_key().unwrap());
         let mut ui = Ui::default();
