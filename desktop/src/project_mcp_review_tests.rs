@@ -4482,6 +4482,44 @@ fn scoped_module_obj_registration_pins_every_original_and_uses_derived_glb(){
     assert_eq!(pending["candidateIds"].as_array().unwrap().len(),1);
     let row=m::rows(&scope.root,&scope.id,&jobs::open_drafts(&scope.root,&scope.id).unwrap()[0]).unwrap().remove(0);
     assert!(row.review.is_some()&&row.accepted_name.is_none());
+    let dir = temp.path().join("native-obj-module");
+    fs::create_dir(&dir).unwrap();
+    let (native, native_project, native_draft, _, native_args) = module_registration_fixture(&dir);
+    fs::remove_dir_all(native.root.join("production-model-inbox")).unwrap();
+    let bundle = temp.path().join("selected-obj");
+    fs::create_dir_all(bundle.join("maps")).unwrap();
+    let selected = bundle.join("local-module.obj");
+    fs::write(&selected,mesh).unwrap();
+    fs::write(bundle.join("material.mtl"),mat).unwrap();
+    let binding = m::rows(&native.root,&native.id,&native_draft).unwrap().remove(0).binding.unwrap();
+    let before = hashes(&native.root);
+    assert!(m::import(&native.root,&native.id,&native_draft,&binding,&selected).is_err());
+    assert_eq!(hashes(&native.root),before);
+    fs::write(bundle.join("maps/paint.png"),&png).unwrap();
+    let (saved,created)=m::import(&native.root,&native.id,&native_draft,&binding,&selected).unwrap();
+    assert!(created);
+    assert_eq!(saved.stage,native_draft.stage);
+    assert!(m::rows(&native.root,&native.id,&saved).unwrap().iter().any(|r|r.review.is_some()&&r.accepted_name.is_none()));
+    let after=hashes(&native.root);
+    assert!(!m::import(&native.root,&native.id,&saved,&binding,&selected).unwrap().1);
+    assert_eq!(hashes(&native.root),after);
+    assert!(!native.root.join("production-model-inbox").exists());
+    assert_eq!(fs::read(&selected).unwrap(),mesh);
+    assert_eq!(fs::read(bundle.join("material.mtl")).unwrap(),mat);
+    assert_eq!(fs::read(bundle.join("maps/paint.png")).unwrap(),png);
+    let folder=Path::new(m::STORE).join(&saved.id).join(native_args["itemId"].as_str().unwrap());
+    let source_dir=fs::read_dir(native.root.join(folder)).unwrap().map(|e|e.unwrap().path()).find(|p|p.is_dir()).unwrap();
+    let restored=projects::Library::at(temp.path().join("restored-native-module-obj"))
+        .restore(&native_project.backup(&backup_dir).unwrap()).unwrap();
+    let relative=source_dir.strip_prefix(&native.root).unwrap();
+    let canonical=relative.with_extension("glb");
+    assert_eq!(fs::read(restored.root.join(&canonical)).unwrap(),fs::read(native.root.join(&canonical)).unwrap());
+    for (ext,data) in originals {
+        let path=relative.join(format!("{}.{}",hash(data),ext));
+        assert_eq!(fs::read(restored.root.join(path)).unwrap(),data);
+    }
+    eprintln!("native_module_obj_atomic_pending_dependencies_and_restore_verified");
+
 }
 
 #[test]
