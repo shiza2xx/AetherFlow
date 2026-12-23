@@ -1,6 +1,8 @@
 //! A display-only artwork layer, separate from the model renderer and captures.
 use super::{Page, Studio, Tab, button, small};
 use gpui::{Bounds, Context, Div, Pixels, RenderImage, canvas, div, point, prelude::*, px, size};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, io::Cursor, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,14 +14,20 @@ struct Choice {
     name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Alignment { x: i16, y: i16, scale: u16, opacity: u16 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Alignment { x: i16, y: i16, scale: u16, opacity: u16 }
 
 impl Default for Alignment {
     fn default() -> Self { Self { x: 0, y: 0, scale: 100, opacity: 50 } }
 }
 
 impl Alignment {
+    pub(crate) fn valid(self) -> bool {
+        (-50..=50).contains(&self.x) && (-50..=50).contains(&self.y)
+            && (50..=200).contains(&self.scale) && self.opacity <= 100
+    }
+
     fn adjust(&mut self, axis: u8, step: i16) {
         match axis {
             0 => self.x = (self.x + step).clamp(-50, 50),
@@ -38,6 +46,15 @@ impl Alignment {
                           outer.origin.y + px((oh-height)/2. + oh*f32::from(self.y)/100.)),
             size: size(px(width), px(height)),
         }
+    }
+}
+
+impl Choice {
+    fn preference_key(&self) -> Result<String, String> {
+        // Keep artwork paths and owners out of the app-local preferences file.
+        let payload = serde_json::to_vec(&(&self.root, &self.owner, &self.digest))
+            .map_err(|_| "Cannot address the local reference preference.")?;
+        Ok(format!("{:x}", Sha256::digest(payload)))
     }
 }
 
@@ -113,9 +130,31 @@ impl Studio {
         } else { Vec::new() }
     }
 
+    fn adjust_review_reference(&mut self, axis: u8, step: i16, cx: &mut Context<Self>) {
+        let Some(target) = self.review_reference_overlay.choice.as_ref() else { return; };
+        if !self.review_reference_choices().contains(target) { return; }
+        let mut next = self.review_reference_overlay.alignment;
+        next.adjust(axis, step);
+        if next == self.review_reference_overlay.alignment { return; }
+        self.review_reference_overlay.alignment = next;
+        if let Some(library) = &self.project_library {
+            let result = target.preference_key().and_then(|key| library.set_reference_alignment(&key, next));
+            if result.is_err() {
+                self.status = Some(self.language.text("Could not save local reference alignment.",
+                    "Не удалось сохранить локальное положение референса.").into());
+            }
+        }
+        cx.notify();
+    }
+
     fn open_review_reference(&mut self, target: Choice, cx: &mut Context<Self>) {
         if !self.review_reference_choices().contains(&target) { return; }
         let generation = self.review_reference_overlay.set_choice(Some(target.clone()));
+        if let (Some(library), Ok(key)) = (&self.project_library, target.preference_key()) {
+            if let Ok(Some(alignment)) = library.reference_alignment(&key) {
+                self.review_reference_overlay.alignment = alignment;
+            }
+        }
         let input = target.clone();
         let work = cx.background_executor().spawn(async move {
             let rgba = read_rgba(&input.root, &input.path, &input.digest)?;
@@ -186,9 +225,9 @@ impl Studio {
             area = area.child(div().flex().items_center().justify_between()
                 .child(small(format!("{label}: {}%",values[i])))
                 .child(div().flex().gap_1().child(button(("review-art-minus",i),"−",false,cx,move |s,cx|{
-                    s.review_reference_overlay.alignment.adjust(i as u8,-5); cx.notify();
+                    s.adjust_review_reference(i as u8, -5, cx);
                 })).child(button(("review-art-plus",i),"+",false,cx,move |s,cx|{
-                    s.review_reference_overlay.alignment.adjust(i as u8,5); cx.notify();
+                    s.adjust_review_reference(i as u8, 5, cx);
                 }))));
         }
         Some(area)
@@ -198,7 +237,6 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest,Sha256};
 
     #[test]
     fn review_reference_read_checks_original_and_only_changes_display_channels() {
@@ -231,4 +269,30 @@ mod tests {
         ui.set_choice(Some(a));
         assert_eq!((ui.alignment.x,ui.alignment.scale),(50,200));
     }
+    #[test]
+    fn review_reference_preferences_reopen_only_for_exact_project_owner_and_art() {
+        let t = tempfile::tempdir().unwrap();
+        let config = t.path().join("prefs");
+        let library = crate::projects::Library::at(config.clone());
+        let a = Choice { root:t.path().join("project-a"),owner:"asset:a".into(),
+            path:t.path().join("project-a/a.png"),digest:"a".repeat(64),name:"a".into() };
+        let other_owner = Choice { owner:"asset:b".into(), ..a.clone() };
+        let other_art = Choice { digest:"b".repeat(64), ..a.clone() };
+        let other_project = Choice { root:t.path().join("project-b"), ..a.clone() };
+        let key = a.preference_key().unwrap();
+        assert_eq!(library.reference_alignment(&key).unwrap(),None);
+        let alignment = Alignment { x: 15, y: -10, scale: 120, opacity: 70 };
+        library.set_reference_alignment(&key,alignment).unwrap();
+        let reopened = crate::projects::Library::at(config.clone());
+        assert_eq!(reopened.reference_alignment(&key).unwrap(),Some(alignment));
+        for decoy in [other_owner,other_art,other_project] {
+            assert_eq!(reopened.reference_alignment(&decoy.preference_key().unwrap()).unwrap(),None);
+        }
+        assert!(reopened.set_reference_alignment(&key,Alignment { scale:201, ..alignment }).is_err());
+        assert_eq!(reopened.reference_alignment(&key).unwrap(),Some(alignment));
+        let raw=std::fs::read_to_string(config.join("review-reference-alignment.json")).unwrap();
+        assert!(!raw.contains("project-a")&&!raw.contains("asset:a"));
+        assert!(!a.root.exists(), "Alignment belongs in app preferences, not the project.");
+    }
+
 }
