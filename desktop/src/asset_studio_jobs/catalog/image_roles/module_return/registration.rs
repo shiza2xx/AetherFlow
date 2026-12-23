@@ -802,3 +802,94 @@ pub(super) fn import_local_fbx(
         candidate::with_candidate_file(root, &source.path(), &glb, || admit(model, true))
     })
 }
+
+pub(super) fn import_local_obj(
+    root: &Path, project: &str, expected: &Draft, shown: &Binding, path: &Path,
+) -> R<(Draft, bool)> {
+    use crate::production::ObjSourceSnapshot;
+    use sha2::Digest;
+
+    request::check_expected_read(root, project, expected)?;
+    shown.check(root, project, expected)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Choose one local OBJ with a valid filename.")?;
+    crate::production::inbox_model_path(&format!("production-model-inbox/{name}"), "obj")
+        .map_err(|_| "Choose one local OBJ with a valid filename.")?;
+    let capture = ObjSourceSnapshot::from_path(path, 192 * 1024 * 1024)
+        .map_err(|_| "Cannot read the selected OBJ and all of its materials and textures.")?;
+    let originals: Vec<_> = capture.originals().map(|(a,_)| a.clone()).collect();
+    let manifest = originals.iter().map(|a| (a.original.clone(), a.sha256.clone())).collect();
+    let manifest_sha = obj_manifest_hash(&manifest)?;
+    let recheck = || capture.check_input_members()
+        .map_err(|_| "The selected OBJ or one of its dependencies changed during import.".to_owned());
+    let snapshot = Book::load(root)?;
+    let key = (expected.id.as_str(), shown.item, shown.export, shown.lineage.as_str(),
+        "obj", manifest_sha.as_str());
+    let prior = snapshot.module_sources.0.iter().find(|s| s.identity() == key).cloned();
+    let scene = if let Some(saved) = &prior {
+        if saved.name != name {
+            return Err("The same OBJ bundle is retained under another exact filename.".into());
+        }
+        saved.load(root)?
+    } else {
+        capture.scene().map_err(|_| "Blender could not convert the selected OBJ.")?
+    };
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > MAX_BYTES {
+        return Err("The Module GLB converted from the OBJ is empty or exceeds its limit.".into());
+    }
+    recheck()?;
+    let sha = format!("{:x}", sha2::Sha256::digest(scene.bytes.as_slice()));
+    let mut scope = request::lock_expected(root, project, expected)?;
+    scope.verify_unchanged_book(root, project)?;
+    if Book::load(root)? != snapshot {
+        return Err("Asset Studio changed while checking the OBJ. Reopen Geometry.".into());
+    }
+    shown.check(root, project, scope.draft_mut())?;
+
+    let origin = crate::assets_catalog::ObjImport {
+        original: name.to_owned(), originals,
+        model_sha256: sha.clone(), model_bytes: scene.bytes.len() as u64,
+    };
+    let source = prior.clone().unwrap_or_else(|| Source {
+        id: Uuid::new_v4(), job_id: expected.id.clone(), item_id: shown.item,
+        operation_id: shown.export, lineage_sha256: shown.lineage.clone(),
+        sha256: sha.clone(), bytes: scene.bytes.len() as u64, name: name.to_owned(),
+        fbx: None, obj: Some(ObjSource { manifest_sha256: manifest_sha.clone(), origin }), zip: None,
+    });
+    if !source.obj.as_ref().is_some_and(|obj| obj.valid_for(&source)) {
+        return Err("Invalid original OBJ or complete retained member manifest.".into());
+    }
+    if let Some(current) = source.current(expected).find(|r| r.sha256 == sha) {
+        if prior.is_none() {
+            return Err("An equivalent working model is already awaiting review or accepted from another source.".into());
+        }
+        current.verify(root, &expected.id)?;
+        source.verify_original(root)?;
+        recheck()?;
+        return Ok((expected.clone(), false));
+    }
+    if source.current(expected).next().is_some() {
+        return Err("This module has a different current pending or accepted return.".into());
+    }
+    let check = |disk: &Book| -> R<()> {
+        if disk != &snapshot { return Err("Asset Studio changed during the OBJ import.".into()); }
+        source.verify_original(root)?;
+        verify_file(root, &source.path(), source.bytes, &source.sha256)?;
+        recheck()
+    };
+    let model = (source.name.clone(), sha, scene);
+    let admit = |model, added| {
+        save_pending_and_source(root, project, scope, expected, PendingAdmission::Photo(shown), model, check,
+            |book| { if added { book.module_sources.0.push(source.clone()); } })
+            .map(|(draft, _)| (draft, true))
+    };
+    if prior.is_some() {
+        return admit(model, false);
+    }
+    let mut seen = BTreeSet::new();
+    let files: Vec<_> = capture.originals().map(|(a,bytes)| (source.original_obj_path(a), bytes))
+        .filter(|(path,_)| seen.insert(path.clone())).collect();
+    let glb = model.2.bytes.clone();
+    candidate::with_candidate_file(root, &source.path(), &glb, || {
+        with_obj_members(root, &files, || admit(model, true))
+    })
+}
