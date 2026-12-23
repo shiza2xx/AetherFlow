@@ -268,6 +268,25 @@ enum Output {
 }
 
 impl Studio {
+    /// Only the selected, visible head/body mesh or segment preview is a
+    /// reference-overlay target. Never reuse it for a 2D image or another stage.
+    pub(super) fn production_reference_owner(&self, root: &Path) -> Option<(String, String, String)> {
+        let ui = &self.production_ui;
+        if self.page != Page::Production || self.import_busy || self.chat.busy()
+            || ui.preview.is_none() || !self.in_character_scope()
+            || self.project.as_ref()?.root != root
+        {
+            return None;
+        }
+        let card = self.catalog.selected()?;
+        if ui.root.as_ref() != Some(&card.path(root)) { return None; }
+        let slot=ui.review?;
+        if !matches!(slot, Slot::Mesh(..)) || slot.phase()!=ui.chosen { return None; }
+        let file=ui.route.get(slot)?;
+        if file.extension!="glb" || file.triangles.is_none_or(|count|count==0) { return None; }
+        Some((card.id.clone(),slot.key(),file.sha256.clone()))
+    }
+
     fn production_scope(&self) -> Option<(PathBuf, String, Vec<String>)> {
         let root = &self.project.as_ref()?.root;
         let ch = self.catalog.selected()?;
@@ -2674,7 +2693,9 @@ impl Studio {
                         .p_2()
                         .gap_2()
                         .child(bar)
-                        .child(div().h(px(310.)).bg(rgb(0x171717)).child(preview.clone()))
+                        .children(self.review_reference_controls(cx))
+                        .child(div().relative().overflow_hidden().h(px(310.)).bg(rgb(0x171717))
+                            .child(preview.clone()).children(self.review_reference_layer()))
                 } else {
                     panel().p_2().child(div().h(px(210.)).child(Self::photo(
                         Some(file.path(&root)),

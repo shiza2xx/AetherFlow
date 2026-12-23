@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, io::Cursor, path::{Path, PathBuf}, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum View { Review, Workbench }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum View { Review, Workbench, Production { slot: String, model_sha256: String } }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Choice {
@@ -124,18 +124,21 @@ impl Studio {
         } else if self.page == Page::Workbench {
             let Some((is_asset, id)) = self.workbench_reference_owner(root) else { return Vec::new(); };
             (View::Workbench, is_asset.then(||id.clone()), (!is_asset).then_some(id))
+        } else if self.page == Page::Production {
+            let Some((id, slot, model_sha256)) = self.production_reference_owner(root) else { return Vec::new(); };
+            (View::Production { slot, model_sha256 }, None, Some(id))
         } else { return Vec::new(); };
         if let Some(id) = asset {
             let Some(asset) = self.assets.get(&id) else { return Vec::new(); };
             asset.gallery_references.iter().map(|r| Choice {
-                view, root: root.clone(), owner: format!("asset:{}",asset.id), path:r.image.path(root),
+                view: view.clone(), root: root.clone(), owner: format!("asset:{}",asset.id), path:r.image.path(root),
                 digest:r.image.sha256.clone(), name:r.image.name.clone(),
             }).collect()
         } else if let Some(id) = character {
             let Some(character) = self.catalog.get(&id) else { return Vec::new(); };
             let dir = character.path(root);
             character.references.iter().map(|r| Choice {
-                view, root: root.clone(), owner: format!("character:{}",character.id), path:r.source(&dir),
+                view: view.clone(), root: root.clone(), owner: format!("character:{}",character.id), path:r.source(&dir),
                 digest:r.digest().to_owned(), name:r.name.clone(),
             }).collect()
         } else { Vec::new() }
@@ -268,6 +271,13 @@ mod tests {
         let workbench = Choice { view: View::Workbench, ..a.clone() };
         assert_ne!(workbench,a);
         assert_eq!(workbench.preference_key().unwrap(),a.preference_key().unwrap());
+        let mesh = Choice { view: View::Production {slot: "mesh-head".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let other_mesh = Choice { view: View::Production {slot: "mesh-body".into(),model_sha256:"b".repeat(64)}, ..a.clone() };
+        let replaced_mesh = Choice { view: View::Production {slot: "mesh-head".into(),model_sha256:"c".repeat(64)}, ..a.clone() };
+        assert_ne!(mesh,a);
+        assert_ne!(mesh,other_mesh);
+        assert_ne!(mesh,replaced_mesh);
+        assert_eq!(mesh.preference_key().unwrap(),a.preference_key().unwrap());
         let mut ui = Ui::default();
         ui.set_choice(Some(a.clone()));
         ui.alignment.adjust(0,80);
