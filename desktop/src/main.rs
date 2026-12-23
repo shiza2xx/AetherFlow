@@ -3135,6 +3135,25 @@ fn main() {
             Ok(None) => (),
         }
     }
+    let qa_reference_fixture = std::env::var_os("AETHERFLOW_QA_REFERENCE_FIXTURE").map(PathBuf::from);
+    let mut qa_reference_card = None;
+    if let Some(fixture) = &qa_reference_fixture {
+        let lib = library.as_ref().expect("QA reference requires isolated Library");
+        let open = lib.create("Reference QA").expect("create disposable QA project");
+        let mut roster = characters::Catalog::open(&open.root).expect("read QA roster");
+        let mesh = std::fs::read(fixture.join("fixture.glb")).expect("fixture GLB");
+        roster = roster.create(&open.root,"Reference Witness").expect("create QA card");
+        let id = roster.active.clone().expect("select QA card");
+        roster = roster.import_reference(&open.root,&id,&fixture.join("fixture.png")).expect("pin QA image");
+        let card = roster.get(&id).expect("QA card");
+        let card_root = card.path(&open.root);
+        let review = workspace::Review::open(&card_root).expect("read review");
+        review.stage(&card_root,"qa-triangle.glb",&mesh).expect("stage QA model");
+        std::fs::write(fixture.join("root.txt"),open.root.to_string_lossy().as_bytes()).expect("QA path");
+        workspace=Some(open.root.clone());
+        project=Some(open);
+        qa_reference_card=Some(id);
+    }
     if let Some(seed)=qa_workbench_seed {
         let lib=library.as_ref().expect("QA Workbench needs isolated Library");
         let open=lib.restore(std::path::Path::new(&seed)).expect("restore exact QA Character");
@@ -3167,6 +3186,10 @@ fn main() {
                         .unwrap_or(true);
                     let mut studio = Studio::new(path, page, workspace, backend, animate, cx);
                     studio.setup_projects(library, project, startup_warning);
+                    if let Some(id) = qa_reference_card {
+                        studio.activate_character(&id,cx);
+                        studio.open_card_review(cx);
+                    }
                     if let Some(output)=qa_workbench_config {
                         studio.open_production(cx);
                         let cfg=studio.temporary_navigation_config(cx).expect("QA native window navigation");
