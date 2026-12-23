@@ -742,6 +742,76 @@ pub(super) fn register_local_obj(
     }, unchanged, "Could not register the selected OBJ bundle and its working GLB together.").map(|(model,_)| model)
 }
 
+pub(super) fn register_local_zip(
+    root: &Path,
+    project: &str,
+    expected: &Draft,
+    binding: &SheetBinding,
+    path: &Path,
+    running: &impl Fn() -> R<()>,
+) -> R<Model> {
+    use crate::production::AssetZipSnapshot;
+    let expected_revision = revision(expected, project, b"workflow");
+    let still_current = || -> R<()> {
+        running()?;
+        if SheetBinding::read(root, project, expected, binding.artifact_id)? != *binding {
+            return Err("The accepted sheet changed. Reopen Geometry.".into());
+        }
+        Ok(())
+    };
+    still_current()?;
+    check_project(root, project)?;
+    let snapshot = Book::load(root)?;
+    let draft = geometry(&snapshot, project, &expected.id, expected_revision)?;
+    if draft != expected { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet = current_sheet(root, project, draft, binding.artifact_id)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Choose one local ZIP with a valid filename.")?;
+    crate::production::inbox_model_path(&format!("production-model-inbox/{name}"), "zip")
+        .map_err(|_| "Choose one local ZIP with a valid filename.")?;
+    let (capture, scene) = AssetZipSnapshot::from_path(path, 192 * 1024 * 1024)
+        .map_err(|_| "Cannot read the selected ZIP as a complete single-model archive.")?;
+    let unchanged = || -> R<()> {
+        still_current()?;
+        capture.check_inbox_source().map_err(|_| "The selected ZIP changed while registering it.")?;
+        running()
+    };
+    unchanged()?;
+    if let Some(old) = prior_zip(&snapshot, draft, sheet, &capture.archive_sha256) {
+        if old.zip.as_ref().is_none_or(|zip| zip.name != name) {
+            return Err("Registered ZIP belongs to another exact archive name.".into());
+        }
+        old.verify(root)?;
+        unchanged()?;
+        check_project(root, project)?;
+        if Book::load(root)? != snapshot {
+            return Err("The shared return changed. Reopen Geometry.".into());
+        }
+        return Ok(old.clone());
+    }
+    if scene.triangles == 0 || scene.bytes.is_empty() || scene.bytes.len() as u64 > crate::glb::MAX_FILE {
+        return Err("The shared GLB from the ZIP is empty or exceeds its limit.".into());
+    }
+    let working_sha = format!("{:x}", Sha256::digest(scene.bytes.as_slice()));
+    let origin = OriginalZip { name: name.to_owned(), origin: crate::assets_catalog::ZipImport {
+        entry: capture.entry.clone(), archive_sha256: capture.archive_sha256.clone(),
+        archive_bytes: capture.bytes().len() as u64, member_sha256: capture.member_sha256.clone(),
+        member_bytes: capture.member_bytes, model_sha256: working_sha.clone(),
+        model_bytes: scene.bytes.len() as u64,
+        obj_originals: capture.obj.as_ref().map_or_else(Vec::new, |obj| obj.originals().map(|(a,_)| a.clone()).collect()),
+    }};
+    if !origin.origin.valid() || !valid_digest(&capture.archive_sha256) {
+        return Err("Invalid exact shared ZIP archive, member, or GLB receipt.".into());
+    }
+    let (_lease, latest, fresh) = lock_geometry(root, project, &expected.id, expected_revision)?;
+    if fresh != *expected || latest != snapshot { return Err("The shared return changed. Reopen Geometry.".into()); }
+    let sheet = current_sheet(root, project, &fresh, binding.artifact_id)?.clone();
+    unchanged()?;
+    commit_checked(root, project, latest, &fresh, &sheet, CheckedInput {
+        name: "converted-shared.glb", sha256: &working_sha, bytes: scene.bytes.as_slice(),
+        fbx: None, obj: None, zip: Some((&origin, &capture)),
+    }, unchanged, "Could not register the selected ZIP and its working GLB together.").map(|(model,_)| model)
+}
+
 pub(super) fn register_local(
     root: &Path,
     project: &str,
