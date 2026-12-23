@@ -156,7 +156,7 @@ impl Studio {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose one module model (GLB, FBX or OBJ)".into()),
+            prompt: Some("Choose one module model (GLB, FBX, OBJ or ZIP)".into()),
         });
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -180,7 +180,7 @@ impl Studio {
                         s.import_module_glb(root, pid, expected, shown, items.remove(0), cx);
                     }
                     Ok(Ok(None)) => (),
-                    Ok(Ok(Some(_))) => s.status = Some("Choose exactly one module model (GLB, FBX or OBJ).".into()),
+                    Ok(Ok(Some(_))) => s.status = Some("Choose exactly one module model (GLB, FBX, OBJ or ZIP).".into()),
                     _ => s.status = Some("Cannot open the local module model chooser.".into()),
                 }
                 cx.notify();
@@ -212,7 +212,7 @@ impl Studio {
             return;
         }
         let [path] = paths.paths() else {
-            self.status = Some("Drop exactly one GLB, FBX or OBJ into this module.".into());
+            self.status = Some("Drop exactly one GLB, FBX, OBJ or ZIP into this module.".into());
             cx.notify();
             return;
         };
@@ -949,7 +949,7 @@ impl Studio {
                     .child(small("Drop one GLB here or choose a file."))
                     .child(div().flex().child(button(
                         ("studio-return-module", index),
-                        "Choose module GLB, FBX or OBJ",
+                        "Choose module GLB, FBX, OBJ or ZIP",
                         false,
                         cx,
                         move |s, cx| s.pick_module_glb(shown.clone(), cx),
